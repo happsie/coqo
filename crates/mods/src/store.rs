@@ -6,7 +6,7 @@
 //! ```text
 //! <data>/mods/
 //!   repos/<host>/<path>.git   bare clones Coqo fetches into; never run
-//!   store/<id>/<commit12>/    a pinned commit's mod folder, read-only: what runs
+//!   store/<id>/<commit>/      a pinned commit's mod folder (40 hex), read-only: what runs
 //! ```
 //!
 //! - **Fetching** ([`Store::resolve`]) uses the user's own `git` through
@@ -15,11 +15,16 @@
 //!   the remote's default branch to a 40-digit commit, and reads
 //!   `coqo-mod.toml` at that commit from the object store. Nothing is
 //!   extracted or run.
+//! - **Only the repository's own commits** (#1024). A commit given by its
+//!   id must be on a branch or tag of the repository: hosts serve any
+//!   commit of a fork network by its id (GitHub does), so the id alone
+//!   could pin a fork's code under the repository's name.
 //! - **Exporting** ([`Store::export`]) streams `git archive` of that commit
 //!   through [`extract`], which keeps only folders and regular files with
 //!   plain relative paths, within [`MAX_BYTES`] and [`MAX_FILES`]. The
 //!   export goes to a staging folder, is made read-only, and is renamed into
-//!   place: a half-done export is never used.
+//!   place: a half-done export is never used. A folder already in its place
+//!   is never trusted: it is replaced.
 //! - A repository's clone is used by one operation at a time.
 //!
 //! Every path below `<data>/mods/` is made from a valid mod id, a commit's
@@ -37,6 +42,7 @@ use coqo_git::{Git, GitOptions, Mirror, redact};
 use coqo_githost::remote::RemoteKey;
 use sha2::{Digest as _, Sha256};
 
+use crate::lock::GitPin;
 use crate::manifest::{self, Checked, Problem};
 
 /// Bare clones, under `<data>/mods/`.
@@ -158,9 +164,10 @@ impl Store {
         self.root.join(STORE_DIR).join(id)
     }
 
-    /// `store/<id>/<commit12>/`: the folder a git mod runs from.
+    /// `store/<id>/<commit>/`: the folder a git mod runs from, named by
+    /// the full commit.
     pub fn mod_dir(&self, id: &str, commit: &str) -> PathBuf {
-        self.mod_root(id).join(commit.get(..12).unwrap_or(commit))
+        self.mod_root(id).join(commit)
     }
 
     /// `repos/<host>/<path>.git`, the bare clone of `url`. Local paths,
@@ -195,7 +202,8 @@ impl Store {
     /// Fetch `spec` into its bare clone, resolve it to a commit and read
     /// its manifest there. With `pin`, that commit (40 hex digits) is used
     /// instead of the ref's head; it must be in the clone after the fetch.
-    /// Nothing is extracted or run.
+    /// A commit given by its id (the pin, or a ref of hex digits) must be
+    /// on a branch or tag of the repository. Nothing is extracted or run.
     pub fn resolve(&self, spec: &GitSpec, pin: Option<&str>) -> Result<Resolved, StoreError> {
         let url = spec.url.trim();
         coqo_git::check_remote_url(url).map_err(|e| StoreError::Invalid(e.message))?;
@@ -286,6 +294,8 @@ impl Store {
         if let Some(d) = &remote.default_branch {
             mirror.set_head(d).map_err(|e| StoreError::Io(e.message))?;
         }
+        // A commit given by its id, rather than a branch's or tag's head.
+        let by_id = pin.is_some() || !rev.starts_with("refs/");
         let rev = pin.map_or(rev, str::to_owned);
         let mut commit = mirror
             .commit_of(&rev)
@@ -306,34 +316,88 @@ impl Store {
                     .trim_start_matches("refs/tags/")
             ))
         })?;
-        let info = mirror
-            .commit_info(&commit)
+        if by_id {
+            require_on_a_branch_or_tag(&mirror, url, &name, &commit)?;
+        }
+        read_resolved(&mirror, url, track, subdir, commit, self.limits)
+    }
+
+    /// `commit` of `spec` (its `reference` is what it tracks) from the
+    /// clone, with its manifest, without fetching: `None` when there is no
+    /// clone or it hasn't that commit. Whether the repository has it is
+    /// not checked; see [`Self::on_a_branch_or_tag`].
+    pub fn read_local(&self, spec: &GitSpec, commit: &str) -> Result<Option<Resolved>, StoreError> {
+        if !is_full_commit(commit) {
+            return Err(StoreError::Invalid("not a full commit id".into()));
+        }
+        let url = spec.url.trim();
+        let track = spec
+            .reference
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(check_ref)
+            .transpose()?
+            .unwrap_or_default();
+        let subdir = spec
+            .subdir
+            .as_deref()
+            .map(check_subdir)
+            .transpose()?
+            .flatten();
+        let dir = self.repo_dir(url);
+        let lock = self.repo_lock(&dir);
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !dir.join("HEAD").is_file() {
+            return Ok(None);
+        }
+        let mirror = self
+            .git
+            .mirror(&dir)
             .map_err(|e| StoreError::Io(e.message))?;
-        let checked = read_at(&mirror, &commit, subdir.as_deref(), self.limits)?;
-        Ok(Resolved {
-            url: url.to_owned(),
-            track,
-            subdir,
-            committed_at: crate::rfc3339(
-                UNIX_EPOCH + Duration::from_secs(info.committed.max(0).unsigned_abs()),
-            ),
-            subject: info.subject,
-            commit,
-            checked,
-        })
+        if mirror
+            .commit_of(commit)
+            .map_err(|e| StoreError::Io(e.message))?
+            .as_deref()
+            != Some(commit)
+        {
+            return Ok(None);
+        }
+        read_resolved(&mirror, url, track, subdir, commit.to_owned(), self.limits).map(Some)
+    }
+
+    /// Whether a branch or tag the clone of `url` has fetched contains
+    /// `commit`, without fetching.
+    pub fn on_a_branch_or_tag(&self, url: &str, commit: &str) -> Result<bool, StoreError> {
+        if !is_full_commit(commit) {
+            return Err(StoreError::Invalid("not a full commit id".into()));
+        }
+        let dir = self.repo_dir(url.trim());
+        let lock = self.repo_lock(&dir);
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !dir.join("HEAD").is_file() {
+            return Ok(false);
+        }
+        let mirror = self
+            .git
+            .mirror(&dir)
+            .map_err(|e| StoreError::Io(e.message))?;
+        let io = |e: coqo_git::GitError| StoreError::Io(e.message);
+        if mirror.commit_of(commit).map_err(io)?.is_none() {
+            return Ok(false);
+        }
+        Ok(mirror.ref_containing(commit).map_err(io)?.is_some())
     }
 
     /// Export the resolved commit's mod folder into
-    /// `store/<id>/<commit12>/`, read-only; that folder. A folder already
-    /// there is a finished export of the same commit and is kept.
+    /// `store/<id>/<commit>/`, read-only; that folder. Whatever is there
+    /// already is replaced, never reused: nothing tells a finished export
+    /// from a folder something else wrote or changed (#1024).
     pub fn export(&self, id: &str, resolved: &Resolved) -> Result<PathBuf, StoreError> {
         if !manifest::is_valid_id(id) || !is_full_commit(&resolved.commit) {
             return Err(StoreError::Invalid(format!("can't store `{id}`")));
         }
         let dest = self.mod_dir(id, &resolved.commit);
-        if dest.is_dir() {
-            return Ok(dest);
-        }
         let parent = self.mod_root(id);
         fs::create_dir_all(&parent).map_err(io_error(&parent))?;
         let nanos = SystemTime::now()
@@ -362,12 +426,7 @@ impl Store {
                 .archive(&treeish, |r| extract(r, &staging, limits))
                 .map_err(|e| StoreError::Io(e.message))??;
             make_read_only(&staging).map_err(io_error(&staging))?;
-            match fs::rename(&staging, &dest) {
-                Ok(()) => Ok(()),
-                // Another install of this very commit finished first.
-                Err(_) if dest.is_dir() => Ok(()),
-                Err(e) => Err(io_error(&dest)(e)),
-            }
+            replace(&staging, &dest, &parent, &resolved.commit)
         })();
         let _ = remove_tree(&staging);
         written.map(|()| dest)
@@ -459,6 +518,56 @@ impl Store {
             .map_err(io)
     }
 
+    /// Bring the folders of mod `id` from before #1024, named by a commit's
+    /// first 12 hex digits, to the full commit names. The folder of `pin`
+    /// is exported again from the clone, without fetching (the old one is
+    /// never reused), then every old folder is deleted; a roll back exports
+    /// its commit again. Whether anything was done. On an error the old
+    /// folders stay, for the next start to try again.
+    pub fn upgrade_layout(&self, id: &str, pin: &GitPin) -> Result<bool, StoreError> {
+        if !manifest::is_valid_id(id) {
+            return Err(StoreError::Invalid(format!("can't store `{id}`")));
+        }
+        let entries = match fs::read_dir(self.mod_root(id)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(io_error(&self.mod_root(id))(e)),
+        };
+        let mut old = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(io_error(&self.mod_root(id)))?;
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .is_some_and(|n| n.len() == 12 && is_commitish(n))
+            {
+                old.push(entry.path());
+            }
+        }
+        if old.is_empty() {
+            return Ok(false);
+        }
+        if !self.mod_dir(id, &pin.commit).is_dir() {
+            let spec = GitSpec {
+                url: pin.url.clone(),
+                reference: Some(pin.track.clone()),
+                subdir: pin.subdir.clone(),
+            };
+            let resolved = self.read_local(&spec, &pin.commit)?.ok_or_else(|| {
+                StoreError::Invalid(format!(
+                    "The copy of {} Coqo keeps has no commit {}; remove the mod and install it again",
+                    display_name(&pin.url),
+                    &pin.commit[..pin.commit.len().min(7)]
+                ))
+            })?;
+            self.export(id, &resolved)?;
+        }
+        for dir in old {
+            remove_tree(&dir).map_err(io_error(&dir))?;
+        }
+        Ok(true)
+    }
+
     /// Delete the bare clone of `url`.
     pub fn remove_repo(&self, url: &str) -> io::Result<()> {
         let dir = self.repo_dir(url);
@@ -466,6 +575,80 @@ impl Store {
         let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
         remove_tree(&dir)
     }
+}
+
+/// Refuse `commit` unless a branch or tag of the repository at `url`
+/// contains it: those the clone has, else every one, fetched (#1024).
+fn require_on_a_branch_or_tag(
+    mirror: &Mirror,
+    url: &str,
+    name: &str,
+    commit: &str,
+) -> Result<(), StoreError> {
+    let io = |e: coqo_git::GitError| StoreError::Io(e.message);
+    if mirror.ref_containing(commit).map_err(io)?.is_some() {
+        return Ok(());
+    }
+    let all = [
+        "+refs/heads/*:refs/heads/*".to_owned(),
+        "+refs/tags/*:refs/tags/*".to_owned(),
+    ];
+    mirror
+        .fetch(url, &all, name)
+        .map_err(|e| StoreError::Fetch(e.message))?;
+    if mirror.ref_containing(commit).map_err(io)?.is_some() {
+        return Ok(());
+    }
+    Err(StoreError::Invalid(format!(
+        "{name} has no branch or tag that contains commit {}. A host serves a fork's commits by their id too, so Coqo installs only commits that are the repository's own",
+        &commit[..7]
+    )))
+}
+
+/// `commit`, which is in the clone, with its date, subject and manifest.
+fn read_resolved(
+    mirror: &Mirror,
+    url: &str,
+    track: String,
+    subdir: Option<String>,
+    commit: String,
+    limits: Limits,
+) -> Result<Resolved, StoreError> {
+    let info = mirror
+        .commit_info(&commit)
+        .map_err(|e| StoreError::Io(e.message))?;
+    let checked = read_at(mirror, &commit, subdir.as_deref(), limits)?;
+    Ok(Resolved {
+        url: url.to_owned(),
+        track,
+        subdir,
+        committed_at: crate::rfc3339(
+            UNIX_EPOCH + Duration::from_secs(info.committed.max(0).unsigned_abs()),
+        ),
+        subject: info.subject,
+        commit,
+        checked,
+    })
+}
+
+/// Put the finished export `staging` at `dest`, replacing whatever is
+/// there (a folder, a file or a link, which is never followed). Both are
+/// in `parent`.
+fn replace(staging: &Path, dest: &Path, parent: &Path, commit: &str) -> Result<(), StoreError> {
+    if fs::symlink_metadata(dest).is_ok() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let aside = parent.join(format!(
+            ".replaced-{}-{}-{nanos}",
+            &commit[..12],
+            std::process::id()
+        ));
+        fs::rename(dest, &aside).map_err(io_error(dest))?;
+        // Left behind, `prune_mod` takes it later.
+        let _ = remove_tree(&aside);
+    }
+    fs::rename(staging, dest).map_err(io_error(dest))
 }
 
 /// The repository as messages name it: `github.com/acme/m`, else the URL

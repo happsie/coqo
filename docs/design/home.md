@@ -28,7 +28,7 @@ Over `agents.max_children`, no card is shown: the tool fails, and the agent says
 
 ## Wake notes
 
-When a child is done or waiting, the daemon sends the parent a note. The parent's transcript shows it as a system row, not a user message, so it doesn't look as though the user typed it:
+When a child is done, fails, is closed, or waits for the user with a question or a block, the daemon sends the parent a note. A permission request sends none: the card, alert and notification are in the child's chat, and the parent can't answer it (the team card still shows the state). The parent's transcript shows it as a system row, not a user message, so it doesn't look as though the user typed it:
 
 - a state dot in the child's status colour, as the team card's (8 px, in a 14 px slot);
 - the text "*Split the parser* · coqo · parser-split is done: 4 of 4 criteria met" in `text_muted`;
