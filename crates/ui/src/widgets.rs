@@ -97,6 +97,8 @@ pub enum Icon {
     PanelLeftOpen,
     /// Two stacked pages: the sidebar button in the rail.
     Files,
+    /// A house: the Home button in the rail and the Home window's sidebar.
+    Home,
 }
 
 impl Icon {
@@ -116,7 +118,7 @@ impl Icon {
     }
 
     /// Every variant, for tests that check the bundle.
-    pub const ALL: [Icon; 60] = [
+    pub const ALL: [Icon; 61] = [
         Icon::Search,
         Icon::Zap,
         Icon::Bell,
@@ -177,6 +179,7 @@ impl Icon {
         Icon::PanelLeftClose,
         Icon::PanelLeftOpen,
         Icon::Files,
+        Icon::Home,
     ];
 
     pub(crate) fn path(self) -> &'static str {
@@ -241,6 +244,7 @@ impl Icon {
             Icon::PanelLeftClose => "icons/panel-left-close.svg",
             Icon::PanelLeftOpen => "icons/panel-left-open.svg",
             Icon::Files => "icons/files.svg",
+            Icon::Home => "icons/house.svg",
         }
     }
 }
