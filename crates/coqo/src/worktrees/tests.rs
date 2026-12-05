@@ -62,11 +62,18 @@ struct Ui {
 /// A repository with one commit, a daemon whose "fake" agent is
 /// `provider`, and a UI showing the repository.
 fn open(provider: &ScriptedProvider) -> Ui {
+    open_with(provider, |_| {})
+}
+
+/// [`open`], with `setup` run on the repository before the daemon starts,
+/// so the UI's first look at it already sees what `setup` did.
+fn open_with(provider: &ScriptedProvider, setup: impl FnOnce(&Repo)) -> Ui {
     let tmp = tempfile::tempdir().unwrap();
     let repo = Repo::init(&tmp.path().join("shop"));
     repo.write("README.md", "# Shop\n");
     repo.write("src/lib.rs", "pub fn price() -> u32 { 100 }\n");
     repo.commit_all("feat: start the shop");
+    setup(&repo);
     let daemon = AgentDaemon::with_review(&tmp.path().join("d"), provider);
     let cx = TestAppContext::single();
     cx.executor().allow_parking();
@@ -146,6 +153,15 @@ impl Ui {
 
     fn switcher(&self) -> Entity<WorktreeSwitcher> {
         self.cx.read(|cx| self.shell.read(cx).switcher().clone())
+    }
+
+    /// The branch checked out, as the switcher's git model has it.
+    fn head_branch(&self) -> Option<String> {
+        let git = self.cx.read(|cx| self.switcher().read(cx).git.clone());
+        self.cx.read(|cx| {
+            let root = git.read(cx).roots().first()?;
+            root.status.as_ref()?.head.branch.clone()
+        })
     }
 
     fn current(&self) -> Option<WorkspaceInfo> {
@@ -443,14 +459,23 @@ fn two_agents_work_in_two_worktrees_without_interference() {
 /// narrows it, and a ref no branch has can still be typed.
 #[test]
 fn the_base_is_picked_from_a_dropdown_of_branches() {
-    let mut ui = open(&ScriptedProvider::new());
-    ui.repo.git(&["switch", "-c", "release"]);
-    ui.repo.write("CHANGELOG.md", "# 1.0\n");
-    ui.repo.commit_all("chore: release 1.0");
-    ui.repo.git(&["switch", "main"]);
-    ui.repo.git(&["branch", "docs"]);
+    // The branches are made before the daemon starts: made while it runs,
+    // the git model would follow `switch` a watch event later, and the form
+    // could open on `release`, the branch checked out a moment before
+    // (#791).
+    let mut ui = open_with(&ScriptedProvider::new(), |repo| {
+        repo.git(&["switch", "-c", "release"]);
+        repo.write("CHANGELOG.md", "# 1.0\n");
+        repo.commit_all("chore: release 1.0");
+        repo.git(&["switch", "main"]);
+        repo.git(&["branch", "docs"]);
+    });
 
     ui.open_list(1);
+    // The form's base is the branch the git model has checked out.
+    ui.wait_for("the git status on main", |ui| {
+        ui.head_branch().as_deref() == Some("main")
+    });
     ui.click("worktree-new");
     assert_eq!(ui.form_base().as_deref(), Some("main"));
     assert!(!ui.shows("worktree-base-picker"));
@@ -1032,9 +1057,12 @@ fn a_refresh_during_an_add_still_switches_to_the_new_worktree() {
     let switcher = ui.switcher();
     ui.cx
         .update(|cx| switcher.update(cx, |s, cx| s.refresh(cx)));
-    ui.wait_for("the new worktree's workspace", |ui| {
+    // The switch, and the switcher idle again. Both are waited for: the add
+    // ends before the switch, but a refresh's counts (every worktree's
+    // status) may still be on their way when the folder has switched.
+    ui.wait_for("the new worktree's workspace, the switcher idle", |ui| {
         ui.current_folder()
             .is_some_and(|f| f.file_name().unwrap().to_string_lossy() == "midflight")
+            && !ui.cx.read(|cx| ui.switcher().read(cx).is_busy())
     });
-    assert!(!ui.cx.read(|cx| ui.switcher().read(cx).is_busy()));
 }
