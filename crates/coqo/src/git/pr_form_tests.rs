@@ -30,6 +30,7 @@ use coqo_ui::{
 use coqod::pr_view::testing::{Call as HostCall, MockHost, details};
 
 use super::{
+    model::{GitModelEvent, RemoteOp},
     pane::GitPane,
     pr_form::{PrForm, Step as FormStep, Target},
 };
@@ -509,4 +510,96 @@ fn the_base_dropdown_filters_the_remotes_branches() {
     assert!(
         ui.read(|f, _| matches!(f.target(), Some(Target::Ready(t)) if t.base == "release/1.0"))
     );
+}
+
+#[test]
+fn a_push_that_never_reached_coqod_opens_no_pull_request() {
+    let provider = agent(&format!("{TITLE}\n\n{BODY}"));
+    let mut ui = open(&provider, true);
+    ui.show_git();
+    ui.click("git-pr-open");
+    ui.wait_for("the draft", |ui| ui.texts() == (TITLE.into(), BODY.into()));
+    ui.click("git-pr-create");
+    assert_eq!(ui.read(|f, _| f.step()), Some(FormStep::Pushing));
+    // The push ends without an answer from coqod (it dropped): no notice
+    // says it failed, only the event does.
+    let pane = ui.pane();
+    let model = ui.cx.read(|cx| pane.read(cx).model().clone());
+    let root = ui.read(|f, _| f.root()).unwrap();
+    model.update(&mut ui.cx, |_, cx| {
+        cx.emit(GitModelEvent::Remote {
+            root,
+            op: RemoteOp::Push,
+            ok: false,
+            quiet: false,
+        })
+    });
+    assert_eq!(ui.read(|f, _| f.step()), Some(FormStep::Editing));
+    assert_eq!(
+        ui.read(|f, _| f.error().map(str::to_owned)).as_deref(),
+        Some("Couldn't push: coqod isn't connected")
+    );
+    // Nothing was created, then or when the real push ends.
+    ui.wait_for("the push to end", |ui| {
+        ui.cx.read(|cx| model.read(cx).remote_run().is_none())
+    });
+    assert!(
+        !ui.host
+            .calls()
+            .iter()
+            .any(|c| matches!(c, HostCall::CreateChange(_)))
+    );
+}
+
+#[test]
+fn a_new_base_cancels_the_draft_written_for_the_old_one() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let reply = format!("{TITLE}\n\n{BODY}");
+    let provider = ScriptedProvider::new()
+        .on_start([
+            AgentUpdate::Modes(test_modes()),
+            AgentUpdate::ConfigOptions(test_config_options()),
+        ])
+        // The first draft (against `main`) waits; the second answers.
+        .turn([
+            Step::Wait(Arc::clone(&release)),
+            Step::Update(AgentUpdate::AgentMessageChunk(ContentBlock::text(
+                "Merge into main\n\nThe commits since main.",
+            ))),
+            Step::Stop(StopReason::EndTurn),
+        ])
+        .turn([
+            Step::Update(AgentUpdate::AgentMessageChunk(ContentBlock::text(&reply))),
+            Step::Stop(StopReason::EndTurn),
+        ]);
+    let mut ui = open(&provider, true);
+    ui.me.git(&["push", "-q", "origin", "main:release/1.0"]);
+    ui.me.git(&["fetch", "-q", "origin"]);
+    ui.show_git();
+    ui.click("git-pr-open");
+    ui.wait_for("the first draft asked for", |ui| {
+        ui.read(|f, cx| f.is_drafting(cx))
+            && provider
+                .calls()
+                .iter()
+                .any(|c| matches!(c, Call::Prompt(_)))
+    });
+    let form = ui.form();
+    form.update(&mut ui.cx, |f, cx| f.set_base("release/1.0".into(), cx));
+    assert!(
+        !ui.read(|f, cx| f.is_drafting(cx)),
+        "the draft for the old base is cancelled"
+    );
+    // Its answer, when it comes, is not taken.
+    release.notify_one();
+    // The new base gets a draft of its own.
+    ui.wait_for("the new draft", |ui| {
+        ui.texts() == (TITLE.into(), BODY.into())
+    });
+    let prompts = provider
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, Call::Prompt(_)))
+        .count();
+    assert_eq!(prompts, 2);
 }

@@ -235,6 +235,16 @@ impl BlameCache {
         task
     }
 
+    /// Know the blame of `key` as `outcome` without asking the daemon.
+    #[cfg(test)]
+    pub fn seed(key: BlameKey, outcome: BlameOutcome, cx: &mut App) {
+        let cache = cx.default_global::<BlameCache>();
+        cache
+            .entries
+            .insert(key.clone(), Task::ready(outcome).shared());
+        cache.order.push_back(key);
+    }
+
     /// Forget a blame that didn't come (so it is asked for again).
     pub fn forget(key: &BlameKey, cx: &mut App) {
         if let Some(cache) = cx.try_global::<BlameCache>()
@@ -443,6 +453,36 @@ mod tests {
 
     fn lines(text: &str) -> Vec<String> {
         split_lines(text).into_iter().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_failed_blame_is_not_kept_whoever_asked() {
+        // No daemon: every request fails. A caller that awaits the blame
+        // without forgetting it (the line history) must not leave the
+        // failure cached for the next one.
+        let cx = coqo_ui::test::TestAppContext::single();
+        let key = BlameKey {
+            workspace: WorkspaceId("w".into()),
+            root: RootId(1),
+            path: "src/lib.rs".into(),
+            rev: "a".repeat(40),
+        };
+        for asked in 1..=2 {
+            let outcome = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let slot = outcome.clone();
+            cx.update(|cx| {
+                let pending = BlameCache::get(key.clone(), cx);
+                cx.spawn(async move |_| *slot.borrow_mut() = Some(pending.await))
+                    .detach();
+            });
+            cx.run_until_parked();
+            let outcome = outcome.borrow_mut().take();
+            assert!(
+                matches!(outcome, Some(BlameOutcome::Failed(_))),
+                "{outcome:?}"
+            );
+            assert_eq!(cx.read(BlameCache::requests), asked, "asked again");
+        }
     }
 
     #[test]
