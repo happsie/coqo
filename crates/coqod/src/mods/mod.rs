@@ -38,8 +38,8 @@ mod host;
 mod modlog;
 mod runtime;
 pub mod search;
-pub mod views;
 mod upstream;
+pub mod views;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -67,8 +67,8 @@ pub use git::{GitHubIds, RepositoryIds};
 pub use host::{ENV_ALLOWLIST, Host, HostConfig, ManagedRuntimes, env_allowed, resolve_program};
 pub use modlog::MAX_LOG_LINE_BYTES;
 pub use runtime::{LOG_LINES, ModLaunch, ModRuntime, RuntimeState, StubRuntime};
-pub use views::ViewRouter;
 pub use upstream::{LinkHost, Round, UpstreamConfig, check_for_updates_on, link_hosts};
+pub use views::ViewRouter;
 
 /// Change events kept for late subscribers (live only, so few).
 const CHANGE_LOG: usize = 16;
