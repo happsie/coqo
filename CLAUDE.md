@@ -102,6 +102,7 @@ Usage limits are shared by every agent, so match the model to the task, and set 
   ```
 - If CI fails, fix it on the branch and push again. Never merge a red PR, and never bypass branch protection.
 - Until #392, PR CI is the fast gate only (fmt, clippy, cargo-deny, Linux tests). macOS tests run after merge on `main`. If `main` goes red, CI opens a `main-red` issue: fixing it forward comes before any other work.
+- **A PR merges only when it is up to date with `main` and `fmt, clippy, test (ubuntu-latest)` passed on that state** (the ruleset requires both). Two PRs can each be green and still break `main` together. If `gh pr merge` says the branch is behind, rebase onto `main` (or `gh pr update-branch <pr>`), push, wait for CI again, and merge. Never pass `--admin` to get around it.
 - If the merge conflicts with `main`, rebase onto `main`, re-run the checks locally, push, and merge.
 
 ## When you get stuck
