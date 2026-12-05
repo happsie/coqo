@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -162,6 +162,29 @@ pub struct ModConn {
     /// Set by a handler while it takes a request ([`Self::after_answer`]):
     /// fired once the answer is written.
     answered: Mutex<Option<oneshot::Sender<()>>>,
+    /// Requests for a user's gesture (`view/event`, `command/run`) waiting
+    /// for the mod's answer ([`Self::answering_gesture`]).
+    gestures: AtomicUsize,
+}
+
+/// The requests that carry a user's gesture to the mod: what it does
+/// while it answers one, it does for the user.
+const GESTURES: &[&str] = &["view/event", "command/run"];
+
+/// Counts one gesture request while it waits for its answer.
+struct Gesture<'a>(&'a AtomicUsize);
+
+impl<'a> Gesture<'a> {
+    fn enter(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::AcqRel);
+        Self(count)
+    }
+}
+
+impl Drop for Gesture<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl fmt::Debug for ModConn {
@@ -196,6 +219,7 @@ impl ModConn {
             closed: CancellationToken::new(),
             close_stdin: CancellationToken::new(),
             answered: Mutex::new(None),
+            gestures: AtomicUsize::new(0),
         });
         tokio::spawn(write_lines(io.stdin, rx, conn.close_stdin.clone()));
         tokio::spawn(read_lines(Arc::clone(&conn), io.stdout, wiring));
@@ -244,6 +268,13 @@ impl ModConn {
         self.closed.cancelled().await;
     }
 
+    /// Whether the mod is answering a user's gesture now: a `view/event`
+    /// or `command/run` waits for its answer. What it asks for meanwhile
+    /// (a proposed edit) is for the user who clicked.
+    pub fn answering_gesture(&self) -> bool {
+        self.gestures.load(Ordering::Acquire) > 0
+    }
+
     /// Send a request and wait up to `timeout` for its answer.
     pub async fn request(
         &self,
@@ -251,6 +282,9 @@ impl ModConn {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, CallError> {
+        let _gesture = GESTURES
+            .contains(&method)
+            .then(|| Gesture::enter(&self.gestures));
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         {

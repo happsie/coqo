@@ -245,6 +245,10 @@ impl Shell {
                 tab,
                 params,
             }) => crate::mods::actions::open_tab(mod_id, tab, params.clone(), window, cx),
+            // A mod's proposed edit (#939): its review tab.
+            Some(AlertTarget::ModProposal { proposal, .. }) => {
+                crate::mods::proposal::open(&self.dock, proposal.clone(), window, cx);
+            }
             None => {
                 if let Some(session) = &alert.session {
                     chat_of(session, self, window, cx);

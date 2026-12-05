@@ -147,6 +147,8 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         });
     }
     let router = mods::register(router, Arc::clone(&mods));
+    // Mods' proposed edits (#939): reviewed and resolved by the user.
+    let router = mods::writes::register_proposals(router, Arc::clone(&mod_writes));
     let router = mods::views::register(router, views);
     let router = mods::status::register(router, status_items);
     // Browsing mods on GitHub (#936): with the signed-in account's token.
