@@ -28,8 +28,19 @@ coqo_ui::gpui::actions!(
     [
         /// Open another workbench window.
         NewWindow,
+        /// Quit Coqo: every window closes, and the quit hooks save the
+        /// layout (#883). `coqod` keeps running under its idle policy.
+        Quit,
     ]
 );
+
+/// Quit's key: `Cmd Q` on macOS, where the app menu shows it too. Other
+/// platforms quit by closing the last window, and `Ctrl Q` stays the
+/// terminal's.
+#[cfg(target_os = "macos")]
+const QUIT_KEY: Option<&str> = Some("cmd-q");
+#[cfg(not(target_os = "macos"))]
+const QUIT_KEY: Option<&str> = None;
 
 #[cfg(target_os = "macos")]
 const NEW_WINDOW_KEY: &str = "cmd-alt-n";
@@ -61,6 +72,13 @@ pub fn init(store: Rc<dyn LayoutStore>, cx: &mut App) {
         [
             crate::commands::Command::new("window.new", "New window", "Window", NewWindow)
                 .key(NEW_WINDOW_KEY),
+            {
+                let quit = crate::commands::Command::new("app.quit", "Quit Coqo", "Window", Quit);
+                match QUIT_KEY {
+                    Some(key) => quit.key(key),
+                    None => quit,
+                }
+            },
         ],
     );
     cx.on_action(|_: &NewWindow, cx| {
@@ -68,6 +86,14 @@ pub fn init(store: Rc<dyn LayoutStore>, cx: &mut App) {
             eprintln!("coqo: failed to open a window: {err:#}");
         }
     });
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    // macOS sends Cmd Q through the app menu: without one, it does nothing.
+    #[cfg(target_os = "macos")]
+    cx.set_menus([gpui::Menu::new("Coqo").items([
+        gpui::MenuItem::action("New Window", NewWindow),
+        gpui::MenuItem::separator(),
+        gpui::MenuItem::action("Quit Coqo", Quit),
+    ])]);
 }
 
 /// The windows' app id: the bundle identifier on macOS, the Wayland app id

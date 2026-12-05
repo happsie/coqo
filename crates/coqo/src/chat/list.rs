@@ -14,15 +14,15 @@ use coqo_ui::{
     dock::Dock,
     gpui::{
         AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, Global,
-        InteractiveElement as _, IntoElement as _, ParentElement as _,
+        InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
         StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div,
-        px,
+        prelude::FluentBuilder as _, px,
     },
-    widgets::{Icon, TestSupportExt as _, icon, primary, section_label},
+    widgets::{Icon, TestSupportExt as _, icon, primary, section_label, tooltip},
 };
 
 use super::{
-    KIND, agent_dot, new_chat, open_session, press_action,
+    KIND, agent_dot, close_chat, new_chat, open_session, press_action,
     rename::{self, Place, Renaming},
     reopen_chat, status_line,
 };
@@ -427,6 +427,8 @@ pub fn render_section(dock: WeakEntity<Dock>, window: &Window, cx: &App) -> AnyE
         let title = title_or_new(&info);
         let (dock, id) = (dock.clone(), info.id.clone());
         let line = status_line(&info);
+        let group: SharedString = format!("chat-row-group-{ix}").into();
+        let close = info.id.clone();
         let name = match field_of(&info.id) {
             Some(input) => rename::field(input, "chat-row-rename", None, cx),
             None => div().truncate().child(title.clone()).into_any_element(),
@@ -441,6 +443,7 @@ pub fn render_section(dock: WeakEntity<Dock>, window: &Window, cx: &App) -> AnyE
                 .py(px(6.))
                 .rounded(px(9.))
                 .cursor_pointer()
+                .group(group.clone())
                 .when_selected(selected, &p)
                 .test_support()
                 .child(agent_dot(info.state, ("chat-row-dot", ix), cx))
@@ -460,6 +463,27 @@ pub fn render_section(dock: WeakEntity<Dock>, window: &Window, cx: &App) -> AnyE
                                 .text_color(p.text_subtle.hsla())
                                 .child(line)
                         })),
+                )
+                // Close the chat, as the agents overview's × does (#883):
+                // shown on hover, and on the open chat's row.
+                .child(
+                    div()
+                        .id(("chat-row-close", ix))
+                        .test_support()
+                        .flex_none()
+                        .p(px(4.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .when(!selected, |b| {
+                            b.invisible().group_hover(group, |s| s.visible())
+                        })
+                        .hover(|s| s.bg(p.surface_selected.hsla()))
+                        .tooltip(|_, cx| tooltip("Close the chat", cx))
+                        .child(icon(Icon::X, px(12.), p.text_subtle.hsla()))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            close_chat(close.clone(), cx);
+                        }),
                 )
                 .on_click(move |e: &ClickEvent, window, cx| {
                     if e.click_count() == 2 {

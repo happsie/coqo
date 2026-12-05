@@ -1534,11 +1534,26 @@ impl GitPane {
             )
             .on_click(move |_, window, cx| window.dispatch_action(Box::new(action.clone()), cx))
         });
+        // The code around the changes (#883).
+        let map = self.model.read(cx).workspace().map(|w| {
+            let action = super::history::OpenChangeMap {
+                workspace: w.id.clone(),
+                root: repo.root,
+            };
+            row(
+                "git-change-map",
+                Icon::ListTree,
+                "Change map".into(),
+                repo.name.clone(),
+            )
+            .on_click(move |_, window, cx| window.dispatch_action(Box::new(action.clone()), cx))
+        });
         div()
             .flex()
             .flex_col()
             .child(section_label("History", cx))
             .children(log)
+            .children(map)
             .child(body)
             .into_any_element()
     }

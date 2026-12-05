@@ -46,7 +46,7 @@ pub mod transcript;
 
 use coqo_protocol::methods::{
     agents::{
-        AgentState, CLAUDE_PROVIDER_ID, Create, CreateSessionParams, Get, ProviderAction,
+        AgentState, CLAUDE_PROVIDER_ID, Close, Create, CreateSessionParams, Get, ProviderAction,
         ProviderActionRun, ProviderInfo, Providers, Reopen, RunAction, RunActionParams, SessionId,
         SessionInfo, SessionParams, StartFrom,
     },
@@ -745,6 +745,23 @@ pub fn start_from(
             .ok();
         })
         .detach();
+}
+
+/// Close chat `session` (`sessions/close`, cancelling a running turn), as
+/// the chat list's × does (#883). The list hears it from `sessions/changes`
+/// and moves the chat to HISTORY; an open tab stays, read only.
+pub fn close_chat(session: SessionId, cx: &mut App) {
+    let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
+        list_error(Some("coqod isn't connected".into()), cx);
+        return;
+    };
+    let close = daemon.read(cx).request::<Close>(SessionParams { session });
+    cx.spawn(async move |cx| {
+        if let Err(e) = close.await {
+            cx.update(|cx| list_error(Some(format!("Couldn't close the chat: {e}")), cx));
+        }
+    })
+    .detach();
 }
 
 /// Reopen closed chat `session` and show it.

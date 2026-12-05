@@ -16,11 +16,14 @@
 
 use coqo_protocol::methods::workspace::{RootId, WorkspaceId};
 use coqo_ui::{
+    ActiveTokens as _,
     dock::{AnyTab, Dock},
     gpui::{
-        Action, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, Stateful,
-        Window,
+        Action, AnyElement, App, AppContext as _, Context, Div, ElementId, Entity,
+        InteractiveElement as _, IntoElement as _, ParentElement as _, Stateful,
+        StatefulInteractiveElement as _, Styled as _, Window, div, px,
     },
+    widgets::{Icon, TestSupportExt as _, icon, raised, tooltip},
 };
 
 use super::{
@@ -117,6 +120,37 @@ pub struct OpenLog {
 pub struct OpenChangeMap {
     pub workspace: WorkspaceId,
     pub root: RootId,
+}
+
+/// The change map button (#883): a raised icon button that opens `root`'s
+/// change map, in the local diff's header.
+pub fn change_map_button(
+    id: impl Into<ElementId>,
+    workspace: WorkspaceId,
+    root: RootId,
+    cx: &App,
+) -> AnyElement {
+    let t = cx.tokens();
+    let (p, m) = (&t.palette, &t.metrics);
+    let action = OpenChangeMap { workspace, root };
+    raised(
+        div()
+            .size(px(28.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(m.radius_control),
+        cx,
+    )
+    .id(id)
+    .test_support()
+    .cursor_pointer()
+    .hover(|s| s.bg(p.surface_strong.hsla()))
+    .child(icon(Icon::ListTree, px(13.), p.text_muted.hsla()))
+    .tooltip(|_, cx| tooltip("Change map: the code around your changes", cx))
+    .on_click(move |_, window, cx| window.dispatch_action(Box::new(action.clone()), cx))
+    .into_any_element()
 }
 
 /// The file tab's key context, where [`ToggleBlame`] works.
