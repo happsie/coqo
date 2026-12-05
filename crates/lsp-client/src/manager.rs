@@ -1784,7 +1784,20 @@ impl LspManager {
                 let mut conv = self.converter(&s, &ws);
                 let uri = uri.clone();
                 async move {
-                    let v = s.request(method, params).await.map_err(|e| e.to_string())?;
+                    let mut v = s
+                        .request(method, params.clone())
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    // A class with no place in it (#1044): the server
+                    // attached the class's sources while it answered, and
+                    // knows the place once asked again.
+                    if kind == "goto"
+                        && unplaced(&v)
+                        && let Ok(again) = s.request(method, params).await
+                        && !again.is_null()
+                    {
+                        v = again;
+                    }
                     tokio::task::spawn_blocking(move || conv.locations(v, &uri))
                         .await
                         .map_err(|e| e.to_string())?
@@ -3945,6 +3958,39 @@ fn problem(s: &Server, message: String) -> ServerProblem {
     }
 }
 
+/// Whether go-to answer `v` is a document only its server can show (a
+/// class in a jar) with no place in it: plain locations, one of them the
+/// empty range at the document's start (#1044).
+///
+/// That is JDT LS's "default location for the class file", which it
+/// answers when it knows the class and not where the declaration is in
+/// its text. It does so for a class whose jar got its sources during this
+/// very request (it downloads and attaches them while it answers): the
+/// declaration was resolved before the sources were there, and the URI and
+/// the text are already the sources'. The jump then landed on line 1, the
+/// licence comment. The same request again is answered from the attached
+/// sources, with the name's range.
+fn unplaced(v: &Value) -> bool {
+    let one = |l: &Value| {
+        let zero = |p: &str| {
+            let at = |k: &str| {
+                l.pointer(&format!("/range/{p}/{k}"))
+                    .and_then(Value::as_u64)
+            };
+            at("line") == Some(0) && at("character") == Some(0)
+        };
+        l.get("uri")
+            .and_then(Value::as_str)
+            .is_some_and(|u| !u.starts_with("file:"))
+            && zero("start")
+            && zero("end")
+    };
+    match v {
+        Value::Array(ls) => ls.iter().any(one),
+        l => one(l),
+    }
+}
+
 /// The first `word` (a whole identifier) in `range` of `text` that is
 /// code: not in a comment, a string or a character literal (#966).
 fn name_in(text: &str, range: TextRange, word: &str) -> Option<TextRange> {
@@ -4767,7 +4813,35 @@ fn clear_diagnostics(mgr: &LspManager, inst: &Instance) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Pos, TextRange, name_in, word_at};
+    use serde_json::{Value, json};
+
+    use super::{Pos, TextRange, name_in, unplaced, word_at};
+
+    /// Only a class with no place in it is asked for again (#1044).
+    #[test]
+    fn only_a_class_without_a_place_is_unplaced() {
+        let at = |uri: &str, line: u32, end: u32| {
+            json!({"uri": uri, "range": {
+                "start": {"line": line, "character": 0},
+                "end": {"line": line, "character": end},
+            }})
+        };
+        let class = "jdt://contents/spring-context.jar/org.acme/Service.java?=app";
+        // JDT LS's answer in the macOS run.
+        assert!(unplaced(&json!([at(class, 0, 0)])));
+        assert!(unplaced(&at(class, 0, 0)));
+        // A place in the class, a file, a link, nothing.
+        assert!(!unplaced(&json!([at(class, 47, 7)])));
+        assert!(!unplaced(&json!([at(class, 0, 7)])));
+        assert!(!unplaced(&json!([at("file:///a/Service.java", 0, 0)])));
+        let zero =
+            json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}});
+        assert!(!unplaced(
+            &json!([{"targetUri": class, "targetRange": zero, "targetSelectionRange": zero}])
+        ));
+        assert!(!unplaced(&Value::Null));
+        assert!(!unplaced(&json!([])));
+    }
 
     #[test]
     fn words_around_a_column() {

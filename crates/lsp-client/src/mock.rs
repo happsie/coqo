@@ -45,7 +45,10 @@
 //! takes `workspace/didChangeWorkspaceFolders`), `--whole-member` (a
 //! definition is a plain location of the whole member, from the `/**`
 //! above it to the line after, as JDT LS answers when it has just
-//! downloaded a jar's sources, #966).
+//! downloaded a jar's sources, #966), `--attaching` (a word's first
+//! definition is a `jdt://` class with no place in it, the empty range at
+//! its start, and from then on the name's range in that class: as JDT LS
+//! answers when it attaches the jar's sources during the request, #1044).
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
@@ -100,6 +103,9 @@ struct Mock {
     /// is line 0 of that URI (a class file, as JDT LS answers).
     defines: HashMap<String, String>,
     whole_member: bool,
+    /// `--attaching`: the words whose definition was asked for (`None`
+    /// without the flag).
+    attaching: Option<Mutex<std::collections::HashSet<String>>>,
     waiting: Mutex<HashMap<String, mpsc::Sender<Value>>>,
     next: AtomicU64,
 }
@@ -508,6 +514,21 @@ impl Mock {
                     return Some(json!([{
                         "originSelectionRange": origin,
                         "targetUri": target, "targetRange": r, "targetSelectionRange": r,
+                    }]));
+                }
+                if let Some(asked) = &self.attaching {
+                    let first = asked
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(word.clone());
+                    let (a, b) = if first { (0, 0) } else { (6, 6 + word.len()) };
+                    let line = if first { 0 } else { 2 };
+                    return Some(json!([{
+                        "uri": format!("jdt://contents/mock.jar/com.acme/{word}.class?=mock"),
+                        "range": {
+                            "start": {"line": line, "character": a},
+                            "end": {"line": line, "character": b},
+                        },
                     }]));
                 }
                 match self.all(&word).into_iter().next() {
@@ -1128,6 +1149,7 @@ pub fn run(args: &[String]) {
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
             .collect(),
         whole_member: args.iter().any(|a| a == "--whole-member"),
+        attaching: args.iter().any(|a| a == "--attaching").then(Mutex::default),
         waiting: Mutex::default(),
         next: AtomicU64::new(1),
     });
