@@ -60,6 +60,9 @@ pub const TERMINAL_FONT_FAMILY: &str = "terminal.font_family";
 pub const UPDATES_CHECK: &str = "updates.check";
 /// `updates.channel`: `stable`, or `pre` for pre-releases too.
 pub const UPDATES_CHANNEL: &str = "updates.channel";
+/// `mods.check_for_updates`: the daemon checks installed git mods' upstream
+/// for new commits, at start and daily (ADR 0055). It never updates a mod.
+pub const MODS_CHECK_FOR_UPDATES: &str = "mods.check_for_updates";
 
 /// A server definition's option as a setting.
 fn server_option(
@@ -399,6 +402,20 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
             .with_description("Pre also offers pre-releases.")
             .user_only(),
         ],
+    )?;
+    cx.register_settings(
+        SettingsSection::new("mods".parse()?, "Mods")
+            .with_description("Programs that add tabs, panes, commands and tools to Coqo.")
+            .with_order(41),
+        [Setting::boolean(
+            MODS_CHECK_FOR_UPDATES.parse()?,
+            "Check for mod updates",
+            true,
+        )
+        .with_description(
+            "Look for new commits of installed mods once a day. Coqo never updates a mod by itself.",
+        )
+        .user_only()],
     )?;
     Ok(())
 }

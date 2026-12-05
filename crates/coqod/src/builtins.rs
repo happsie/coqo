@@ -163,7 +163,7 @@ pub(crate) mod tests {
             .iter()
             .map(|c| c.id.to_string())
             .collect();
-        for id in ["appearance", "files", "git", "claude", "updates"] {
+        for id in ["appearance", "files", "git", "claude", "updates", "mods"] {
             assert!(sections.iter().any(|s| s == id), "{id}: {sections:?}");
         }
     }

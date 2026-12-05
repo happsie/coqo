@@ -37,6 +37,16 @@ export const ErrorCodes = {
   INVALID_WALKTHROUGH: 1702,
   IO_ERROR: 1009,
   METHOD_NOT_FOUND: -32601,
+  MOD_BUSY: 2810,
+  MOD_CONSENT_MISMATCH: 2803,
+  MOD_EXISTS: 2807,
+  MOD_FETCH_FAILED: 2806,
+  MOD_FORBIDDEN: 2809,
+  MOD_INVALID: 2802,
+  MOD_NOT_RUNNING: 2804,
+  MOD_REPOSITORY_CHANGED: 2808,
+  MOD_TIMEOUT: 2805,
+  MOD_UNKNOWN: 2801,
   NOT_A_DIRECTORY: 1006,
   NOT_A_FILE: 1007,
   NOT_A_REPOSITORY: 1601,
@@ -1879,6 +1889,14 @@ export type ElementDraft = {
 /** The two kinds of stored element. Every element proposed since ADR 0054 is a `shape`. */
 export type ElementKind = "shape" | "flow";
 
+/** Params of `mods/enable`. */
+export type EnableParams = {
+  /** The consent hash the dialog showed. */
+  consentSha256: string;
+  /** The mod. */
+  id: string;
+};
+
 /** How a frame's payload is encoded.  JSON is mandatory and is always used for the handshake. MessagePack is optional and is switched on for the rest of the connection when both sides list it in the handshake; it is intended for hot paths (buffer ops, trace streams). */
 export type Encoding = "json" | "msgpack";
 
@@ -2297,6 +2315,16 @@ export type GitChanges = {
   root: RootId;
 };
 
+/** A git source. */
+export type GitSource = {
+  /** The branch or tag to follow; the remote's default branch when not given. */
+  ref?: string | null;
+  /** The mod's folder in the repository, when not its root. */
+  subdir?: string | null;
+  /** The repository's URL. */
+  url: string;
+};
+
 /** A graph line within one row. */
 export type GraphEdge = {
   /** The lane it starts in. */
@@ -2530,6 +2558,12 @@ export type Hunk = {
   section?: string | null;
 };
 
+/** Params of `mods/disable`. */
+export type IdParams = {
+  /** The mod. */
+  id: string;
+};
+
 /** The identifier at the asked position. */
 export type IdentifierAt = {
   /** Its text. */
@@ -2724,6 +2758,12 @@ export type InputParams = {
 /** How [`CompletionItem::insert`] is written. */
 export type InsertFormat = "plain" | "snippet";
 
+/** Params of `mods/inspect`. */
+export type InspectParams = {
+  /** What to inspect. */
+  source: ModSource;
+};
+
 /** How Coqo can install a missing server (#452). */
 export type InstallInfo = {
   /** `npm`, `archive`, `goInstall` or `pip`. */
@@ -2766,6 +2806,16 @@ export type InstallParams2 = {
   language: string;
   /** The workspace. */
   workspace: WorkspaceId;
+};
+
+/** Params of `mods/install`. */
+export type InstallParams3 = {
+  /** The consent hash the dialog showed; required with `enable`. */
+  consentSha256?: string | null;
+  /** Turn it on too. */
+  enable?: boolean;
+  /** What to install. */
+  source: ModSource;
 };
 
 /** One server process for one project root. */
@@ -2952,6 +3002,9 @@ export type ListParams6 = {
 /** Params of `codehosts/list` and `codehosts/changes`. */
 export type ListParams7 = Record<string, unknown>;
 
+/** Params of `mods/list` and `mods/changes`. */
+export type ListParams8 = Record<string, unknown>;
+
 /** Result of [`List`]: a snapshot of every known workspace. */
 export type ListResult = {
   /** The event-log `seq` this snapshot reflects. Subscribe to [`Events`] with `since` set to it to get every later change. */
@@ -3000,6 +3053,12 @@ export type LocalProject = {
   root: RootId;
   /** The workspace. */
   workspace: WorkspaceId;
+};
+
+/** A local folder source. */
+export type LocalSource = {
+  /** The folder with `coqo-mod.toml`, absolute. */
+  path: string;
 };
 
 /** Where a change request's worktree stands. */
@@ -3277,6 +3336,196 @@ export type Mergeable = "mergeable" | "conflicting" | "unknown";
 /** How loud a server's message is. */
 export type MessageLevel = "error" | "warning" | "info" | "log";
 
+/** A mod's palette command. */
+export type ModCommand = {
+  /** Its id in the mod. */
+  id: string;
+  /** A tab of the mod it opens without asking the mod. */
+  tab?: string | null;
+  /** Its title in the palette. */
+  title: string;
+};
+
+/** What the consent dialog shows, and the hash "Turn on" sends back. */
+export type ModConsent = {
+  /** The consent hash of all the above (with the `api`). */
+  consentSha256: string;
+  /** What it asks Coqo for: permission ids (`git.read`, `workspace.write`), in the manifest's order. */
+  coqo: Array<string>;
+  /** Files it says it uses (declared, not enforced). */
+  files?: Array<string>;
+  /** The folder it runs in. */
+  folder: string;
+  /** Whether the user agreed to exactly this hash. */
+  granted: boolean;
+  /** Network hosts it says it uses (declared, not enforced). */
+  network?: Array<string>;
+  /** Programs it says it starts (declared, not enforced). */
+  processes?: Array<string>;
+  /** What runs, verbatim (the manifest's `run`). */
+  run: Array<string>;
+  /** Its tools for agents. */
+  tools?: Array<ModTool>;
+};
+
+/** What a mod adds to Coqo. */
+export type ModContributions = {
+  /** Its palette commands. */
+  commands?: Array<ModCommand>;
+  /** Its side menu panes. */
+  panes?: Array<ModPane>;
+  /** Its status bar items. */
+  statusItems?: Array<ModStatusItem>;
+  /** Its tabs. */
+  tabs?: Array<ModTab>;
+};
+
+/** An installed mod. */
+export type ModInfo = {
+  /** Who made it. */
+  authors?: Array<string>;
+  /** What it runs and asks for, for the consent dialog; none when the manifest has errors. */
+  consent?: ModConsent | null;
+  /** What it adds to Coqo. */
+  contributions?: ModContributions;
+  /** One line about it. */
+  description?: string | null;
+  /** Its `https` home page. */
+  homepage?: string | null;
+  /** Its id, `acme.deploys`. */
+  id: string;
+  /** Why, for `failed` and `crashed` (the reason, the last stderr lines) and `needs_consent`. */
+  message?: string | null;
+  /** Its name; the id when the manifest can't be read. */
+  name: string;
+  /** The commit it is pinned to; none for a local folder. */
+  pin?: ModPin | null;
+  /** Its manifest's problems: errors (it is `failed`) and warnings. */
+  problems?: Array<ModProblem>;
+  /** Where it comes from. For git, `ref` is the branch or tag it tracks. */
+  source: ModSource;
+  /** Its state. */
+  state: ModState;
+  /** What the last upstream check found; none for a local folder, and until one ran. */
+  upstream?: ModUpstream | null;
+  /** Its version, as the manifest says; empty when it can't be read. */
+  version: string;
+};
+
+/** A mod's side menu pane. */
+export type ModPane = {
+  /** An icon name. */
+  icon?: string | null;
+  /** Its id in the mod. */
+  id: string;
+  /** 0–899; the UI registers it at `100 + order`. */
+  order: number;
+  /** Its title. */
+  title: string;
+};
+
+/** A git mod's pin. */
+export type ModPin = {
+  /** The commit, 40 hex digits. */
+  commit: string;
+  /** When it was made (RFC 3339). */
+  committedAt: string;
+};
+
+/** Result of `mods/inspect`: what installing would do. */
+export type ModPlan = {
+  /** Who made it. */
+  authors?: Array<string>;
+  /** What it runs and asks for, and the hash to install it with; none when the manifest has errors. */
+  consent?: ModConsent | null;
+  /** What it adds. */
+  contributions?: ModContributions;
+  /** One line about it. */
+  description?: string | null;
+  /** Its home page. */
+  homepage?: string | null;
+  /** The manifest's id, when it has a valid one. */
+  id?: string | null;
+  /** Whether a mod with this id is installed already (installing would fail with [`MOD_EXISTS`](super::codes::MOD_EXISTS)). */
+  installed: boolean;
+  /** The manifest's name, when it has no errors. */
+  name?: string | null;
+  /** The commit a git source resolved to; none for a local folder. */
+  pin?: ModPin | null;
+  /** The manifest's problems. With an error, it can't be installed. */
+  problems?: Array<ModProblem>;
+  /** The source, as resolved (a local path made absolute and canonical). */
+  source: ModSource;
+  /** The manifest's version, when it has no errors. */
+  version?: string | null;
+};
+
+/** A problem with a mod's manifest. */
+export type ModProblem = {
+  /** Where, as the manifest spells it: `id`, `tabs[1].title`; empty for the whole file. */
+  field: string;
+  /** What is wrong, for people. */
+  message: string;
+  /** How bad. */
+  severity: ProblemSeverity;
+};
+
+/** `data` of a [`MOD_INVALID`](super::codes::MOD_INVALID) error about a manifest: every problem. */
+export type ModProblems = {
+  /** Every problem, errors and warnings. */
+  problems: Array<ModProblem>;
+};
+
+/** Where a mod comes from: `{ "git": { url, ref?, subdir? } }` or `{ "local": { path } }`. */
+export type ModSource = {
+  git: GitSource;
+} | {
+  local: LocalSource;
+};
+
+/** A mod's state (ADR 0055, "The mod model in coqod"). */
+export type ModState = "off" | "starting" | "running" | "stopped" | "crashed" | "failed" | "needs_consent";
+
+/** A mod's status bar item. */
+export type ModStatusItem = {
+  /** Its id in the mod. */
+  id: string;
+  /** 0–899; the UI registers it at `100 + order`. */
+  order: number;
+  /** Which end of the status bar. */
+  side: StatusSide;
+};
+
+/** A mod's tab. */
+export type ModTab = {
+  /** An icon name (coqo-ui's `Icon`, kebab-case). */
+  icon?: string | null;
+  /** Its id in the mod. */
+  id: string;
+  /** Its title. */
+  title: string;
+};
+
+/** A tool for agents. */
+export type ModTool = {
+  /** What it does, for agents and for the consent dialog. */
+  description: string;
+  /** Its input's JSON Schema. */
+  inputSchema: unknown;
+  /** Its name in the mod (`recent_deploys`). */
+  name: string;
+};
+
+/** What the upstream check found (#932, which may add to it). */
+export type ModUpstream = {
+  /** Commits from the pin to the head (in the mod's folder); none when the head no longer contains the pin. */
+  behind?: number | null;
+  /** When it was checked (RFC 3339). */
+  checkedAt: string;
+  /** The tracked ref's head commit. */
+  head: string;
+};
+
 /** Terminal modes that change how a client encodes input. */
 export type Modes = {
   /** The alternate screen is active (full-screen programs such as `top`); it has no scrollback, so a client turns wheel scrolling into arrow keys. */
@@ -3289,6 +3538,20 @@ export type Modes = {
   bracketedPaste?: boolean;
   /** The program asked for mouse reports. */
   mouse?: boolean;
+};
+
+/** One event of `mods/changes`. */
+export type ModsChanged = {
+  /** Goes up with each change. */
+  generation: number;
+};
+
+/** Result of `mods/list`. */
+export type ModsList = {
+  /** Set when the lock (`installed.toml`) can't be read or doesn't parse: what is wrong with it. No mod starts, and nothing can be installed or changed, until it is fixed by hand or deleted. */
+  lockProblem?: string | null;
+  /** Every installed mod, in install order. Empty while the lock is broken. */
+  mods: Array<ModInfo>;
 };
 
 /** Result of the go-to routes and [`References`]. */
@@ -4034,6 +4297,9 @@ export type PrepareRenameResult = {
   server?: string | null;
 };
 
+/** How bad a [`ModProblem`] is. */
+export type ProblemSeverity = "error" | "warning";
+
 /** Work a server reports as in progress. */
 export type Progress = {
   /** The current step. */
@@ -4525,6 +4791,14 @@ export type ReleaseInfo = {
   url?: string | null;
   /** Its version, `X.Y.Z`. */
   version: string;
+};
+
+/** Params of `mods/remove`. */
+export type RemoveParams = {
+  /** The mod. */
+  id: string;
+  /** Keep its data folder (`<data>/mod-data/<id>/`). */
+  keepData?: boolean;
 };
 
 /** Params of [`RemoveRoot`]. */
@@ -6132,6 +6406,9 @@ export type StatusResult = {
   /** Where the repository is. */
   repo: RepoInfo;
 };
+
+/** Which end of the status bar. */
+export type StatusSide = "start" | "end";
 
 /** The state an agent claims with its status (`set_status`). */
 export type StatusState = "working" | "blocked" | "done";
@@ -7758,6 +8035,18 @@ export interface Requests {
   "secrets/set": { params: SetParams2; result: null };
   /** Delete a secret from the OS keychain (daemon token only). (client→server) */
   "secrets/delete": { params: KeyParams; result: DeleteResult2 };
+  /** Every installed mod: source, pin, state, problems, what it asks for and adds (daemon token only). (client→server) */
+  "mods/list": { params: ListParams8; result: ModsList };
+  /** What installing a mod source would do: its manifest, problems, permissions and consent hash. Runs nothing. (client→server) */
+  "mods/inspect": { params: InspectParams; result: ModPlan };
+  /** Install a mod (a local folder is recorded and run in place); turn it on when the consent hash matches. (client→server) */
+  "mods/install": { params: InstallParams3; result: ModInfo };
+  /** Turn a mod on with the consent hash the user saw; refused when the manifest changed since. (client→server) */
+  "mods/enable": { params: EnableParams; result: ModInfo };
+  /** Turn a mod off and stop it. (client→server) */
+  "mods/disable": { params: IdParams; result: ModInfo };
+  /** Stop a mod, forget it, and delete its data unless kept. (client→server) */
+  "mods/remove": { params: RemoveParams; result: null };
   /** The settings schema (sections and fields), the user's file and workspaces' files. (client→server) */
   "settings/get": { params: GetParams; result: GetResult };
   /** Write one setting to the user's or a workspace's settings.toml, keeping comments. (client→server) */
@@ -7842,6 +8131,8 @@ export interface Topics {
   "inbox/changes": { params: null; event: InboxChanged };
   /** What the daemon is doing to change requests' worktrees (live only). */
   "prs/progress": { params: null; event: ProgressEvent };
+  /** The installed mods or a mod's state changed; list again (live only). */
+  "mods/changes": { params: ListParams8; event: ModsChanged };
   /** The settings changed (a file, a write, the schema); get them again (live only). */
   "settings/changes": { params: ChangesParams9; event: SettingsChanged };
   /** An agent waits for its proposal: the revision now, then each change until it ends. */

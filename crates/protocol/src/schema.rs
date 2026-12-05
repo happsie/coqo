@@ -27,8 +27,9 @@ use crate::message::{ErrorObject, codes};
 use crate::method::{Method, NotificationMethod, Topic, builtin};
 use crate::methods::{
     self, agents, alerts, buffer, codehosts, editor, fs, git, inbox, intellisense, langservers,
-    lsp, mcp, pr_walkthrough, pr_worktree, prs, questions, scratch, search, secrets, settings,
-    skeletons, symbols, syntax, terminal, themes, threads, update, walkthroughs, workspace,
+    lsp, mcp, mods, pr_walkthrough, pr_worktree, prs, questions, scratch, search, secrets,
+    settings, skeletons, symbols, syntax, terminal, themes, threads, update, walkthroughs,
+    workspace,
 };
 use crate::subscription::ResumeGap;
 
@@ -100,6 +101,7 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
     g.subschema_for::<skeletons::SkeletonProblems>();
     g.subschema_for::<skeletons::ReviewGaps>();
     g.subschema_for::<skeletons::SkeletonConflicts>();
+    g.subschema_for::<mods::ModProblems>();
     vec![
         request::<builtin::Hello>(
             g,
@@ -1079,6 +1081,36 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "Delete a secret from the OS keychain (daemon token only).",
         ),
+        request::<mods::List>(
+            g,
+            "client→server",
+            "Every installed mod: source, pin, state, problems, what it asks for and adds (daemon token only).",
+        ),
+        topic::<mods::Changes>(
+            g,
+            "The installed mods or a mod's state changed; list again (live only).",
+        ),
+        request::<mods::Inspect>(
+            g,
+            "client→server",
+            "What installing a mod source would do: its manifest, problems, permissions and consent hash. Runs nothing.",
+        ),
+        request::<mods::Install>(
+            g,
+            "client→server",
+            "Install a mod (a local folder is recorded and run in place); turn it on when the consent hash matches.",
+        ),
+        request::<mods::Enable>(
+            g,
+            "client→server",
+            "Turn a mod on with the consent hash the user saw; refused when the manifest changed since.",
+        ),
+        request::<mods::Disable>(g, "client→server", "Turn a mod off and stop it."),
+        request::<mods::Remove>(
+            g,
+            "client→server",
+            "Stop a mod, forget it, and delete its data unless kept.",
+        ),
         request::<settings::Get>(
             g,
             "client→server",
@@ -1268,6 +1300,19 @@ fn error_codes() -> Value {
             methods::codes::CHANGE_REQUEST_NOT_FOUND,
         ),
         ("CODE_HOST_REJECTED", methods::codes::CODE_HOST_REJECTED),
+        ("MOD_UNKNOWN", methods::codes::MOD_UNKNOWN),
+        ("MOD_INVALID", methods::codes::MOD_INVALID),
+        ("MOD_CONSENT_MISMATCH", methods::codes::MOD_CONSENT_MISMATCH),
+        ("MOD_NOT_RUNNING", methods::codes::MOD_NOT_RUNNING),
+        ("MOD_TIMEOUT", methods::codes::MOD_TIMEOUT),
+        ("MOD_FETCH_FAILED", methods::codes::MOD_FETCH_FAILED),
+        ("MOD_EXISTS", methods::codes::MOD_EXISTS),
+        (
+            "MOD_REPOSITORY_CHANGED",
+            methods::codes::MOD_REPOSITORY_CHANGED,
+        ),
+        ("MOD_FORBIDDEN", methods::codes::MOD_FORBIDDEN),
+        ("MOD_BUSY", methods::codes::MOD_BUSY),
     ];
     Value::Object(
         all.iter()
@@ -1824,6 +1869,12 @@ fn schema_covers_the_application_methods() {
         prs::Create::NAME,
         pr_walkthrough::FindWalkthrough::NAME,
         pr_walkthrough::ImportWalkthrough::NAME,
+        mods::List::NAME,
+        mods::Inspect::NAME,
+        mods::Install::NAME,
+        mods::Enable::NAME,
+        mods::Disable::NAME,
+        mods::Remove::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "request", "{name}");
     }
@@ -1832,11 +1883,13 @@ fn schema_covers_the_application_methods() {
         fs::Changes::NAME,
         inbox::Changes::NAME,
         pr_worktree::Progress::NAME,
+        mods::Changes::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "topic", "{name}");
         assert!(methods[name].get("event").is_some(), "{name} has no event");
     }
     assert!(doc["$defs"].get("FileTooLarge").is_some());
+    assert!(doc["$defs"].get("ModProblems").is_some());
 }
 
 /// Wire shapes the UI relies on.

@@ -1,0 +1,765 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! `mods/*`: the user's installed mods (#924, ADR 0055).
+//!
+//! The daemon owns one [`Mods`]: it reads the lock
+//! (`<data>/mods/installed.toml`) at start, reads each mod's
+//! `coqo-mod.toml`, and starts every mod that is on and whose manifest's
+//! consent hash is the one the user agreed to. A mod whose hash changed is
+//! `needs_consent` and doesn't start. Settings → Mods turns mods on and off
+//! through the routes below, all daemon token only.
+//!
+//! The lock is written by this service only, whole and atomically
+//! ([`coqo_mods::Lock::save`]). When it doesn't parse, no mod starts and
+//! nothing can change until it is fixed: `mods/list` says what is wrong, and
+//! every call reads it again.
+//!
+//! Processes are the [`ModRuntime`]'s: the mod host (#926). Until then
+//! [`StubRuntime`] runs nothing, and a mod that is on stays `starting`.
+//! Installing from git comes with #931; `git` sources answer
+//! [`MOD_INVALID`](codes::MOD_INVALID) until then.
+
+mod runtime;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
+
+use coqo_mods::lock::{GitPin, Grant, Lock, LockSource, LockedMod};
+use coqo_mods::manifest::{self, Checked, Manifest, Problem, Severity, Side};
+use coqo_protocol::methods::codes;
+use coqo_protocol::methods::mods::{
+    self as mm, EnableParams, GitSource, IdParams, InspectParams, InstallParams, ListParams,
+    LocalSource, ModCommand, ModConsent, ModContributions, ModInfo, ModPane, ModPin, ModPlan,
+    ModProblem, ModProblems, ModSource, ModState, ModStatusItem, ModTab, ModTool, ModsChanged,
+    ModsList, ProblemSeverity, RemoveParams, StatusSide,
+};
+use coqo_protocol::{Access, ErrorObject, Router, SeqLog};
+use tokio::sync::Mutex;
+
+pub use runtime::{ModLaunch, ModRuntime, RuntimeState, StubRuntime};
+
+/// Change events kept for late subscribers (live only, so few).
+const CHANGE_LOG: usize = 16;
+/// Mods' own data folders, under the daemon's data directory.
+pub const MOD_DATA_DIR: &str = "mod-data";
+/// Pinned git mods' folders, under `<data>/mods/`.
+const STORE_DIR: &str = "store";
+
+/// Publishes `mods/changes`. Cheap to clone: the runtime gets one to say
+/// a mod's state changed.
+#[derive(Clone, Debug)]
+pub struct ModChanges {
+    log: Arc<SeqLog<ModsChanged>>,
+    generation: Arc<AtomicU64>,
+}
+
+impl ModChanges {
+    fn new() -> Self {
+        Self {
+            log: Arc::new(SeqLog::new(CHANGE_LOG)),
+            generation: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Tell subscribers the list or a state changed.
+    pub fn notify(&self) {
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        self.log.publish(ModsChanged { generation });
+    }
+}
+
+/// The installed mods: the lock, their manifests, and which run.
+#[derive(Debug)]
+pub struct Mods {
+    /// The daemon's data directory.
+    data: PathBuf,
+    runtime: Arc<dyn ModRuntime>,
+    changes: ModChanges,
+    inner: Mutex<Inner>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    /// The lock, or why it can't be used.
+    lock: Result<Lock, String>,
+    /// Each locked mod's folder and checked manifest, by id.
+    loaded: HashMap<String, Loaded>,
+    /// The mods the runtime was told to start, with the consent hash they
+    /// were started with.
+    started: HashMap<String, String>,
+}
+
+/// A locked mod's manifest, as last read.
+#[derive(Debug)]
+struct Loaded {
+    dir: PathBuf,
+    checked: Checked,
+    manifest: Option<Arc<Manifest>>,
+    consent_sha256: Option<String>,
+}
+
+impl Loaded {
+    fn read(data: &Path, entry: &LockedMod) -> Self {
+        let dir = mod_dir(data, entry);
+        let mut checked = manifest::read(&dir);
+        // The id is what the lock, the grant and the mod's data are keyed
+        // by: a manifest that changed it is another mod.
+        if let Some(m) = &checked.manifest
+            && m.id != entry.id
+        {
+            checked.problems.push(Problem::error(
+                "id",
+                format!(
+                    "is `{}`, but this mod was installed as `{}`; a mod's id never changes",
+                    m.id, entry.id
+                ),
+            ));
+            checked.manifest = None;
+        }
+        let manifest = checked.manifest.clone().map(Arc::new);
+        let consent_sha256 = manifest.as_deref().map(coqo_mods::consent_sha256);
+        Self {
+            dir,
+            checked,
+            manifest,
+            consent_sha256,
+        }
+    }
+}
+
+/// Where a locked mod's files are: a local folder in place, a git mod's
+/// pinned folder in the store.
+fn mod_dir(data: &Path, entry: &LockedMod) -> PathBuf {
+    match &entry.source {
+        LockSource::Local(path) => path.clone(),
+        LockSource::Git(pin) => {
+            let short = pin.commit.get(..12).unwrap_or(&pin.commit);
+            store_dir(data, &entry.id).join(short)
+        }
+    }
+}
+
+fn store_dir(data: &Path, id: &str) -> PathBuf {
+    data.join(coqo_mods::lock::DIR).join(STORE_DIR).join(id)
+}
+
+fn error(code: i64, message: impl Into<String>) -> ErrorObject {
+    ErrorObject::new(code, message)
+}
+
+fn unknown(id: &str) -> ErrorObject {
+    error(
+        codes::MOD_UNKNOWN,
+        format!("No installed mod has the id `{id}`"),
+    )
+}
+
+fn git_not_yet() -> ErrorObject {
+    error(
+        codes::MOD_INVALID,
+        "Installing mods from a git repository isn't available yet; load one from a local folder",
+    )
+}
+
+fn problems(checked: &Checked) -> Vec<ModProblem> {
+    checked
+        .problems
+        .iter()
+        .map(|p| ModProblem {
+            severity: match p.severity {
+                Severity::Error => ProblemSeverity::Error,
+                Severity::Warning => ProblemSeverity::Warning,
+            },
+            field: p.field.clone(),
+            message: p.message.clone(),
+        })
+        .collect()
+}
+
+/// `MOD_INVALID` for a manifest with errors, every problem as `data`.
+fn invalid_manifest(checked: &Checked) -> ErrorObject {
+    error(codes::MOD_INVALID, failure(checked)).with_data(ModProblems {
+        problems: problems(checked),
+    })
+}
+
+/// One line for a manifest with errors: the first, and how many more.
+fn failure(checked: &Checked) -> String {
+    let mut errors = checked.errors();
+    let Some(first) = errors.next() else {
+        return "The manifest has problems".into();
+    };
+    let first = if first.field.is_empty() {
+        first.message.clone()
+    } else {
+        format!("{} {first}", manifest::FILE_NAME)
+    };
+    match errors.count() {
+        0 => first,
+        more => format!("{first} (and {more} more)"),
+    }
+}
+
+fn contributions(m: &Manifest) -> ModContributions {
+    ModContributions {
+        tabs: m
+            .tabs
+            .iter()
+            .map(|t| ModTab {
+                id: t.id.clone(),
+                title: t.title.clone(),
+                icon: t.icon.clone(),
+            })
+            .collect(),
+        panes: m
+            .panes
+            .iter()
+            .map(|p| ModPane {
+                id: p.id.clone(),
+                title: p.title.clone(),
+                order: p.order,
+                icon: p.icon.clone(),
+            })
+            .collect(),
+        commands: m
+            .commands
+            .iter()
+            .map(|c| ModCommand {
+                id: c.id.clone(),
+                title: c.title.clone(),
+                tab: c.tab.clone(),
+            })
+            .collect(),
+        status_items: m
+            .status_items
+            .iter()
+            .map(|s| ModStatusItem {
+                id: s.id.clone(),
+                side: match s.side {
+                    Side::Start => StatusSide::Start,
+                    Side::End => StatusSide::End,
+                },
+                order: s.order,
+            })
+            .collect(),
+    }
+}
+
+fn consent(m: &Manifest, dir: &Path, hash: &str, granted: bool) -> ModConsent {
+    let p = &m.permissions;
+    ModConsent {
+        run: m.run.clone(),
+        folder: dir.to_string_lossy().into_owned(),
+        coqo: p.coqo.iter().map(|p| p.id().to_owned()).collect(),
+        network: p.network.clone(),
+        processes: p.processes.clone(),
+        files: p.files.clone(),
+        tools: m
+            .tools
+            .iter()
+            .map(|t| ModTool {
+                name: t.name.clone(),
+                description: t.description.clone(),
+                input_schema: t.input_schema.clone(),
+            })
+            .collect(),
+        consent_sha256: hash.to_owned(),
+        granted,
+    }
+}
+
+fn source_info(source: &LockSource) -> (ModSource, Option<ModPin>) {
+    match source {
+        LockSource::Local(path) => (
+            ModSource::Local(LocalSource {
+                path: path.to_string_lossy().into_owned(),
+            }),
+            None,
+        ),
+        LockSource::Git(GitPin {
+            url,
+            track,
+            subdir,
+            commit,
+            committed_at,
+            ..
+        }) => (
+            ModSource::Git(GitSource {
+                url: url.clone(),
+                reference: Some(track.clone()),
+                subdir: subdir.clone(),
+            }),
+            Some(ModPin {
+                commit: commit.clone(),
+                committed_at: committed_at.clone(),
+            }),
+        ),
+    }
+}
+
+/// Whether the user agreed to exactly the manifest's current hash.
+fn granted(entry: &LockedMod, loaded: &Loaded) -> bool {
+    match (&entry.grant, &loaded.consent_sha256) {
+        (Some(grant), Some(hash)) => &grant.consent_sha256 == hash,
+        _ => false,
+    }
+}
+
+/// A local folder source, checked: absolute, an existing folder, UTF-8;
+/// made canonical.
+fn local_dir(source: &LocalSource) -> Result<PathBuf, ErrorObject> {
+    let path = Path::new(&source.path);
+    if !path.is_absolute() {
+        return Err(error(
+            codes::MOD_INVALID,
+            format!("`{}` is not an absolute path", source.path),
+        ));
+    }
+    let dir = std::fs::canonicalize(path).map_err(|e| {
+        error(
+            codes::MOD_INVALID,
+            format!("Can't open the folder {}: {e}", path.display()),
+        )
+    })?;
+    if !dir.is_dir() {
+        return Err(error(
+            codes::MOD_INVALID,
+            format!("{} is not a folder", dir.display()),
+        ));
+    }
+    if dir.to_str().is_none() {
+        return Err(error(
+            codes::MOD_INVALID,
+            format!("{} is not a UTF-8 path", dir.display()),
+        ));
+    }
+    Ok(dir)
+}
+
+impl Mods {
+    /// Open the mods of the daemon data directory `data`: read the lock
+    /// and the manifests, and start every mod that may run on the runtime
+    /// `runtime` makes (it gets the change publisher).
+    pub fn open(data: &Path, runtime: impl FnOnce(ModChanges) -> Arc<dyn ModRuntime>) -> Arc<Self> {
+        let changes = ModChanges::new();
+        let runtime = runtime(changes.clone());
+        let mods = Self {
+            data: data.to_owned(),
+            runtime,
+            changes,
+            inner: Mutex::new(Inner {
+                lock: Ok(Lock::default()),
+                loaded: HashMap::new(),
+                started: HashMap::new(),
+            }),
+        };
+        {
+            let mut inner = mods.inner.try_lock().expect("not shared yet");
+            mods.load_lock(&mut inner);
+            // Nothing runs yet, so nothing needs stopping: start what may run.
+            for id in mods.ids(&inner) {
+                mods.start_if_allowed(&mut inner, &id);
+            }
+        }
+        Arc::new(mods)
+    }
+
+    fn lock_path(&self) -> PathBuf {
+        Lock::path_in(&self.data)
+    }
+
+    /// Read the lock and every locked mod's manifest.
+    fn load_lock(&self, inner: &mut Inner) {
+        inner.lock = Lock::load(&self.lock_path()).map_err(|e| {
+            tracing::warn!(target: "mod", error = %e, "the mods lock can't be used; no mod starts");
+            e.to_string()
+        });
+        inner.loaded = match &inner.lock {
+            Ok(lock) => lock
+                .mods
+                .iter()
+                .map(|m| (m.id.clone(), Loaded::read(&self.data, m)))
+                .collect(),
+            Err(_) => HashMap::new(),
+        };
+    }
+
+    fn ids(&self, inner: &Inner) -> Vec<String> {
+        match &inner.lock {
+            Ok(lock) => lock.mods.iter().map(|m| m.id.clone()).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// The lock, to read or change. A broken one is read again first, and
+    /// when it now parses, the mods that may run start.
+    async fn usable(&self, inner: &mut Inner) -> Result<(), ErrorObject> {
+        if inner.lock.is_err() {
+            self.load_lock(inner);
+            if inner.lock.is_ok() {
+                for id in self.ids(inner) {
+                    self.reconcile(inner, &id).await;
+                }
+                self.changes.notify();
+            }
+        }
+        match &inner.lock {
+            Ok(_) => Ok(()),
+            Err(problem) => Err(error(
+                codes::MOD_INVALID,
+                format!("{problem}. Fix it or delete it; no mod runs until then."),
+            )),
+        }
+    }
+
+    /// What may run: on, a valid manifest, and the user agreed to its hash.
+    fn launch(&self, inner: &Inner, id: &str) -> Option<ModLaunch> {
+        let entry = inner.lock.as_ref().ok()?.get(id)?;
+        let loaded = inner.loaded.get(id)?;
+        if !entry.enabled || !granted(entry, loaded) {
+            return None;
+        }
+        let manifest = loaded.manifest.clone()?;
+        Some(ModLaunch {
+            id: id.to_owned(),
+            dir: loaded.dir.clone(),
+            data_dir: self.data.join(MOD_DATA_DIR).join(id),
+            granted: manifest.permissions.coqo.clone(),
+            consent_sha256: loaded.consent_sha256.clone()?,
+            manifest,
+        })
+    }
+
+    fn start_if_allowed(&self, inner: &mut Inner, id: &str) {
+        if let Some(launch) = self.launch(inner, id) {
+            inner
+                .started
+                .insert(id.to_owned(), launch.consent_sha256.clone());
+            self.runtime.start(launch);
+        }
+    }
+
+    /// Make the runtime match the lock and the manifest for `id`: start it
+    /// when it may run, stop it when it may not, restart it when what the
+    /// user agreed to changed.
+    async fn reconcile(&self, inner: &mut Inner, id: &str) {
+        let wanted = self.launch(inner, id).map(|l| l.consent_sha256);
+        let running = inner.started.get(id).cloned();
+        if running.is_some() && running != wanted {
+            self.runtime.stop(id).await;
+            inner.started.remove(id);
+        }
+        if wanted.is_some() && !inner.started.contains_key(id) {
+            self.start_if_allowed(inner, id);
+        }
+    }
+
+    /// Write `next` as the lock, then take it as the current one.
+    fn save(&self, inner: &mut Inner, next: Lock) -> Result<(), ErrorObject> {
+        next.save(&self.lock_path()).map_err(|e| {
+            error(
+                codes::IO_ERROR,
+                format!("Can't write {}: {e}", self.lock_path().display()),
+            )
+        })?;
+        inner.lock = Ok(next);
+        Ok(())
+    }
+
+    fn current_lock(inner: &Inner) -> Lock {
+        inner.lock.clone().unwrap_or_default()
+    }
+
+    fn state(
+        &self,
+        inner: &Inner,
+        entry: &LockedMod,
+        loaded: &Loaded,
+    ) -> (ModState, Option<String>) {
+        if !entry.enabled {
+            return (ModState::Off, None);
+        }
+        if loaded.manifest.is_none() {
+            return (ModState::Failed, Some(failure(&loaded.checked)));
+        }
+        if !granted(entry, loaded) {
+            let message = if entry.grant.is_some() {
+                "What it runs or asks for changed since you agreed"
+            } else {
+                "It needs your consent to run"
+            };
+            return (ModState::NeedsConsent, Some(message.into()));
+        }
+        if !inner.started.contains_key(&entry.id) {
+            return (ModState::Stopped, None);
+        }
+        match self.runtime.state(&entry.id) {
+            Some(RuntimeState::Starting) => (ModState::Starting, None),
+            Some(RuntimeState::Running) => (ModState::Running, None),
+            Some(RuntimeState::Stopped) | None => (ModState::Stopped, None),
+            Some(RuntimeState::Crashed(why)) => (ModState::Crashed, Some(why)),
+            Some(RuntimeState::Failed(why)) => (ModState::Failed, Some(why)),
+        }
+    }
+
+    fn info(&self, inner: &Inner, id: &str) -> Option<ModInfo> {
+        let entry = inner.lock.as_ref().ok()?.get(id)?;
+        let loaded = inner.loaded.get(id)?;
+        let m = loaded.manifest.as_deref();
+        let (source, pin) = source_info(&entry.source);
+        let (state, message) = self.state(inner, entry, loaded);
+        Some(ModInfo {
+            id: entry.id.clone(),
+            name: m.map_or_else(|| entry.id.clone(), |m| m.name.clone()),
+            version: m.map(|m| m.version.to_string()).unwrap_or_default(),
+            description: m.and_then(|m| m.description.clone()),
+            authors: m.map(|m| m.authors.clone()).unwrap_or_default(),
+            homepage: m.and_then(|m| m.homepage.clone()),
+            source,
+            pin,
+            upstream: None,
+            state,
+            message,
+            problems: problems(&loaded.checked),
+            consent: m
+                .zip(loaded.consent_sha256.as_deref())
+                .map(|(m, hash)| consent(m, &loaded.dir, hash, granted(entry, loaded))),
+            contributions: m.map(contributions).unwrap_or_default(),
+        })
+    }
+
+    fn info_or_unknown(&self, inner: &Inner, id: &str) -> Result<ModInfo, ErrorObject> {
+        self.info(inner, id).ok_or_else(|| unknown(id))
+    }
+
+    /// `mods/list`.
+    pub async fn list(&self) -> ModsList {
+        let mut inner = self.inner.lock().await;
+        if let Err(e) = self.usable(&mut inner).await {
+            return ModsList {
+                mods: Vec::new(),
+                lock_problem: Some(e.message),
+            };
+        }
+        ModsList {
+            mods: self
+                .ids(&inner)
+                .iter()
+                .filter_map(|id| self.info(&inner, id))
+                .collect(),
+            lock_problem: None,
+        }
+    }
+
+    /// `mods/inspect`.
+    pub async fn inspect(&self, source: ModSource) -> Result<ModPlan, ErrorObject> {
+        let ModSource::Local(local) = source else {
+            return Err(git_not_yet());
+        };
+        let dir = local_dir(&local)?;
+        let checked = manifest::read(&dir);
+        let m = checked.manifest.as_ref();
+        let hash = m.map(coqo_mods::consent_sha256);
+        let id = m.map(|m| m.id.clone());
+        let installed = match &id {
+            Some(id) => {
+                let inner = self.inner.lock().await;
+                inner.lock.as_ref().is_ok_and(|l| l.get(id).is_some())
+            }
+            None => false,
+        };
+        Ok(ModPlan {
+            source: ModSource::Local(LocalSource {
+                path: dir.to_string_lossy().into_owned(),
+            }),
+            pin: None,
+            id,
+            name: m.map(|m| m.name.clone()),
+            version: m.map(|m| m.version.to_string()),
+            description: m.and_then(|m| m.description.clone()),
+            authors: m.map(|m| m.authors.clone()).unwrap_or_default(),
+            homepage: m.and_then(|m| m.homepage.clone()),
+            problems: problems(&checked),
+            consent: m
+                .zip(hash.as_deref())
+                .map(|(m, hash)| consent(m, &dir, hash, false)),
+            contributions: m.map(contributions).unwrap_or_default(),
+            installed,
+        })
+    }
+
+    /// `mods/install`.
+    pub async fn install(&self, params: InstallParams) -> Result<ModInfo, ErrorObject> {
+        let ModSource::Local(local) = params.source else {
+            return Err(git_not_yet());
+        };
+        let dir = local_dir(&local)?;
+        let mut inner = self.inner.lock().await;
+        self.usable(&mut inner).await?;
+        let checked = manifest::read(&dir);
+        let Some(m) = checked.manifest.as_ref() else {
+            return Err(invalid_manifest(&checked));
+        };
+        let id = m.id.clone();
+        if Self::current_lock(&inner).get(&id).is_some() {
+            return Err(error(
+                codes::MOD_EXISTS,
+                format!("A mod with the id `{id}` is installed already"),
+            ));
+        }
+        let mut entry = LockedMod::new(id.clone(), LockSource::Local(dir));
+        if params.enable {
+            let hash = coqo_mods::consent_sha256(m);
+            if params.consent_sha256.as_deref() != Some(hash.as_str()) {
+                return Err(error(
+                    codes::MOD_CONSENT_MISMATCH,
+                    "What the mod runs or asks for is not what you agreed to; review it again",
+                ));
+            }
+            entry.enabled = true;
+            entry.grant = Some(grant_for(m, hash));
+        }
+        let mut next = Self::current_lock(&inner);
+        next.mods.push(entry.clone());
+        self.save(&mut inner, next)?;
+        inner
+            .loaded
+            .insert(id.clone(), Loaded::read(&self.data, &entry));
+        self.reconcile(&mut inner, &id).await;
+        self.changes.notify();
+        tracing::info!(target: "mod", id = %id, enabled = entry.enabled, "mod installed from a local folder");
+        self.info_or_unknown(&inner, &id)
+    }
+
+    /// `mods/enable`.
+    pub async fn enable(&self, params: EnableParams) -> Result<ModInfo, ErrorObject> {
+        let EnableParams { id, consent_sha256 } = params;
+        let mut inner = self.inner.lock().await;
+        self.usable(&mut inner).await?;
+        let mut next = Self::current_lock(&inner);
+        let entry = next.get_mut(&id).ok_or_else(|| unknown(&id))?;
+        // The manifest as it is now: what the user agrees to must be it.
+        let loaded = Loaded::read(&self.data, entry);
+        let result = match (loaded.manifest.as_deref(), loaded.consent_sha256.as_deref()) {
+            (Some(m), Some(hash)) if hash == consent_sha256 => {
+                entry.enabled = true;
+                if entry.grant.as_ref().map(|g| g.consent_sha256.as_str()) != Some(hash) {
+                    entry.grant = Some(grant_for(m, hash.to_owned()));
+                }
+                Ok(())
+            }
+            (Some(_), _) => Err(error(
+                codes::MOD_CONSENT_MISMATCH,
+                "What the mod runs or asks for changed since it was shown; review it again",
+            )),
+            (None, _) => Err(invalid_manifest(&loaded.checked)),
+        };
+        inner.loaded.insert(id.clone(), loaded);
+        if result.is_ok() {
+            self.save(&mut inner, next)?;
+        }
+        // A changed manifest may stop a running mod, even when refused.
+        self.reconcile(&mut inner, &id).await;
+        self.changes.notify();
+        result?;
+        tracing::info!(target: "mod", id = %id, "mod turned on");
+        self.info_or_unknown(&inner, &id)
+    }
+
+    /// `mods/disable`.
+    pub async fn disable(&self, IdParams { id }: IdParams) -> Result<ModInfo, ErrorObject> {
+        let mut inner = self.inner.lock().await;
+        self.usable(&mut inner).await?;
+        let mut next = Self::current_lock(&inner);
+        let entry = next.get_mut(&id).ok_or_else(|| unknown(&id))?;
+        if entry.enabled {
+            entry.enabled = false;
+            self.save(&mut inner, next)?;
+            self.reconcile(&mut inner, &id).await;
+            self.changes.notify();
+            tracing::info!(target: "mod", id = %id, "mod turned off");
+        }
+        self.info_or_unknown(&inner, &id)
+    }
+
+    /// `mods/remove`.
+    pub async fn remove(&self, params: RemoveParams) -> Result<(), ErrorObject> {
+        let RemoveParams { id, keep_data } = params;
+        let mut inner = self.inner.lock().await;
+        self.usable(&mut inner).await?;
+        let mut next = Self::current_lock(&inner);
+        next.remove(&id).ok_or_else(|| unknown(&id))?;
+        self.save(&mut inner, next)?;
+        inner.loaded.remove(&id);
+        self.reconcile(&mut inner, &id).await;
+        // The id is a valid mod id (the lock checks it), so these stay
+        // inside the data directory.
+        let store = store_dir(&self.data, &id);
+        let mut folders = vec![store];
+        if !keep_data {
+            folders.push(self.data.join(MOD_DATA_DIR).join(&id));
+        }
+        for folder in folders {
+            match std::fs::remove_dir_all(&folder) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    tracing::warn!(target: "mod", id = %id, folder = %folder.display(), error = %e, "can't delete a removed mod's folder");
+                }
+            }
+        }
+        self.changes.notify();
+        tracing::info!(target: "mod", id = %id, keep_data, "mod removed");
+        Ok(())
+    }
+}
+
+fn grant_for(m: &Manifest, consent_sha256: String) -> Grant {
+    Grant::new(
+        consent_sha256,
+        m.permissions
+            .coqo
+            .iter()
+            .map(|p| p.id().to_owned())
+            .collect(),
+        coqo_mods::rfc3339(SystemTime::now()),
+    )
+}
+
+/// Register `mods/*`. Every route takes the daemon token only.
+pub fn register(router: Router, mods: Arc<Mods>) -> Router {
+    let log = Arc::clone(&mods.changes.log);
+    let m = || Arc::clone(&mods);
+    let (list, inspect, install, enable, disable, remove) = (m(), m(), m(), m(), m(), m());
+    router
+        .method_with::<mm::List, _, _>(Access::daemon(), move |_, ListParams {}| {
+            let mods = Arc::clone(&list);
+            async move { Ok(mods.list().await) }
+        })
+        .method_with::<mm::Inspect, _, _>(Access::daemon(), move |_, p: InspectParams| {
+            let mods = Arc::clone(&inspect);
+            async move { mods.inspect(p.source).await }
+        })
+        .method_with::<mm::Install, _, _>(Access::daemon(), move |_, p: InstallParams| {
+            let mods = Arc::clone(&install);
+            async move { mods.install(p).await }
+        })
+        .method_with::<mm::Enable, _, _>(Access::daemon(), move |_, p: EnableParams| {
+            let mods = Arc::clone(&enable);
+            async move { mods.enable(p).await }
+        })
+        .method_with::<mm::Disable, _, _>(Access::daemon(), move |_, p: IdParams| {
+            let mods = Arc::clone(&disable);
+            async move { mods.disable(p).await }
+        })
+        .method_with::<mm::Remove, _, _>(Access::daemon(), move |_, p: RemoveParams| {
+            let mods = Arc::clone(&remove);
+            async move { mods.remove(p).await }
+        })
+        .topic_with::<mm::Changes, _, _>(Access::daemon(), move |_, _, _| {
+            std::future::ready(log.subscribe(None))
+        })
+}

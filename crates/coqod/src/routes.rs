@@ -40,7 +40,7 @@ use crate::walkthroughs::{self, WalkthroughService};
 use crate::workspace::{self, WorkspaceService};
 use crate::{
     agents, alerts, code_hosts, file_ops, inbox, intellisense, langservers, lsp, lsp_tools,
-    methods, path_moves, pr_create, pr_view, pr_walkthrough, pr_worktree, scratch, secrets,
+    methods, mods, path_moves, pr_create, pr_view, pr_walkthrough, pr_worktree, scratch, secrets,
     terminal, themes, updates,
 };
 
@@ -54,6 +54,10 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     let router = secrets::register(router, ctx.secrets.clone());
     code_hosts::keep_git_hosts(&ctx.code_hosts, ctx.git_hosts.clone(), ctx.shutdown.clone());
     let router = code_hosts::register(router, ctx.code_hosts.clone(), ctx.shutdown.clone());
+    // Mods (#924, ADR 0055): the lock and the installed mods' manifests.
+    // No mod process runs until the mod host (#926) replaces the stub.
+    let mods = mods::Mods::open(ctx.data.root(), |_| Arc::new(mods::StubRuntime::default()));
+    let router = mods::register(router, mods);
     let mcp_tool_service = McpToolService::new();
     let router = mcp_tools::register(router, Arc::clone(&mcp_tool_service));
     // Services, one line each.

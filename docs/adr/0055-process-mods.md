@@ -320,6 +320,18 @@ All daemon token only (`Access::daemon()`). Session tokens never reach them.
 
 Error codes 2801–2810: `MOD_UNKNOWN`, `MOD_INVALID`, `MOD_CONSENT_MISMATCH`, `MOD_NOT_RUNNING`, `MOD_TIMEOUT`, `MOD_FETCH_FAILED`, `MOD_EXISTS`, `MOD_REPOSITORY_CHANGED`, `MOD_FORBIDDEN`, `MOD_BUSY`.
 
+Details settled while building the manifest, the lock and these routes (#924):
+
+- **A broken lock** comes back from `mods/list` as `lockProblem` next to an empty `mods`. Every other call answers `MOD_INVALID` and leaves the file alone. Each call reads the lock again, so a hand fix takes effect without restarting the daemon.
+- **`MOD_INVALID` for a manifest with errors** carries every problem as `data` (`ModProblems`). `mods/inspect` returns them in the plan instead.
+- **When a manifest is read:** at daemon start, on install, on `mods/enable`, and on `mods/restart` once it exists. `mods/list` doesn't read it, so a running mod and the list agree. `mods/enable` checks the hash against the manifest as it is now. If that is refused because the manifest changed, a mod that was running stops and shows `needs_consent`.
+- **A manifest whose `id` changed** from the one in the lock is an error, so the mod is `failed`. The id keys the lock, the grant and `mod-data`.
+- **Installing from a folder whose manifest has errors** is refused. The lock needs a valid id, and a mod that can't load is no use to install.
+- **`mods/disable` keeps the grant.** Turning the mod on again still sends the hash the dialog showed.
+- **Manifest rules the field table leaves open:** panes, commands and status items use the tabs' id rule (`^[a-z0-9][a-z0-9-]*$`, unique within their kind). A status item's `order` defaults to 500, like a pane's. A permission listed twice is a warning, and the permission is kept once. A manifest with a newer `api` reports only that, because its other fields may mean something this Coqo doesn't know.
+- **The consent hash** is taken over the checked manifest's values, `{"api", "permissions": {"coqo", "files", "network", "processes"}, "run", "tools": [{"description", "input_schema", "name"}]}`, with absent lists as empty ones. Keys are sorted, there is no whitespace, and strings are escaped the way `serde_json` escapes them. Key order, spacing and comments in the TOML don't change it.
+- **`upstream`** is always `null` until the upstream check (#932) fills it.
+
 #### coqod ↔ mod: stdio
 
 Newline-delimited JSON: one JSON-RPC message per line, UTF-8, `\n`. Not LSP's `Content-Length` framing: one line is easier in every language, and ACP and MCP stdio use it too.

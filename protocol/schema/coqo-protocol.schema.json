@@ -5467,6 +5467,24 @@
         }
       ]
     },
+    "EnableParams": {
+      "description": "Params of `mods/enable`.",
+      "properties": {
+        "consentSha256": {
+          "description": "The consent hash the dialog showed.",
+          "type": "string"
+        },
+        "id": {
+          "description": "The mod.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "consentSha256"
+      ],
+      "type": "object"
+    },
     "Encoding": {
       "description": "How a frame's payload is encoded.\n\nJSON is mandatory and is always used for the handshake. MessagePack is\noptional and is switched on for the rest of the connection when both\nsides list it in the handshake; it is intended for hot paths (buffer ops,\ntrace streams).",
       "oneOf": [
@@ -6765,6 +6783,33 @@
       ],
       "type": "object"
     },
+    "GitSource": {
+      "description": "A git source.",
+      "properties": {
+        "ref": {
+          "description": "The branch or tag to follow; the remote's default branch when not\ngiven.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subdir": {
+          "description": "The mod's folder in the repository, when not its root.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "The repository's URL.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "type": "object"
+    },
     "GraphEdge": {
       "description": "A graph line within one row.",
       "properties": {
@@ -7419,6 +7464,19 @@
       ],
       "type": "object"
     },
+    "IdParams": {
+      "description": "Params of `mods/disable`.",
+      "properties": {
+        "id": {
+          "description": "The mod.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "IdentifierAt": {
       "description": "The identifier at the asked position.",
       "properties": {
@@ -7977,6 +8035,19 @@
         }
       ]
     },
+    "InspectParams": {
+      "description": "Params of `mods/inspect`.",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/ModSource",
+          "description": "What to inspect."
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "type": "object"
+    },
     "InstallInfo": {
       "description": "How Coqo can install a missing server (#452).",
       "properties": {
@@ -8084,6 +8155,31 @@
       "required": [
         "workspace",
         "language"
+      ],
+      "type": "object"
+    },
+    "InstallParams3": {
+      "description": "Params of `mods/install`.",
+      "properties": {
+        "consentSha256": {
+          "description": "The consent hash the dialog showed; required with `enable`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enable": {
+          "default": false,
+          "description": "Turn it on too.",
+          "type": "boolean"
+        },
+        "source": {
+          "$ref": "#/$defs/ModSource",
+          "description": "What to install."
+        }
+      },
+      "required": [
+        "source"
       ],
       "type": "object"
     },
@@ -8689,6 +8785,10 @@
       "description": "Params of `codehosts/list` and `codehosts/changes`.",
       "type": "object"
     },
+    "ListParams8": {
+      "description": "Params of `mods/list` and `mods/changes`.",
+      "type": "object"
+    },
     "ListResult": {
       "description": "Result of [`List`]: a snapshot of every known workspace.",
       "properties": {
@@ -8821,6 +8921,19 @@
       "required": [
         "workspace",
         "root"
+      ],
+      "type": "object"
+    },
+    "LocalSource": {
+      "description": "A local folder source.",
+      "properties": {
+        "path": {
+          "description": "The folder with `coqo-mod.toml`, absolute.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
       ],
       "type": "object"
     },
@@ -9789,6 +9902,611 @@
         }
       ]
     },
+    "ModCommand": {
+      "description": "A mod's palette command.",
+      "properties": {
+        "id": {
+          "description": "Its id in the mod.",
+          "type": "string"
+        },
+        "tab": {
+          "description": "A tab of the mod it opens without asking the mod.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "Its title in the palette.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "type": "object"
+    },
+    "ModConsent": {
+      "description": "What the consent dialog shows, and the hash \"Turn on\" sends back.",
+      "properties": {
+        "consentSha256": {
+          "description": "The consent hash of all the above (with the `api`).",
+          "type": "string"
+        },
+        "coqo": {
+          "description": "What it asks Coqo for: permission ids (`git.read`,\n`workspace.write`), in the manifest's order.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "files": {
+          "default": [],
+          "description": "Files it says it uses (declared, not enforced).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "folder": {
+          "description": "The folder it runs in.",
+          "type": "string"
+        },
+        "granted": {
+          "description": "Whether the user agreed to exactly this hash.",
+          "type": "boolean"
+        },
+        "network": {
+          "default": [],
+          "description": "Network hosts it says it uses (declared, not enforced).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "processes": {
+          "default": [],
+          "description": "Programs it says it starts (declared, not enforced).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "run": {
+          "description": "What runs, verbatim (the manifest's `run`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tools": {
+          "default": [],
+          "description": "Its tools for agents.",
+          "items": {
+            "$ref": "#/$defs/ModTool"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "run",
+        "folder",
+        "coqo",
+        "consentSha256",
+        "granted"
+      ],
+      "type": "object"
+    },
+    "ModContributions": {
+      "description": "What a mod adds to Coqo.",
+      "properties": {
+        "commands": {
+          "default": [],
+          "description": "Its palette commands.",
+          "items": {
+            "$ref": "#/$defs/ModCommand"
+          },
+          "type": "array"
+        },
+        "panes": {
+          "default": [],
+          "description": "Its side menu panes.",
+          "items": {
+            "$ref": "#/$defs/ModPane"
+          },
+          "type": "array"
+        },
+        "statusItems": {
+          "default": [],
+          "description": "Its status bar items.",
+          "items": {
+            "$ref": "#/$defs/ModStatusItem"
+          },
+          "type": "array"
+        },
+        "tabs": {
+          "default": [],
+          "description": "Its tabs.",
+          "items": {
+            "$ref": "#/$defs/ModTab"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ModInfo": {
+      "description": "An installed mod.",
+      "properties": {
+        "authors": {
+          "description": "Who made it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "consent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModConsent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it runs and asks for, for the consent dialog; none when the\nmanifest has errors."
+        },
+        "contributions": {
+          "$ref": "#/$defs/ModContributions",
+          "default": {
+            "commands": [],
+            "panes": [],
+            "statusItems": [],
+            "tabs": []
+          },
+          "description": "What it adds to Coqo."
+        },
+        "description": {
+          "description": "One line about it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "homepage": {
+          "description": "Its `https` home page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Its id, `acme.deploys`.",
+          "type": "string"
+        },
+        "message": {
+          "description": "Why, for `failed` and `crashed` (the reason, the last stderr lines)\nand `needs_consent`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Its name; the id when the manifest can't be read.",
+          "type": "string"
+        },
+        "pin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModPin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The commit it is pinned to; none for a local folder."
+        },
+        "problems": {
+          "description": "Its manifest's problems: errors (it is `failed`) and warnings.",
+          "items": {
+            "$ref": "#/$defs/ModProblem"
+          },
+          "type": "array"
+        },
+        "source": {
+          "$ref": "#/$defs/ModSource",
+          "description": "Where it comes from. For git, `ref` is the branch or tag it tracks."
+        },
+        "state": {
+          "$ref": "#/$defs/ModState",
+          "description": "Its state."
+        },
+        "upstream": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModUpstream"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What the last upstream check found; none for a local folder, and\nuntil one ran."
+        },
+        "version": {
+          "description": "Its version, as the manifest says; empty when it can't be read.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "version",
+        "source",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ModPane": {
+      "description": "A mod's side menu pane.",
+      "properties": {
+        "icon": {
+          "description": "An icon name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Its id in the mod.",
+          "type": "string"
+        },
+        "order": {
+          "description": "0–899; the UI registers it at `100 + order`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "description": "Its title.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "order"
+      ],
+      "type": "object"
+    },
+    "ModPin": {
+      "description": "A git mod's pin.",
+      "properties": {
+        "commit": {
+          "description": "The commit, 40 hex digits.",
+          "type": "string"
+        },
+        "committedAt": {
+          "description": "When it was made (RFC 3339).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "commit",
+        "committedAt"
+      ],
+      "type": "object"
+    },
+    "ModPlan": {
+      "description": "Result of `mods/inspect`: what installing would do.",
+      "properties": {
+        "authors": {
+          "description": "Who made it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "consent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModConsent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it runs and asks for, and the hash to install it with; none\nwhen the manifest has errors."
+        },
+        "contributions": {
+          "$ref": "#/$defs/ModContributions",
+          "default": {
+            "commands": [],
+            "panes": [],
+            "statusItems": [],
+            "tabs": []
+          },
+          "description": "What it adds."
+        },
+        "description": {
+          "description": "One line about it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "homepage": {
+          "description": "Its home page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The manifest's id, when it has a valid one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "installed": {
+          "description": "Whether a mod with this id is installed already (installing would\nfail with [`MOD_EXISTS`](super::codes::MOD_EXISTS)).",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "The manifest's name, when it has no errors.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModPin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The commit a git source resolved to; none for a local folder."
+        },
+        "problems": {
+          "default": [],
+          "description": "The manifest's problems. With an error, it can't be installed.",
+          "items": {
+            "$ref": "#/$defs/ModProblem"
+          },
+          "type": "array"
+        },
+        "source": {
+          "$ref": "#/$defs/ModSource",
+          "description": "The source, as resolved (a local path made absolute and canonical)."
+        },
+        "version": {
+          "description": "The manifest's version, when it has no errors.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "source",
+        "installed"
+      ],
+      "type": "object"
+    },
+    "ModProblem": {
+      "description": "A problem with a mod's manifest.",
+      "properties": {
+        "field": {
+          "description": "Where, as the manifest spells it: `id`, `tabs[1].title`; empty for\nthe whole file.",
+          "type": "string"
+        },
+        "message": {
+          "description": "What is wrong, for people.",
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/ProblemSeverity",
+          "description": "How bad."
+        }
+      },
+      "required": [
+        "severity",
+        "field",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ModProblems": {
+      "description": "`data` of a [`MOD_INVALID`](super::codes::MOD_INVALID) error about a\nmanifest: every problem.",
+      "properties": {
+        "problems": {
+          "description": "Every problem, errors and warnings.",
+          "items": {
+            "$ref": "#/$defs/ModProblem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "problems"
+      ],
+      "type": "object"
+    },
+    "ModSource": {
+      "description": "Where a mod comes from: `{ \"git\": { url, ref?, subdir? } }` or\n`{ \"local\": { path } }`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A git repository the user's `git` can fetch.",
+          "properties": {
+            "git": {
+              "$ref": "#/$defs/GitSource"
+            }
+          },
+          "required": [
+            "git"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A local folder, run in place and unpinned (development).",
+          "properties": {
+            "local": {
+              "$ref": "#/$defs/LocalSource"
+            }
+          },
+          "required": [
+            "local"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ModState": {
+      "description": "A mod's state (ADR 0055, \"The mod model in coqod\").",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "Turned off.",
+          "type": "string"
+        },
+        {
+          "const": "starting",
+          "description": "On, and starting.",
+          "type": "string"
+        },
+        {
+          "const": "running",
+          "description": "Running.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "Exited cleanly without being asked to.",
+          "type": "string"
+        },
+        {
+          "const": "crashed",
+          "description": "Crashed too often in a row; down until the user restarts it.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Can't start: a bad manifest, a missing program, a failed handshake.",
+          "type": "string"
+        },
+        {
+          "const": "needs_consent",
+          "description": "What it runs or may do changed since the user agreed: not started\nuntil they agree again.",
+          "type": "string"
+        }
+      ]
+    },
+    "ModStatusItem": {
+      "description": "A mod's status bar item.",
+      "properties": {
+        "id": {
+          "description": "Its id in the mod.",
+          "type": "string"
+        },
+        "order": {
+          "description": "0–899; the UI registers it at `100 + order`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "side": {
+          "$ref": "#/$defs/StatusSide",
+          "description": "Which end of the status bar."
+        }
+      },
+      "required": [
+        "id",
+        "side",
+        "order"
+      ],
+      "type": "object"
+    },
+    "ModTab": {
+      "description": "A mod's tab.",
+      "properties": {
+        "icon": {
+          "description": "An icon name (coqo-ui's `Icon`, kebab-case).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Its id in the mod.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Its title.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "type": "object"
+    },
+    "ModTool": {
+      "description": "A tool for agents.",
+      "properties": {
+        "description": {
+          "description": "What it does, for agents and for the consent dialog.",
+          "type": "string"
+        },
+        "inputSchema": {
+          "description": "Its input's JSON Schema."
+        },
+        "name": {
+          "description": "Its name in the mod (`recent_deploys`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "inputSchema"
+      ],
+      "type": "object"
+    },
+    "ModUpstream": {
+      "description": "What the upstream check found (#932, which may add to it).",
+      "properties": {
+        "behind": {
+          "description": "Commits from the pin to the head (in the mod's folder); none when\nthe head no longer contains the pin.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "checkedAt": {
+          "description": "When it was checked (RFC 3339).",
+          "type": "string"
+        },
+        "head": {
+          "description": "The tracked ref's head commit.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "head",
+        "checkedAt"
+      ],
+      "type": "object"
+    },
     "Modes": {
       "description": "Terminal modes that change how a client encodes input.",
       "properties": {
@@ -9813,6 +10531,44 @@
           "type": "boolean"
         }
       },
+      "type": "object"
+    },
+    "ModsChanged": {
+      "description": "One event of `mods/changes`.",
+      "properties": {
+        "generation": {
+          "description": "Goes up with each change.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "generation"
+      ],
+      "type": "object"
+    },
+    "ModsList": {
+      "description": "Result of `mods/list`.",
+      "properties": {
+        "lockProblem": {
+          "description": "Set when the lock (`installed.toml`) can't be read or doesn't parse:\nwhat is wrong with it. No mod starts, and nothing can be installed\nor changed, until it is fixed by hand or deleted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mods": {
+          "description": "Every installed mod, in install order. Empty while the lock is\nbroken.",
+          "items": {
+            "$ref": "#/$defs/ModInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "mods"
+      ],
       "type": "object"
     },
     "NavResult": {
@@ -12172,6 +12928,21 @@
       ],
       "type": "object"
     },
+    "ProblemSeverity": {
+      "description": "How bad a [`ModProblem`] is.",
+      "oneOf": [
+        {
+          "const": "error",
+          "description": "The mod can't load.",
+          "type": "string"
+        },
+        {
+          "const": "warning",
+          "description": "Listed; the mod still loads.",
+          "type": "string"
+        }
+      ]
+    },
     "Progress": {
       "description": "Work a server reports as in progress.",
       "properties": {
@@ -13591,6 +14362,24 @@
       "required": [
         "version",
         "notes"
+      ],
+      "type": "object"
+    },
+    "RemoveParams": {
+      "description": "Params of `mods/remove`.",
+      "properties": {
+        "id": {
+          "description": "The mod.",
+          "type": "string"
+        },
+        "keepData": {
+          "default": false,
+          "description": "Keep its data folder (`<data>/mod-data/<id>/`).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id"
       ],
       "type": "object"
     },
@@ -18516,6 +19305,21 @@
       ],
       "type": "object"
     },
+    "StatusSide": {
+      "description": "Which end of the status bar.",
+      "oneOf": [
+        {
+          "const": "start",
+          "description": "The start (left).",
+          "type": "string"
+        },
+        {
+          "const": "end",
+          "description": "The end (right).",
+          "type": "string"
+        }
+      ]
+    },
     "StatusState": {
       "description": "The state an agent claims with its status (`set_status`).",
       "oneOf": [
@@ -22514,6 +23318,16 @@
     "INVALID_WALKTHROUGH": 1702,
     "IO_ERROR": 1009,
     "METHOD_NOT_FOUND": -32601,
+    "MOD_BUSY": 2810,
+    "MOD_CONSENT_MISMATCH": 2803,
+    "MOD_EXISTS": 2807,
+    "MOD_FETCH_FAILED": 2806,
+    "MOD_FORBIDDEN": 2809,
+    "MOD_INVALID": 2802,
+    "MOD_NOT_RUNNING": 2804,
+    "MOD_REPOSITORY_CHANGED": 2808,
+    "MOD_TIMEOUT": 2805,
+    "MOD_UNKNOWN": 2801,
     "NOT_A_DIRECTORY": 1006,
     "NOT_A_FILE": 1007,
     "NOT_A_REPOSITORY": 1601,
@@ -24007,6 +24821,83 @@
       "kind": "topic",
       "params": {
         "$ref": "#/$defs/ToolsParams2"
+      }
+    },
+    "mods/changes": {
+      "description": "The installed mods or a mod's state changed; list again (live only).",
+      "direction": "server→client",
+      "event": {
+        "$ref": "#/$defs/ModsChanged"
+      },
+      "kind": "topic",
+      "params": {
+        "$ref": "#/$defs/ListParams8"
+      }
+    },
+    "mods/disable": {
+      "description": "Turn a mod off and stop it.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/IdParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ModInfo"
+      }
+    },
+    "mods/enable": {
+      "description": "Turn a mod on with the consent hash the user saw; refused when the manifest changed since.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/EnableParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ModInfo"
+      }
+    },
+    "mods/inspect": {
+      "description": "What installing a mod source would do: its manifest, problems, permissions and consent hash. Runs nothing.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/InspectParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ModPlan"
+      }
+    },
+    "mods/install": {
+      "description": "Install a mod (a local folder is recorded and run in place); turn it on when the consent hash matches.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/InstallParams3"
+      },
+      "result": {
+        "$ref": "#/$defs/ModInfo"
+      }
+    },
+    "mods/list": {
+      "description": "Every installed mod: source, pin, state, problems, what it asks for and adds (daemon token only).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ListParams8"
+      },
+      "result": {
+        "$ref": "#/$defs/ModsList"
+      }
+    },
+    "mods/remove": {
+      "description": "Stop a mod, forget it, and delete its data unless kept.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/RemoveParams"
+      },
+      "result": {
+        "type": "null"
       }
     },
     "prs/checkout": {
