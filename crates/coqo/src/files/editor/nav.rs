@@ -164,6 +164,7 @@ impl FileEditor {
             rev: Some(session.replica.rev()),
             word,
             line: line.trim_end_matches(['\n', '\r']).to_owned(),
+            outside: None,
         })
     }
 

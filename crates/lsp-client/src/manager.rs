@@ -1744,12 +1744,37 @@ impl LspManager {
         extra: Value,
     ) -> Result<NavResult, ErrorObject> {
         let (servers, text, uri, rev) = self.prepare(doc, capability).await?;
+        self.goto_on(
+            caller,
+            &doc.workspace,
+            servers,
+            (text, uri, rev),
+            at,
+            method,
+            extra,
+        )
+        .await
+    }
+
+    /// [`Self::goto`] on `servers`, about `doc`'s text, URI and revision.
+    #[allow(clippy::too_many_arguments)]
+    async fn goto_on(
+        &self,
+        caller: Option<Caller>,
+        workspace: &str,
+        servers: Vec<Arc<Server>>,
+        doc: (Text, String, u64),
+        at: Pos,
+        method: &'static str,
+        extra: Value,
+    ) -> Result<NavResult, ErrorObject> {
+        let (text, uri, rev) = doc;
         let kind = if method == "textDocument/references" {
             "references"
         } else {
             "goto"
         };
-        let ws = doc.workspace.clone();
+        let ws = workspace.to_owned();
         let results = self
             .each(caller, kind, None, servers, |s| {
                 let mut params = Self::position_params(&text, &uri, at, &s);
@@ -1872,6 +1897,92 @@ impl LspManager {
             ),
         };
         self.goto(caller, doc, at, method, capability, extra).await
+    }
+
+    /// `lsp/navigateOutside` (#949): navigation from a document outside the
+    /// workspace that a jump opened read-only: a library file (`file://`)
+    /// or a server's own document (`jdt://`). Asked of `server`'s running
+    /// instances in the workspace, the ones that showed it. A file is read
+    /// from disk and not opened in the server (it is in no project root);
+    /// a virtual document's text is the server's.
+    pub async fn nav_outside(
+        &self,
+        caller: Option<Caller>,
+        workspace: &str,
+        server: &str,
+        uri: &str,
+        route: NavRoute,
+        at: Pos,
+    ) -> Result<NavResult, ErrorObject> {
+        let (method, capability, extra) = match route {
+            NavRoute::Definition => ("textDocument/definition", "definitionProvider", json!({})),
+            NavRoute::Declaration => ("textDocument/declaration", "declarationProvider", json!({})),
+            NavRoute::TypeDefinition => (
+                "textDocument/typeDefinition",
+                "typeDefinitionProvider",
+                json!({}),
+            ),
+            NavRoute::Implementation => (
+                "textDocument/implementation",
+                "implementationProvider",
+                json!({}),
+            ),
+            NavRoute::References {
+                include_declaration,
+            } => (
+                "textDocument/references",
+                "referencesProvider",
+                json!({"context": {"includeDeclaration": include_declaration}}),
+            ),
+        };
+        let running: Vec<Arc<Server>> = {
+            let st = self.state();
+            st.instances
+                .values()
+                .filter(|i| i.key.0 == workspace && i.key.1 == server)
+                .filter_map(|i| i.server())
+                .collect()
+        };
+        if running.is_empty() {
+            return Err(err(
+                codes::LSP_NOT_RUNNING,
+                format!("{server} is not running in this workspace"),
+            ));
+        }
+        // A server without declarations is asked for the definition.
+        let (method, capability) =
+            if method == "textDocument/declaration" && !running.iter().any(|s| s.has(capability)) {
+                ("textDocument/definition", "definitionProvider")
+            } else {
+                (method, capability)
+            };
+        let servers: Vec<Arc<Server>> = running.into_iter().filter(|s| s.has(capability)).collect();
+        if servers.is_empty() {
+            return Err(err(
+                codes::LSP_UNSUPPORTED,
+                format!("{server} does not offer {capability}"),
+            ));
+        }
+        let text = match uri_path(uri) {
+            Some(path) => {
+                let shown = path.display().to_string();
+                tokio::task::spawn_blocking(move || std::fs::read_to_string(&path))
+                    .await
+                    .map_err(|e| ErrorObject::internal(e.to_string()))?
+                    .map_err(|e| err(codes::NOT_FOUND, format!("cannot read {shown}: {e}")))?
+            }
+            None => self.virtual_document(workspace, server, uri).await?.text,
+        };
+        self.goto_on(
+            caller,
+            workspace,
+            servers,
+            (Text::new(&text), uri.to_owned(), 0),
+            at,
+            method,
+            extra,
+        )
+        .await
     }
 
     /// `lsp/definition`.

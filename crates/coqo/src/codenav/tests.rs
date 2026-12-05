@@ -592,6 +592,67 @@ fn an_external_target_opens_read_only() {
     );
 }
 
+/// Ctrl/Cmd+click goes on from a read-only document outside the workspace
+/// (#949): the server that showed it answers, and back returns there.
+#[test]
+fn a_click_in_a_read_only_library_file_follows_it() {
+    let mut ui = open_ui();
+    ui.start_server();
+    // The mock knows `class Cart` once its file is open.
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    let outside = ui.fixture.tmp.path().join("lib/Shop.kt");
+    std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    let lib = "package shop\nclass Shop(val cart: Cart)\n";
+    std::fs::write(&outside, lib).unwrap();
+    let (workspace, _) = ui.workspace().unwrap();
+    let location = Location {
+        target: Target::External {
+            path: outside.to_string_lossy().into_owned(),
+        },
+        uri: format!("file://{}", outside.display()),
+        range: TextRange::new(Pos::new(1, 6), Pos::new(1, 10)),
+        selection: None,
+        origin: None,
+        server: "kotlin-lsp".into(),
+    };
+    let nav = ui.navigator();
+    ui.frame(|window, cx| {
+        nav.update(cx, |nav, cx| {
+            nav.jump(&workspace, &location, None, window, cx)
+        })
+    });
+    ui.wait_for("the text", |ui| {
+        ui.active_tab::<ReadOnlyDoc>()
+            .is_some_and(|t| ui.cx.read(|cx| *t.read(cx).body() == Body::Text))
+    });
+    let doc = ui.active_tab::<ReadOnlyDoc>().unwrap();
+    let editor = ui.cx.read(|cx| doc.read(cx).editor().clone());
+    // Ctrl/Cmd+click `Cart` in `val cart: Cart`, the way a hand does.
+    let word = lib.rfind("Cart").unwrap();
+    let point = ui
+        .cx
+        .read(|cx| editor.read(cx).bounds_of(word..word + 4, cx))
+        .expect("the word is on screen")
+        .center();
+    let secondary = ui.cx.update(|cx| Modifiers::secondary_key(cx));
+    let mut vcx = VisualTestContext::from_window(ui.window, &ui.cx);
+    vcx.simulate_mouse_move(point, None, Modifiers::none());
+    ui.frame(|_, _| ());
+    vcx.simulate_modifiers_change(secondary);
+    ui.frame(|_, _| ());
+    vcx.simulate_click(point, secondary);
+    // `class Cart`, in the workspace's file tab.
+    ui.wait_for("the jump", |ui| {
+        ui.active_tab::<FileEditor>().is_some() && ui.cursor(&cart) == Some(Pos::new(0, 6))
+    });
+    assert_eq!(ui.notice(), None);
+    // Back: the library file again.
+    ui.frame(|window, cx| window.dispatch_action(Box::new(super::NavigateBack), cx));
+    ui.wait_for("back in the library", |ui| {
+        ui.active_tab::<ReadOnlyDoc>().is_some()
+    });
+}
+
 #[test]
 fn a_type_in_a_server_only_document_opens_read_only_with_its_origin() {
     let mut ui = open_ui();
@@ -836,6 +897,7 @@ fn navigation_screenshots() {
         rev: None,
         word: Some("total".into()),
         line: "    fun total(cart: Cart): Money = rules.total(cart.lines)".into(),
+        outside: None,
     };
     let info = WorkspaceInfo {
         id: ws.clone(),

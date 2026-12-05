@@ -41,6 +41,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use coqo_lsp_client::hook::NavRoute;
 use coqo_lsp_client::runtimes::Requirement;
 use coqo_lsp_client::{
     BoxFuture, Caller, DocRef, EditOrigin, HostEdit, Indent, LspHost, LspManager, ManagerConfig,
@@ -789,6 +790,26 @@ pub fn register(router: Router, svc: Arc<LspService>) -> Router {
             let doc = s.doc(&p.workspace, p.root, &p.path, p.rev).await?;
             s.manager
                 .references(who, &doc, p.at, p.include_declaration)
+                .await
+        }
+    });
+    let s = Arc::clone(&svc);
+    let r = r.method_with::<lspm::NavigateOutside, _, _>(Access::daemon(), move |ctx, p| {
+        let s = Arc::clone(&s);
+        let who = caller(&ctx);
+        async move {
+            s.ensure_workspace(&p.workspace).await?;
+            let route = match p.what {
+                lspm::NavWhat::Definition => NavRoute::Definition,
+                lspm::NavWhat::Declaration => NavRoute::Declaration,
+                lspm::NavWhat::TypeDefinition => NavRoute::TypeDefinition,
+                lspm::NavWhat::Implementation => NavRoute::Implementation,
+                lspm::NavWhat::References => NavRoute::References {
+                    include_declaration: true,
+                },
+            };
+            s.manager
+                .nav_outside(who, &p.workspace.0, &p.server, &p.uri, route, p.at)
                 .await
         }
     });

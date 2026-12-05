@@ -225,14 +225,23 @@ impl Mock {
     }
 
     /// The word at a request's position, with its line and columns.
+    /// An open document's text, or, as a real server reads a library's
+    /// file it was never sent, a `file:` URI's text on disk.
+    fn text_of(&self, uri: &str) -> Option<Text> {
+        if let Some(d) = self.docs().get(uri) {
+            return Some(d.text.clone());
+        }
+        let path = crate::convert::uri_path(uri)?;
+        Some(Text::new(&std::fs::read_to_string(path).ok()?))
+    }
+
     fn word_at(&self, params: &Value) -> Option<(String, String, u32, u32, u32)> {
         let uri = params.pointer("/textDocument/uri")?.as_str()?.to_owned();
         let p: lsp_types::Position =
             serde_json::from_value(params.get("position")?.clone()).ok()?;
-        let docs = self.docs();
-        let doc = docs.get(&uri)?;
-        let pos = doc.text.from_lsp(p, self.enc());
-        let line = doc.text.line(pos.line);
+        let text = self.text_of(&uri)?;
+        let pos = text.from_lsp(p, self.enc());
+        let line = text.line(pos.line);
         let col = pos.col as usize;
         let start = line[..col]
             .char_indices()
@@ -489,10 +498,7 @@ impl Mock {
                     self.send(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "internal error: BROKEN"}}));
                     return None;
                 }
-                let origin = {
-                    let docs = self.docs();
-                    self.range(&docs[&uri].text, l, a, b)
-                };
+                let origin = self.range(&self.text_of(&uri)?, l, a, b);
                 if let Some(target) = self.defines.get(&word) {
                     let r = json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}});
                     return Some(json!([{

@@ -23,7 +23,9 @@
 //! modifier held instead. A `CLICK … NOTHING` line is the bug #785 fixed:
 //! the click changed nothing the user can see. `COQO_CLICK_SETTLE=1` waits
 //! for the server to load the file's project before clicking, and
-//! `COQO_CLICK_IDLE=<seconds>` prints the bolt's row that long first (a
+//! A click written `>text@n` clicks in the read-only tab the previous
+//! click opened (a library's sources, #949). `COQO_CLICK_IDLE=<seconds>`
+//! prints the bolt's row that long first (a
 //! server that keeps crashing, #825). `COQO_CLICK_EARLY=1` clicks as soon
 //! as the server is loading the project, the way a user doesn't wait for
 //! Ready (ADR 0056). The test's timers don't run, so a click the server
@@ -199,7 +201,13 @@ impl Ui {
                         });
                         format!("file {} {}", f.path(), cursor.unwrap_or_default())
                     } else if let Some(r) = t.downcast::<ReadOnlyDoc>() {
-                        format!("read-only {}", r.read(cx).origin_label())
+                        let r = r.read(cx);
+                        let e = r.editor().read(cx);
+                        let text = e.text(cx);
+                        let at = e.selections(cx).first().map_or(0, |r| r.start);
+                        let line = text[..at.min(text.len())].matches('\n').count() + 1;
+                        let line_text = text.lines().nth(line - 1).unwrap_or("").trim();
+                        format!("read-only {} line {line}: {line_text:?}", r.origin_label())
                     } else {
                         "another tab".into()
                     }
@@ -294,9 +302,22 @@ fn turn_on(ui: &mut Ui) {
 /// hand does, and say what the user saw: the verdict and the screen after
 /// (`None` when the text isn't there or never shows).
 fn click(ui: &mut Ui, file: &str, needle: &str, plus: usize) -> Option<(&'static str, String)> {
-    // Back to the file, with the target on screen.
-    let tab = ui.open(file);
-    let editor = ui.editor(&tab);
+    // `>`: in the read-only tab the last click opened (#949). Otherwise back
+    // to the file, with the target on screen.
+    let editor = if file == ">" {
+        let dock = ui.cx.read(|cx| ui.shell.read(cx).dock().clone());
+        let Some(doc) = ui.cx.read(|cx| {
+            let dock = dock.read(cx);
+            dock.tab(dock.active_tab()?)?.downcast::<ReadOnlyDoc>()
+        }) else {
+            eprintln!("CLICK {needle:?}: no read-only tab is active");
+            return None;
+        };
+        ui.cx.read(|cx| doc.read(cx).editor().clone())
+    } else {
+        let tab = ui.open(file);
+        ui.editor(&tab)
+    };
     let text = ui.cx.read(|cx| editor.read(cx).text(cx));
     let Some(found) = text.find(needle) else {
         eprintln!("CLICK {needle:?}: not in the file");
@@ -371,6 +392,8 @@ fn click(ui: &mut Ui, file: &str, needle: &str, plus: usize) -> Option<(&'static
         "NOTICE"
     } else if after.contains("picker=Some") {
         "PICKER"
+    } else if file == ">" {
+        "MOVED"
     } else if !after.starts_with(&format!("file {file} ")) {
         "MOVED (another tab)"
     } else if after.split(" | ").next() != before.split(" | ").next() {
@@ -423,7 +446,12 @@ fn jvm_click_in_the_ui() {
     for spec in clicks.split(';').filter(|s| !s.is_empty()) {
         let (needle, plus) = spec.rsplit_once('@').unwrap_or((spec, "1"));
         let plus: usize = plus.parse().unwrap();
-        if let Some((verdict, _)) = click(&mut ui, &file, needle, plus)
+        // `>text`: click in the read-only tab the last click opened.
+        let (in_file, needle) = match needle.strip_prefix('>') {
+            Some(rest) => (">", rest),
+            None => (file.as_str(), needle),
+        };
+        if let Some((verdict, _)) = click(&mut ui, in_file, needle, plus)
             && matches!(verdict, "NOTHING" | "CHANGED, NOT MOVED")
         {
             silent.push(needle.to_owned());

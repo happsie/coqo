@@ -62,6 +62,8 @@ A target outside the workspace opens in a read-only tab, with a lock on the tab 
 - **External** (a JDK's sources, a dependency checked out elsewhere): "Read-only · outside the workspace · /path".
 - **Virtual** (a class in a jar, decompiled sources): the server's text, fetched with `lsp/virtualDocument`. "Decompiled · from guava-33.jar" for `jdt://`, "Read-only · from lib.jar" for `jar:`. A document the server cannot show says so in place of the text.
 
+Ctrl/Cmd+click works inside a read-only document as in a file (#949): the server that showed it answers (`lsp/navigateOutside`), so a jump goes on from the JDK into another class, or from std's `Vec` into `RawVec`. The symbol index doesn't answer there. When the server finds nothing, the notice says so.
+
 The text can be selected, searched and copied, not changed.
 
 ## Speed
