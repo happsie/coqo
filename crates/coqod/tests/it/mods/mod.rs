@@ -5,9 +5,11 @@
 //! changed manifest needing consent again, turned off, removed with and
 //! without their data, a broken lock, and session tokens refused. The mods
 //! run `coqod-fake-mod`; what the host does with them is in [`host`], what
-//! they may ask Coqo for in [`api`].
+//! they may ask Coqo for in [`api`], what an agent developing one may do
+//! in [`devtools`].
 
 mod api;
+mod devtools;
 mod host;
 mod search;
 mod views;
