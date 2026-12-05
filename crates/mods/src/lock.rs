@@ -91,6 +91,10 @@ pub struct LockedMod {
     pub previous: Option<Previous>,
     /// What the user agreed to, when they did.
     pub grant: Option<Grant>,
+    /// The keys of the secret settings ever set for it, so removing it can
+    /// delete their keychain entries even when its manifest no longer
+    /// declares them (ADR 0055, "Mod settings"). Names only, never values.
+    pub secret_settings: Vec<String>,
     extra: Table,
     source_extra: Table,
 }
@@ -104,6 +108,7 @@ impl LockedMod {
             source,
             previous: None,
             grant: None,
+            secret_settings: Vec::new(),
             extra: Table::new(),
             source_extra: Table::new(),
         }
@@ -436,12 +441,32 @@ fn parse_mod(path: &str, mut t: Table) -> Result<LockedMod, LockError> {
             })
         }
     };
+    let secret_settings = match t.remove("secret_settings") {
+        None => Vec::new(),
+        Some(Value::Array(items)) => items
+            .into_iter()
+            .map(|item| match item {
+                Value::String(s) => Ok(s),
+                _ => Err(invalid(
+                    &format!("{path}.secret_settings"),
+                    "must be a list of strings",
+                )),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => {
+            return Err(invalid(
+                &format!("{path}.secret_settings"),
+                "must be a list of strings",
+            ));
+        }
+    };
     Ok(LockedMod {
         id,
         enabled,
         source,
         previous,
         grant,
+        secret_settings,
         extra: t,
         source_extra: s,
     })
@@ -451,6 +476,12 @@ fn mod_table(m: &LockedMod) -> Table {
     let mut t = m.extra.clone();
     t.insert("id".into(), m.id.clone().into());
     t.insert("enabled".into(), m.enabled.into());
+    if !m.secret_settings.is_empty() {
+        t.insert(
+            "secret_settings".into(),
+            Value::Array(m.secret_settings.iter().cloned().map(Value::from).collect()),
+        );
+    }
     let mut s = m.source_extra.clone();
     match &m.source {
         LockSource::Git(pin) => {

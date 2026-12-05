@@ -30,6 +30,11 @@
 //! Coqo for is the [`ModApi`]'s (#928): the allowlisted methods its grant
 //! opens. Its writes (#938) are [`ModWrites`]'s, which also hears when a
 //! mod is turned off or removed ([`ModLifecycle`]).
+//!
+//! A mod's own settings (#944) are [`ModSettings`]': non-secret values in
+//! the user's `settings.toml` under `[mods."<id>"]`, secrets in the
+//! keychain (`mods/setSecretSetting`, `mods/clearSecretSetting`). The mod
+//! gets them in `initialize` and, after any change, `settings/changed`.
 
 pub mod api;
 mod conn;
@@ -40,11 +45,12 @@ mod host;
 mod modlog;
 mod runtime;
 pub mod search;
+pub mod settings;
 mod upstream;
 pub mod views;
 pub mod writes;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -58,10 +64,13 @@ use coqo_protocol::methods::mods::{
     self as mm, EnableParams, GitSource, IdParams, InspectParams, InstallParams, ListParams,
     LocalSource, ModCommand, ModConsent, ModContributions, ModInfo, ModLogLine, ModPane, ModPin,
     ModPlan, ModProblem, ModProblems, ModSource, ModState, ModStatusItem, ModTab, ModTool,
-    ModsChanged, ModsList, ProblemSeverity, RemoveParams, StatusSide,
+    ModsChanged, ModsList, ProblemSeverity, RemoveParams, SecretSettingParams, SecretSettingResult,
+    SettingKeyParams, StatusSide,
 };
 use coqo_protocol::{Access, ErrorObject, EventFeed, Router, SeqLog};
+use futures_util::StreamExt as _;
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 pub use api::{ApiServer, MAX_IN_FLIGHT, MAX_SUBSCRIPTIONS, ModApi};
 pub use conn::{CallError, ModConn, ModHandler, NoHandler};
@@ -70,6 +79,7 @@ pub use git::{GitHubIds, RepositoryIds};
 pub use host::{ENV_ALLOWLIST, Host, HostConfig, ManagedRuntimes, env_allowed, resolve_program};
 pub use modlog::MAX_LOG_LINE_BYTES;
 pub use runtime::{LOG_LINES, ModLaunch, ModRuntime, RuntimeState, StubRuntime};
+pub use settings::{ModSettings, ModSettingsSource};
 pub use upstream::{LinkHost, Round, UpstreamConfig, check_for_updates_on, link_hosts};
 pub use views::ViewRouter;
 pub use writes::ModWrites;
@@ -134,6 +144,8 @@ pub struct Mods {
     rounds: tokio::sync::watch::Sender<Round>,
     /// Told when a mod is turned off or removed.
     lifecycle: OnceLock<Arc<dyn ModLifecycle>>,
+    /// The mods' own settings (#944).
+    settings: Arc<ModSettings>,
 }
 
 #[derive(Debug)]
@@ -302,6 +314,7 @@ fn contributions(m: &Manifest) -> ModContributions {
                 order: s.order,
             })
             .collect(),
+        settings: m.settings.iter().map(settings::declaration).collect(),
     }
 }
 
@@ -411,6 +424,17 @@ impl Mods {
         runtime: impl FnOnce(ModChanges) -> Arc<dyn ModRuntime>,
         repository_ids: Arc<dyn RepositoryIds>,
     ) -> Arc<Self> {
+        Self::open_full(data, runtime, repository_ids, ModSettings::detached())
+    }
+
+    /// [`Self::open_with`], with the mods' own settings kept in `settings`
+    /// (the daemon's: its settings file and keychain).
+    pub fn open_full(
+        data: &Path,
+        runtime: impl FnOnce(ModChanges) -> Arc<dyn ModRuntime>,
+        repository_ids: Arc<dyn RepositoryIds>,
+        settings: Arc<ModSettings>,
+    ) -> Arc<Self> {
         let changes = ModChanges::new();
         let runtime = runtime(changes.clone());
         let mods = Self {
@@ -429,10 +453,12 @@ impl Mods {
             upstream_config: std::sync::OnceLock::new(),
             rounds: tokio::sync::watch::channel(Round::default()).0,
             lifecycle: OnceLock::new(),
+            settings,
         };
         {
             let mut inner = mods.inner.try_lock().expect("not shared yet");
             mods.load_lock(&mut inner);
+            mods.sync_settings(&inner);
             // Nothing runs yet, so nothing needs stopping: start what may run.
             for id in mods.ids(&inner) {
                 mods.start_if_allowed(&mut inner, &id);
@@ -451,6 +477,52 @@ impl Mods {
 
     fn lock_path(&self) -> PathBuf {
         Lock::path_in(&self.data)
+    }
+
+    /// Tell the mods' settings what each loaded manifest declares.
+    fn sync_settings(&self, inner: &Inner) {
+        self.settings.declare(
+            inner
+                .loaded
+                .iter()
+                .filter_map(|(id, l)| Some((id.clone(), l.manifest.as_ref()?.settings.clone())))
+                .collect::<BTreeMap<_, _>>(),
+        );
+    }
+
+    /// Give mod `id`'s running process its settings when they changed, and
+    /// tell the list (a value or "Needs setup" may have changed).
+    async fn push_settings(&self, id: &str) {
+        if let Some(now) = self.settings.changed(id).await {
+            self.runtime.settings_changed(id, now);
+            self.changes.notify();
+        }
+    }
+
+    /// Follow the settings file until `shutdown`: a change to a mod's
+    /// settings reaches the mod as `settings/changed` (#944).
+    pub fn follow_settings(self: &Arc<Self>, shutdown: CancellationToken) {
+        let Some(feed) = self.settings.service().and_then(|s| s.follow().ok()) else {
+            return;
+        };
+        let mods = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut events = feed.events;
+            loop {
+                tokio::select! {
+                    () = shutdown.cancelled() => break,
+                    event = events.next() => {
+                        if event.is_none() {
+                            break;
+                        }
+                        let Some(mods) = mods.upgrade() else { break };
+                        for id in mods.settings.ids() {
+                            mods.push_settings(&id).await;
+                        }
+                    }
+                }
+            }
+        });
     }
 
     /// Read the lock and every locked mod's manifest.
@@ -611,7 +683,12 @@ impl Mods {
             consent: m
                 .zip(loaded.consent_sha256.as_deref())
                 .map(|(m, hash)| consent(m, &loaded.dir, hash, granted(entry, loaded))),
-            contributions: m.map(contributions).unwrap_or_default(),
+            contributions: m
+                .map(|m| ModContributions {
+                    settings: self.settings.describe(id, &m.settings),
+                    ..contributions(m)
+                })
+                .unwrap_or_default(),
         })
     }
 
@@ -627,6 +704,9 @@ impl Mods {
                 mods: Vec::new(),
                 lock_problem: Some(e.message),
             };
+        }
+        for id in self.ids(&inner) {
+            self.settings.learn_secrets(&id).await;
         }
         ModsList {
             mods: self
@@ -763,6 +843,8 @@ impl Mods {
             }
         };
         let mut entry = LockedMod::new(id.clone(), lock_source);
+        // Secrets kept when it was removed before are still its own.
+        entry.secret_settings = self.settings.secrets_in_keychain(&id, &m.settings).await;
         if params.enable {
             entry.enabled = true;
             entry.grant = Some(grant_for(m, hash));
@@ -775,6 +857,8 @@ impl Mods {
         inner
             .loaded
             .insert(id.clone(), Loaded::read(&self.data, &entry));
+        self.sync_settings(&inner);
+        self.settings.learn_secrets(&id).await;
         self.reconcile(&mut inner, &id).await;
         self.changes.notify();
         tracing::info!(target: "mod", id = %id, enabled = entry.enabled, from = how, "mod installed");
@@ -805,6 +889,7 @@ impl Mods {
             (None, _) => Err(invalid_manifest(&loaded.checked)),
         };
         inner.loaded.insert(id.clone(), loaded);
+        self.sync_settings(&inner);
         if result.is_ok() {
             self.save(&mut inner, next)?;
         }
@@ -843,6 +928,16 @@ impl Mods {
         self.usable(&mut inner).await?;
         let mut next = Self::current_lock(&inner);
         let removed = next.remove(&id).ok_or_else(|| unknown(&id))?;
+        // Every secret setting it may have in the keychain: those ever set,
+        // and those its manifest declares now.
+        let mut secret_keys = removed.secret_settings.clone();
+        if let Some(m) = inner.loaded.get(&id).and_then(|l| l.manifest.as_ref()) {
+            for s in m.settings.iter().filter(|s| s.is_secret()) {
+                if !secret_keys.contains(&s.key) {
+                    secret_keys.push(s.key.clone());
+                }
+            }
+        }
         // The bare clone stays while another mod comes from it.
         let unused_clone = match &removed.source {
             LockSource::Git(pin) => {
@@ -856,10 +951,12 @@ impl Mods {
         };
         self.save(&mut inner, next)?;
         inner.loaded.remove(&id);
+        self.sync_settings(&inner);
         self.reconcile(&mut inner, &id).await;
         if let Some(lifecycle) = self.lifecycle.get() {
             lifecycle.removed(&id).await;
         }
+        self.settings.forget(&id, &secret_keys, keep_data).await;
         // The id is a valid mod id (the lock checks it), so these stay
         // inside the data directory. Pinned folders are read-only.
         let warn = |what: &str, e: std::io::Error| {
@@ -897,6 +994,7 @@ impl Mods {
         inner
             .loaded
             .insert(id.clone(), Loaded::read(&self.data, &entry));
+        self.sync_settings(&inner);
         if inner.started.remove(&id).is_some() {
             self.runtime.stop(&id).await;
         }
@@ -928,6 +1026,70 @@ impl Mods {
     }
 }
 
+impl Mods {
+    /// Mod `id`'s secret setting `key`, as its manifest declares it now.
+    fn secret_setting(inner: &Inner, id: &str, key: &str) -> Result<(), ErrorObject> {
+        let loaded = inner.loaded.get(id).ok_or_else(|| unknown(id))?;
+        let Some(m) = loaded.manifest.as_ref() else {
+            return Err(invalid_manifest(&loaded.checked));
+        };
+        match m.setting(key) {
+            Some(s) if s.is_secret() => Ok(()),
+            _ => Err(ErrorObject::invalid_params(format!(
+                "`{key}` is not a secret setting of the mod `{id}`"
+            ))),
+        }
+    }
+
+    /// `mods/setSecretSetting`: into the keychain, never anywhere else. The
+    /// lock remembers the key (not the value), so removing the mod deletes
+    /// it even if a later manifest no longer declares it.
+    pub async fn set_secret_setting(
+        &self,
+        p: SecretSettingParams,
+    ) -> Result<SecretSettingResult, ErrorObject> {
+        let SecretSettingParams { id, key, value } = p;
+        {
+            let mut inner = self.inner.lock().await;
+            self.usable(&mut inner).await?;
+            let mut next = Self::current_lock(&inner);
+            let entry = next.get_mut(&id).ok_or_else(|| unknown(&id))?;
+            Self::secret_setting(&inner, &id, &key)?;
+            if value.expose().is_empty() {
+                return Err(ErrorObject::invalid_params("The value is empty"));
+            }
+            if !entry.secret_settings.contains(&key) {
+                entry.secret_settings.push(key.clone());
+                self.save(&mut inner, next)?;
+            }
+            self.settings.set_secret(&id, &key, value).await?;
+        }
+        self.push_settings(&id).await;
+        self.changes.notify();
+        Ok(SecretSettingResult { set: true })
+    }
+
+    /// `mods/clearSecretSetting`: out of the keychain.
+    pub async fn clear_secret_setting(
+        &self,
+        p: SettingKeyParams,
+    ) -> Result<SecretSettingResult, ErrorObject> {
+        let SettingKeyParams { id, key } = p;
+        {
+            let mut inner = self.inner.lock().await;
+            self.usable(&mut inner).await?;
+            if Self::current_lock(&inner).get(&id).is_none() {
+                return Err(unknown(&id));
+            }
+            Self::secret_setting(&inner, &id, &key)?;
+            self.settings.clear_secret(&id, &key).await?;
+        }
+        self.push_settings(&id).await;
+        self.changes.notify();
+        Ok(SecretSettingResult { set: false })
+    }
+}
+
 /// What an install puts in the lock, once it is checked.
 enum Pending {
     Local(PathBuf),
@@ -951,7 +1113,7 @@ pub fn register(router: Router, mods: Arc<Mods>) -> Router {
     let log = Arc::clone(&mods.changes.log);
     let m = || Arc::clone(&mods);
     let (list, inspect, install, enable, disable, remove) = (m(), m(), m(), m(), m(), m());
-    let (restart, log_lines, check) = (m(), m(), m());
+    let (restart, log_lines, check, set_secret, clear_secret) = (m(), m(), m(), m(), m());
     router
         .method_with::<mm::List, _, _>(Access::daemon(), move |_, ListParams {}| {
             let mods = Arc::clone(&list);
@@ -986,6 +1148,20 @@ pub fn register(router: Router, mods: Arc<Mods>) -> Router {
             move |_, p: mm::CheckUpdatesParams| {
                 let mods = Arc::clone(&check);
                 async move { mods.check_updates(p).await }
+            },
+        )
+        .method_with::<mm::SetSecretSetting, _, _>(
+            Access::daemon(),
+            move |_, p: SecretSettingParams| {
+                let mods = Arc::clone(&set_secret);
+                async move { mods.set_secret_setting(p).await }
+            },
+        )
+        .method_with::<mm::ClearSecretSetting, _, _>(
+            Access::daemon(),
+            move |_, p: SettingKeyParams| {
+                let mods = Arc::clone(&clear_secret);
+                async move { mods.clear_secret_setting(p).await }
             },
         )
         .topic_with::<mm::Changes, _, _>(Access::daemon(), move |_, _, _| {

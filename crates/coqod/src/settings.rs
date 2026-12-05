@@ -31,6 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use coqo_kernel::contrib::SettingScope;
+use coqo_mods::manifest::{Setting as ModSetting, settings_table};
 use coqo_protocol::methods::codes::{
     INVALID_SETTING, IO_ERROR, SETTINGS_FILE_INVALID, UNKNOWN_SETTING,
 };
@@ -356,33 +357,62 @@ impl SettingsService {
         let value = p.value.filter(|v| !v.is_null());
         {
             let state = self.lock();
-            let Some(field) = state.schema.field(&p.key) else {
+            let check = |user_only: bool, check: &dyn Fn(&Value) -> Result<(), String>| {
+                if p.workspace.is_some() && user_only {
+                    return Err(ErrorObject::new(
+                        INVALID_SETTING,
+                        format!(
+                            "`{}` can only be set in your user settings, not a workspace's",
+                            p.key
+                        ),
+                    ));
+                }
+                if let Some(v) = &value {
+                    check(v).map_err(|e| {
+                        ErrorObject::new(INVALID_SETTING, format!("`{}`: {e}", p.key))
+                    })?;
+                }
+                Ok(())
+            };
+            if let Some(field) = state.schema.field(&p.key) {
+                check(field.scope == SettingScope::User, &|v| field.check_value(v))?;
+            } else if let Some((_, setting)) = state.schema.mod_setting(&p.key) {
+                // A mod's setting (#944): the user's file only; a secret
+                // never goes in a file.
+                if setting.is_secret() {
+                    return Err(ErrorObject::new(
+                        INVALID_SETTING,
+                        format!(
+                            "`{}` is a secret: it is kept in your keychain (mods/setSecretSetting), never in a file",
+                            p.key
+                        ),
+                    ));
+                }
+                check(true, &|v| setting.check_value(v))?;
+            } else {
                 return Err(ErrorObject::new(
                     UNKNOWN_SETTING,
                     format!("`{}` is not a known setting", p.key),
                 ));
-            };
-            if p.workspace.is_some() && field.scope == SettingScope::User {
-                return Err(ErrorObject::new(
-                    INVALID_SETTING,
-                    format!(
-                        "`{}` can only be set in your user settings, not a workspace's",
-                        p.key
-                    ),
-                ));
-            }
-            if let Some(v) = &value {
-                field
-                    .check_value(v)
-                    .map_err(|e| ErrorObject::new(INVALID_SETTING, format!("`{}`: {e}", p.key)))?;
             }
         }
         if let Some(workspace) = &p.workspace {
             self.track(workspace).await?;
         }
+        self.write(p.workspace.as_ref(), &p.key, value.as_ref())
+    }
+
+    /// Write `key` (or remove it, with `None`) in the user's file or
+    /// `workspace`'s, keeping everything else; publish the change.
+    fn write(
+        &self,
+        workspace: Option<&WorkspaceId>,
+        key: &str,
+        value: Option<&Value>,
+    ) -> Result<SetResult, ErrorObject> {
         let mut guard = self.lock();
         let state = &mut *guard;
-        let tracked = match &p.workspace {
+        let tracked = match workspace {
             None => &mut state.user,
             Some(w) => state.workspaces.get_mut(w).ok_or_else(|| {
                 ErrorObject::internal("the workspace's settings are not followed")
@@ -393,7 +423,7 @@ impl SettingsService {
         // Settings under a former key move to their key first, so this
         // write can't collide with one (#556).
         let written = migrate(&state.schema, tracked, &text)
-            .and_then(|text| file::write_value(&tracked.label(), &text, &p.key, value.as_ref()));
+            .and_then(|text| file::write_value(&tracked.label(), &text, key, value));
         let out = match written {
             Ok(out) => out,
             Err(file::WriteError::Syntax(problem)) => {
@@ -416,7 +446,7 @@ impl SettingsService {
                     format!("cannot write {}: {e}", tracked.path.display()),
                 )
             })?;
-            tracing::info!(key = %p.key, path = %tracked.path.display(), "setting written");
+            tracing::info!(key = %key, path = %tracked.path.display(), "setting written");
             if tracked.reload() {
                 self.changed(state);
             }
@@ -424,6 +454,38 @@ impl SettingsService {
         Ok(SetResult {
             generation: state.generation,
         })
+    }
+
+    /// Take `mods` as the installed mods' own settings, by mod id (#944);
+    /// publish when that changed what the files mean.
+    pub fn set_mod_settings(&self, mods: BTreeMap<String, Vec<ModSetting>>) {
+        let mut state = self.lock();
+        if state.schema.mods() != &mods {
+            state.schema = state.schema.clone().with_mods(mods);
+            self.changed(&mut state);
+        }
+    }
+
+    /// Mod `id`'s settings the user's file sets with a valid value, by the
+    /// setting's key (`host`). Never a secret: those aren't read from files.
+    pub fn mod_values(&self, id: &str) -> BTreeMap<String, Value> {
+        let state = self.lock();
+        state
+            .user
+            .view(&state.schema)
+            .values
+            .into_iter()
+            .filter_map(|(key, value)| {
+                let (mod_id, setting) = state.schema.mod_setting(&key)?;
+                (mod_id == id && !setting.is_secret()).then(|| (setting.key.clone(), value))
+            })
+            .collect()
+    }
+
+    /// Delete mod `id`'s table, `[mods."<id>"]`, from the user's file,
+    /// keeping everything else as written: the mod was removed.
+    pub fn remove_mod_values(&self, id: &str) -> Result<(), ErrorObject> {
+        self.write(None, &settings_table(id), None).map(|_| ())
     }
 
     /// The value `key` is set to for `workspace` (`None`: the user's): the

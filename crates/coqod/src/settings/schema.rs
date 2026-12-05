@@ -3,12 +3,19 @@
 //! The settings schema: what mods contribute to the `settings` and
 //! `settings_sections` points, grouped into the settings page's sections,
 //! and the check of a file's values against it.
+//!
+//! Installed process mods' own settings (#944, ADR 0055 "Mod settings")
+//! are part of it too ([`Schema::with_mods`]): user-only fields under
+//! `mods."<id>"`, checked by their manifest's rules. They aren't sections
+//! of the settings page (the Mods page draws them), and a `secret` one is
+//! never read from a file: it lives in the keychain.
 
 use std::collections::BTreeMap;
 
 use coqo_kernel::ContributionRegistry;
 use coqo_kernel::contrib::{Setting, SettingScope, SettingType, SettingsSection};
 use coqo_kernel::points;
+use coqo_mods::manifest::{Setting as ModSetting, parse_settings_key, settings_table};
 use coqo_protocol::methods::settings::{
     FieldInfo, FieldKind, FieldScope, FileSettings, SectionInfo, SettingsProblem,
 };
@@ -25,6 +32,8 @@ pub struct Schema {
     fields: BTreeMap<String, Setting>,
     /// A former key of a field, with the field's key.
     former: BTreeMap<String, String>,
+    /// Each installed mod's own settings, by mod id.
+    mods: BTreeMap<String, Vec<ModSetting>>,
 }
 
 /// "claude" → "Claude", "lang-web" → "Lang web".
@@ -139,6 +148,7 @@ impl Schema {
             sections: list.into_iter().map(|b| b.info).collect(),
             fields,
             former,
+            mods: BTreeMap::new(),
         };
         for problem in schema.collisions() {
             tracing::error!("settings schema: {problem}");
@@ -216,6 +226,73 @@ impl Schema {
         self.fields.get(key)
     }
 
+    /// This schema with `mods`' own settings (by mod id) in place of the
+    /// ones it had.
+    #[must_use]
+    pub fn with_mods(mut self, mods: BTreeMap<String, Vec<ModSetting>>) -> Self {
+        self.mods = mods;
+        self
+    }
+
+    /// The mods' own settings, by mod id.
+    pub fn mods(&self) -> &BTreeMap<String, Vec<ModSetting>> {
+        &self.mods
+    }
+
+    /// The mod setting a key `mods."<id>".<key>` names, with its mod's id;
+    /// `None` for another key, a mod that isn't installed or a key it
+    /// doesn't declare.
+    pub fn mod_setting(&self, key: &str) -> Option<(&str, &ModSetting)> {
+        let (id, key) = parse_settings_key(key)?;
+        let (id, settings) = self.mods.get_key_value(id)?;
+        Some((id.as_str(), settings.iter().find(|s| s.key == key)?))
+    }
+
+    /// Whether `key` is under a mod's table, `mods."<id>"`, of any mod.
+    fn under_a_mod(key: &str) -> Option<&str> {
+        let rest = key.strip_prefix(coqo_mods::manifest::SETTINGS_TABLE)?;
+        let rest = rest.strip_prefix(".\"")?;
+        let (id, _) = rest.split_once('"')?;
+        Some(id)
+    }
+
+    /// A problem with a value under `mods."<id>"`, or `None` when it is
+    /// valid. `Some(None)`: quietly ignored (a mod that isn't installed:
+    /// its settings were kept when it was removed).
+    fn check_mod_value(
+        &self,
+        key: &str,
+        value: &Value,
+        workspace_file: bool,
+    ) -> Option<Option<String>> {
+        let id = Self::under_a_mod(key)?;
+        if workspace_file {
+            return Some(Some(format!(
+                "`{key}` can only be set in your user settings, not a workspace's"
+            )));
+        }
+        if !self.mods.contains_key(id) {
+            return Some(None);
+        }
+        let Some((_, setting)) = self.mod_setting(key) else {
+            return Some(Some(format!(
+                "`{key}` is not a setting of the mod `{id}` (`{}`)",
+                settings_table(id)
+            )));
+        };
+        if setting.is_secret() {
+            return Some(Some(format!(
+                "`{key}` is a secret: Coqo keeps it in your keychain, never in a file; this one is ignored"
+            )));
+        }
+        Some(
+            setting
+                .check_value(value)
+                .err()
+                .map(|e| format!("`{key}`: {e}")),
+        )
+    }
+
     /// Check a file's `raw` values: the valid ones, and a problem for each
     /// other one. In a workspace file, user-only settings are problems too.
     pub fn check(
@@ -244,6 +321,16 @@ impl Schema {
                 continue;
             }
             let raw = raw_value;
+            if let Some(outcome) = self.check_mod_value(key, &raw.value, workspace_file) {
+                match outcome {
+                    Some(message) => problems.push(problem(message)),
+                    None if !workspace_file && self.mod_setting(key).is_some() => {
+                        values.insert(key.to_owned(), raw.value.clone());
+                    }
+                    None => {}
+                }
+                continue;
+            }
             let Some(field) = self.field(key) else {
                 problems.push(problem(format!("`{key}` is not a known setting")));
                 continue;
@@ -470,6 +557,52 @@ mod tests {
             problems[0]
                 .message
                 .contains("only be set in your user settings")
+        );
+    }
+
+    /// A mod's own settings (#944): checked by its manifest's rules, from
+    /// the user's file only; a secret is never read from a file; a removed
+    /// mod's kept table is quietly ignored.
+    #[test]
+    fn mod_settings_are_user_only_and_never_secrets_from_files() {
+        let manifest = coqo_mods::manifest::parse(
+            "api = 1\nid = \"me.jira\"\nname = \"J\"\nversion = \"0.1.0\"\nrun = [\"x\"]\n\
+             [[settings]]\nkey = \"host\"\ntitle = \"Host\"\ntype = \"string\"\nhttps = true\n\
+             [[settings]]\nkey = \"token\"\ntitle = \"Token\"\ntype = \"secret\"\n",
+        )
+        .manifest
+        .unwrap();
+        let s = schema().with_mods([("me.jira".to_owned(), manifest.settings)].into());
+        let text = "[mods]\n[mods.\"me.jira\"]\nhost = \"https://a.example\"\ntoken = \"hunter2-canary\"\nnope = 1\n\
+                    [mods.\"me.gone\"]\nhost = \"kept\"\n";
+        let raw = parse("s", text).unwrap();
+        let (values, problems) = s.check(&raw, false);
+        assert_eq!(
+            values,
+            [(
+                "mods.\"me.jira\".host".to_owned(),
+                json!("https://a.example")
+            )]
+            .into()
+        );
+        let messages: Vec<_> = problems.iter().map(|p| p.message.as_str()).collect();
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert!(
+            messages[0].contains("is not a setting of the mod `me.jira`"),
+            "{messages:?}"
+        );
+        assert!(messages[1].contains("is a secret"), "{messages:?}");
+        assert!(messages.iter().all(|m| !m.contains("hunter2")));
+        let bad = parse("s", "[mods.\"me.jira\"]\nhost = \"http://a\"\n").unwrap();
+        assert!(s.check(&bad, false).1[0].message.contains("https"));
+        // A workspace's file: none of it, whatever the mod.
+        let (values, problems) = s.check(&raw, true);
+        assert!(values.is_empty());
+        assert_eq!(problems.len(), 4);
+        assert!(
+            problems
+                .iter()
+                .all(|p| p.message.contains("only be set in your user settings"))
         );
     }
 }

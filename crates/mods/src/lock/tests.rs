@@ -284,3 +284,21 @@ fn hand_written_datetimes_are_read_as_text() {
         "2026-12-05T09:00:00Z"
     );
 }
+
+/// The keys of secret settings that were set (#944) round trip, names
+/// only; none is written when there are none.
+#[test]
+fn secret_setting_keys_round_trip() {
+    let mut lock = Lock::parse(&example()).unwrap();
+    assert!(lock.get("acme.deploys").unwrap().secret_settings.is_empty());
+    assert!(!lock.to_toml().contains("secret_settings"));
+    lock.get_mut("acme.deploys").unwrap().secret_settings = vec!["token".into()];
+    let written = lock.to_toml();
+    assert!(
+        written.contains("secret_settings = [\"token\"]"),
+        "{written}"
+    );
+    assert_eq!(Lock::parse(&written).unwrap(), lock);
+    let bad = example().replace("pinned_by = \"kept\"", "secret_settings = \"token\"");
+    assert!(Lock::parse(&bad).is_err());
+}

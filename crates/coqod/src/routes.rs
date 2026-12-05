@@ -54,35 +54,69 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     let router = secrets::register(router, ctx.secrets.clone());
     code_hosts::keep_git_hosts(&ctx.code_hosts, ctx.git_hosts.clone(), ctx.shutdown.clone());
     let router = code_hosts::register(router, ctx.code_hosts.clone(), ctx.shutdown.clone());
+    // Services, one line each. The workspaces and the settings come first:
+    // mods read their own settings when they start (#944).
+    let workspaces =
+        Arc::new(WorkspaceService::open(ctx.data.clone())?.with_trash(ctx.trash.clone()));
+    let router = workspace::register(router, Arc::clone(&workspaces));
+    // The daemon stopping frees every workspace's watcher at once (#859).
+    {
+        let (workspaces, shutdown) = (Arc::downgrade(&workspaces), ctx.shutdown.clone());
+        tokio::spawn(async move {
+            shutdown.cancelled().await;
+            if let Some(w) = workspaces.upgrade() {
+                w.stop_watching();
+            }
+        });
+    }
+    let settings_service = SettingsService::open(
+        &ctx.config_dir,
+        Some(ctx.registries.clone()),
+        Some(Arc::clone(&workspaces)),
+        settings::POLL,
+        ctx.shutdown.clone(),
+    );
+    let router = settings::register(router, Arc::clone(&settings_service));
     // Mods (ADR 0055): the lock and the installed mods' manifests (#924),
     // run by the mod host (#926). The daemon stops them as it exits. Their
     // views, events and commands go through the view router (#927); the
     // handler is in place before the first mod starts.
+    // Their own settings (#944): in the settings file and the keychain.
+    let mod_settings =
+        mods::ModSettings::new(Some(Arc::clone(&settings_service)), ctx.secrets.clone());
     let views = mods::ViewRouter::new(&ctx.mod_host);
     // Mods' writes (#938): served once the services below exist.
     let mod_writes = Arc::new(mods::ModWrites::default());
-    let mods = mods::Mods::open(ctx.data.root(), |changes| {
-        let host = mods::Host::new(changes, ctx.mod_host.clone());
-        host.set_handler(Arc::new(mods::ModDispatch::new(
-            Arc::clone(&views),
-            // What mods may ask for (#928): answered by this router, once
-            // the daemon serves it.
-            Arc::new(
-                mods::ModApi::new(
-                    ctx.mod_api.clone(),
-                    ctx.auth.daemon_token(),
-                    ctx.secrets.clone(),
-                )
-                .with_writes(Arc::clone(&mod_writes)),
-            ),
-        )));
-        let stopping = Arc::clone(&host);
-        ctx.exit_work.on_exit(
-            ctx.shutdown.clone(),
-            async move { stopping.stop_all().await },
-        );
-        host
-    });
+    let source: Arc<dyn mods::ModSettingsSource> = Arc::new(Arc::clone(&mod_settings));
+    let mods = mods::Mods::open_full(
+        ctx.data.root(),
+        |changes| {
+            let host = mods::Host::new(changes, ctx.mod_host.clone());
+            host.set_settings(source);
+            host.set_handler(Arc::new(mods::ModDispatch::new(
+                Arc::clone(&views),
+                // What mods may ask for (#928): answered by this router, once
+                // the daemon serves it.
+                Arc::new(
+                    mods::ModApi::new(
+                        ctx.mod_api.clone(),
+                        ctx.auth.daemon_token(),
+                        ctx.secrets.clone(),
+                    )
+                    .with_writes(Arc::clone(&mod_writes)),
+                ),
+            )));
+            let stopping = Arc::clone(&host);
+            ctx.exit_work.on_exit(
+                ctx.shutdown.clone(),
+                async move { stopping.stop_all().await },
+            );
+            host
+        },
+        Arc::new(mods::GitHubIds::for_daemon()),
+        mod_settings,
+    );
+    mods.follow_settings(ctx.shutdown.clone());
     views.attach(&mods, ctx.shutdown.clone());
     mods.on_lifecycle(Arc::clone(&mod_writes) as Arc<dyn mods::ModLifecycle>);
     {
@@ -105,34 +139,12 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     );
     let mcp_tool_service = McpToolService::new();
     let router = mcp_tools::register(router, Arc::clone(&mcp_tool_service));
-    // Services, one line each.
-    let workspaces =
-        Arc::new(WorkspaceService::open(ctx.data.clone())?.with_trash(ctx.trash.clone()));
-    let router = workspace::register(router, Arc::clone(&workspaces));
     // Tools for agents developing a mod in their workspace (#960).
     mods::devtools::register(
         &mcp_tool_service,
         Arc::clone(&mods),
         Arc::clone(&workspaces),
     );
-    // The daemon stopping frees every workspace's watcher at once (#859).
-    {
-        let (workspaces, shutdown) = (Arc::downgrade(&workspaces), ctx.shutdown.clone());
-        tokio::spawn(async move {
-            shutdown.cancelled().await;
-            if let Some(w) = workspaces.upgrade() {
-                w.stop_watching();
-            }
-        });
-    }
-    let settings_service = SettingsService::open(
-        &ctx.config_dir,
-        Some(ctx.registries.clone()),
-        Some(Arc::clone(&workspaces)),
-        settings::POLL,
-        ctx.shutdown.clone(),
-    );
-    let router = settings::register(router, Arc::clone(&settings_service));
     // The upstream check of git mods (#932): 60 s after start, then daily,
     // while `mods.check_for_updates` is on. It never updates a mod.
     mods.start_upstream_checks(

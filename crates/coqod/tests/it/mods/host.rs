@@ -128,6 +128,9 @@ async fn a_mod_runs_after_its_handshake_and_a_wrong_api_fails() {
                 "coqo/unsubscribe",
             ],
             "primitives": coqod::mods::views::primitives(),
+            // No `[[settings]]`: none, and none missing (#944).
+            "settings": {},
+            "missing": [],
         })
     );
     assert!(data_dir.is_dir(), "the host creates the mod's data folder");

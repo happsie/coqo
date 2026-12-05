@@ -12,6 +12,7 @@ mod api;
 mod devtools;
 mod host;
 mod search;
+mod settings;
 mod views;
 mod writes;
 

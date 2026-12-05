@@ -744,7 +744,7 @@ export type Hunk = {
   section?: string | null;
 };
 
-/** Params of `initialize`. */
+/** Params of `initialize`. coqod never logs them: `settings` may hold a secret. */
 export type InitializeParams = {
   /** The mod API coqod speaks with this mod: its manifest's `api`. */
   api: number;
@@ -754,10 +754,14 @@ export type InitializeParams = {
   granted: Array<string>;
   /** The protocol methods this Coqo lets a mod call (with their permission granted), for feature checks. */
   methods: Array<string>;
+  /** The `required` settings without a value, by key. */
+  missing?: Array<string>;
   /** The mod itself. */
   mod: ModSelf;
   /** The view tree primitives this Coqo draws, for feature checks. */
   primitives: Array<string>;
+  /** The mod's own settings by key (ADR 0055, "Mod settings"): the user's value, else the default; secrets included, from the keychain. A setting with neither is absent. */
+  settings?: SettingValues;
 };
 
 /** Result of `initialize`. */
@@ -1443,6 +1447,17 @@ export type SessionSnapshot = {
   turns: number;
   /** The latest usage. */
   usage?: Usage | null;
+};
+
+/** A mod's settings by key, secrets included. Its `Debug` shows the keys only, so a secret can't reach a log line through it. */
+export type SettingValues = Record<string, unknown>;
+
+/** Params of `settings/changed`: the mod's settings after a change. */
+export type SettingsChangedParams = {
+  /** The `required` settings without a value, by key. */
+  missing: Array<string>;
+  /** Every declared setting by key: the user's value, else the default. A secret is here when it is set. A setting with neither is absent. */
+  settings: SettingValues;
 };
 
 /** How important a note is. */

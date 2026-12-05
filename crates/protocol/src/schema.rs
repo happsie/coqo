@@ -1149,6 +1149,16 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "Run a mod's palette command; the answer may carry an action for the window.",
         ),
+        request::<mods::SetSecretSetting>(
+            g,
+            "client→server",
+            "Put a value for a mod's secret setting into the OS keychain; nothing reads it back (daemon token only).",
+        ),
+        request::<mods::ClearSecretSetting>(
+            g,
+            "client→server",
+            "Remove a mod's secret setting from the OS keychain (daemon token only).",
+        ),
         request::<settings::Get>(
             g,
             "client→server",
@@ -1750,8 +1760,8 @@ fn mod_schema() -> (Value, Map<String, Value>, Vec<ModApiEntry>) {
     use crate::modview::{ViewAction, ViewEvent, ViewNode};
     use crate::modwire::{
         ActionResult, CommandRunParams, InitializeParams, InitializeResult, LogParams,
-        QuestionAnsweredParams, ShutdownParams, ShutdownResult, ViewCloseParams, ViewEventParams,
-        ViewOpenParams, ViewRenderParams,
+        QuestionAnsweredParams, SettingsChangedParams, ShutdownParams, ShutdownResult,
+        ViewCloseParams, ViewEventParams, ViewOpenParams, ViewRenderParams,
     };
     let mut g = SchemaSettings::draft2020_12().into_generator();
     g.subschema_for::<ViewNode>();
@@ -1767,6 +1777,7 @@ fn mod_schema() -> (Value, Map<String, Value>, Vec<ModApiEntry>) {
     g.subschema_for::<ViewRenderParams>();
     g.subschema_for::<ViewEventParams>();
     g.subschema_for::<CommandRunParams>();
+    g.subschema_for::<SettingsChangedParams>();
     g.subschema_for::<ActionResult>();
     g.subschema_for::<QuestionAnsweredParams>();
     g.subschema_for::<crate::modapi::ModForbidden>();
@@ -2141,6 +2152,8 @@ fn schema_covers_the_application_methods() {
         mods::Event::NAME,
         mods::RunCommand::NAME,
         mods::CheckUpdates::NAME,
+        mods::SetSecretSetting::NAME,
+        mods::ClearSecretSetting::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "request", "{name}");
     }

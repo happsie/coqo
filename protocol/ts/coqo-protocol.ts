@@ -3399,6 +3399,8 @@ export type ModContributions = {
   commands?: Array<ModCommand>;
   /** Its side menu panes. */
   panes?: Array<ModPane>;
+  /** Its own settings (ADR 0055, "Mod settings"), in the manifest's order. In `mods/list`, with whether each is set and its value. */
+  settings?: Array<ModSetting>;
   /** Its status bar items. */
   statusItems?: Array<ModStatusItem>;
   /** Its tabs. */
@@ -3565,6 +3567,45 @@ export type ModSearchResults = {
   /** How many repositories match in all (GitHub lists the first 1,000). */
   total: number;
 };
+
+/** One of a mod's settings, as its manifest declares it, and in `mods/list` its state. A secret's value is never here. */
+export type ModSetting = {
+  /** Its value when the user set none. */
+  default?: unknown;
+  /** One line about it. */
+  description?: string | null;
+  /** A `string`'s value must be an `https` URL. */
+  https?: boolean;
+  /** A `number` must be whole. */
+  integer?: boolean;
+  /** Its key in the mod (`host`). */
+  key: string;
+  /** A `number`'s highest value. */
+  max?: number | null;
+  /** A `number`'s lowest value. */
+  min?: number | null;
+  /** `mods/list` only: it is required and has no value, so the mod's card says "Needs setup". */
+  missing?: boolean;
+  /** A `select`'s choices. */
+  options?: Array<string>;
+  /** A `string`'s whole value must match this regular expression. */
+  pattern?: string | null;
+  /** Shown in an empty field. */
+  placeholder?: string | null;
+  /** The mod needs a value. */
+  required?: boolean;
+  /** `mods/list` only: the user set it (a secret: it is in the keychain). */
+  set?: boolean;
+  /** Its title. */
+  title: string;
+  /** What it holds. */
+  type: ModSettingType;
+  /** `mods/list` only: the user's value of a setting that isn't a secret. */
+  value?: unknown;
+};
+
+/** What kind of value a mod's setting holds. */
+export type ModSettingType = "string" | "secret" | "boolean" | "number" | "select";
 
 /** Where a mod comes from: `{ "git": { url, ref?, subdir? } }` or `{ "local": { path } }`. */
 export type ModSource = {
@@ -4922,7 +4963,7 @@ export type ReleaseInfo = {
 export type RemoveParams = {
   /** The mod. */
   id: string;
-  /** Keep its data folder (`<data>/mod-data/<id>/`). */
+  /** Keep its data folder (`<data>/mod-data/<id>/`), its settings and its secret settings in the keychain. */
   keepData?: boolean;
 };
 
@@ -5525,6 +5566,22 @@ export type SearchSummary = {
 /** A secret value (a token, an API key). The daemon keeps it in the OS keychain and never logs or returns it. */
 export type Secret = string;
 
+/** Params of `mods/setSecretSetting`. The value is a [`Secret`]: never logged. */
+export type SecretSettingParams = {
+  /** The mod. */
+  id: string;
+  /** The setting's key; a `secret` setting of its manifest. */
+  key: string;
+  /** The value, not empty. */
+  value: Secret;
+};
+
+/** Result of `mods/setSecretSetting` and `mods/clearSecretSetting`: never the value. */
+export type SecretSettingResult = {
+  /** Whether a value is in the keychain now. */
+  set: boolean;
+};
+
 /** Result of `secrets/status`. */
 export type SecretsStatus = {
   /** The keychain the daemon uses. */
@@ -6054,6 +6111,14 @@ export type SetTokenParams = {
   provider: string;
   /** The personal access token. */
   token: Secret;
+};
+
+/** Params of `mods/clearSecretSetting`. */
+export type SettingKeyParams = {
+  /** The mod. */
+  id: string;
+  /** The setting's key; a `secret` setting of its manifest. */
+  key: string;
 };
 
 /** One event of [`Changes`]: something changed; [`Get`] again. */
@@ -8284,6 +8349,10 @@ export interface Requests {
   "mods/event": { params: ViewEventParams; result: ActionResult };
   /** Run a mod's palette command; the answer may carry an action for the window. (client→server) */
   "mods/runCommand": { params: RunCommandParams; result: ActionResult };
+  /** Put a value for a mod's secret setting into the OS keychain; nothing reads it back (daemon token only). (client→server) */
+  "mods/setSecretSetting": { params: SecretSettingParams; result: SecretSettingResult };
+  /** Remove a mod's secret setting from the OS keychain (daemon token only). (client→server) */
+  "mods/clearSecretSetting": { params: SettingKeyParams; result: SecretSettingResult };
   /** The settings schema (sections and fields), the user's file and workspaces' files. (client→server) */
   "settings/get": { params: GetParams; result: GetResult };
   /** Write one setting to the user's or a workspace's settings.toml, keeping comments. (client→server) */

@@ -19,6 +19,13 @@ use std::sync::LazyLock;
 use regex::Regex;
 use toml::{Table, Value};
 
+mod settings;
+
+pub use settings::{
+    MAX_SETTINGS, Pattern, Setting, SettingType, TABLE as SETTINGS_TABLE, is_https_url,
+    parse_settings_key, settings_key, settings_table,
+};
+
 /// The manifest's file name, at the root of the mod's folder.
 pub const FILE_NAME: &str = "coqo-mod.toml";
 /// The largest manifest Coqo reads.
@@ -161,6 +168,16 @@ pub struct Manifest {
     pub status_items: Vec<StatusItem>,
     /// Its tools for agents.
     pub tools: Vec<Tool>,
+    /// Its own settings, drawn in its section of Settings → Mods. Not part
+    /// of the consent hash.
+    pub settings: Vec<Setting>,
+}
+
+impl Manifest {
+    /// The setting `key`.
+    pub fn setting(&self, key: &str) -> Option<&Setting> {
+        self.settings.iter().find(|s| s.key == key)
+    }
 }
 
 /// `[permissions]`.
@@ -506,6 +523,7 @@ const TOP_KEYS: &[&str] = &[
     "commands",
     "status_items",
     "tools",
+    "settings",
 ];
 
 /// Checks every field; `None` when a required one is missing or wrong (the
@@ -555,6 +573,7 @@ fn check(ck: &mut Ck, t: &Table) -> Option<Manifest> {
     let commands = check_commands(ck, t, &tabs);
     let status_items = check_status_items(ck, t);
     let tools = check_tools(ck, t);
+    let settings = settings::check_settings(ck, t);
     Some(Manifest {
         api: api?,
         id: id?,
@@ -570,6 +589,7 @@ fn check(ck: &mut Ck, t: &Table) -> Option<Manifest> {
         commands,
         status_items,
         tools,
+        settings,
     })
 }
 
