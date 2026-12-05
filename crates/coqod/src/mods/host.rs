@@ -53,9 +53,13 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::conn::{CallError, ModConn, ModHandler, NoHandler, Wiring, human};
+use super::conn::{
+    CallError, EVENTS_QUEUED_BYTES, MAX_QUEUED_BYTES, ModConn, ModHandler, NoHandler, QueueLimits,
+    Wiring, human,
+};
 use super::modlog::ModLog;
 use super::settings::ModSettingsSource;
+use super::status::MAX_STATUS_WORKSPACES;
 use super::{ModChanges, ModLaunch, ModRuntime, RuntimeState};
 
 /// Where the host reads a mod's settings at each handshake (#944).
@@ -126,6 +130,15 @@ pub struct HostConfig {
     /// Where `mods/search` finds GitHub's API. `None`: github.com. Tests
     /// point it at a fake on a loopback address (plain `http`).
     pub github_api: Option<String>,
+    /// How many bytes Coqo may have waiting for a mod to read on its
+    /// stdin; over that is a protocol violation ([`MAX_QUEUED_BYTES`]).
+    pub max_queued_bytes: usize,
+    /// How many bytes may be waiting before a subscription's events stop
+    /// and it ends as lagged ([`EVENTS_QUEUED_BYTES`]).
+    pub events_queued_bytes: usize,
+    /// How many workspaces one status item may have values for
+    /// ([`MAX_STATUS_WORKSPACES`]).
+    pub status_workspaces: usize,
 }
 
 impl Default for HostConfig {
@@ -151,6 +164,9 @@ impl Default for HostConfig {
             environment: None,
             managed: None,
             github_api: None,
+            max_queued_bytes: MAX_QUEUED_BYTES,
+            events_queued_bytes: EVENTS_QUEUED_BYTES,
+            status_workspaces: MAX_STATUS_WORKSPACES,
         }
     }
 }
@@ -170,6 +186,9 @@ impl fmt::Debug for HostConfig {
             .field("environment", &self.environment.as_ref().map(Vec::len))
             .field("managed", &self.managed.is_some())
             .field("github_api", &self.github_api)
+            .field("max_queued_bytes", &self.max_queued_bytes)
+            .field("events_queued_bytes", &self.events_queued_bytes)
+            .field("status_workspaces", &self.status_workspaces)
             .finish()
     }
 }
@@ -212,15 +231,18 @@ struct Shared {
     /// `settings/changed`.
     settings: Mutex<Option<SettingsChangedParams>>,
     changes: ModChanges,
+    /// What it was started with: whether its settings are sent whole.
+    launch: Arc<ModLaunch>,
 }
 
 impl Shared {
-    fn new(changes: ModChanges) -> Self {
+    fn new(changes: ModChanges, launch: Arc<ModLaunch>) -> Self {
         Self {
             state: Mutex::new(RuntimeState::Starting),
             conn: Mutex::new(None),
             settings: Mutex::new(None),
             changes,
+            launch,
         }
     }
 
@@ -252,6 +274,8 @@ impl Shared {
     /// it has them already. Never logged: they may hold a secret.
     fn send_settings(&self, settings: SettingsChangedParams) {
         let Some(conn) = self.conn() else { return };
+        // An agent-started process never gets a secret (#1019).
+        let settings = self.launch.visible_settings(settings);
         let mut sent = self.settings.lock().unwrap_or_else(|e| e.into_inner());
         if sent.as_ref() == Some(&settings) {
             return;
@@ -456,11 +480,18 @@ impl ModRuntime for Host {
         if let Some(old) = self.started().remove(&id) {
             old.stop.cancel();
         }
-        let shared = Arc::new(Shared::new(self.changes.clone()));
+        let launch = Arc::new(launch);
+        let shared = Arc::new(Shared::new(self.changes.clone(), Arc::clone(&launch)));
         log.coqo(
             LogLevel::Info,
             &format!("Starting `{}`", launch.manifest.run.join(" ")),
         );
+        if launch.by_agent {
+            log.coqo(
+                LogLevel::Info,
+                "Started by an agent: its secrets are withheld until the user restarts it",
+            );
+        }
         let stop = CancellationToken::new();
         let spawned = self.spec(&launch).and_then(|spec| {
             self.supervisor
@@ -470,7 +501,7 @@ impl ModRuntime for Host {
         let driver = match spawned {
             Ok(child) => {
                 let driver = Driver {
-                    launch: Arc::new(launch),
+                    launch,
                     shared: Arc::clone(&shared),
                     log,
                     handler: Arc::clone(&self.handler),
@@ -478,6 +509,10 @@ impl ModRuntime for Host {
                     initialize_timeout: self.config.initialize_timeout,
                     shutdown_timeout: self.config.shutdown_timeout,
                     max_restarts: self.config.restart.max_restarts,
+                    limits: QueueLimits {
+                        max: self.config.max_queued_bytes,
+                        events: self.config.events_queued_bytes,
+                    },
                 };
                 Some(tokio::spawn(driver.run(child, stop.clone())))
             }
@@ -543,6 +578,8 @@ struct Driver {
     initialize_timeout: Duration,
     shutdown_timeout: Duration,
     max_restarts: Option<u32>,
+    /// How much may wait for each process to read.
+    limits: QueueLimits,
 }
 
 /// A process's handshake: done (with the settings it was given, and what
@@ -636,11 +673,13 @@ impl Driver {
                                     log: Arc::clone(&self.log),
                                     handler: self.handler(),
                                     violations: violations_tx.clone(),
+                                    limits: self.limits,
                                 },
                             );
                             current = Some((Arc::clone(&conn), pid));
                             tokio::spawn(handshake(
                                 conn,
+                                Arc::clone(&self.launch),
                                 self.initialize_params(),
                                 self.settings_source(),
                                 self.initialize_timeout,
@@ -805,6 +844,7 @@ impl Driver {
 /// params are never logged: they may hold a secret.
 async fn handshake(
     conn: Arc<ModConn>,
+    launch: Arc<ModLaunch>,
     mut params: InitializeParams,
     settings: Option<Arc<dyn ModSettingsSource>>,
     timeout: Duration,
@@ -815,6 +855,8 @@ async fn handshake(
         Some(source) => source.current(conn.id()).await,
         None => SettingsChangedParams::default(),
     };
+    // An agent-started process never gets a secret (#1019).
+    let given = launch.visible_settings(given);
     params.settings = given.settings.clone();
     params.missing = given.missing.clone();
     let (release, hold) = oneshot::channel();
@@ -947,6 +989,7 @@ run = ["sh", "mod.sh"]
             manifest: Arc::new(manifest),
             granted: Vec::new(),
             consent_sha256: "0".repeat(64),
+            by_agent: false,
         });
         let seen = tokio::time::timeout(Duration::from_secs(10), seen)
             .await
@@ -976,6 +1019,9 @@ run = ["sh", "mod.sh"]
         assert_eq!(config.stop_timeout, Duration::from_secs(3));
         assert_eq!(config.view_event_timeout, Duration::from_secs(10));
         assert_eq!(config.command_timeout, Duration::from_secs(30));
+        assert_eq!(config.max_queued_bytes, 16 * 1024 * 1024);
+        assert_eq!(config.events_queued_bytes, 4 * 1024 * 1024);
+        assert_eq!(config.status_workspaces, 32);
     }
 
     #[test]

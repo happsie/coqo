@@ -47,7 +47,7 @@ Inputs and an open select, dark and light:
 ![Inputs and an open select, dark](screenshots/mods-select-dark.png)
 ![Inputs and an open select, light](screenshots/mods-select-light.png)
 
-A node with an unknown `type`, or a field of the wrong type, isn't drawn; its siblings are. The view ends with a muted footer, `text_xs` `text_subtle`: "Coqo skipped 2 parts of this view", with each part's JSON pointer and reason in its tooltip (the first 20) and in the log. A button whose action has an unknown `type` is drawn disabled, with the reason in its tooltip. Limits are checked again: 5,000 nodes and 32 levels (the rest are skipped, with one reason).
+A node with an unknown `type`, or a field of the wrong type, isn't drawn; its siblings are. The view ends with a muted footer, `text_xs` `text_subtle`: "Coqo skipped 2 parts of this view", with each part's JSON pointer and reason in its tooltip (the first 20) and in the log. A button whose action has an unknown `type` is drawn disabled, with the reason in its tooltip. Limits are checked again: 5,000 nodes and 32 levels (the rest are skipped, with one reason). A table's rows and cells, a row's badges and a select's options count as nodes; a table draws at most 32 columns, a row 8 badges, a select 200 options. A list or a table with more than 120 rows builds only the rows in view (#1022).
 
 ## In the workbench
 

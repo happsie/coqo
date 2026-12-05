@@ -16,7 +16,8 @@
 //!   queue. Subscribers share the published update (a `watch`), so a slow
 //!   one skips to the latest too.
 //! - **Limits.** A tree over [`MAX_TREE_BYTES`] of JSON, [`MAX_NODES`] nodes
-//!   or [`MAX_DEPTH`] levels is dropped: the view is `failed` with
+//!   (a table's rows and cells, a row's badges and a select's options
+//!   count too) or [`MAX_DEPTH`] levels is dropped: the view is `failed` with
 //!   [`TOO_LARGE`], and the mod's log says which limit. coqod checks the
 //!   tree's size and shape only; it never parses it into nodes.
 //! - **States.** While the instance is open on the mod's running process,
@@ -41,7 +42,9 @@ use coqo_protocol::methods::codes;
 use coqo_protocol::methods::mods::{
     self as mm, ModState, RunCommandParams, ViewParams, ViewState, ViewUpdate,
 };
-use coqo_protocol::modview::{ACTION_TYPES, MAX_DEPTH, MAX_NODES, MAX_TREE_BYTES, NODE_TYPES};
+use coqo_protocol::modview::{
+    self, ACTION_TYPES, MAX_DEPTH, MAX_NODES, MAX_TREE_BYTES, NODE_TYPES,
+};
 use coqo_protocol::modwire::{
     ActionResult, CommandRun, CommandRunParams, LogLevel, MAX_EVENT_ID_BYTES, ViewClose,
     ViewCloseParams, ViewEventCall, ViewEventParams, ViewKind, ViewOpen, ViewOpenParams,
@@ -743,16 +746,19 @@ pub(super) fn check_tree(tree: &Value) -> Result<(), String> {
 
 /// Count the nodes under `node` (at level `depth`, the root's is 1) as the
 /// renderer reads them: the children of `children`, the buttons of
-/// `actions`, and an `empty`'s `action` button.
+/// `actions`, an `empty`'s `action` button, and the parts a node draws
+/// ([`modview::parts`]: a table's columns, rows and cells, a row's badges,
+/// a select's options).
 fn walk(node: &Value, depth: usize, nodes: &mut usize) -> Result<(), String> {
     if depth > MAX_DEPTH {
         return Err(format!("it is deeper than {MAX_DEPTH} levels"));
     }
-    *nodes += 1;
+    let object = node.as_object();
+    *nodes += 1 + object.map_or(0, modview::parts);
     if *nodes > MAX_NODES {
         return Err(format!("it has more than {MAX_NODES} nodes"));
     }
-    let Some(object) = node.as_object() else {
+    let Some(object) = object else {
         return Ok(());
     };
     for key in ["children", "actions"] {
@@ -834,6 +840,50 @@ mod tests {
         let mut nodes = 0;
         walk(&tree, 1, &mut nodes).unwrap();
         assert_eq!(nodes, 5);
+    }
+
+    #[test]
+    fn tables_badges_and_options_count_toward_the_nodes() {
+        // #1022: a 1000 × 1000 table is ~16 KB of JSON and a million cells.
+        let table = |rows: usize, columns: usize| {
+            json!({ "type": "table",
+                "columns": (0..columns).map(|c| json!({ "id": c.to_string() })).collect::<Vec<_>>(),
+                "rows": (0..rows).map(|_| json!({})).collect::<Vec<_>>() })
+        };
+        assert_eq!(
+            check_tree(&table(1_000, 1_000)),
+            Err("it has more than 5000 nodes".into())
+        );
+        // The table, its columns (32 at most are drawn), and per row the row
+        // and a cell per column.
+        let mut nodes = 0;
+        walk(&table(10, 3), 1, &mut nodes).unwrap();
+        assert_eq!(nodes, 1 + 3 + 10 * 4);
+        let mut nodes = 0;
+        walk(&table(10, 40), 1, &mut nodes).unwrap();
+        assert_eq!(nodes, 1 + 32 + 10 * 33);
+        // A row's badges (8 at most are drawn) and a select's options (200).
+        let badges: Vec<Value> = (0..20).map(|i| json!({ "text": i.to_string() })).collect();
+        let options: Vec<Value> = (0..1_000)
+            .map(|i| json!({ "value": i.to_string() }))
+            .collect();
+        let tree = json!({ "type": "stack", "children": [
+            { "type": "row", "title": "r", "badges": badges },
+            { "type": "select", "id": "s", "options": options } ] });
+        let mut nodes = 0;
+        walk(&tree, 1, &mut nodes).unwrap();
+        assert_eq!(nodes, 1 + 1 + 8 + 1 + 200);
+        // 1,000 rows of 8 badges are 9,000.
+        let rows: Vec<Value> = (0..1_000)
+            .map(|i| {
+                json!({ "type": "row", "title": i.to_string(),
+                "badges": (0..8).map(|b| json!({ "text": b.to_string() })).collect::<Vec<_>>() })
+            })
+            .collect();
+        assert_eq!(
+            check_tree(&json!({ "type": "list", "children": rows })),
+            Err("it has more than 5000 nodes".into())
+        );
     }
 
     #[test]

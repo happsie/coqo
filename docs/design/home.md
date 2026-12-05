@@ -30,11 +30,11 @@ Over `agents.max_children`, no card is shown: the tool fails, and the agent says
 
 When a child is done or waiting, the daemon sends the parent a note. The parent's transcript shows it as a system row, not a user message, so it doesn't look as though the user typed it:
 
-- a 14 px state dot in the child's status colour;
+- a state dot in the child's status colour, as the team card's (8 px, in a 14 px slot);
 - the text "*Split the parser* · coqo · parser-split is done: 4 of 4 criteria met" in `text_muted`;
-- the child's title is a link that opens its chat.
+- the child's title is a link that opens its chat (plain text once the child is closed).
 
-Several notes that arrive during one turn become one row per child.
+Several notes that arrive during one turn become one row per child: the daemon keeps the newest note of each child and sends them as one prompt when the turn ends.
 
 ## The team card
 

@@ -8,7 +8,8 @@
 //! and changed ones (re)registered, and each change reaches the agent as
 //! `notifications/tools/list_changed`. A daemon tool never replaces a tool
 //! the bridge registered itself (the core tools): it is skipped with a
-//! warning.
+//! warning. The daemon's `await_agent` is offered as an
+//! [`AwaitAgentTool`], which waits in slices with progress.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -19,6 +20,7 @@ use coqo_protocol::{Client, ProtocolError, codes};
 use futures_util::StreamExt as _;
 use serde_json::{Map, Value};
 
+use super::await_agent::AwaitAgentTool;
 use crate::registry::{
     BoxFuture, Tool, ToolContext, ToolDefinition, ToolError, ToolOutput, ToolRegistry,
 };
@@ -103,7 +105,12 @@ impl Synced {
                 tracing::warn!(tool = %name, provider = %info.provider, "a mod tool has a core tool's name; skipped");
                 continue;
             }
-            add.push(Arc::new(DaemonTool::new(info.clone())));
+            // The daemon's `await_agent` waits in slices, with progress.
+            if AwaitAgentTool::wraps(&info) {
+                add.push(Arc::new(AwaitAgentTool::new(info.clone())));
+            } else {
+                add.push(Arc::new(DaemonTool::new(info.clone())));
+            }
             kept.insert(name, info);
         }
         for error in registry.update(&remove, add) {

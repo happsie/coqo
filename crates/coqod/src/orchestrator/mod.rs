@@ -14,14 +14,20 @@
 //! - [`read`]: `list_projects`, `list_agents`, `agent_status` (#989).
 //! - [`worktrees`]: `create_worktree`, `remove_worktree` (#990).
 //! - [`agents`]: `start_agent`, `send_to_agent` (#991).
+//! - [`wait`]: `await_agent` (#992), which the bridge wraps.
 //!
 //! [`team`] gathers the projects, worktrees and sessions in a scope, for
-//! every tool that needs them.
+//! every tool that needs them. [`wake`] wakes a parent with notes about
+//! its children (#992), and [`queue`] keeps the prompts that wait for a
+//! session's turn to end, for it and `send_to_agent`.
 
 pub mod agents;
+pub mod queue;
 pub mod read;
 pub mod scope;
 pub mod team;
+pub mod wait;
+pub mod wake;
 pub mod worktrees;
 
 #[cfg(test)]
@@ -168,4 +174,5 @@ pub fn register(mcp: &McpToolService, cx: &Arc<Orchestrator>) {
     read::register(mcp, cx);
     worktrees::register(mcp, cx);
     agents::register(mcp, cx);
+    wait::register(mcp, cx);
 }

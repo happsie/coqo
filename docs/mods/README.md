@@ -283,7 +283,10 @@ stdin (from Coqo) and stdout (to Coqo). Nothing else may go to stdout: a
 line that isn't a JSON-RPC message goes to the log as `stdout: …` and is
 dropped. Use stderr or `log` for diagnostics. A line over 4 MiB, or an
 answer to a request Coqo never sent, is a protocol violation: Coqo kills the
-process and restarts it as a crash.
+process and restarts it as a crash. **Keep reading stdin**, even while busy:
+over 16 MiB waiting for the mod to read is a violation too, and a
+subscription whose events find 4 MiB waiting ends with
+`coqo/subscriptionEnded` (`RESUME_GAP`; subscribe again with `since`).
 
 **Environment.** The mod starts with an allowlist of variables, not Coqo's:
 `PATH` (the user's login-shell `PATH`), `HOME`, `USER`, `LOGNAME`, `SHELL`,
@@ -458,7 +461,8 @@ An action Coqo refuses (a path outside the workspace, another mod's tab)
 does nothing but say why in the window. A mod acts only in answer to the
 user: actions come from what they clicked, or from the answer to
 `view/event` or `command/run`, performed in the window the gesture came
-from. An answer can't be another `event`.
+from. An answer can't be another `event` or `command`: return the action
+the command would have led to (for a command with a `tab`, `open_tab`).
 
 ### Events
 
@@ -505,6 +509,10 @@ notify("status/set", {
   workspace's values go when it closes.
 - `onClick`: any action but `event` (a status item has no view); use a
   `command` to have the mod decide.
+- `onClick` is at most 8 KiB of JSON; `workspace` must be an open one, and
+  one item has values for at most 32 workspaces.
+- At most 20 `status/set`s a second: the rest are dropped (the log says so
+  once). Set what changed, not the same value in a loop.
 - A refused `status/set` (an undeclared item, a long text, an `event`) is a
   warning in the log; nothing changes.
 - Items are cleared when the process goes. **Set them again after every
@@ -531,6 +539,8 @@ Write the description for the model: what it returns, and when to use it.
 | Manifest | 64 KiB |
 | A line from the mod | 4 MiB |
 | A view tree | 1 MiB of JSON, 5,000 nodes, 32 levels |
+| Counted as nodes | a table's columns, rows and cells (one per column), a row's badges, a select's options |
+| Drawn at most | 32 table columns, 8 badges a row, 200 options a select |
 | A string in a tree | 64 KiB (longer is cut) |
 | An event id | 256 bytes |
 | Requests waiting for an answer | 64 per process (`MOD_BUSY` beyond) |

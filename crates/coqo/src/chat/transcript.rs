@@ -12,10 +12,11 @@
 use std::{cell::OnceCell, collections::HashMap};
 
 use coqo_protocol::methods::agents::{
-    AgentState, AuthKind, AuthStatus, AvailableCommand, ContentBlock, PermissionOutcome,
-    PermissionRequest, PermissionRequestId, PermissionRule, PlanEntry, SessionConfigOption,
-    SessionModes, SessionOrigin, SessionUpdate, StopReason, ToolCall, ToolCallContent, ToolCallId,
-    ToolCallStatus, ToolCallUpdate, Usage, config_category, follow_mode,
+    AgentState, AuthKind, AuthStatus, AvailableCommand, ChildNote, ContentBlock, PermissionOutcome,
+    PermissionRequest, PermissionRequestId, PermissionRule, PlanEntry, PromptSource,
+    SessionConfigOption, SessionModes, SessionOrigin, SessionUpdate, StopReason, ToolCall,
+    ToolCallContent, ToolCallId, ToolCallStatus, ToolCallUpdate, Usage, config_category,
+    follow_mode,
 };
 use coqo_protocol::methods::questions::{Question, QuestionId};
 use coqo_protocol::methods::skeletons::{SkeletonId, SkeletonState, SkeletonSummary};
@@ -299,6 +300,11 @@ pub enum Entry {
     Command {
         text: String,
     },
+    /// What the daemon told this session about one of its children (ADR
+    /// 0057, "The daemon wakes the parent"): a system row with the child's
+    /// state dot and a link to its chat, not the user's words. The agent's
+    /// reply follows as usual.
+    ChildNote(Box<ChildNote>),
     /// Where an agent turn starts: the provider and model line.
     TurnStart {
         turn: u64,
@@ -456,10 +462,19 @@ impl Transcript {
             }
             SessionUpdate::UserMessage {
                 content,
-                from: Some(_),
+                from: Some(PromptSource::Settings),
             } => {
                 let text = content.iter().map(block_text).collect::<Vec<_>>().join(" ");
                 self.push(Entry::Command { text }, changes);
+            }
+            // The daemon's notes about the session's children: a row each.
+            SessionUpdate::UserMessage {
+                from: Some(PromptSource::Child { notes }),
+                ..
+            } => {
+                for note in notes {
+                    self.push(Entry::ChildNote(Box::new(note)), changes);
+                }
             }
             SessionUpdate::UserMessageChunk { content } => {
                 if let Some(Entry::User { content: blocks }) = self.entries.last_mut() {
@@ -799,7 +814,10 @@ impl Transcript {
             .rposition(|e| {
                 matches!(
                     e,
-                    Entry::User { .. } | Entry::Command { .. } | Entry::TurnStart { .. }
+                    Entry::User { .. }
+                        | Entry::Command { .. }
+                        | Entry::ChildNote(_)
+                        | Entry::TurnStart { .. }
                 )
             })
             .unwrap_or(0);
@@ -1070,6 +1088,43 @@ mod tests {
             Entry::Command { text } if text == "/reconnect docs"
         ));
         assert!(matches!(&t.entries.last(), Some(Entry::Agent { text }) if text == "Reconnected."));
+        assert!(
+            !t.entries.iter().any(|e| matches!(e, Entry::User { .. })),
+            "no user bubble"
+        );
+        assert!(t.prompt_seqs.is_empty(), "not a prompt to fork or retry");
+    }
+
+    #[test]
+    fn notes_about_children_are_a_row_each_not_a_prompt() {
+        let note = |id: &str, title: &str| ChildNote {
+            session: coqo_protocol::methods::agents::SessionId(id.into()),
+            title: title.into(),
+            place: "coqo · split".into(),
+            state: AgentState::Done,
+            text: "is done.".into(),
+        };
+        let notes = vec![note("a", "Split"), note("b", "Docs")];
+        let mut t = Transcript::default();
+        t.apply_all([
+            (
+                1,
+                SessionUpdate::UserMessage {
+                    content: notes.iter().map(|n| text(&n.prompt())).collect(),
+                    from: Some(PromptSource::Child {
+                        notes: notes.clone(),
+                    }),
+                },
+            ),
+            (2, SessionUpdate::TurnStarted { turn: 1 }),
+        ]);
+        assert_eq!(
+            t.entries[..2],
+            [
+                Entry::ChildNote(Box::new(notes[0].clone())),
+                Entry::ChildNote(Box::new(notes[1].clone())),
+            ]
+        );
         assert!(
             !t.entries.iter().any(|e| matches!(e, Entry::User { .. })),
             "no user bubble"

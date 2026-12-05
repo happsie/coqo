@@ -16,7 +16,8 @@
 //!
 //! A refused action does nothing but log and say so over the workbench.
 //! A mod can't act on its own: everything here answers a click or a
-//! command.
+//! command, and an answer can't be another `event` or `command`, so one
+//! gesture gets at most one answer (#1022).
 
 use std::path::{Component, Path};
 
@@ -66,6 +67,16 @@ pub fn perform_answer(action: Value, origin: &Origin, window: &mut Window, cx: &
         Ok(ViewAction::Event { .. }) => refuse(
             origin,
             "it answered with an event, which only a click can send",
+            window,
+            cx,
+        ),
+        // Nor for a command: its answer could be another command, and the
+        // chain would keep the mod "answering a gesture" for as long as it
+        // liked (#1022). A command with a tab is `open_tab`; any other asks
+        // the mod, which could have done that work in this answer.
+        Ok(ViewAction::Command { .. }) => refuse(
+            origin,
+            "it answered with a command, which only a click or a key can run",
             window,
             cx,
         ),

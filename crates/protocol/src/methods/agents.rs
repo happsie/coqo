@@ -1852,7 +1852,7 @@ pub enum SessionUpdate {
 }
 
 /// Where a prompt came from, when the user didn't type it in the chat.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PromptSource {
@@ -1862,6 +1862,43 @@ pub enum PromptSource {
     /// sends; and when its turn ends normally the session's state, reason
     /// and status are what they were before it.
     Settings,
+    /// The daemon wakes a parent with notes about its children (ADR 0057,
+    /// "The daemon wakes the parent"): one text block per note
+    /// ([`ChildNote::prompt`]), in `notes`' order. Its turn is a normal
+    /// one: state, title and alerts as for the user's prompt. The chat
+    /// shows a row per note instead of the user's words, and it isn't what
+    /// `sessions/retry` sends.
+    Child {
+        /// One note per child, oldest first.
+        notes: Vec<ChildNote>,
+    },
+}
+
+/// What the daemon tells a parent about one of its children
+/// ([`PromptSource::Child`]): "Agent *Split the parser* (coqo ·
+/// parser-split) is done: 4 of 4 criteria met."
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ChildNote {
+    /// The child.
+    pub session: SessionId,
+    /// Its title then.
+    pub title: String,
+    /// Where it works: `project · branch`, or its workspace's name.
+    pub place: String,
+    /// Its state then.
+    pub state: AgentState,
+    /// What happened, after the title and place: "is done: 4 of 4
+    /// criteria met."
+    pub text: String,
+}
+
+impl ChildNote {
+    /// The note as the parent's agent reads it.
+    pub fn prompt(&self) -> String {
+        format!("Agent *{}* ({}) {}", self.title, self.place, self.text)
+    }
 }
 
 /// Where a session started from: another session's transcript, through
@@ -2979,6 +3016,36 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<SessionUpdate>(v).unwrap(),
             from_settings
+        );
+        let note = ChildNote {
+            session: SessionId("s-2".into()),
+            title: "Split the parser".into(),
+            place: "coqo · parser-split".into(),
+            state: AgentState::Done,
+            text: "is done: 4 of 4 criteria met.".into(),
+        };
+        assert_eq!(
+            note.prompt(),
+            "Agent *Split the parser* (coqo · parser-split) is done: 4 of 4 criteria met."
+        );
+        let from_child = SessionUpdate::UserMessage {
+            content: vec![ContentBlock::text(note.prompt())],
+            from: Some(PromptSource::Child { notes: vec![note] }),
+        };
+        let v = serde_json::to_value(&from_child).unwrap();
+        assert_eq!(
+            v["from"],
+            json!({"child": {"notes": [{
+                "session": "s-2",
+                "title": "Split the parser",
+                "place": "coqo · parser-split",
+                "state": "done",
+                "text": "is done: 4 of 4 criteria met.",
+            }]}})
+        );
+        assert_eq!(
+            serde_json::from_value::<SessionUpdate>(v).unwrap(),
+            from_child
         );
     }
 

@@ -212,6 +212,7 @@ impl Ui {
             let mut config = DaemonConfig::at(paths);
             config.spawn = false;
             daemon::init(config, cx);
+            crate::settings::init(cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -997,6 +998,7 @@ fn a_fields_text_becomes_its_value() {
 
 fn failed() -> ModInfo {
     ModInfo {
+        secrets_withheld: false,
         id: "acme.broken".into(),
         name: "acme.broken".into(),
         version: String::new(),
@@ -1050,6 +1052,26 @@ fn shows(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
     .unwrap()
 }
 
+/// A mod an agent restarted runs without its secrets (#1019): its card
+/// says so quietly, and the line goes once the user starts it.
+#[test]
+fn a_card_says_when_an_agent_started_mod_runs_without_its_secrets() {
+    let (mut cx, window, page) = headless();
+    let set = |cx: &mut TestAppContext, withheld: bool| {
+        let mut m = git_mod(None);
+        m.secrets_withheld = withheld;
+        show(cx, &page, vec![m]);
+    };
+    set(&mut cx, true);
+    assert!(shows(&mut cx, window, "mod-withheld-acme.deploys"));
+    set(&mut cx, false);
+    assert!(!shows(&mut cx, window, "mod-withheld-acme.deploys"));
+    assert_eq!(
+        WITHHELD,
+        "Started by an agent: secrets withheld. Restart to use them."
+    );
+}
+
 #[test]
 fn a_failed_manifest_shows_its_problems_on_the_card() {
     let (mut cx, window, page) = headless();
@@ -1096,6 +1118,7 @@ fn a_broken_lock_is_shown_on_the_page() {
 
 fn git_mod(upstream: Option<mm::ModUpstream>) -> ModInfo {
     ModInfo {
+        secrets_withheld: false,
         id: "acme.deploys".into(),
         name: "Deploys".into(),
         version: "0.3.0".into(),
@@ -1325,6 +1348,7 @@ fn mods_screenshots() {
         c.processes = vec![];
         c.files = vec![];
         ModInfo {
+            secrets_withheld: false,
             id: id.into(),
             name: name.into(),
             version: "0.2.0".into(),
@@ -1562,6 +1586,7 @@ fn mods_own_settings_screenshots() {
     c.processes = vec![];
     c.files = vec![];
     let jira = ModInfo {
+        secrets_withheld: false,
         id: "acme.jira".into(),
         name: "Jira".into(),
         version: "0.3.0".into(),
@@ -1586,6 +1611,7 @@ fn mods_own_settings_screenshots() {
     wiki_token.required = true;
     wiki_token.missing = true;
     let wiki = ModInfo {
+        secrets_withheld: false,
         id: "acme.wiki".into(),
         name: "Wiki".into(),
         description: Some("Pages linked to the code they describe.".into()),
@@ -1971,4 +1997,20 @@ fn update_screenshots() {
             println!("wrote {}", path.display());
         }
     }
+}
+
+#[test]
+fn the_page_has_the_update_check_switch_and_toggling_writes_it() {
+    use coqod::settings::workbench::MODS_CHECK_FOR_UPDATES;
+
+    let mut ui = Ui::open();
+    let on = |ui: &mut Ui| {
+        ui.cx
+            .read(|cx| crate::settings::get(cx).bool(MODS_CHECK_FOR_UPDATES, None))
+    };
+    ui.wait_until(|ui| assert!(ui.shows("mod-check-updates") && on(ui), "on by default"));
+    ui.click("mod-check-updates");
+    ui.wait_until(|ui| assert!(!on(ui), "off after the click"));
+    ui.click("mod-check-updates");
+    ui.wait_until(|ui| assert!(on(ui), "on again"));
 }

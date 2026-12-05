@@ -209,11 +209,17 @@ impl NavEntry {
 
 /// The section list: the schema's sections in the daemon's order, with the
 /// custom pages placed among them by their order (a section without one
-/// ranks as [`DEFAULT_ORDER`]).
+/// ranks as [`DEFAULT_ORDER`]). A section with the id of a custom page is
+/// not listed: the page owns the entry.
 pub fn nav_entries(snapshot: Option<&GetResult>, cx: &App) -> Vec<NavEntry> {
     let mut entries: Vec<(i32, usize, NavEntry)> = Vec::new();
+    let pages = cx.try_global::<CustomPages>();
     if let Some(s) = snapshot {
         for (ix, section) in s.sections.iter().enumerate() {
+            // A custom page with the section's id owns the entry.
+            if pages.is_some_and(|p| p.0.iter().any(|page| page.id.as_ref() == section.id)) {
+                continue;
+            }
             entries.push((
                 section.order.unwrap_or(DEFAULT_ORDER),
                 ix,
@@ -224,7 +230,7 @@ pub fn nav_entries(snapshot: Option<&GetResult>, cx: &App) -> Vec<NavEntry> {
             ));
         }
     }
-    if let Some(pages) = cx.try_global::<CustomPages>() {
+    if let Some(pages) = pages {
         for (ix, page) in pages.0.iter().enumerate() {
             entries.push((
                 page.order,

@@ -801,6 +801,11 @@ pub struct ModInfo {
     /// What it adds to Coqo.
     #[serde(default)]
     pub contributions: ModContributions,
+    /// Its process was started by an agent's `mod_restart`, so it runs
+    /// without its secrets (secret settings, its own keychain entries)
+    /// until the user starts it (#1019).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secrets_withheld: bool,
 }
 
 /// A git mod's pin.
@@ -1588,6 +1593,7 @@ mod tests {
     #[test]
     fn upstream_is_null_until_checked() {
         let info = ModInfo {
+            secrets_withheld: false,
             id: "a.b".into(),
             name: "A".into(),
             version: "1.0.0".into(),
