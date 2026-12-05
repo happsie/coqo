@@ -950,6 +950,50 @@ async fn a_whole_member_definition_lands_on_its_name() {
     );
 }
 
+/// A definition answered as a class in a jar with no place in it (JDT
+/// LS, when it attaches the jar's sources while it answers) is asked for
+/// again, and lands on the declaration, not on line 1 (#1044). A placed
+/// answer is asked for once.
+#[tokio::test]
+async fn a_class_without_a_place_is_asked_for_again() {
+    let text = "fn hello\nhello\n";
+    let f = Fixture::new(
+        vec![mock_def("mock-a", "ma", &["--attaching"])],
+        &[("a.ma", text), ("mock.root", "")],
+    );
+    f.open("a.ma", text);
+    f.start("mock-a").await;
+    let asked = |state: &Value| {
+        state["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["method"] == "textDocument/definition")
+            .count()
+    };
+    let r = f
+        .mgr
+        .definition(None, &f.doc("a.ma"), Pos::new(1, 2))
+        .await
+        .unwrap();
+    let l = &r.locations[0];
+    assert!(matches!(l.target, Target::Virtual { .. }), "{l:?}");
+    assert_eq!(
+        l.range,
+        TextRange::new(Pos::new(2, 6), Pos::new(2, 11)),
+        "the declaration, not the top of the class: {l:?}"
+    );
+    assert_eq!(asked(&f.raw("mock-a", "mock/state", Value::Null).await), 2);
+    // Now that the mock places it: one request.
+    let r = f
+        .mgr
+        .definition(None, &f.doc("a.ma"), Pos::new(1, 2))
+        .await
+        .unwrap();
+    assert_eq!(r.locations[0].range.start, Pos::new(2, 6));
+    assert_eq!(asked(&f.raw("mock-a", "mock/state", Value::Null).await), 3);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn definition_adds_under_five_milliseconds_to_the_server() {
     let text = "fn greet\ngreet\n".repeat(200);
