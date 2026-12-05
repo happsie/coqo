@@ -27,7 +27,7 @@ use coqo_protocol::methods::{
     workspace::{RootId, WorkspaceId},
 };
 use coqo_ui::gpui::{App, SharedString};
-use futures::future::BoxFuture;
+use futures::future::{BoxFuture, LocalBoxFuture};
 use similar::{ChangeTag, TextDiff};
 
 use crate::{
@@ -74,12 +74,6 @@ impl SkeletonFile {
     /// The lines, old against new.
     pub fn lines(&self) -> &[DiffLine] {
         self.diff.hunks.first().map_or(&[], |h| h.lines.as_slice())
-    }
-
-    /// Whether the file's text changes at all (a move with nothing else, or
-    /// an older revision's flow steps alone, does not).
-    pub fn has_changes(&self) -> bool {
-        self.diff.additions + self.diff.deletions > 0
     }
 
     /// The elements of the file (indices into the skeleton's elements):
@@ -338,7 +332,7 @@ pub fn read_files(
     previous: Option<Rc<Skeleton>>,
     compare: Compare,
     cx: &mut App,
-) -> BoxFuture<'static, Result<Vec<SkeletonFile>, SourceError>> {
+) -> LocalBoxFuture<'static, Result<Vec<SkeletonFile>, SourceError>> {
     let Some(daemon) = Daemon::global(cx) else {
         return Box::pin(async { Err(message(DaemonError::NotConnected)) });
     };

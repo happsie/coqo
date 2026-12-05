@@ -175,7 +175,9 @@ impl SkeletonReview {
                                     .flex_1()
                                     .text_size(px(12.))
                                     .text_color(p.text_subtle.hsla())
-                                    .child(format!("Goes to {agent} when you send the review back")),
+                                    .child(format!(
+                                        "Goes to {agent} when you send the review back"
+                                    )),
                             )
                             .child(
                                 raised(div(), cx)

@@ -46,10 +46,10 @@ use coqo_ui::{
     dock::{AnyTab, TabItem},
     editor::CodeEditor,
     gpui::{
-        AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
-        FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-        ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-        Task, Window, div, prelude::FluentBuilder as _, px,
+        AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight,
+        Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
+        SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+        div, prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
     serde_json::{Value, json},
@@ -84,6 +84,8 @@ pub const SEEN_AFTER: Duration = Duration::from_millis(1000);
 pub const TICK: Duration = Duration::from_millis(200);
 /// The longest step one look counts (the app was busy, or asleep).
 const MAX_STEP: Duration = Duration::from_millis(500);
+/// Lines shown above a line the review goes to.
+const REVEAL_CONTEXT: usize = 2;
 
 // ---- the tab ------------------------------------------------------------------
 
@@ -243,9 +245,11 @@ impl SkeletonReview {
                 view
             })
         };
-        subscriptions.push(cx.subscribe_in(&view, window, |this, _, event, window, cx| {
-            this.view_event(event, window, cx)
-        }));
+        subscriptions.push(
+            cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+                this.view_event(event, window, cx)
+            }),
+        );
         // The overlay draws from the review: the diff redraws with it.
         subscriptions.push(cx.observe_self(|this, cx| {
             this.view.update(cx, |_, cx| cx.notify());
@@ -305,10 +309,12 @@ impl SkeletonReview {
         self.skeleton.as_deref()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn files(&self) -> &[SkeletonFile] {
         &self.files
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     /// The diff the code shows in.
     pub fn view(&self) -> &Entity<DiffView> {
         &self.view
@@ -347,6 +353,7 @@ impl SkeletonReview {
         self.note.as_ref()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     /// The code editor, while a file's proposed text is being edited.
     pub fn stub_editor(&self) -> Option<&Entity<CodeEditor>> {
         self.edit.as_ref().map(|e| &e.editor)
@@ -405,12 +412,6 @@ impl SkeletonReview {
             .filter(|id| !self.is_seen(id))
             .collect();
         gaps
-    }
-
-    /// Whether the revision is in the text form of an older Coqo: it can
-    /// only be sent back.
-    pub fn is_text_form(&self) -> bool {
-        self.skeleton.as_deref().is_some_and(model::is_text_form)
     }
 
     /// Why Approve is disabled, or `None` when it is enabled.
@@ -475,19 +476,6 @@ impl SkeletonReview {
         }
         parts.push(super::count(s.decisions.len(), "decision", "decisions"));
         parts.join(" · ")
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn counts(&self) -> (usize, usize, usize, usize) {
-        let Some(s) = &self.skeleton else {
-            return (0, 0, 0, 0);
-        };
-        (
-            s.decisions.iter().filter(|d| d.answer.is_some()).count(),
-            s.decisions.len(),
-            s.elements.iter().filter(|e| self.is_seen(&e.id)).count(),
-            s.elements.len(),
-        )
     }
 
     /// The footer's reason beside Approve, as shown.
@@ -928,11 +916,40 @@ impl SkeletonReview {
             return;
         }
         self.reveal = None;
+        let to = match to {
+            Reveal::Line(at) => Reveal::Line(self.with_context(at)),
+            to => to,
+        };
         self.view.update(cx, |v, cx| match &to {
             Reveal::Line(at) => v.scroll_to(at, cx),
-            Reveal::File(path) => v.select_file(path, cx),
+            Reveal::File(path) => {
+                v.select_file(path, cx);
+                v.viewer().scroll_to_file(path, cx);
+            }
         });
         cx.notify();
+    }
+
+    /// The line to scroll to the top to show `at`: a little above it, so
+    /// the lines before it (a removed line over its replacement) show too.
+    fn with_context(&self, at: LineRef) -> LineRef {
+        let Some(f) = self.files.iter().find(|f| f.path == at.path.as_ref()) else {
+            return at;
+        };
+        let lines = f.lines();
+        let hit = |l: &coqo_protocol::methods::git::DiffLine| match at.side {
+            Side::New => l.new_line == Some(at.line),
+            Side::Old => l.old_line == Some(at.line),
+        };
+        let Some(ix) = lines.iter().position(hit) else {
+            return at;
+        };
+        let l = &lines[ix.saturating_sub(REVEAL_CONTEXT)];
+        match (l.new_line, l.old_line) {
+            (Some(n), _) => LineRef::new(at.path.clone(), Side::New, n),
+            (None, Some(o)) => LineRef::new(at.path.clone(), Side::Old, o),
+            (None, None) => at,
+        }
     }
 
     // ---- seen ---------------------------------------------------------------
@@ -1012,11 +1029,9 @@ impl SkeletonReview {
             .filter(|id| {
                 self.probes.get(id).is_some_and(|probes| {
                     !probes.is_empty()
-                        && probes.iter().all(|p| {
-                            self.seen_time
-                                .get(&p.key)
-                                .is_some_and(|t| *t >= SEEN_AFTER)
-                        })
+                        && probes
+                            .iter()
+                            .all(|p| self.seen_time.get(&p.key).is_some_and(|t| *t >= SEEN_AFTER))
                 })
             })
             .collect();
@@ -1055,10 +1070,7 @@ impl SkeletonReview {
         let keys: Vec<String> = match at.lines {
             Some((a, b)) => (a..=b)
                 .map(|n| {
-                    model::line_key(
-                        self.compare,
-                        &LineRef::new(at.path.clone(), Side::New, n),
-                    )
+                    model::line_key(self.compare, &LineRef::new(at.path.clone(), Side::New, n))
                 })
                 .collect(),
             None => vec![model::header_key(self.compare, &at.path)],
@@ -1067,14 +1079,6 @@ impl SkeletonReview {
             self.seen_time.insert(key, SEEN_AFTER);
         }
         self.check_seen(cx);
-    }
-
-    /// Mark element `id` seen, or not seen yet, by hand (#752): the file
-    /// list's tick is a toggle. A mark cleared by hand stays cleared,
-    /// whatever is on screen, until it is set by hand again.
-    pub fn toggle_seen(&mut self, id: &str, cx: &mut Context<Self>) {
-        let seen = !self.is_seen(id);
-        self.set_seen(id, seen, cx);
     }
 
     /// Mark element `id` seen, or not seen yet, as the user's choice: the
@@ -1163,7 +1167,7 @@ impl SkeletonReview {
             .and_then(|id| order.iter().position(|&ix| &s.elements[ix].id == id));
         let n = order.len();
         let next = (1..=n)
-            .map(|k| order[(at.map_or(n - 1, |a| a) + k) % n])
+            .map(|k| order[(at.unwrap_or(n - 1) + k) % n])
             .find(|&ix| !self.is_seen(&s.elements[ix].id));
         match next {
             Some(ix) => {
@@ -1175,10 +1179,7 @@ impl SkeletonReview {
                     .flatten()
                     .find(|p| {
                         p.line.is_some()
-                            && self
-                                .seen_time
-                                .get(&p.key)
-                                .is_none_or(|t| *t < SEEN_AFTER)
+                            && self.seen_time.get(&p.key).is_none_or(|t| *t < SEEN_AFTER)
                     })
                     .and_then(|p| p.line.clone())
                     .map(Reveal::Line)
@@ -1195,16 +1196,6 @@ impl SkeletonReview {
             }
             None => {}
         }
-    }
-
-    /// Show element `id`'s file. Only navigates: it is seen once its lines
-    /// have been on screen.
-    pub fn go_to_element(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.current = Some(id.to_owned());
-        if let Some(path) = self.file_of(id).map(|f| f.path.clone()) {
-            self.reveal(Reveal::File(path), window, cx);
-        }
-        cx.notify();
     }
 
     // ---- decisions ------------------------------------------------------------
@@ -1435,7 +1426,10 @@ impl SkeletonReview {
             .and_then(|id| self.comments.iter().find(|c| c.id == id))
             .map(|c| c.text.clone())
             .unwrap_or_default();
-        let agent = self.skeleton.as_deref().map_or("the agent", super::agent_name);
+        let agent = self
+            .skeleton
+            .as_deref()
+            .map_or("the agent", super::agent_name);
         let input = cx.new(|cx| {
             let mut input =
                 PromptInput::new(format!("Leave a comment for {agent}"), 2, 8, window, cx);
@@ -1729,7 +1723,10 @@ impl SkeletonReview {
 
     /// **Send back**: open the field for a note.
     pub fn start_send_back(&mut self, note: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let agent = self.skeleton.as_deref().map_or("the agent", super::agent_name);
+        let agent = self
+            .skeleton
+            .as_deref()
+            .map_or("the agent", super::agent_name);
         let input = cx.new(|cx| {
             let mut input = PromptInput::new(
                 format!("Anything else {agent} should change (optional)"),
@@ -2049,7 +2046,7 @@ impl SkeletonReview {
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.sand.hsla())
-                                    .child("Written as text steps by an older Coqo"),
+                                    .child("Written as text by an older Coqo"),
                             )
                             .child(div().text_color(p.text_muted.hsla()).child(format!(
                                 "It can't be approved. Send it back, and {} proposes it as code.",

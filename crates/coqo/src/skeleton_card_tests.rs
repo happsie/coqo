@@ -43,7 +43,7 @@ const MAIN: &str = "fn main() {}\n";
 const MAIN_STUB: &str = "fn main() {\n    run(1);\n}\n\nfn run(_amount: u64) {}\n";
 const POLICY: &str = "pub struct RefundPolicy;\n";
 
-/// A skeleton of two shapes and one decision.
+/// A skeleton of two files and one decision.
 fn draft(title: &str) -> Value {
     json!({
         "title": title,
@@ -51,13 +51,12 @@ fn draft(title: &str) -> Value {
         "elements": [{
             "id": "main",
             "role": "The entry point runs a refund",
-            "kind": "shape",
-            "shape": { "path": "src/main.rs", "change": "modify", "stub": MAIN_STUB },
+            "path": "src/main.rs", "change": "modify",
+            "edits": [{ "old_text": MAIN, "new_text": MAIN_STUB }],
         }, {
             "id": "policy",
             "role": "What is left to refund",
-            "kind": "shape",
-            "shape": { "path": "src/policy.rs", "change": "add", "stub": POLICY },
+            "path": "src/policy.rs", "change": "add", "content": POLICY,
         }],
         "decisions": [{
             "id": "d1",

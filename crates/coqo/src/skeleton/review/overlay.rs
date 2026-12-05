@@ -25,9 +25,8 @@ use coqo_ui::{
     ActiveTokens as _,
     diff::{GutterMarker, LineAccent, LineRange, LineRef, LineTint, Side, Slot, SlotTarget},
     gpui::{
-        AnyElement, App, ElementId, InteractiveElement as _, IntoElement as _,
-        ParentElement as _, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
-        div, px,
+        AnyElement, App, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _,
+        StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
     },
     widgets::TestSupportExt as _,
 };

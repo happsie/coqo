@@ -540,9 +540,7 @@ pub(crate) mod view {
             }]
         );
         // The owner's marks win.
-        h.cx.update(|cx| {
-            view.update(cx, |v, cx| v.set_external_viewed(Default::default(), cx))
-        });
+        h.cx.update(|cx| view.update(cx, |v, cx| v.set_external_viewed(Default::default(), cx)));
         h.settle();
         assert_eq!(h.cx.read(|cx| view.read(cx).viewed_count()), (0, 2));
     }

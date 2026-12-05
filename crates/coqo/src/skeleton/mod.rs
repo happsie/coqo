@@ -51,9 +51,7 @@ pub mod model;
 pub mod review;
 pub mod source;
 
-use coqo_protocol::methods::skeletons::{
-    Element, ElementKind, Shape, ShapeChange, Skeleton, SkeletonId,
-};
+use coqo_protocol::methods::skeletons::{Element, ElementKind, Shape, Skeleton, SkeletonId};
 use coqo_ui::{
     dock::{AnyTab, Dock, register_tab_kind},
     gpui::{Action, App, AppContext as _, Entity, Window},
@@ -130,16 +128,6 @@ pub fn open_action(
 
 // ---- labels -----------------------------------------------------------------
 
-/// The change tag of a shape: `NEW`, `CHANGED`, `REMOVED`, `MOVED`.
-pub fn change_tag(change: ShapeChange) -> &'static str {
-    match change {
-        ShapeChange::Add => "NEW",
-        ShapeChange::Modify => "CHANGED",
-        ShapeChange::Remove => "REMOVED",
-        ShapeChange::Move => "MOVED",
-    }
-}
-
 /// Who proposed `s`: "Claude" for Claude Code, else "the agent".
 pub fn agent_name(s: &Skeleton) -> &'static str {
     match s.created_by.agent.as_str() {
@@ -182,15 +170,7 @@ pub fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// The folder of a path, with a trailing `/` (`""` at the top).
-pub fn folder(path: &str) -> &str {
-    match path.rfind('/') {
-        Some(ix) => &path[..=ix],
-        None => "",
-    }
-}
-
-/// What the outline calls element `e`: its symbol and glyph (`ƒ` function,
+/// What the review calls element `e`: its symbol and glyph (`ƒ` function,
 /// `C` class or type, `E` enum or constant, `T` tests).
 ///
 /// A file is named by the first declaration its proposed text has, else

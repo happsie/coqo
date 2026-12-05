@@ -64,7 +64,11 @@ pub fn header_key(compare: Compare, path: &str) -> String {
 }
 
 /// What each element of `s` (by id) needs on screen to be seen.
-pub fn probes(s: &Skeleton, files: &[SkeletonFile], compare: Compare) -> HashMap<String, Vec<Probe>> {
+pub fn probes(
+    s: &Skeleton,
+    files: &[SkeletonFile],
+    compare: Compare,
+) -> HashMap<String, Vec<Probe>> {
     let mut out: HashMap<String, Vec<Probe>> = HashMap::new();
     for f in files {
         let removed = f.change == Some(ShapeChange::Remove);
@@ -141,7 +145,10 @@ pub fn decision_place(
     d: &Decision,
     files: &[SkeletonFile],
 ) -> Option<(String, Option<u32>)> {
-    let ix = s.elements.iter().position(|e| d.element_refs.first() == Some(&e.id))?;
+    let ix = s
+        .elements
+        .iter()
+        .position(|e| d.element_refs.first() == Some(&e.id))?;
     let f = &files[file_of(files, ix)?];
     if f.shape != Some(ix) || f.diff.new.is_none() {
         return Some((f.path.clone(), None));
@@ -152,11 +159,10 @@ pub fn decision_place(
         .filter(|l| l.new_line.is_some())
         .map(|l| l.text.as_str())
         .collect();
-    let at = d
-        .at
-        .as_deref()
-        .and_then(|at| find_at(&new, at))
-        .or_else(|| first_change(f));
+    let at =
+        d.at.as_deref()
+            .and_then(|at| find_at(&new, at))
+            .or_else(|| first_change(f));
     Some((f.path.clone(), at))
 }
 
@@ -184,7 +190,9 @@ pub fn todo_lines<'a>(lines: impl IntoIterator<Item = (u32, &'a str)>) -> Vec<u3
         let code = text.trim_start();
         if let Some(token) = open
             && code.starts_with(token)
-            && !code[token.len()..].trim_start().starts_with("TODO(skeleton):")
+            && !code[token.len()..]
+                .trim_start()
+                .starts_with("TODO(skeleton):")
         {
             out.push(n);
             continue;
@@ -278,7 +286,13 @@ mod tests {
 
     #[test]
     fn at_finds_the_one_line_it_quotes() {
-        let text = ["fn a() {", "    // TODO(skeleton): check", "}", "fn b() {", "}"];
+        let text = [
+            "fn a() {",
+            "    // TODO(skeleton): check",
+            "}",
+            "fn b() {",
+            "}",
+        ];
         assert_eq!(find_at(&text, "// TODO(skeleton): check"), Some(2));
         assert_eq!(find_at(&text, "check"), Some(2));
         assert_eq!(find_at(&text, "}"), None, "twice");
