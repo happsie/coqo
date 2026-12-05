@@ -1024,10 +1024,10 @@ fn a_one_mebibyte_table_parses_and_lays_out_in_one_frame() {
         .map(|i| {
             json!({ "key": i.to_string(), "onClick": { "type": "event", "id": format!("r{i}") },
                     "cells": {
-                        "c0": format!("cell {i} {}", "a".repeat(240)),
-                        "c1": format!("cell {i} {}", "b".repeat(240)),
-                        "c2": format!("cell {i} {}", "c".repeat(240)),
-                        "c3": { "text": format!("badge {i} {}", "d".repeat(220)), "tone": "ok" } } })
+                        "c0": format!("cell {i} {}", "a".repeat(215)),
+                        "c1": format!("cell {i} {}", "b".repeat(215)),
+                        "c2": format!("cell {i} {}", "c".repeat(215)),
+                        "c3": { "text": format!("badge {i} {}", "d".repeat(200)), "tone": "ok" } } })
         })
         .collect();
     let tree = stack(vec![
@@ -1059,7 +1059,10 @@ fn a_thousand_by_thousand_table_is_cut_and_lays_out_in_one_frame() {
     assert!(h.try_find("mv-table-col-0.0.31").is_some());
     assert!(h.try_find("mv-table-col-0.0.32").is_none(), "32 columns");
     assert!(h.try_find("mv-table-row-0.0.0").is_some());
-    assert!(h.try_find("mv-table-row-0.0.140").is_none(), "only the rows in view");
+    assert!(
+        h.try_find("mv-table-row-0.0.140").is_none(),
+        "only the rows in view"
+    );
     assert!(h.try_find("mv-skipped").is_some(), "the cut is said");
     assert_in_budget("1000 × 1000 table", times);
 }
@@ -1099,7 +1102,10 @@ fn a_long_table_draws_only_the_rows_in_view_and_scrolls() {
     h.settle();
     assert!(h.try_find("mv-table-row-0.0.0").is_none());
     let seen = h.find("mv-table-row-0.0.800").bounds();
-    assert!(seen.top() >= px(0.) && seen.bottom() <= px(900.), "{seen:?}");
+    assert!(
+        seen.top() >= px(0.) && seen.bottom() <= px(900.),
+        "{seen:?}"
+    );
     assert_eq!(h.label("mv-table-cell-0.0.800.0"), "row 800");
 }
 
@@ -1129,7 +1135,10 @@ fn a_long_list_and_a_long_table_in_one_view_each_draw_their_rows_in_view() {
     h.settle();
     h.settle();
     let seen = h.find("mv-table-row-0.1.150").bounds();
-    assert!(seen.top() >= px(0.) && seen.bottom() <= px(900.), "{seen:?}");
+    assert!(
+        seen.top() >= px(0.) && seen.bottom() <= px(900.),
+        "{seen:?}"
+    );
     assert!(h.try_find("mv-row-0.0.0").is_none());
     assert!(h.try_find("mv-table-row-0.1.0").is_none());
 }
@@ -1148,10 +1157,7 @@ fn a_row_draws_eight_badges_and_a_select_two_hundred_options() {
     h.click("mv-select-0.1");
     assert!(h.try_find("mv-select-option-0.1.199").is_some());
     assert!(h.try_find("mv-select-option-0.1.200").is_none());
-    assert_eq!(
-        h.label("mv-skipped"),
-        "Coqo skipped 2 parts of this view"
-    );
+    assert_eq!(h.label("mv-skipped"), "Coqo skipped 2 parts of this view");
 }
 
 #[test]

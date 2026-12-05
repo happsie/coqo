@@ -23,7 +23,7 @@ mod draw;
 #[cfg(test)]
 mod tests;
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -82,8 +82,12 @@ pub struct ModView {
     open_select: Option<String>,
     /// The view's scroll position, for the lists that draw a window of rows.
     scroll: ScrollHandle,
-    /// Where the last virtual list starts, in the scrolled content.
-    list_top: Rc<Cell<f32>>,
+    /// Where each list or table drawn a window of rows at a time starts in
+    /// the scrolled content, by its path. One per path, so two of them in
+    /// a view don't move each other.
+    virtual_tops: Rc<RefCell<HashMap<String, f32>>>,
+    /// The paths of the ones the frame being drawn has, to drop the rest.
+    virtual_drawn: HashSet<String>,
     focus: FocusHandle,
 }
 
@@ -108,7 +112,8 @@ impl ModView {
             folded: HashMap::new(),
             open_select: None,
             scroll: ScrollHandle::new(),
-            list_top: Rc::new(Cell::new(0.)),
+            virtual_tops: Rc::default(),
+            virtual_drawn: HashSet::new(),
             focus: cx.focus_handle(),
         }
     }

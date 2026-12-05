@@ -16,7 +16,10 @@
 //!
 //! The limits are checked again here, because the UI trusts nobody: at most
 //! [`MAX_NODES`] nodes, [`MAX_DEPTH`] levels, and strings cut to
-//! [`MAX_STRING_BYTES`].
+//! [`MAX_STRING_BYTES`]. The node count includes the parts a node draws
+//! ([`parts`]): a table's columns, rows and cells, a row's badges and a
+//! select's options, of which at most [`MAX_COLUMNS`], [`MAX_BADGES`] and
+//! [`MAX_OPTIONS`] are kept.
 
 use std::collections::BTreeMap;
 
@@ -32,6 +35,12 @@ pub const MAX_STRING_BYTES: usize = 64 * 1024;
 /// Largest tree coqod passes on, in bytes of JSON. coqod checks it; the UI
 /// only needs it to show "This view is too large to show".
 pub const MAX_TREE_BYTES: usize = 1024 * 1024;
+/// Most columns a table draws; the ones past it are skipped.
+pub const MAX_COLUMNS: usize = 32;
+/// Most badges a row draws; the ones past it are skipped.
+pub const MAX_BADGES: usize = 8;
+/// Most options a select lists; the ones past it are skipped.
+pub const MAX_OPTIONS: usize = 200;
 /// How many [`Skipped`] reasons [`parse_tree`] lists; a tree with more
 /// problems than this is already beyond help.
 pub const MAX_SKIPPED: usize = 500;
@@ -479,10 +488,45 @@ impl ParsedNode {
         })
     }
 
-    /// How many nodes this one and everything under it makes.
+    /// How many nodes this one and everything under it makes, as the
+    /// limits count them: with the parts each draws (see [`parts`]).
     pub fn count(&self) -> usize {
-        1 + self.children.iter().map(Self::count).sum::<usize>()
+        let own = match &self.node {
+            ViewNode::Table { columns, rows } => table_parts(columns.len(), rows.len()),
+            ViewNode::Row { badges, .. } => badges.len(),
+            ViewNode::Select { options, .. } => options.len(),
+            _ => 0,
+        };
+        1 + own
+            + self.children.iter().map(Self::count).sum::<usize>()
             + self.actions.iter().map(Self::count).sum::<usize>()
+    }
+}
+
+/// What a table of `columns` (at most [`MAX_COLUMNS`] of them drawn) and
+/// `rows` counts besides itself: a header per column, and per row the row
+/// and a cell per column, blank or not.
+fn table_parts(columns: usize, rows: usize) -> usize {
+    let columns = columns.min(MAX_COLUMNS);
+    columns + rows * (1 + columns)
+}
+
+fn array_len(node: &Map<String, Value>, field: &str) -> usize {
+    node.get(field)
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len)
+}
+
+/// How many nodes the parts of `node` (a raw JSON node) count for, besides
+/// the node itself and its `children` and `actions`: a table's columns,
+/// rows and cells, a row's badges, a select's options, each capped as the
+/// renderer caps them. coqod counts a tree with this as the UI does.
+pub fn parts(node: &Map<String, Value>) -> usize {
+    match node.get("type").and_then(Value::as_str) {
+        Some("table") => table_parts(array_len(node, "columns"), array_len(node, "rows")),
+        Some("row") => array_len(node, "badges").min(MAX_BADGES),
+        Some("select") => array_len(node, "options").min(MAX_OPTIONS),
+        _ => 0,
     }
 }
 
@@ -500,6 +544,9 @@ pub fn parse_tree(tree: &Value) -> (ParsedNode, Vec<Skipped>) {
 #[derive(Default)]
 struct Parser {
     nodes: usize,
+    /// The node budget ran out: everything after is skipped, under one
+    /// reason.
+    full: bool,
     skipped: Vec<Skipped>,
 }
 
@@ -522,6 +569,41 @@ impl Parser {
         }
     }
 
+    /// Take `cost` nodes from the budget. Once it runs out, nothing more
+    /// is taken, and the first part refused gives the one reason.
+    fn take(&mut self, cost: usize, path: &str) -> bool {
+        if !self.full && self.nodes + cost <= MAX_NODES {
+            self.nodes += cost;
+            return true;
+        }
+        if !self.full {
+            self.full = true;
+            self.skip(path, format!("more than {MAX_NODES} nodes"));
+        }
+        false
+    }
+
+    /// Keep at most `max` items of the array `shell[field]`; the rest are
+    /// skipped with one reason.
+    fn cap(
+        &mut self,
+        shell: &mut Map<String, Value>,
+        field: &str,
+        max: usize,
+        path: &str,
+        what: &str,
+    ) {
+        if let Some(Value::Array(items)) = shell.get_mut(field)
+            && items.len() > max
+        {
+            items.truncate(max);
+            self.skip(
+                &format!("{path}/{field}/{max}"),
+                format!("more than {max} {what}"),
+            );
+        }
+    }
+
     fn node(&mut self, value: &Value, depth: usize, path: String) -> Option<ParsedNode> {
         let Some(obj) = value.as_object() else {
             self.skip(&path, "not an object");
@@ -535,15 +617,17 @@ impl Parser {
             self.skip(&path, format!("deeper than {MAX_DEPTH} levels"));
             return None;
         }
-        if self.nodes >= MAX_NODES {
-            // One reason is enough for the thousands that follow.
-            if self.nodes == MAX_NODES {
-                self.nodes += 1;
-                self.skip(&path, format!("more than {MAX_NODES} nodes"));
-            }
+        // The node and what it draws besides its rows: a table's headers,
+        // a row's badges, a select's options. A table's rows are taken
+        // one by one below, so a long table is cut, not dropped.
+        let own = match kind {
+            "table" => array_len(obj, "columns").min(MAX_COLUMNS),
+            "row" | "select" => parts(obj),
+            _ => 0,
+        };
+        if !self.take(1 + own, &path) {
             return None;
         }
-        self.nodes += 1;
 
         let mut action_error = None;
         let mut shell = Map::new();
@@ -554,19 +638,42 @@ impl Parser {
             if key == "action" && kind == "empty" {
                 continue;
             }
+            // A table's rows are cut once they are counted, below.
+            if key == "rows" && kind == "table" {
+                continue;
+            }
             shell.insert(key.clone(), cut(v));
         }
         match kind {
             "button" => action_error = self.check_action(&mut shell, "action", &path),
-            "row" => action_error = self.check_action(&mut shell, "onClick", &path),
+            "row" => {
+                action_error = self.check_action(&mut shell, "onClick", &path);
+                self.cap(&mut shell, "badges", MAX_BADGES, &path, "badges");
+            }
+            "select" => self.cap(&mut shell, "options", MAX_OPTIONS, &path, "options"),
             "table" => {
-                if let Some(Value::Array(rows)) = shell.get_mut("rows") {
-                    for (i, row) in rows.iter_mut().enumerate() {
-                        if let Value::Object(row) = row {
+                self.cap(&mut shell, "columns", MAX_COLUMNS, &path, "columns");
+                let columns = array_len(&shell, "columns");
+                match obj.get("rows") {
+                    Some(Value::Array(rows)) => {
+                        let mut kept = Vec::new();
+                        for (i, row) in rows.iter().enumerate() {
                             let at = format!("{path}/rows/{i}");
-                            self.check_action(row, "onClick", &at);
+                            if !self.take(1 + columns, &at) {
+                                break;
+                            }
+                            let mut row = cut(row);
+                            if let Value::Object(row) = &mut row {
+                                self.check_action(row, "onClick", &at);
+                            }
+                            kept.push(row);
                         }
+                        shell.insert("rows".into(), Value::Array(kept));
                     }
+                    Some(other) => {
+                        shell.insert("rows".into(), cut(other));
+                    }
+                    None => {}
                 }
             }
             _ => {}
@@ -767,7 +874,9 @@ mod tests {
         assert!(skipped.is_empty(), "{skipped:?}");
         // The parser reads every node the strict type does.
         assert_eq!(parsed.children.len(), 13);
-        assert_eq!(parsed.count(), 22);
+        // 22 nodes, and the parts they draw: the row's badge, the table's
+        // column and its 2 rows of 1 cell, the select's option.
+        assert_eq!(parsed.count(), 22 + 1 + (1 + 2 * 2) + 1);
         // An action without fields still ignores the ones it doesn't know.
         assert_eq!(
             serde_json::from_value::<ViewAction>(
@@ -878,7 +987,10 @@ mod tests {
         assert_eq!(rows.len(), (5_000 - 1 - 32) / 33);
         assert!(parsed.count() <= MAX_NODES, "{}", parsed.count());
         assert_eq!(parsed.count(), 1 + 32 + rows.len() * 33);
-        let reasons: Vec<_> = skipped.iter().map(|s| (s.path.as_str(), &*s.reason)).collect();
+        let reasons: Vec<_> = skipped
+            .iter()
+            .map(|s| (s.path.as_str(), &*s.reason))
+            .collect();
         assert_eq!(
             reasons,
             [
@@ -903,7 +1015,9 @@ mod tests {
     #[test]
     fn badges_and_options_are_capped_and_counted() {
         let badges: Vec<Value> = (0..20).map(|i| json!({ "text": i.to_string() })).collect();
-        let options: Vec<Value> = (0..1_000).map(|i| json!({ "value": i.to_string() })).collect();
+        let options: Vec<Value> = (0..1_000)
+            .map(|i| json!({ "value": i.to_string() }))
+            .collect();
         let tree = json!({ "type": "stack", "children": [
             { "type": "row", "title": "r", "badges": badges },
             { "type": "select", "id": "s", "options": options } ] });
@@ -916,7 +1030,10 @@ mod tests {
             panic!()
         };
         assert_eq!(options.len(), 200);
-        let reasons: Vec<_> = skipped.iter().map(|s| (s.path.as_str(), &*s.reason)).collect();
+        let reasons: Vec<_> = skipped
+            .iter()
+            .map(|s| (s.path.as_str(), &*s.reason))
+            .collect();
         assert_eq!(
             reasons,
             [
@@ -930,8 +1047,10 @@ mod tests {
         // Badges and options count toward the 5,000: 1,000 rows of 8
         // badges are 9,000.
         let rows: Vec<Value> = (0..1_000)
-            .map(|i| json!({ "type": "row", "title": i.to_string(),
-                "badges": (0..8).map(|b| json!({ "text": b.to_string() })).collect::<Vec<_>>() }))
+            .map(|i| {
+                json!({ "type": "row", "title": i.to_string(),
+                "badges": (0..8).map(|b| json!({ "text": b.to_string() })).collect::<Vec<_>>() })
+            })
             .collect();
         let (parsed, skipped) = parse_tree(&json!({ "type": "list", "children": rows }));
         assert!(parsed.count() <= MAX_NODES, "{}", parsed.count());
