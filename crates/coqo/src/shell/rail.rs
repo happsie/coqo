@@ -235,6 +235,12 @@ impl Rail {
                 }
                 cx.notify();
             }));
+            // Another window shows a workspace the list may not have yet.
+            subscriptions.push(
+                cx.subscribe(&known, |_, _, _: &workspace::WindowWorkspaceChanged, cx| {
+                    cx.notify()
+                }),
+            );
         }
         if let Some(activity) = AgentActivity::global(cx) {
             subscriptions.push(cx.observe(&activity, |_, _, cx| cx.notify()));
@@ -257,15 +263,19 @@ impl Rail {
     }
 
     /// The projects on the rail, top to bottom: every known workspace's,
-    /// and the window's current one's even before the list has it.
+    /// and those the windows show even before the list has them. A window
+    /// shows a workspace when `workspace/open` answers; the list hears of
+    /// it from the later `workspace/events` notification, so without these
+    /// another window's rail would lag it (#510).
     pub fn list(&self, cx: &App) -> Vec<RailProject> {
         let mut list: Vec<WorkspaceInfo> = KnownWorkspaces::global(cx)
             .map(|known| known.read(cx).all().to_vec())
             .unwrap_or_default();
-        if let Some(current) = self.workspaces.read(cx).current()
-            && !list.iter().any(|w| w.id == current.id)
-        {
-            list.push(current.clone());
+        let current = self.workspaces.read(cx).current().cloned();
+        for shown in current.into_iter().chain(Workspaces::shown(cx)) {
+            if !list.iter().any(|w| w.id == shown.id) {
+                list.push(shown);
+            }
         }
         RailProject::group(&list)
     }

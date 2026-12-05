@@ -540,6 +540,20 @@ impl Workspaces {
             .and_then(|(_, w)| w.upgrade())
     }
 
+    /// The workspaces the windows show, in the order the windows opened
+    /// (one per window that shows one).
+    pub fn shown(cx: &App) -> Vec<WorkspaceInfo> {
+        cx.try_global::<WindowWorkspaces>()
+            .map(|windows| {
+                windows
+                    .0
+                    .iter()
+                    .filter_map(|(_, w)| w.upgrade()?.read(cx).current().cloned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Every window showing workspace `id`, in the order they opened.
     pub fn windows_showing(id: &WorkspaceId, cx: &App) -> Vec<AnyWindowHandle> {
         cx.try_global::<WindowWorkspaces>()
