@@ -24,7 +24,7 @@ fn big_file(dir: &Path, name: &str, kib: usize) {
 }
 
 /// A FIFO the fake mod's `pauseUntil` waits at.
-fn fifo(env: &Env, name: &str) -> PathBuf {
+pub(super) fn fifo(env: &Env, name: &str) -> PathBuf {
     let fifo = env.tmp.path().join(format!("{name}.fifo"));
     nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
     fifo
@@ -32,7 +32,7 @@ fn fifo(env: &Env, name: &str) -> PathBuf {
 
 /// The go-ahead: open `fifo` for writing (which waits for the mod to be
 /// at it) and close it. On a plain thread, as it blocks in `open`.
-fn go_ahead(fifo: PathBuf) {
+pub(super) fn go_ahead(fifo: PathBuf) {
     std::thread::spawn(move || {
         drop(std::fs::OpenOptions::new().write(true).open(&fifo).unwrap());
     });

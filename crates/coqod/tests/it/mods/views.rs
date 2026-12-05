@@ -24,6 +24,7 @@ use futures_util::StreamExt as _;
 use serde_json::{Value, json};
 
 use super::host::{fast_restarts, log_until, scripted, turn_on};
+use super::limits::{fifo, go_ahead};
 use super::{Daemon, Env, MANIFEST, TIMEOUT, code, test_host};
 
 type View = Subscription<mm::View>;
@@ -426,6 +427,40 @@ async fn events_and_commands_reach_the_mod_and_bring_its_action_back() {
         code(&command(&d, "me.acts", "open").await),
         Some(mcodes::MOD_NOT_RUNNING)
     );
+    d.stop().await;
+}
+
+/// The palette and the keys offer a mod's commands from the moment it is
+/// on, so a command for a mod that is still starting waits for its
+/// handshake, and one that stops starting is refused then, not at the
+/// timeout (#1041).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_waits_for_a_mod_that_is_starting() {
+    let env = Env::new();
+    let gate = fifo(&env, "gate");
+    let action = json!({ "type": "open_url", "url": "https://deploys.example/1041" });
+    let late =
+        json!([{ "pauseUntil": gate }, { "initialize": 1 }, { "views": { "action": action } }]);
+    let dir = scripted(&env, "late", &late);
+    let d = env.start().await;
+    turn_on(&d, &dir).await;
+    // Held before its handshake: starting until the go-ahead.
+    assert_eq!(d.only().await.state, ModState::Starting);
+    let (answer, ()) = tokio::join!(command(&d, "me.late", "open"), async {
+        go_ahead(gate.clone());
+    });
+    assert_eq!(answer.unwrap().action, Some(action));
+
+    // Turned off while it starts: the waiting command is refused at once.
+    d.restart("me.late").await.unwrap();
+    assert_eq!(d.only().await.state, ModState::Starting);
+    let (answer, off) = tokio::join!(
+        tokio::time::timeout(TIMEOUT, command(&d, "me.late", "open")),
+        d.disable("me.late"),
+    );
+    off.unwrap();
+    let answer = answer.expect("refused before the command timeout");
+    assert_eq!(code(&answer), Some(mcodes::MOD_NOT_RUNNING));
     d.stop().await;
 }
 
