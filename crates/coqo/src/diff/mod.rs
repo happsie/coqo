@@ -311,6 +311,8 @@ pub struct DiffView {
     error: Option<String>,
     /// Changed lines of the shown file waiting for a yes to be discarded.
     pending_discard: Option<PendingDiscard>,
+    /// Viewed marks asked for on files that were still loading.
+    pending_viewed: HashMap<String, bool>,
     staging: bool,
     /// The hunk to reveal after the next reload (the one after a staged hunk).
     reveal_hunk: Option<usize>,
@@ -400,6 +402,7 @@ impl DiffView {
             error: None,
             staging: false,
             pending_discard: None,
+            pending_viewed: HashMap::new(),
             reveal_hunk: None,
             focus: cx.focus_handle(),
             _loading: None,
@@ -641,15 +644,21 @@ impl DiffView {
         if self.selected.as_deref() == Some(path) {
             self.install(cx);
         }
+        if let Some(viewed) = self.pending_viewed.remove(path)
+            && self.hash_of(path).is_some()
+        {
+            self.set_viewed(path, viewed, cx);
+        }
         cx.notify();
     }
 
     /// Load `path` unless it is current, loading, or waiting to be asked
     /// for ([`large::deferral`]).
     fn ensure_loaded(&mut self, path: &str, cx: &mut Context<Self>) {
-        if self.fetching.contains_key(path)
-            || (self.loaded.contains_key(path) && !self.stale.contains(path))
-        {
+        // A failed read is tried again the next time the file is asked for.
+        let current = matches!(self.loaded.get(path), Some(l) if !matches!(l, Loaded::Failed(_)))
+            && !self.stale.contains(path);
+        if self.fetching.contains_key(path) || current {
             return;
         }
         let Some(file) = self.files.iter().find(|f| f.path == path).cloned() else {
@@ -703,6 +712,12 @@ impl DiffView {
             .iter()
             .find(|f| f.path == path)
             .and_then(large::deferral)
+    }
+
+    /// Read the shown file again after a failure ("Try again").
+    pub fn retry_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.ensure_loaded(path, cx);
+        cx.notify();
     }
 
     /// Load the diff of a huge or generated file ("Load diff").
@@ -1020,6 +1035,11 @@ impl DiffView {
             return;
         }
         let Some(hash) = self.hash_of(path) else {
+            // Not loaded (or stale): read it, and mark it when it arrives.
+            self.ensure_loaded(path, cx);
+            if self.fetching.contains_key(path) {
+                self.pending_viewed.insert(path.to_owned(), viewed);
+            }
             return;
         };
         if self.is_viewed(path) == viewed {
@@ -1668,7 +1688,33 @@ impl DiffView {
                     Some((path, why)) => self.render_deferred(path, why, cx),
                     None => message("diff-loading", "Loading…".into(), p.text_subtle),
                 },
-                Some(Loaded::Failed(err)) => message("diff-failed", err.clone(), p.rose),
+                Some(Loaded::Failed(err)) => {
+                    let path = self.selected.clone().unwrap_or_default();
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(12.))
+                        .child(message("diff-failed", err.clone(), p.rose))
+                        .child(
+                            raised(div(), cx)
+                                .id("diff-retry")
+                                .test_support()
+                                .px_3()
+                                .py(px(6.))
+                                .rounded(px(9.))
+                                .text_size(px(12.))
+                                .text_color(p.text.hsla())
+                                .cursor_pointer()
+                                .child("Try again")
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.retry_file(&path, cx)),
+                                ),
+                        )
+                        .into_any_element()
+                }
                 Some(Loaded::Diff { diff, .. }) if diff.binary => {
                     message("diff-binary", "Binary file differs".into(), p.text_subtle)
                 }

@@ -1196,3 +1196,41 @@ fn a_row_opens_on_the_host_from_its_context_menu_and_the_list_fills_the_tab() {
     assert_eq!(ui.cx.opened_url().as_deref(), Some(url.as_str()));
     ui.wait_for("the menu to close", |ui| !ui.shows("inbox-row-menu"));
 }
+
+/// Review 2026-12-04: a clone that finished with no window left to open it
+/// says so, instead of staying "Cloning" for ever.
+#[test]
+fn a_clone_with_no_window_left_to_open_it_says_so() {
+    use coqo_git::testing::{Fixture as Repo, bare};
+
+    let fixture = Fixture::new(InboxSnapshot::default());
+    let remote = bare(&fixture.tmp.path().join("remote").join("web-storefront.git"));
+    let them = Repo::init(&fixture.tmp.path().join("them"));
+    them.write("README.md", "# storefront\n");
+    them.commit_all("initial");
+    them.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    them.git(&["push", "-q", "-u", "origin", "main"]);
+    let mut target = board()[1].clone();
+    target.clone_urls = CloneUrls {
+        https: Some(remote.to_str().unwrap().to_owned()),
+        ssh: None,
+    };
+    let parent = fixture.folder("code");
+    let mut ui = open_ui(&fixture);
+    ui.show_inbox();
+    let row = target.clone();
+    ui.cx.update(|cx| {
+        let inbox = Inbox::global(cx).unwrap();
+        inbox.update(cx, |i, cx| {
+            i.clone_into(&row, parent, coqo_ui::gpui::WeakEntity::new_invalid(), cx)
+        });
+    });
+    ui.wait_for("the clone's outcome", |ui| {
+        ui.cx.read(|cx| {
+            matches!(
+                Inbox::global(cx).unwrap().read(cx).cloning(&target.id),
+                Some(crate::inbox::Cloning::Failed(_))
+            )
+        })
+    });
+}

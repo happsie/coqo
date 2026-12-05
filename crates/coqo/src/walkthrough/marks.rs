@@ -42,7 +42,7 @@ use coqo_protocol::methods::{
 use coqo_ui::{
     gpui::{
         App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString, Subscription,
-        Task,
+        Task, WeakEntity,
     },
     serde_json::Value,
 };
@@ -121,7 +121,7 @@ impl std::fmt::Debug for WorkspaceWalkthroughs {
 impl EventEmitter<WalkthroughsEvent> for WorkspaceWalkthroughs {}
 
 #[derive(Default)]
-struct WalkthroughHub(HashMap<WorkspaceId, Entity<WorkspaceWalkthroughs>>);
+struct WalkthroughHub(HashMap<WorkspaceId, WeakEntity<WorkspaceWalkthroughs>>);
 
 impl Global for WalkthroughHub {}
 
@@ -132,14 +132,19 @@ pub fn walkthroughs_for(
     cx: &mut App,
 ) -> Option<Entity<WorkspaceWalkthroughs>> {
     Daemon::global(cx)?;
-    if let Some(store) = cx.default_global::<WalkthroughHub>().0.get(workspace) {
-        return Some(store.clone());
+    // The hub holds stores weakly: the file tabs, players and agent views
+    // that use one keep it alive, and a workspace nobody shows lets go of
+    // its feed.
+    let hub = cx.default_global::<WalkthroughHub>();
+    if let Some(store) = hub.0.get(workspace).and_then(WeakEntity::upgrade) {
+        return Some(store);
     }
+    hub.0.retain(|_, store| store.upgrade().is_some());
     let id = workspace.clone();
     let store = cx.new(|cx| WorkspaceWalkthroughs::new(id, cx));
     cx.global_mut::<WalkthroughHub>()
         .0
-        .insert(workspace.clone(), store.clone());
+        .insert(workspace.clone(), store.downgrade());
     Some(store)
 }
 

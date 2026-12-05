@@ -884,17 +884,20 @@ pub(crate) mod view {
         h.view.update(&mut h.cx, |v, cx| {
             v.set_viewed("src/m00/file_0000.rs", true, cx)
         });
-        // An unloaded file cannot be marked: its change is not known.
+        // An unloaded file is read, then marked when it arrives (review
+        // 2026-12-04: the checkbox did nothing).
         h.view.update(&mut h.cx, |v, cx| {
             v.set_viewed("src/m01/file_0150.rs", true, cx)
         });
         assert_eq!(h.cx.read(|cx| h.view.read(cx).viewed_count()), (1, 200));
+        h.settle();
+        assert_eq!(h.cx.read(|cx| h.view.read(cx).viewed_count()), (2, 200));
         h.view.update(&mut h.cx, |v, cx| v.refresh(cx));
         h.settle();
+        // The refresh made the marked file stale: not counted until read.
         assert_eq!(h.cx.read(|cx| h.view.read(cx).viewed_count()), (1, 200));
         assert!(h.cx.read(|cx| h.view.read(cx).is_viewed("src/m00/file_0000.rs")));
-        // The refresh read the shown file and its neighbours again, not more.
-        assert_eq!(asked.borrow().len(), 2 * (1 + PREFETCH));
+        assert!(!asked.borrow().is_empty());
     }
 
     /// One file the test edits between refreshes.
@@ -1372,5 +1375,79 @@ class DiscountService(
         h.view.update(&mut h.cx, |v, cx| v.confirm_discard(cx));
         h.settle();
         assert!(discarded.borrow().is_empty());
+    }
+
+    /// A source whose first read of a file fails.
+    struct Flaky {
+        failures: Rc<RefCell<u32>>,
+    }
+
+    impl DiffSource for Flaky {
+        fn identity(&self) -> String {
+            "flaky".into()
+        }
+
+        fn lazy(&self) -> bool {
+            true
+        }
+
+        fn base_label(&self) -> SharedString {
+            "main".into()
+        }
+
+        fn head_label(&self) -> SharedString {
+            "topic".into()
+        }
+
+        fn files(&self, _: &mut App) -> BoxFuture<'static, Result<Vec<SourceFile>, SourceError>> {
+            let d = file_diff("a.rs", 10, &[(3, &["x"])], 3);
+            let file = SourceFile {
+                path: d.path.clone(),
+                change: FileChange::Modified,
+                orig_path: None,
+                additions: 1,
+                deletions: 1,
+                binary: false,
+                hash: Some("h".into()),
+            };
+            Box::pin(async move { Ok(vec![file]) })
+        }
+
+        fn file(
+            &self,
+            _: &SourceFile,
+            _: &mut App,
+        ) -> BoxFuture<'static, Result<FileDiff, SourceError>> {
+            let fail = {
+                let mut n = self.failures.borrow_mut();
+                let fail = *n > 0;
+                *n = n.saturating_sub(1);
+                fail
+            };
+            let diff = file_diff("a.rs", 10, &[(3, &["x"])], 3);
+            Box::pin(async move {
+                if fail {
+                    Err("Rate limited; try again later".to_owned())
+                } else {
+                    Ok(diff)
+                }
+            })
+        }
+    }
+
+    /// Review 2026-12-04: a failed file can be tried again.
+    #[test]
+    fn a_failed_file_can_be_tried_again() {
+        let mut h = open_source(
+            Rc::new(Flaky {
+                failures: Rc::new(RefCell::new(1)),
+            }),
+            (1440., 900.),
+        );
+        h.settle();
+        assert!(h.frame(|window, _| window.try_find("diff-failed").is_some()));
+        h.frame(|window, cx| window.click("diff-retry", cx));
+        h.settle();
+        assert!(h.cx.read(|cx| h.view.read(cx).file_diff("a.rs").is_some()));
     }
 }

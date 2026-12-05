@@ -987,3 +987,49 @@ fn a_long_list_scrolls_inside_a_small_window_and_the_pin_moves_a_row_up() {
         })
     });
 }
+
+/// Review 2026-12-04: Enter takes the exact branch, else the typed ref, not
+/// a branch that merely contains the text.
+#[test]
+fn enter_in_the_base_filter_never_swaps_a_typed_ref_for_a_substring_match() {
+    let branch = |name: &str| coqo_protocol::methods::git::Branch {
+        name: name.into(),
+        remote: false,
+        current: false,
+        oid: "0".repeat(40),
+        upstream: None,
+        summary: String::new(),
+        time: 0,
+    };
+    let branches = [branch("feature/v2-api"), branch("main")];
+    assert_eq!(super::submitted_base(&branches, "v2"), "v2");
+    assert_eq!(super::submitted_base(&branches, " main "), "main");
+    assert_eq!(super::submitted_base(&branches, ""), "feature/v2-api");
+}
+
+/// Review 2026-12-04: a refresh while a worktree is being added must not
+/// drop the add's continuation (the switch, and `busy` going back down).
+#[test]
+fn a_refresh_during_an_add_still_switches_to_the_new_worktree() {
+    let mut ui = open(&ScriptedProvider::new());
+    ui.open_list(1);
+    ui.click("worktree-new");
+    let input = ui
+        .cx
+        .read(|cx| ui.switcher().read(cx).form_branch())
+        .unwrap();
+    ui.cx
+        .update_window(ui.window, |_, window, cx| {
+            input.update(cx, |i, cx| i.set_text("midflight", window, cx));
+        })
+        .unwrap();
+    ui.press("enter");
+    let switcher = ui.switcher();
+    ui.cx
+        .update(|cx| switcher.update(cx, |s, cx| s.refresh(cx)));
+    ui.wait_for("the new worktree's workspace", |ui| {
+        ui.current_folder()
+            .is_some_and(|f| f.file_name().unwrap().to_string_lossy() == "midflight")
+    });
+    assert!(!ui.cx.read(|cx| ui.switcher().read(cx).is_busy()));
+}

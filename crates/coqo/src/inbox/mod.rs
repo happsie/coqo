@@ -411,10 +411,22 @@ impl Inbox {
             this.update(cx, |this, cx| {
                 match result {
                     Ok(done) => {
-                        // Running until the snapshot shows it as local.
-                        workspaces
-                            .update(cx, |w, cx| w.open_path(PathBuf::from(done.path), cx))
-                            .ok();
+                        let path = done.path;
+                        let opened = workspaces
+                            .update(cx, |w, cx| w.open_path(PathBuf::from(&path), cx))
+                            .is_ok();
+                        if opened {
+                            // Done: the row follows the snapshot from here,
+                            // not a state that waits for it.
+                            this.clones.remove(&id);
+                        } else {
+                            this.clones.insert(
+                                id,
+                                Cloning::Failed(format!(
+                                    "Cloned to {path}, but the window to open it in is gone."
+                                )),
+                            );
+                        }
                     }
                     Err(err) => {
                         this.clones.insert(id, Cloning::Failed(err.to_string()));
