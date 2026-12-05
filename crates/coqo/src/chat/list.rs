@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The sidebar's CHATS list: the current workspace's sessions from
-//! `sessions/list`, kept current by `sessions/changes` (state dots, titles,
-//! the agent's status line, closed sessions dropping out). A double-click
-//! on a row renames the chat in place ([`super::rename`]).
+//! The sidebar's CHATS list: the current workspace's open sessions, as the
+//! app's [`AgentActivity`] follows them (state dots, titles, the agent's
+//! status line, closed sessions moving to HISTORY), and its closed chats
+//! (HISTORY), listed with `sessions/list` when the workspace is shown. A
+//! double-click on a row renames the chat in place ([`super::rename`]).
 
-use coqo_protocol::{
-    codes,
-    methods::agents::{
-        Changes, ChangesParams, List, ListSessionsParams, ProviderAction, SessionId, SessionInfo,
-    },
+use coqo_protocol::methods::agents::{
+    List, ListSessionsParams, ProviderAction, SessionId, SessionInfo,
 };
 use coqo_ui::{
     ActiveTokens as _,
@@ -29,20 +27,27 @@ use super::{
     reopen_chat, status_line,
 };
 use crate::{
+    activity::{ActivityEvent, AgentActivity},
     daemon::{Daemon, DaemonEvent},
     workspace::{KnownWorkspaces, WindowWorkspaceChanged, Workspaces},
 };
 
-/// The current workspace's chats.
+/// The current workspace's chats: a view over [`AgentActivity`]'s open
+/// sessions, plus the workspace's closed ones (HISTORY), listed on demand
+/// and kept current by the activity's closes.
 pub struct ChatList {
     workspace: Option<String>,
-    /// Most recently updated first; closed sessions are left out.
+    activity: Entity<AgentActivity>,
+    /// `workspace`'s open sessions from the activity, most recently updated
+    /// first. Derived: made again whenever the activity changes.
     sessions: Vec<SessionInfo>,
     /// The closed ones (HISTORY), most recently updated first. Untitled
     /// ones, never prompted (an empty chat left by a provider switch), are
     /// left out.
     closed: Vec<SessionInfo>,
-    /// The listing for `workspace` has arrived (false while it reloads).
+    /// The closed chats of `workspace` were listed.
+    history_loaded: bool,
+    /// The activity has listed the open sessions (false until it has).
     loaded: bool,
     /// HISTORY is expanded.
     history_open: bool,
@@ -53,7 +58,7 @@ pub struct ChatList {
     actions: Vec<(String, ProviderAction)>,
     /// A chat being renamed in place.
     pub(super) renaming: Option<Renaming>,
-    _loading: Option<Task<()>>,
+    _history: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -74,20 +79,32 @@ impl Global for GlobalChatList {}
 /// Prefix of the error shown when `sessions/list` fails.
 const LIST_FAILED: &str = "Couldn't list chats";
 
-/// Create the app's [`ChatList`]. Call after the daemon and workspaces.
+/// Create the app's [`ChatList`] (and the [`AgentActivity`] it shows, if
+/// there is none yet). Call after the daemon and workspaces.
 pub fn init(cx: &mut App) -> Entity<ChatList> {
-    let list = cx.new(ChatList::new);
+    let activity = crate::activity::init(cx);
+    let list = cx.new(|cx| ChatList::new(activity, cx));
     cx.set_global(GlobalChatList(list.clone()));
     list
 }
 
 impl ChatList {
-    fn new(cx: &mut Context<Self>) -> Self {
-        let mut subscriptions = Vec::new();
+    fn new(activity: Entity<AgentActivity>, cx: &mut Context<Self>) -> Self {
+        let mut subscriptions = vec![
+            cx.observe(&activity, |this, _, cx| this.refresh_open(cx)),
+            cx.subscribe(&activity, |this, _, event, cx| match event {
+                // Closes may have been missed: list HISTORY again.
+                ActivityEvent::Listed => this.load_history(cx),
+                ActivityEvent::Closed(info) => this.closed_session((**info).clone(), cx),
+            }),
+        ];
         if let Some(daemon) = Daemon::global(cx) {
             subscriptions.push(cx.subscribe(&daemon, |this, _, event, cx| match event {
-                DaemonEvent::Connected => this.reload(cx),
-                DaemonEvent::Disconnected => this._loading = None,
+                // The activity resumes the open sessions and replays the
+                // closes; HISTORY is listed if it never was.
+                DaemonEvent::Connected if !this.history_loaded => this.load_history(cx),
+                DaemonEvent::Connected => {}
+                DaemonEvent::Disconnected => this._history = None,
             }));
         }
         // The list is app-wide and follows the focused window's workspace.
@@ -100,14 +117,16 @@ impl ChatList {
         }
         let mut this = Self {
             workspace: None,
+            activity,
             sessions: Vec::new(),
             closed: Vec::new(),
+            history_loaded: false,
+            loaded: false,
             history_open: false,
             error: None,
             actions: Vec::new(),
             renaming: None,
-            loaded: false,
-            _loading: None,
+            _history: None,
             _subscriptions: subscriptions,
         };
         this.reload(cx);
@@ -145,8 +164,9 @@ impl ChatList {
         self.workspace.as_deref()
     }
 
-    /// Whether the list of [`Self::workspace`] has arrived: a session that is
-    /// not in it is gone, not just not listed yet.
+    /// Whether the open sessions have been listed: a session of
+    /// [`Self::workspace`] that is not in them is gone, not just not listed
+    /// yet.
     pub fn is_loaded(&self) -> bool {
         self.loaded
     }
@@ -185,27 +205,15 @@ impl ChatList {
         &self.actions
     }
 
-    /// Add or update a session (closed ones move to HISTORY).
+    /// Add or update a session that a call returned (closed ones move to
+    /// HISTORY), before `sessions/changes` brings it to the activity.
     pub fn upsert(&mut self, info: SessionInfo, cx: &mut Context<Self>) {
-        if info.workspace != self.workspace {
-            return;
+        let closed = info.closed.then(|| info.clone());
+        self.activity.update(cx, |a, cx| a.upsert(info, cx));
+        if let Some(info) = closed {
+            self.closed_session(info, cx);
         }
-        self.sessions.retain(|s| s.id != info.id);
-        self.closed.retain(|s| s.id != info.id);
-        let list = match (info.closed, info.title.is_some()) {
-            (false, _) => &mut self.sessions,
-            (true, true) => &mut self.closed,
-            (true, false) => {
-                cx.notify();
-                return;
-            }
-        };
-        let at = list
-            .iter()
-            .position(|s| s.updated_at <= info.updated_at)
-            .unwrap_or(list.len());
-        list.insert(at, info);
-        cx.notify();
+        self.refresh_open(cx);
     }
 
     /// List `workspace`'s chats without a daemon (screenshots).
@@ -219,7 +227,7 @@ impl ChatList {
         self.upsert(info, cx);
     }
 
-    /// List the current workspace's sessions and follow their changes.
+    /// Show the current workspace's chats.
     fn reload(&mut self, cx: &mut Context<Self>) {
         let workspace =
             Workspaces::global(cx).and_then(|w| w.read(cx).current().map(|c| c.id.0.clone()));
@@ -238,74 +246,99 @@ impl ChatList {
 
     fn reload_for(&mut self, workspace: Option<String>, cx: &mut Context<Self>) {
         self.workspace = workspace;
-        self.sessions.clear();
         self.closed.clear();
-        self.loaded = false;
+        self.history_loaded = false;
+        self.refresh_open(cx);
+        self.load_history(cx);
+    }
+
+    /// Take `workspace`'s open sessions from the activity again.
+    fn refresh_open(&mut self, cx: &mut Context<Self>) {
+        let activity = self.activity.read(cx);
+        let mut open: Vec<SessionInfo> = match self.workspace.as_deref() {
+            Some(workspace) => activity
+                .sessions()
+                .filter(|s| s.workspace.as_deref() == Some(workspace))
+                .cloned()
+                .collect(),
+            None => Vec::new(),
+        };
+        // As `sessions/list` orders them.
+        open.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
+        // A reopened chat leaves HISTORY.
+        self.closed.retain(|s| activity.info(&s.id).is_none());
+        self.loaded = activity.is_loaded();
+        self.sessions = open;
         cx.notify();
+    }
+
+    /// A session closed: titled ones of this workspace go to HISTORY.
+    fn closed_session(&mut self, info: SessionInfo, cx: &mut Context<Self>) {
+        if self.workspace.is_none() || info.workspace != self.workspace {
+            return;
+        }
+        self.closed.retain(|s| s.id != info.id);
+        if info.title.is_some() {
+            let at = self
+                .closed
+                .iter()
+                .position(|s| s.updated_at <= info.updated_at)
+                .unwrap_or(self.closed.len());
+            self.closed.insert(at, info);
+        }
+        cx.notify();
+    }
+
+    /// List the workspace's closed chats for HISTORY.
+    fn load_history(&mut self, cx: &mut Context<Self>) {
         let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
-            self._loading = None;
+            self._history = None;
             return;
         };
         let Some(workspace) = self.workspace.clone() else {
-            self._loading = None;
+            self._history = None;
             return;
         };
         let list = daemon.read(cx).request::<List>(ListSessionsParams {
             workspace: Some(workspace.clone()),
             include_closed: true,
         });
-        let daemon = daemon.downgrade();
-        self._loading = Some(cx.spawn(async move |this, cx| {
-            let listed = match list.await {
-                Ok(listed) => listed,
-                Err(e) => {
-                    eprintln!("coqo: couldn't list chats: {e}");
-                    this.update(cx, |this, cx| {
-                        this.set_error(Some(format!("{LIST_FAILED}: {e}")), cx)
-                    })
-                    .ok();
+        self._history = Some(cx.spawn(async move |this, cx| {
+            let listed = list.await;
+            this.update(cx, |this, cx| {
+                if this.workspace.as_deref() != Some(workspace.as_str()) {
                     return;
                 }
-            };
-            let seq = listed.seq;
-            let changes = this.update(cx, |this, cx| {
-                let (closed, open): (Vec<_>, _) =
-                    listed.sessions.into_iter().partition(|s| s.closed);
-                if this
-                    .error
-                    .as_deref()
-                    .is_some_and(|e| e.starts_with(LIST_FAILED))
-                {
-                    this.error = None;
+                match listed {
+                    Ok(listed) => this.listed_history(listed.sessions, cx),
+                    Err(e) => {
+                        eprintln!("coqo: couldn't list chats: {e}");
+                        this.set_error(Some(format!("{LIST_FAILED}: {e}")), cx);
+                    }
                 }
-                this.sessions = open;
-                this.loaded = true;
-                this.closed = closed.into_iter().filter(|s| s.title.is_some()).collect();
-                cx.notify();
-                daemon.upgrade().map(|d| {
-                    d.read(cx).subscribe_since::<Changes>(
-                        ChangesParams {
-                            workspace: Some(workspace),
-                        },
-                        seq,
-                    )
-                })
-            });
-            let Ok(Some(changes)) = changes else { return };
-            let Ok(mut stream) = changes.await else {
-                return;
-            };
-            while let Some(item) = stream.next().await {
-                let alive = this.update(cx, |this, cx| match item {
-                    Ok(change) => this.upsert(change.event, cx),
-                    Err(e) if e.code() == Some(codes::RESUME_GAP) => this.reload(cx),
-                    Err(_) => {}
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
+            })
+            .ok();
         }));
+    }
+
+    /// The workspace's sessions were listed: the closed ones are HISTORY,
+    /// with the closes seen meanwhile (they are newer).
+    fn listed_history(&mut self, sessions: Vec<SessionInfo>, cx: &mut Context<Self>) {
+        if self
+            .error
+            .as_deref()
+            .is_some_and(|e| e.starts_with(LIST_FAILED))
+        {
+            self.error = None;
+        }
+        for info in sessions {
+            if info.closed && info.title.is_some() && !self.closed.iter().any(|s| s.id == info.id) {
+                self.closed.push(info);
+            }
+        }
+        self.closed.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+        self.history_loaded = true;
+        self.refresh_open(cx);
     }
 }
 

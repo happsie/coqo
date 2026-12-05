@@ -5,9 +5,10 @@
 //!
 //! - [`tab::ChatTab`]: one session, keyed by its id, so it is restored with
 //!   the layout and reattaches to the daemon (`sessions/get`, then
-//!   `sessions/updates` from seq 0).
+//!   `sessions/updates` from seq 0, through a `Resumable`).
 //! - [`list::ChatList`]: the current workspace's sessions for the sidebar,
-//!   with a status dot each and the agent's status line ([`status_line`]).
+//!   with a status dot each and the agent's status line ([`status_line`]):
+//!   a view over the app's `AgentActivity`, plus the closed chats.
 //! - The session panel opens with the session's state, the agent's status
 //!   line (`set_status`) and its progress.
 //! - [`NewChat`] (`Ctrl/Cmd+Shift+N`, and the **+** next to CHATS): a session

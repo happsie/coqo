@@ -1421,6 +1421,29 @@ fn a_chat_whose_updates_break_resubscribes_and_keeps_streaming() {
     assert_eq!(snapshots, 1, "resumed, not started over");
 }
 
+/// #879: the CHATS list shows the app's one follow of `sessions/changes`
+/// (the agent activity's), so when that subscription ends with an error on
+/// a live connection, it is taken again and the list keeps up.
+#[test]
+fn the_chat_list_keeps_up_after_its_changes_break() {
+    use crate::resume::RESUBSCRIBE_DELAY;
+    use coqo_protocol::{Topic as _, methods::agents::Changes};
+    let provider = ScriptedProvider::new().turn([chunk("Hi"), Step::Stop(StopReason::EndTurn)]);
+    let fixture = Fixture::new(provider);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    assert_eq!(
+        break_subscriptions(&mut ui, Changes::NAME),
+        1,
+        "one follow of the sessions' changes"
+    );
+    ui.send(&chat, "Hello");
+    ui.wait_for("the done dot", |ui| {
+        ui.cx.executor().advance_clock(RESUBSCRIBE_DELAY);
+        ui.listed()[0].state == AgentState::Done
+    });
+}
+
 /// The CHATS list's error once a new chat fails with `provider`.
 fn new_chat_error(provider: ScriptedProvider) -> String {
     let fixture = Fixture::new(provider);

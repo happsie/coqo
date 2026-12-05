@@ -826,10 +826,15 @@ impl Daemon {
                 timing::report(T::NAME, started);
                 let mut subscription = subscription?;
                 let (tx, rx) = mpsc::unbounded_channel();
+                // A broken subscription ends with the error: nothing after
+                // it is forwarded.
+                #[cfg(test)]
+                let broken = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 #[cfg(test)]
                 {
-                    let tx = tx.clone();
+                    let (tx, broken) = (tx.clone(), Arc::clone(&broken));
                     let send = move || {
+                        broken.store(true, std::sync::atomic::Ordering::SeqCst);
                         let err = DaemonError::Protocol("the subscription broke (test)".into());
                         tx.send(Err(err)).is_ok()
                     };
@@ -841,6 +846,12 @@ impl Daemon {
                         tokio::select! {
                             item = subscription.next() => {
                                 let Some(item) = item else { break };
+                                #[cfg(test)]
+                                {
+                                    if broken.load(std::sync::atomic::Ordering::SeqCst) {
+                                        break;
+                                    }
+                                }
                                 let item = item.map(map).map_err(DaemonError::from);
                                 if tx.send(item).is_err() {
                                     break;

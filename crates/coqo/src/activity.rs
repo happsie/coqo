@@ -6,7 +6,9 @@
 //! [`AgentActivity`] (one per app) follows every open session with a
 //! [`Resumable`] over `sessions/list` (all workspaces) + `sessions/changes`,
 //! so background workspaces stay current and a reattach replays what
-//! changed meanwhile. [`AgentActivity::of`] sums one workspace up.
+//! changed meanwhile. It is the UI's one copy of the open sessions: the
+//! sidebar's CHATS list, the chat tabs, the agents overview and the rail
+//! read it. [`AgentActivity::of`] sums one workspace up.
 
 use std::collections::HashMap;
 
@@ -17,13 +19,15 @@ use coqo_protocol::methods::{
     },
     workspace::WorkspaceId,
 };
-use coqo_ui::gpui::{App, AppContext as _, Context, Entity, Global, Subscription};
+use coqo_ui::gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription};
 
 use crate::resume::{Resumable, Update};
 
 /// Every open agent session, kept current. See the module docs.
 pub struct AgentActivity {
     sessions: HashMap<SessionId, SessionInfo>,
+    /// The sessions were listed: one that is not here is closed or gone.
+    loaded: bool,
     _feed: Entity<Resumable<SessionList, SessionInfo>>,
     _subscription: Subscription,
     /// The sessions were set by [`AgentActivity::set_for_tests`]: the
@@ -39,6 +43,18 @@ impl std::fmt::Debug for AgentActivity {
             .finish_non_exhaustive()
     }
 }
+
+/// What [`AgentActivity`] tells besides its `notify`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ActivityEvent {
+    /// The sessions were listed afresh (the first time, or after a
+    /// `RESUME_GAP`): what closed meanwhile was not seen.
+    Listed,
+    /// A session closed (it left [`AgentActivity::sessions`]).
+    Closed(Box<SessionInfo>),
+}
+
+impl EventEmitter<ActivityEvent> for AgentActivity {}
 
 /// One workspace's sessions, by what they are doing.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -57,9 +73,12 @@ struct GlobalActivity(Entity<AgentActivity>);
 
 impl Global for GlobalActivity {}
 
-/// Create the app's [`AgentActivity`]. Call after
-/// [`daemon::init`](crate::daemon::init), if there is a daemon.
+/// Create the app's [`AgentActivity`], or return it if it was made. Call
+/// after [`daemon::init`](crate::daemon::init), if there is a daemon.
 pub fn init(cx: &mut App) -> Entity<AgentActivity> {
+    if let Some(activity) = AgentActivity::global(cx) {
+        return activity;
+    }
     let activity = cx.new(AgentActivity::new);
     cx.set_global(GlobalActivity(activity.clone()));
     activity
@@ -88,13 +107,16 @@ impl AgentActivity {
                         .filter(|s| !s.closed)
                         .map(|s| (s.id.clone(), s.clone()))
                         .collect();
+                    this.loaded = true;
+                    cx.emit(ActivityEvent::Listed);
                 }
-                Update::Event(event) => this.apply(event.event.clone()),
+                Update::Event(event) => this.apply(event.event.clone(), cx),
             }
             cx.notify();
         });
         Self {
             sessions: HashMap::new(),
+            loaded: false,
             _feed: feed,
             _subscription: subscription,
             #[cfg(test)]
@@ -113,19 +135,34 @@ impl AgentActivity {
     #[cfg(test)]
     pub fn set_for_tests(&mut self, sessions: Vec<SessionInfo>, cx: &mut Context<Self>) {
         self.fixed_for_tests = true;
+        self.loaded = true;
         self.sessions.clear();
         for session in sessions {
-            self.apply(session);
+            self.apply(session, cx);
         }
         cx.notify();
     }
 
-    fn apply(&mut self, info: SessionInfo) {
+    fn apply(&mut self, info: SessionInfo, cx: &mut Context<Self>) {
         if info.closed {
             self.sessions.remove(&info.id);
+            cx.emit(ActivityEvent::Closed(Box::new(info)));
         } else {
             self.sessions.insert(info.id.clone(), info);
         }
+    }
+
+    /// Take in a session's info that a call returned (a new chat, a
+    /// rename), before `sessions/changes` brings it.
+    pub fn upsert(&mut self, info: SessionInfo, cx: &mut Context<Self>) {
+        self.apply(info, cx);
+        cx.notify();
+    }
+
+    /// Whether the sessions were listed: a session that is not in
+    /// [`Self::sessions`] is closed or gone, not just not listed yet.
+    pub fn is_loaded(&self) -> bool {
+        self.loaded
     }
 
     /// What the sessions of `workspace` (a workspace id) are doing.
