@@ -48,6 +48,9 @@ pub const BUILD: &str = match option_env!("COQO_BUILD") {
 /// How long open connections get to flush their last responses (such as
 /// the answer to `daemon/shutdown`) before the daemon closes them.
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(200);
+/// The longest the daemon waits for its [`ExitWork`](crate::ExitWork):
+/// mods get 2 s to answer `shutdown` and 3 s after `SIGTERM`.
+const EXIT_WORK_LIMIT: Duration = Duration::from_secs(6);
 
 /// The first pause after an accept error that passes ([`is_transient`]);
 /// it doubles with every one in a row, up to [`ACCEPT_BACKOFF_MAX`].
@@ -110,6 +113,12 @@ pub struct DaemonContext {
     /// A [`GitHost`](coqo_githost::GitHost) for every signed-in code host,
     /// kept in step with [`Self::code_hosts`]: what the PR Inbox polls.
     pub git_hosts: std::sync::Arc<coqo_githost::registry::HostRegistry>,
+    /// How the mod host runs mods (ADR 0055): the ADR's timings, and the
+    /// daemon's `PATH` and environment; tests shorten and pick them.
+    pub mod_host: crate::mods::HostConfig,
+    /// Work the daemon waits for as it exits (stopping mods), started when
+    /// [`Self::shutdown`] is cancelled.
+    pub exit_work: crate::lifecycle::ExitWork,
 }
 
 /// Why the daemon could not start.
@@ -328,6 +337,7 @@ pub async fn serve(
         (coqo_secrets::Secrets::keychain(), crate::code_hosts::config),
         UpdatesConfig::detect(),
         AcceptFaults::default(),
+        crate::mods::HostConfig::default(),
     )
     .await
 }
@@ -358,6 +368,39 @@ pub async fn serve_with(
         ),
         UpdatesConfig::Off(coqo_protocol::methods::update::OffReason::DevBuild),
         AcceptFaults::default(),
+        crate::mods::HostConfig::default(),
+    )
+    .await
+}
+
+/// [`serve_with`], with mods run as `mod_host` says (tests shorten the
+/// restart backoff and the handshake timeout, and pick the `PATH` and the
+/// environment mods get).
+#[allow(clippy::too_many_arguments)]
+pub async fn serve_with_mod_host(
+    paths: DaemonPaths,
+    data: DataDirs,
+    idle_policy: IdlePolicy,
+    lock: InstanceLock,
+    listener: UnixListener,
+    trash: Trash,
+    config_dir: PathBuf,
+    mod_host: crate::mods::HostConfig,
+) -> Result<()> {
+    serve_inner(
+        paths,
+        data,
+        idle_policy,
+        lock,
+        listener,
+        (trash, config_dir),
+        (
+            coqo_secrets::Secrets::memory(),
+            crate::code_hosts::in_process_config,
+        ),
+        UpdatesConfig::Off(coqo_protocol::methods::update::OffReason::DevBuild),
+        AcceptFaults::default(),
+        mod_host,
     )
     .await
 }
@@ -376,6 +419,7 @@ async fn serve_inner(
     ),
     updates: UpdatesConfig,
     faults: AcceptFaults,
+    mod_host: crate::mods::HostConfig,
 ) -> Result<()> {
     // Nobody can have swapped the directory (it is ours and 0700, and so
     // is its entry in a sticky /tmp), but check before trusting the
@@ -408,7 +452,10 @@ async fn serve_inner(
         git_hosts: Default::default(),
         config_dir,
         secrets,
+        mod_host,
+        exit_work: crate::lifecycle::ExitWork::default(),
     };
+    let exit_work = ctx.exit_work.clone();
     let router = routes::router(&ctx)?;
     tracing::debug!(?router, "routes registered");
     let mut config = ServerConfig::new("coqod", BUILD);
@@ -491,6 +538,7 @@ async fn serve_inner(
     remove_socket(&paths.socket());
     auth::remove_token_file(&lock.dir);
     shutdown.cancel();
+    exit_work.wait(EXIT_WORK_LIMIT).await;
     tokio::time::sleep(SHUTDOWN_GRACE).await;
     connections.shutdown().await;
     drop(lock);
@@ -567,6 +615,7 @@ mod tests {
             ),
             UpdatesConfig::Off(coqo_protocol::methods::update::OffReason::DevBuild),
             faults.clone(),
+            crate::mods::HostConfig::default(),
         ));
 
         let config = || ClientConfig::new("coqod-tests", "test");

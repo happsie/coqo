@@ -1111,6 +1111,15 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "Stop a mod, forget it, and delete its data unless kept.",
         ),
+        request::<mods::Restart>(
+            g,
+            "client→server",
+            "Stop a mod and start it again, reading its manifest again; clears crashed.",
+        ),
+        topic::<mods::Log>(
+            g,
+            "A mod's log lines: the last 2,000 kept first, then each new one.",
+        ),
         request::<settings::Get>(
             g,
             "client→server",
@@ -1593,13 +1602,22 @@ fn schema_files_are_up_to_date() {
 }
 
 /// The schema of what a mod sends and receives: the view tree, its actions
-/// and `view/event`'s payload (ADR 0055). #927 adds the stdio messages.
+/// and `view/event`'s payload, and the stdio messages (`initialize`,
+/// `shutdown`, `log`; ADR 0055). #927 adds the view messages.
 fn mod_schema() -> (Value, Map<String, Value>) {
     use crate::modview::{ViewAction, ViewEvent, ViewNode};
+    use crate::modwire::{
+        InitializeParams, InitializeResult, LogParams, ShutdownParams, ShutdownResult,
+    };
     let mut g = SchemaSettings::draft2020_12().into_generator();
     g.subschema_for::<ViewNode>();
     g.subschema_for::<ViewAction>();
     g.subschema_for::<ViewEvent>();
+    g.subschema_for::<InitializeParams>();
+    g.subschema_for::<InitializeResult>();
+    g.subschema_for::<ShutdownParams>();
+    g.subschema_for::<ShutdownResult>();
+    g.subschema_for::<LogParams>();
     let defs = canonical(Value::Object(g.take_definitions(true)));
     let defs = defs.as_object().unwrap().clone();
     let doc = json!({
@@ -1615,7 +1633,8 @@ fn mod_typescript(defs: &Map<String, Value>) -> String {
     let mut out = String::from(
         "// SPDX-License-Identifier: Apache-2.0\n\
          // Generated from crates/protocol by `COQO_BLESS=1 cargo test -p coqo-protocol schema`.\n\
-         // Do not edit. Types for mods: the view tree, its actions and `view/event`.\n\n",
+         // Do not edit. Types for mods: the view tree, its actions, `view/event`\n\
+         // and the stdio messages (`initialize`, `shutdown`, `log`).\n\n",
     );
     for (name, schema) in defs {
         if let Some(d) = schema.get("description").and_then(Value::as_str) {
@@ -1875,6 +1894,7 @@ fn schema_covers_the_application_methods() {
         mods::Enable::NAME,
         mods::Disable::NAME,
         mods::Remove::NAME,
+        mods::Restart::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "request", "{name}");
     }
@@ -1884,6 +1904,7 @@ fn schema_covers_the_application_methods() {
         inbox::Changes::NAME,
         pr_worktree::Progress::NAME,
         mods::Changes::NAME,
+        mods::Log::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "topic", "{name}");
         assert!(methods[name].get("event").is_some(), "{name} has no event");

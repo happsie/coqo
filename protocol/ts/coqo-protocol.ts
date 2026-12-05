@@ -2558,7 +2558,7 @@ export type Hunk = {
   section?: string | null;
 };
 
-/** Params of `mods/disable`. */
+/** Params of `mods/disable`, `mods/restart` and `mods/log`. */
 export type IdParams = {
   /** The mod. */
   id: string;
@@ -3132,6 +3132,9 @@ export type LogCommit = {
   time: number;
 };
 
+/** A log line's level. */
+export type LogLevel = "error" | "warn" | "info" | "debug";
+
 /** Params of [`Log`]. */
 export type LogParams = {
   /** Leave out these revisions and their history (`git log revs ^hide`): a branch's own commits are `hide: ["<merge base>"]`. Not with `path` or `search`. */
@@ -3411,6 +3414,23 @@ export type ModInfo = {
   /** Its version, as the manifest says; empty when it can't be read. */
   version: string;
 };
+
+/** One line of a mod's log (`mods/log`). */
+export type ModLogLine = {
+  /** The line was longer than 8 KiB and was cut. */
+  cut?: boolean;
+  /** Its level: a `log` notification's, or Coqo's own. None for stderr and stdout. */
+  level?: LogLevel | null;
+  /** Where it came from. */
+  source: ModLogSource;
+  /** The text, at most 8 KiB. */
+  text: string;
+  /** When, in milliseconds since the Unix epoch. */
+  timeMs: number;
+};
+
+/** Where a [`ModLogLine`] came from. */
+export type ModLogSource = "coqo" | "stderr" | "stdout" | "mod";
 
 /** A mod's side menu pane. */
 export type ModPane = {
@@ -8047,6 +8067,8 @@ export interface Requests {
   "mods/disable": { params: IdParams; result: ModInfo };
   /** Stop a mod, forget it, and delete its data unless kept. (client→server) */
   "mods/remove": { params: RemoveParams; result: null };
+  /** Stop a mod and start it again, reading its manifest again; clears crashed. (client→server) */
+  "mods/restart": { params: IdParams; result: ModInfo };
   /** The settings schema (sections and fields), the user's file and workspaces' files. (client→server) */
   "settings/get": { params: GetParams; result: GetResult };
   /** Write one setting to the user's or a workspace's settings.toml, keeping comments. (client→server) */
@@ -8133,6 +8155,8 @@ export interface Topics {
   "prs/progress": { params: null; event: ProgressEvent };
   /** The installed mods or a mod's state changed; list again (live only). */
   "mods/changes": { params: ListParams8; event: ModsChanged };
+  /** A mod's log lines: the last 2,000 kept first, then each new one. */
+  "mods/log": { params: IdParams; event: ModLogLine };
   /** The settings changed (a file, a write, the schema); get them again (live only). */
   "settings/changes": { params: ChangesParams9; event: SettingsChanged };
   /** An agent waits for its proposal: the revision now, then each change until it ends. */

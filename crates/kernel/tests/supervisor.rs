@@ -364,6 +364,12 @@ async fn env_remove_keeps_daemon_variables_from_the_child() {
             .await,
             "home=/elsewhere"
         );
+        // A cleared environment passes only what the spec sets.
+        let cleared = ChildSpec::new("cleared", "/bin/sh")
+            .args(["-c", "echo \"home=${HOME-unset} user=${USER-unset}\""])
+            .env_clear()
+            .env("HOME", "/only");
+        assert_eq!(output(cleared).await, "home=/only user=unset");
     })
     .await
     .unwrap();

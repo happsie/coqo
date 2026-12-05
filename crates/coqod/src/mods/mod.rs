@@ -14,11 +14,15 @@
 //! nothing can change until it is fixed: `mods/list` says what is wrong, and
 //! every call reads it again.
 //!
-//! Processes are the [`ModRuntime`]'s: the mod host (#926). Until then
-//! [`StubRuntime`] runs nothing, and a mod that is on stays `starting`.
-//! Installing from git comes with #931; `git` sources answer
-//! [`MOD_INVALID`](codes::MOD_INVALID) until then.
+//! Processes are the [`ModRuntime`]'s: the daemon's is the mod [`Host`]
+//! (#926), which launches, supervises and stops them and keeps their logs
+//! (`mods/log`). `mods/restart` stops a mod and starts it again, with its
+//! manifest read again. Installing from git comes with #931; `git` sources
+//! answer [`MOD_INVALID`](codes::MOD_INVALID) until then.
 
+mod conn;
+mod host;
+mod modlog;
 mod runtime;
 
 use std::collections::HashMap;
@@ -32,14 +36,17 @@ use coqo_mods::manifest::{self, Checked, Manifest, Problem, Severity, Side};
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::mods::{
     self as mm, EnableParams, GitSource, IdParams, InspectParams, InstallParams, ListParams,
-    LocalSource, ModCommand, ModConsent, ModContributions, ModInfo, ModPane, ModPin, ModPlan,
-    ModProblem, ModProblems, ModSource, ModState, ModStatusItem, ModTab, ModTool, ModsChanged,
-    ModsList, ProblemSeverity, RemoveParams, StatusSide,
+    LocalSource, ModCommand, ModConsent, ModContributions, ModInfo, ModLogLine, ModPane, ModPin,
+    ModPlan, ModProblem, ModProblems, ModSource, ModState, ModStatusItem, ModTab, ModTool,
+    ModsChanged, ModsList, ProblemSeverity, RemoveParams, StatusSide,
 };
-use coqo_protocol::{Access, ErrorObject, Router, SeqLog};
+use coqo_protocol::{Access, ErrorObject, EventFeed, Router, SeqLog};
 use tokio::sync::Mutex;
 
-pub use runtime::{ModLaunch, ModRuntime, RuntimeState, StubRuntime};
+pub use conn::{CallError, ModConn, ModHandler, NoHandler};
+pub use host::{ENV_ALLOWLIST, Host, HostConfig, ManagedRuntimes, env_allowed, resolve_program};
+pub use modlog::MAX_LOG_LINE_BYTES;
+pub use runtime::{LOG_LINES, ModLaunch, ModRuntime, RuntimeState, StubRuntime};
 
 /// Change events kept for late subscribers (live only, so few).
 const CHANGE_LOG: usize = 16;
@@ -717,6 +724,50 @@ impl Mods {
     }
 }
 
+impl Mods {
+    /// `mods/restart`: read the manifest again, stop the mod, and start it
+    /// when it may run. Clears `crashed` and `failed`.
+    pub async fn restart(&self, IdParams { id }: IdParams) -> Result<ModInfo, ErrorObject> {
+        let mut inner = self.inner.lock().await;
+        self.usable(&mut inner).await?;
+        let entry = Self::current_lock(&inner)
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| unknown(&id))?;
+        inner
+            .loaded
+            .insert(id.clone(), Loaded::read(&self.data, &entry));
+        if inner.started.remove(&id).is_some() {
+            self.runtime.stop(&id).await;
+        }
+        self.start_if_allowed(&mut inner, &id);
+        self.changes.notify();
+        tracing::info!(target: "mod", id = %id, "mod restarted");
+        self.info_or_unknown(&inner, &id)
+    }
+
+    /// `mods/log`: the lines kept first (or those after `since`), then
+    /// each new one.
+    pub async fn log(
+        &self,
+        IdParams { id }: IdParams,
+        since: Option<u64>,
+    ) -> Result<EventFeed<ModLogLine>, ErrorObject> {
+        {
+            let mut inner = self.inner.lock().await;
+            self.usable(&mut inner).await?;
+            if Self::current_lock(&inner).get(&id).is_none() {
+                return Err(unknown(&id));
+            }
+        }
+        let lines = self.runtime.log(&id);
+        match since {
+            Some(since) => lines.subscribe(Some(since)),
+            None => Ok(lines.subscribe_retained()),
+        }
+    }
+}
+
 fn grant_for(m: &Manifest, consent_sha256: String) -> Grant {
     Grant::new(
         consent_sha256,
@@ -734,6 +785,7 @@ pub fn register(router: Router, mods: Arc<Mods>) -> Router {
     let log = Arc::clone(&mods.changes.log);
     let m = || Arc::clone(&mods);
     let (list, inspect, install, enable, disable, remove) = (m(), m(), m(), m(), m(), m());
+    let (restart, log_lines) = (m(), m());
     router
         .method_with::<mm::List, _, _>(Access::daemon(), move |_, ListParams {}| {
             let mods = Arc::clone(&list);
@@ -759,7 +811,15 @@ pub fn register(router: Router, mods: Arc<Mods>) -> Router {
             let mods = Arc::clone(&remove);
             async move { mods.remove(p).await }
         })
+        .method_with::<mm::Restart, _, _>(Access::daemon(), move |_, p: IdParams| {
+            let mods = Arc::clone(&restart);
+            async move { mods.restart(p).await }
+        })
         .topic_with::<mm::Changes, _, _>(Access::daemon(), move |_, _, _| {
             std::future::ready(log.subscribe(None))
+        })
+        .topic_with::<mm::Log, _, _>(Access::daemon(), move |_, p: IdParams, since| {
+            let mods = Arc::clone(&log_lines);
+            async move { mods.log(p, since).await }
         })
 }

@@ -182,6 +182,17 @@ impl<T: Send + 'static> EventFeed<T> {
     }
 }
 
+/// Where a subscription starts.
+#[derive(Clone, Copy)]
+enum Start {
+    /// After the head: live events only.
+    Live,
+    /// At the oldest retained event.
+    Retained,
+    /// After this sequence number.
+    After(u64),
+}
+
 struct LogState<T> {
     /// Retained events, contiguous by seq, oldest first.
     events: VecDeque<(u64, T)>,
@@ -272,12 +283,27 @@ impl<T: Clone + Send + Sync + 'static> SeqLog<T> {
 
     /// Subscribe, replaying from `since` if given (see the module docs).
     pub fn subscribe(self: &Arc<Self>, since: Option<u64>) -> Result<EventFeed<T>, ErrorObject> {
+        self.subscribe_from(since.map_or(Start::Live, Start::After))
+    }
+
+    /// Subscribe with every retained event replayed first, then live ones:
+    /// a backlog, such as the last lines of a log. Never a gap: what is
+    /// retained is read under the same lock as the head.
+    pub fn subscribe_retained(self: &Arc<Self>) -> EventFeed<T> {
+        match self.subscribe_from(Start::Retained) {
+            Ok(feed) => feed,
+            Err(_) => unreachable!("the retained events never leave a gap"),
+        }
+    }
+
+    fn subscribe_from(self: &Arc<Self>, start: Start) -> Result<EventFeed<T>, ErrorObject> {
         let (head, next, rx) = {
             let state = self.lock();
             let head = state.head;
-            let next = match since {
-                None => head + 1,
-                Some(n) => {
+            let next = match start {
+                Start::Live => head + 1,
+                Start::Retained => state.oldest(),
+                Start::After(n) => {
                     let needed = n.saturating_add(1);
                     let oldest = state.oldest();
                     if n > head || needed < oldest {
@@ -398,6 +424,22 @@ mod tests {
         let mut at_head = log.subscribe(Some(2)).unwrap();
         log.publish(3);
         assert_eq!(take(&mut at_head, 1).await, vec![(3, 3)]);
+    }
+
+    #[tokio::test]
+    async fn retained_replays_the_backlog_then_goes_live() {
+        let log = Arc::new(SeqLog::new(3));
+        for i in 1..=5 {
+            log.publish(i);
+        }
+        let mut feed = log.subscribe_retained();
+        assert_eq!(feed.head, 5);
+        assert_eq!(take(&mut feed, 3).await, vec![(3, 3), (4, 4), (5, 5)]);
+        log.publish(6);
+        assert_eq!(take(&mut feed, 1).await, vec![(6, 6)]);
+        let mut empty = Arc::new(SeqLog::<u32>::new(3)).subscribe_retained();
+        assert_eq!(empty.head, 0);
+        assert!(futures_util::FutureExt::now_or_never(empty.events.next()).is_none());
     }
 
     #[test]

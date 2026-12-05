@@ -1,0 +1,813 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The mod host (#926, ADR 0055 "The mod model in coqod"): runs each mod
+//! that [`Mods`](super::Mods) starts as a supervised child of coqod.
+//!
+//! - **Launch:** through the kernel [`Supervisor`], [`ChildStdio::Protocol`],
+//!   in its own process group, in the mod's folder. `run[0]` is resolved
+//!   by [`resolve_program`]: a path with a `/` inside the mod's folder, else
+//!   the user's `PATH`, else a managed runtime ([`HostConfig::managed`]).
+//! - **Environment:** an allowlist ([`ENV_ALLOWLIST`]) picked from the
+//!   daemon's, plus `COQO_MOD_ID`, `COQO_MOD_DIR`, `COQO_MOD_DATA` and
+//!   `COQO_MOD_API`. Nothing else: no daemon token, no keys.
+//! - **Handshake:** `initialize`, answered within
+//!   [`HostConfig::initialize_timeout`] with the manifest's `api`; anything
+//!   else is `failed`, and the mod is stopped.
+//! - **Restarts:** the supervisor's [`RestartPolicy`] (on failure, 1 s
+//!   doubling to 30 s, at most 5 in a row, reset after 60 s of running);
+//!   after the last, `crashed`. A clean exit nobody asked for is `stopped`.
+//!   A protocol violation ([`ModConn`]) kills the process: a crash.
+//! - **Shutdown:** `shutdown` (2 s), stdin closed, then the supervisor stops
+//!   the group (`SIGTERM`, `SIGKILL` after 3 s). On disable, remove,
+//!   restart and daemon exit ([`Host::stop_all`], which the daemon waits
+//!   for as [`ExitWork`](crate::ExitWork)). Mods never keep the daemon
+//!   busy.
+//! - **Logs:** each mod's [`ModLog`], read through `mods/log`.
+//!
+//! What a mod asks for, and its views, go to the [`ModHandler`]
+//! ([`Host::set_handler`]); [`Host::connection`] is the running process's
+//! channel.
+
+use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
+use std::fmt;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use coqo_kernel::{
+    Backoff, ChildEvent, ChildExit, ChildHandle, ChildSpec, ChildStdio, OutputStream, RestartMode,
+    RestartPolicy, Supervisor,
+};
+use coqo_protocol::SeqLog;
+use coqo_protocol::methods::mods::{ModLogLine, ModLogSource};
+use coqo_protocol::modwire::{
+    CoqoInfo, Initialize, InitializeParams, LogLevel, ModSelf, Shutdown, ShutdownParams,
+};
+use futures_util::future::{BoxFuture, join_all};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+use super::conn::{CallError, ModConn, ModHandler, NoHandler, Wiring, human};
+use super::modlog::ModLog;
+use super::{ModChanges, ModLaunch, ModRuntime, RuntimeState};
+
+/// The daemon's variables a mod gets (with every `LC_*`), and nothing
+/// else of its environment (ADR 0055, "The mod model in coqod").
+pub const ENV_ALLOWLIST: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "TZ",
+    "TMPDIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS",
+];
+
+/// Whether the daemon's variable `name` is passed on to mods.
+pub fn env_allowed(name: &str) -> bool {
+    ENV_ALLOWLIST.contains(&name) || name.starts_with("LC_")
+}
+
+/// How many of the last stderr lines a `crashed` state shows.
+const CRASH_TAIL: usize = 5;
+
+/// Finds a managed runtime's program by name (`node`, `uv`).
+pub type ManagedRuntimes = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
+
+/// How the host runs mods. [`Default`] is ADR 0055's; tests shorten the
+/// waits and pick the environment.
+#[derive(Clone)]
+pub struct HostConfig {
+    /// When and how fast a mod is restarted.
+    pub restart: RestartPolicy,
+    /// How long `initialize` may take.
+    pub initialize_timeout: Duration,
+    /// How long `shutdown` may take before stdin is closed.
+    pub shutdown_timeout: Duration,
+    /// How long the group has after `SIGTERM` before `SIGKILL`.
+    pub stop_timeout: Duration,
+    /// Where `run[0]` without a `/` is looked up, and the mod's `PATH`.
+    /// `None`: the daemon's `PATH`, the user's login-shell one (#505).
+    pub path: Option<OsString>,
+    /// The environment the allowlist picks from. `None`: the daemon's.
+    pub environment: Option<Vec<(OsString, OsString)>>,
+    /// Coqo's managed runtimes (#688), tried when `run[0]` isn't on the
+    /// `PATH`. `None` until the installer provides them.
+    pub managed: Option<ManagedRuntimes>,
+}
+
+impl Default for HostConfig {
+    fn default() -> Self {
+        Self {
+            restart: RestartPolicy {
+                mode: RestartMode::OnFailure,
+                backoff: Backoff {
+                    initial: Duration::from_secs(1),
+                    max: Duration::from_secs(30),
+                    multiplier: 2,
+                },
+                max_restarts: Some(5),
+                reset_after: Duration::from_secs(60),
+            },
+            initialize_timeout: Duration::from_secs(10),
+            shutdown_timeout: Duration::from_secs(2),
+            stop_timeout: Duration::from_secs(3),
+            path: None,
+            environment: None,
+            managed: None,
+        }
+    }
+}
+
+impl fmt::Debug for HostConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The environment may hold secrets: only its size.
+        f.debug_struct("HostConfig")
+            .field("restart", &self.restart)
+            .field("initialize_timeout", &self.initialize_timeout)
+            .field("shutdown_timeout", &self.shutdown_timeout)
+            .field("stop_timeout", &self.stop_timeout)
+            .field("path", &self.path)
+            .field("environment", &self.environment.as_ref().map(Vec::len))
+            .field("managed", &self.managed.is_some())
+            .finish()
+    }
+}
+
+/// Runs mods' processes: the daemon's [`ModRuntime`].
+pub struct Host {
+    changes: ModChanges,
+    config: HostConfig,
+    supervisor: Supervisor,
+    handler: Arc<RwLock<Arc<dyn ModHandler>>>,
+    started: Mutex<HashMap<String, Started>>,
+    logs: Mutex<HashMap<String, Arc<ModLog>>>,
+}
+
+impl fmt::Debug for Host {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let started: Vec<String> = self.started().keys().cloned().collect();
+        f.debug_struct("Host")
+            .field("config", &self.config)
+            .field("started", &started)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A mod the host was told to start.
+struct Started {
+    shared: Arc<Shared>,
+    stop: CancellationToken,
+    /// Its driver; `None` when it never launched.
+    driver: Option<JoinHandle<()>>,
+}
+
+/// What the host and a mod's driver share.
+struct Shared {
+    state: Mutex<RuntimeState>,
+    /// The running process's channel, once its handshake is done.
+    conn: Mutex<Option<Arc<ModConn>>>,
+    changes: ModChanges,
+}
+
+impl Shared {
+    fn new(changes: ModChanges) -> Self {
+        Self {
+            state: Mutex::new(RuntimeState::Starting),
+            conn: Mutex::new(None),
+            changes,
+        }
+    }
+
+    fn state(&self) -> RuntimeState {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set_state(&self, next: RuntimeState) {
+        let changed = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = *state != next;
+            *state = next;
+            changed
+        };
+        if changed {
+            self.changes.notify();
+        }
+    }
+
+    fn conn(&self) -> Option<Arc<ModConn>> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set_conn(&self, conn: Option<Arc<ModConn>>) {
+        *self.conn.lock().unwrap_or_else(|e| e.into_inner()) = conn;
+    }
+}
+
+impl Host {
+    /// A host that tells `changes` when a mod's state changes. The daemon
+    /// calls [`Self::stop_all`] as it exits.
+    pub fn new(changes: ModChanges, config: HostConfig) -> Arc<Self> {
+        Arc::new(Self {
+            changes,
+            config,
+            supervisor: Supervisor::new(),
+            handler: Arc::new(RwLock::new(Arc::new(NoHandler))),
+            started: Mutex::new(HashMap::new()),
+            logs: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Install what handles mods' requests and notifications, and hears of
+    /// their processes (#927, #928). Mods already running are not told
+    /// again: see [`Self::connections`].
+    pub fn set_handler(&self, handler: Arc<dyn ModHandler>) {
+        *self.handler.write().unwrap_or_else(|e| e.into_inner()) = handler;
+    }
+
+    /// The channel of mod `id`'s running process, once its handshake is
+    /// done; `None` while it starts, restarts, or is down.
+    pub fn connection(&self, id: &str) -> Option<Arc<ModConn>> {
+        self.started().get(id)?.shared.conn()
+    }
+
+    /// The channels of every running mod.
+    pub fn connections(&self) -> Vec<Arc<ModConn>> {
+        self.started()
+            .values()
+            .filter_map(|s| s.shared.conn())
+            .collect()
+    }
+
+    fn started(&self) -> std::sync::MutexGuard<'_, HashMap<String, Started>> {
+        self.started.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn log_for(&self, id: &str) -> Arc<ModLog> {
+        let mut logs = self.logs.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(
+            logs.entry(id.to_owned())
+                .or_insert_with(|| Arc::new(ModLog::new(id))),
+        )
+    }
+
+    /// The `PATH` mods get and `run[0]` is looked up on.
+    fn search_path(&self) -> Option<OsString> {
+        if let Some(path) = &self.config.path {
+            return Some(path.clone());
+        }
+        match &self.config.environment {
+            Some(env) => env
+                .iter()
+                .find(|(k, _)| k == "PATH")
+                .map(|(_, v)| v.clone()),
+            None => std::env::var_os("PATH"),
+        }
+    }
+
+    /// The child spec for `launch`, or why it can't start.
+    fn spec(&self, launch: &ModLaunch) -> Result<ChildSpec, String> {
+        let Some((first, args)) = launch.manifest.run.split_first() else {
+            return Err("Its manifest has an empty `run`".into());
+        };
+        let path = self.search_path();
+        let program = resolve_program(
+            first,
+            &launch.dir,
+            path.as_ref(),
+            self.config.managed.as_ref(),
+        )?;
+        std::fs::create_dir_all(&launch.data_dir).map_err(|e| {
+            format!(
+                "Can't create its data folder {}: {e}",
+                launch.data_dir.display()
+            )
+        })?;
+        let mut spec = ChildSpec::new(format!("mod {}", launch.id), program)
+            .args(args)
+            .current_dir(&launch.dir)
+            .stdio(ChildStdio::Protocol)
+            .restart(self.config.restart)
+            .stop_timeout(self.config.stop_timeout)
+            .env_clear();
+        for (key, value) in environment(&self.config, path, launch) {
+            spec = spec.env(key, value);
+        }
+        Ok(spec)
+    }
+
+    /// Stop every mod, each as [`ModRuntime::stop`] does, and resolve once
+    /// all are gone: as the daemon exits.
+    pub async fn stop_all(&self) {
+        let ids: Vec<String> = self.started().keys().cloned().collect();
+        join_all(ids.iter().map(|id| self.stop(id))).await;
+    }
+}
+
+/// Resolve `run[0]` (ADR 0055): a path with a `/` must be a file inside the
+/// mod's folder `dir`, symlinks followed; a bare name is looked up on
+/// `path`, then among the managed runtimes. The error is what the user
+/// sees.
+pub fn resolve_program(
+    program: &str,
+    dir: &Path,
+    path: Option<&OsString>,
+    managed: Option<&ManagedRuntimes>,
+) -> Result<PathBuf, String> {
+    if program.contains('/') {
+        let outside = || format!("`{program}` is outside the mod's folder");
+        let relative = Path::new(program);
+        // `..` past the folder, or an absolute path: refused before it is
+        // looked at.
+        let mut depth = 0usize;
+        for part in relative.components() {
+            match part {
+                Component::Normal(_) => depth += 1,
+                Component::CurDir => {}
+                Component::ParentDir => depth = depth.checked_sub(1).ok_or_else(outside)?,
+                Component::RootDir | Component::Prefix(_) => return Err(outside()),
+            }
+        }
+        let folder = dir
+            .canonicalize()
+            .map_err(|e| format!("Can't open the mod's folder {}: {e}", dir.display()))?;
+        let found = dir
+            .join(relative)
+            .canonicalize()
+            .map_err(|_| format!("`{program}` was not found in the mod's folder"))?;
+        // A symlink inside pointing out.
+        if !found.starts_with(&folder) {
+            return Err(outside());
+        }
+        if !found.is_file() {
+            return Err(format!("`{program}` is not a file"));
+        }
+        return Ok(found);
+    }
+    if let Ok(found) = which::which_in(program, path, dir) {
+        return Ok(found);
+    }
+    if let Some(found) = managed.and_then(|m| m(program)) {
+        return Ok(found);
+    }
+    Err(format!("`{program}` was not found"))
+}
+
+/// The mod's environment: the allowlisted variables of the daemon's (or
+/// the configured one), `PATH` as resolved, and the mod's own.
+fn environment(
+    config: &HostConfig,
+    path: Option<OsString>,
+    launch: &ModLaunch,
+) -> Vec<(OsString, OsString)> {
+    let daemon: Vec<(OsString, OsString)> = match &config.environment {
+        Some(env) => env.clone(),
+        None => std::env::vars_os().collect(),
+    };
+    let mut env: Vec<(OsString, OsString)> = daemon
+        .into_iter()
+        .filter(|(k, _)| k != "PATH" && k.to_str().is_some_and(env_allowed))
+        .collect();
+    if let Some(path) = path {
+        env.push(("PATH".into(), path));
+    }
+    env.push(("COQO_MOD_ID".into(), launch.id.clone().into()));
+    env.push(("COQO_MOD_DIR".into(), launch.dir.clone().into()));
+    env.push(("COQO_MOD_DATA".into(), launch.data_dir.clone().into()));
+    env.push((
+        "COQO_MOD_API".into(),
+        launch.manifest.api.to_string().into(),
+    ));
+    env
+}
+
+impl ModRuntime for Host {
+    fn start(&self, launch: ModLaunch) {
+        let id = launch.id.clone();
+        let log = self.log_for(&id);
+        // Mods stops a mod before starting it again, so one still here is
+        // down (crashed, failed or stopped); one that isn't is stopped.
+        if let Some(old) = self.started().remove(&id) {
+            old.stop.cancel();
+        }
+        let shared = Arc::new(Shared::new(self.changes.clone()));
+        log.coqo(
+            LogLevel::Info,
+            &format!("Starting `{}`", launch.manifest.run.join(" ")),
+        );
+        let stop = CancellationToken::new();
+        let spawned = self.spec(&launch).and_then(|spec| {
+            self.supervisor
+                .spawn(spec)
+                .map_err(|e| format!("`{}` couldn't be run: {e}", launch.manifest.run[0]))
+        });
+        let driver = match spawned {
+            Ok(child) => {
+                let driver = Driver {
+                    launch: Arc::new(launch),
+                    shared: Arc::clone(&shared),
+                    log,
+                    handler: Arc::clone(&self.handler),
+                    initialize_timeout: self.config.initialize_timeout,
+                    shutdown_timeout: self.config.shutdown_timeout,
+                    max_restarts: self.config.restart.max_restarts,
+                };
+                Some(tokio::spawn(driver.run(child, stop.clone())))
+            }
+            Err(why) => {
+                log.coqo(LogLevel::Error, &format!("Can't start: {why}"));
+                shared.set_state(RuntimeState::Failed(why));
+                None
+            }
+        };
+        self.started().insert(
+            id,
+            Started {
+                shared,
+                stop,
+                driver,
+            },
+        );
+        self.changes.notify();
+    }
+
+    fn stop(&self, id: &str) -> BoxFuture<'static, ()> {
+        let Some(started) = self.started().remove(id) else {
+            return Box::pin(std::future::ready(()));
+        };
+        started.stop.cancel();
+        Box::pin(async move {
+            if let Some(driver) = started.driver {
+                let _ = driver.await;
+            }
+        })
+    }
+
+    fn state(&self, id: &str) -> Option<RuntimeState> {
+        Some(self.started().get(id)?.shared.state())
+    }
+
+    fn log(&self, id: &str) -> Arc<SeqLog<ModLogLine>> {
+        self.log_for(id).lines()
+    }
+}
+
+/// Follows one started mod: its processes, handshakes, output and exits.
+struct Driver {
+    launch: Arc<ModLaunch>,
+    shared: Arc<Shared>,
+    log: Arc<ModLog>,
+    handler: Arc<RwLock<Arc<dyn ModHandler>>>,
+    initialize_timeout: Duration,
+    shutdown_timeout: Duration,
+    max_restarts: Option<u32>,
+}
+
+/// A process's handshake: done, failed (why), or its process went away.
+enum Handshake {
+    Done,
+    Failed(String),
+    Gone,
+}
+
+impl Driver {
+    fn handler(&self) -> Arc<dyn ModHandler> {
+        Arc::clone(&self.handler.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn initialize_params(&self) -> InitializeParams {
+        let launch = &self.launch;
+        let handler = self.handler();
+        InitializeParams {
+            api: launch.manifest.api,
+            coqo: CoqoInfo {
+                version: crate::daemon::VERSION.to_owned(),
+            },
+            this: ModSelf {
+                id: launch.id.clone(),
+                dir: launch.dir.to_string_lossy().into_owned(),
+                data_dir: launch.data_dir.to_string_lossy().into_owned(),
+            },
+            granted: launch.granted.iter().map(|p| p.id().to_owned()).collect(),
+            methods: handler.methods(launch),
+            primitives: handler.primitives(),
+        }
+    }
+
+    async fn run(self, mut child: ChildHandle, stop: CancellationToken) {
+        let (violations_tx, mut violations) = mpsc::unbounded_channel::<(u32, String)>();
+        let (handshakes_tx, mut handshakes) = mpsc::unbounded_channel::<(u32, Handshake)>();
+        // The current process: its channel and pid.
+        let mut current: Option<(Arc<ModConn>, u32)> = None;
+        let mut tail: VecDeque<String> = VecDeque::new();
+        let mut last_exit: Option<ChildExit> = None;
+        // Set when it failed for good: later exits don't change the state.
+        let mut failed = false;
+        loop {
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => {
+                    self.stop_gracefully(&mut child, current.take().map(|(c, _)| c)).await;
+                    return;
+                }
+                event = child.next_event() => {
+                    let Some(event) = event else { break };
+                    match event {
+                        ChildEvent::Started { instance, pid } => {
+                            self.log.coqo(LogLevel::Info, &format!("Started (pid {pid})"));
+                            // The kernel hands over a process's stdio right
+                            // after it says it started (an older one left
+                            // over only if its `Started` was skipped).
+                            let mut io = None;
+                            while let Some(next) = child.next_io().await {
+                                if next.instance >= instance {
+                                    io = Some(next);
+                                    break;
+                                }
+                            }
+                            let Some(io) = io.filter(|io| io.instance == instance) else {
+                                self.log.coqo(LogLevel::Error, "Its stdin and stdout are missing; stopping it");
+                                kill_group(pid);
+                                continue;
+                            };
+                            let conn = ModConn::spawn(
+                                Arc::clone(&self.launch),
+                                io,
+                                Wiring {
+                                    log: Arc::clone(&self.log),
+                                    handler: self.handler(),
+                                    violations: violations_tx.clone(),
+                                },
+                            );
+                            current = Some((Arc::clone(&conn), pid));
+                            tokio::spawn(handshake(
+                                conn,
+                                self.initialize_params(),
+                                self.initialize_timeout,
+                                handshakes_tx.clone(),
+                            ));
+                        }
+                        ChildEvent::Output(line) => {
+                            if line.stream == OutputStream::Stderr {
+                                self.log.push(ModLogSource::Stderr, None, &line.line);
+                                if tail.len() == CRASH_TAIL {
+                                    tail.pop_front();
+                                }
+                                tail.push_back(super::modlog::cut(&line.line, 200).0);
+                            }
+                        }
+                        ChildEvent::Exited { instance, exit, .. } => {
+                            last_exit = Some(exit);
+                            if current.as_ref().is_some_and(|(c, _)| c.instance() == instance) {
+                                self.disconnect(current.take().map(|(c, _)| c));
+                            }
+                            if exit.success() {
+                                self.log.coqo(LogLevel::Info, "Exited with code 0");
+                                if !failed {
+                                    self.shared.set_state(RuntimeState::Stopped);
+                                }
+                            } else {
+                                self.log.coqo(LogLevel::Warn, &format!("Exited ({exit})"));
+                            }
+                        }
+                        ChildEvent::RestartScheduled { attempt, delay } => {
+                            let of = self.max_restarts.map(|m| format!(" of {m}")).unwrap_or_default();
+                            self.log.coqo(
+                                LogLevel::Warn,
+                                &format!("Restarting in {} (restart {attempt}{of})", human(delay)),
+                            );
+                            if !failed {
+                                self.shared.set_state(RuntimeState::Starting);
+                            }
+                        }
+                        ChildEvent::GaveUp { attempts } => {
+                            let exit = last_exit.map_or_else(|| "it couldn't start".into(), |e| e.to_string());
+                            let mut why = format!("Crashed {} times in a row; last: {exit}", attempts + 1);
+                            self.log.coqo(
+                                LogLevel::Error,
+                                &format!("{why}. It stays down until it is restarted."),
+                            );
+                            for line in &tail {
+                                why.push('\n');
+                                why.push_str(line);
+                            }
+                            if !failed {
+                                self.shared.set_state(RuntimeState::Crashed(why));
+                            }
+                        }
+                        ChildEvent::SpawnFailed { error } => {
+                            self.log.coqo(LogLevel::Error, &format!("Can't start it again: {error}"));
+                        }
+                        // A stop asked for (a failed handshake), or an event
+                        // the kernel adds later.
+                        _ => {}
+                    }
+                }
+                Some((instance, why)) = violations.recv() => {
+                    if let Some((_, pid)) = current.as_ref().filter(|(c, _)| c.instance() == instance) {
+                        self.log.coqo(
+                            LogLevel::Error,
+                            &format!("Protocol violation: {why}. Restarting it as a crash."),
+                        );
+                        kill_group(*pid);
+                    }
+                }
+                Some((instance, result)) = handshakes.recv() => {
+                    let Some(conn) = current
+                        .as_ref()
+                        .map(|(c, _)| Arc::clone(c))
+                        .filter(|c| c.instance() == instance)
+                    else {
+                        continue;
+                    };
+                    match result {
+                        Handshake::Done => {
+                            self.log.coqo(LogLevel::Info, "Running");
+                            self.shared.set_conn(Some(Arc::clone(&conn)));
+                            if !failed {
+                                self.shared.set_state(RuntimeState::Running);
+                            }
+                            self.handler().connected(&conn);
+                        }
+                        Handshake::Failed(why) => {
+                            failed = true;
+                            self.log.coqo(LogLevel::Error, &format!("Can't start: {why}"));
+                            self.shared.set_state(RuntimeState::Failed(why));
+                            child.request_stop();
+                        }
+                        Handshake::Gone => {}
+                    }
+                }
+            }
+        }
+        self.disconnect(current.take().map(|(c, _)| c));
+    }
+
+    /// The process of `conn` is gone.
+    fn disconnect(&self, conn: Option<Arc<ModConn>>) {
+        let Some(conn) = conn else { return };
+        let was_running = self.shared.conn().is_some_and(|c| Arc::ptr_eq(&c, &conn));
+        if was_running {
+            self.shared.set_conn(None);
+            self.handler().disconnected(&conn);
+        }
+    }
+
+    /// `shutdown`, stdin closed, then the group stopped.
+    async fn stop_gracefully(&self, child: &mut ChildHandle, conn: Option<Arc<ModConn>>) {
+        self.log.coqo(LogLevel::Info, "Stopping");
+        if let Some(conn) = &conn {
+            let running = self.shared.conn().is_some_and(|c| Arc::ptr_eq(&c, conn));
+            if running
+                && let Err(e) = conn
+                    .call::<Shutdown>(ShutdownParams {}, self.shutdown_timeout)
+                    .await
+                && e != CallError::Closed
+            {
+                self.log.coqo(LogLevel::Warn, &format!("`shutdown`: {e}"));
+            }
+            conn.close_stdin();
+        }
+        child.stop().await;
+        self.disconnect(conn);
+        // What it said on the way out.
+        while let Some(event) = child.next_event().await {
+            if let ChildEvent::Output(line) = event
+                && line.stream == OutputStream::Stderr
+            {
+                self.log.push(ModLogSource::Stderr, None, &line.line);
+            }
+        }
+        self.log.coqo(LogLevel::Info, "Stopped");
+    }
+}
+
+/// `initialize` on a new process; the answer goes to the driver.
+async fn handshake(
+    conn: Arc<ModConn>,
+    params: InitializeParams,
+    timeout: Duration,
+    done: mpsc::UnboundedSender<(u32, Handshake)>,
+) {
+    let want = params.api;
+    let result = match conn.call::<Initialize>(params, timeout).await {
+        Ok(answer) if answer.api == want => Handshake::Done,
+        Ok(answer) => Handshake::Failed(format!(
+            "it speaks mod API {}, but its manifest says {want}",
+            answer.api
+        )),
+        Err(CallError::Closed) => Handshake::Gone,
+        Err(CallError::Timeout(after)) => Handshake::Failed(format!(
+            "it didn't answer `initialize` within {}",
+            human(after)
+        )),
+        Err(e) => Handshake::Failed(format!("`initialize`: {e}")),
+    };
+    let _ = done.send((conn.instance(), result));
+}
+
+/// `SIGKILL` to the process group led by `pid`: a protocol violation is a
+/// crash.
+fn kill_group(pid: u32) {
+    use nix::sys::signal::{Signal, killpg};
+    use nix::unistd::Pid;
+    if let Ok(raw) = i32::try_from(pid) {
+        // Already gone is fine.
+        let _ = killpg(Pid::from_raw(raw), Signal::SIGKILL);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_defaults_are_the_adrs() {
+        let config = HostConfig::default();
+        let restart = config.restart;
+        assert_eq!(restart.mode, RestartMode::OnFailure);
+        assert_eq!(restart.max_restarts, Some(5));
+        assert_eq!(restart.reset_after, Duration::from_secs(60));
+        let delays: Vec<u64> = (0..7).map(|n| restart.backoff.delay(n).as_secs()).collect();
+        assert_eq!(delays, [1, 2, 4, 8, 16, 30, 30]);
+        assert_eq!(config.initialize_timeout, Duration::from_secs(10));
+        assert_eq!(config.shutdown_timeout, Duration::from_secs(2));
+        assert_eq!(config.stop_timeout, Duration::from_secs(3));
+    }
+
+    #[test]
+    fn the_allowlist() {
+        for name in [
+            "PATH",
+            "HOME",
+            "LANG",
+            "LC_ALL",
+            "LC_CTYPE",
+            "https_proxy",
+            "NODE_EXTRA_CA_CERTS",
+        ] {
+            assert!(env_allowed(name), "{name}");
+        }
+        for name in [
+            "GITHUB_TOKEN",
+            "ANTHROPIC_API_KEY",
+            "CLAUDE_CONFIG_DIR",
+            "COQO_DAEMON_TOKEN",
+            "AWS_SECRET_ACCESS_KEY",
+            "LD_PRELOAD",
+            "lc_all",
+        ] {
+            assert!(!env_allowed(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn run_paths_stay_inside_the_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("mod");
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("bin/tool"), "").unwrap();
+        std::fs::write(tmp.path().join("outside"), "").unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("outside"), dir.join("link")).unwrap();
+        let resolve = |p: &str| resolve_program(p, &dir, Some(&OsString::new()), None);
+
+        let inside = resolve("./bin/tool").unwrap();
+        assert_eq!(inside, dir.join("bin/tool").canonicalize().unwrap());
+        assert_eq!(resolve("bin/../bin/tool").unwrap(), inside);
+        for escaping in ["../outside", "bin/../../outside", "/bin/sh", "./link"] {
+            assert_eq!(
+                resolve(escaping).unwrap_err(),
+                format!("`{escaping}` is outside the mod's folder")
+            );
+        }
+        assert_eq!(
+            resolve("./missing").unwrap_err(),
+            "`./missing` was not found in the mod's folder"
+        );
+        assert_eq!(resolve("./bin").unwrap_err(), "`./bin` is not a file");
+        // A bare name: the `PATH`, then a managed runtime.
+        assert_eq!(resolve("node").unwrap_err(), "`node` was not found");
+        let bin = dir.join("bin").canonicalize().unwrap();
+        let managed: ManagedRuntimes =
+            Arc::new(move |name| (name == "node").then(|| bin.join("tool")));
+        assert_eq!(
+            resolve_program("node", &dir, Some(&OsString::new()), Some(&managed)).unwrap(),
+            dir.join("bin/tool").canonicalize().unwrap()
+        );
+    }
+}

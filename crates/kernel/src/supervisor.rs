@@ -153,8 +153,12 @@ pub struct ChildSpec {
     pub program: OsString,
     /// Arguments.
     pub args: Vec<OsString>,
-    /// Extra environment variables (on top of the daemon's).
+    /// Extra environment variables (on top of the daemon's, unless
+    /// [`env_clear`](Self::env_clear)).
     pub env: Vec<(OsString, OsString)>,
+    /// Start from an empty environment instead of the daemon's: the child
+    /// gets [`env`](Self::env) and nothing else.
+    pub env_clear: bool,
     /// Variables of the daemon's environment not to pass on (applied before
     /// [`env`](Self::env), so a variable both removed and set is set).
     pub env_remove: Vec<OsString>,
@@ -177,6 +181,7 @@ impl ChildSpec {
             program: program.into(),
             args: Vec::new(),
             env: Vec::new(),
+            env_clear: false,
             env_remove: Vec::new(),
             cwd: None,
             stdio: ChildStdio::default(),
@@ -204,6 +209,13 @@ impl ChildSpec {
     /// Sets an environment variable.
     pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
         self.env.push((key.into(), value.into()));
+        self
+    }
+
+    /// Passes none of the daemon's environment on: the child gets only the
+    /// variables set with [`env`](Self::env).
+    pub fn env_clear(mut self) -> Self {
+        self.env_clear = true;
         self
     }
 
@@ -239,6 +251,9 @@ impl ChildSpec {
 
     fn command(&self) -> Command {
         let mut cmd = Command::new(&self.program);
+        if self.env_clear {
+            cmd.env_clear();
+        }
         for key in &self.env_remove {
             cmd.env_remove(key);
         }

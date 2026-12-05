@@ -68,6 +68,19 @@
       ],
       "type": "object"
     },
+    "CoqoInfo": {
+      "description": "`initialize`'s `coqo`.",
+      "properties": {
+        "version": {
+          "description": "Coqo's version, `0.4.2`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "type": "object"
+    },
     "Direction": {
       "description": "Which way a `stack` lays its children.",
       "enum": [
@@ -84,6 +97,136 @@
         "normal"
       ],
       "type": "string"
+    },
+    "InitializeParams": {
+      "description": "Params of `initialize`.",
+      "properties": {
+        "api": {
+          "description": "The mod API coqod speaks with this mod: its manifest's `api`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "coqo": {
+          "$ref": "#/$defs/CoqoInfo",
+          "description": "Which Coqo it runs in."
+        },
+        "granted": {
+          "description": "The `coqo` permissions the user granted, by id (`workspace.read`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "methods": {
+          "description": "The protocol methods this Coqo lets a mod call (with their\npermission granted), for feature checks.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mod": {
+          "$ref": "#/$defs/ModSelf",
+          "description": "The mod itself."
+        },
+        "primitives": {
+          "description": "The view tree primitives this Coqo draws, for feature checks.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "api",
+        "coqo",
+        "mod",
+        "granted",
+        "methods",
+        "primitives"
+      ],
+      "type": "object"
+    },
+    "InitializeResult": {
+      "description": "Result of `initialize`.",
+      "properties": {
+        "api": {
+          "description": "The mod API the mod speaks; must equal its manifest's `api`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "api"
+      ],
+      "type": "object"
+    },
+    "LogLevel": {
+      "description": "A log line's level.",
+      "oneOf": [
+        {
+          "const": "error",
+          "description": "Something failed.",
+          "type": "string"
+        },
+        {
+          "const": "warn",
+          "description": "Something looks wrong.",
+          "type": "string"
+        },
+        {
+          "const": "info",
+          "description": "What it is doing.",
+          "type": "string"
+        },
+        {
+          "const": "debug",
+          "description": "Details for the mod's author.",
+          "type": "string"
+        }
+      ]
+    },
+    "LogParams": {
+      "description": "Params of `log`.",
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/LogLevel",
+          "description": "How much it matters."
+        },
+        "message": {
+          "description": "The line. Longer than 8 KiB is cut.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "level",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ModSelf": {
+      "description": "`initialize`'s `mod`: where the mod is.",
+      "properties": {
+        "dataDir": {
+          "description": "Its own data folder, kept across updates (`COQO_MOD_DATA`).",
+          "type": "string"
+        },
+        "dir": {
+          "description": "Its folder (also its working directory and `COQO_MOD_DIR`).",
+          "type": "string"
+        },
+        "id": {
+          "description": "Its id, as in its manifest.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "dir",
+        "dataDir"
+      ],
+      "type": "object"
     },
     "RowStatus": {
       "description": "A row's status, drawn as a dot (`running` is a spinner).",
@@ -112,6 +255,14 @@
       "required": [
         "value"
       ],
+      "type": "object"
+    },
+    "ShutdownParams": {
+      "description": "Params of `shutdown`: none.",
+      "type": "object"
+    },
+    "ShutdownResult": {
+      "description": "Result of `shutdown`: `{}`.",
       "type": "object"
     },
     "TableRow": {

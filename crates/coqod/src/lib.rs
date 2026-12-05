@@ -115,4 +115,4 @@ pub mod workspace;
 pub mod worktree_activity;
 
 pub use daemon::DaemonContext;
-pub use lifecycle::{Activity, BusyGuard, IdlePhase, IdlePolicy};
+pub use lifecycle::{Activity, BusyGuard, ExitWork, IdlePhase, IdlePolicy};
