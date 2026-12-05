@@ -3713,13 +3713,16 @@ fn a_failed_turn_retries_and_a_prompt_forks_into_a_new_chat() {
         .into_iter()
         .find(|c| c != &chat)
         .expect("the fork's tab");
-    ui.wait_for("the fork's draft", |ui| {
+    // The draft is set as the tab opens; the notice comes later, with the
+    // daemon's replay of the new session (`StartedFrom`) (#894).
+    ui.wait_for("the fork's draft and its notice", |ui| {
         ui.composer_text(&fork) == "Fix the login test"
+            && matches!(
+                ui.entries(&fork).first(),
+                Some(Entry::Notice { kind: NoticeKind::Info, text })
+                    if text.starts_with("Continues \u{201c}Fix the login test\u{201d}")
+            )
     });
-    assert!(matches!(
-        &ui.entries(&fork)[0],
-        Entry::Notice { kind: NoticeKind::Info, text } if text.starts_with("Continues \u{201c}Fix the login test\u{201d}")
-    ));
     ui.send(&fork, "Fix the login test, and the signup one");
     ui.wait_for("the fork's answer", |ui| ui.agent_text(&fork) == "Forked");
     let sent = prompts(&fixture.provider);
