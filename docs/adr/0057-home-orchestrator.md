@@ -72,6 +72,18 @@ An orchestrator shouldn't hold its turn open in `await_agent` while the user wan
 - **"Started by `<parent>`"** in a child's status card links back to the parent.
 - **The agents overview** groups children under their parent ("3 agents started by *Release prep*").
 
+### Pushing and merging children's branches, when the user asks
+
+The parent may push a child's branch, open or merge its pull request, or merge children's branches into one another or into a base branch, **when the user asks it to**, never on its own initiative (maintainer, 2026-12-05). It does so with the harness's own tools, the user's `git` and `gh`, under the harness's normal permission requests in the parent's chat. Coqo adds no push or merge tool, because the harness already has one, and a tool exists only for what the harness lacks ([PLAN §5](../PLAN.md)). Pushes go through the user's credential helpers and SSH agent, as everywhere in Coqo ([ADR 0034](0034-fetch-pull-push.md)).
+
+Rules, written into the skill:
+
+- **Only when asked.** "Merge the parser work into main" is permission for that merge, and not for the next one.
+- **Only a settled child.** The child is `done` or idle, its worktree is clean, and nothing in it waits for the user (`agent_status`). Never while it is working or waiting for the user.
+- **Never force.** No `push --force`, no `reset --hard` of a branch that has been pushed, no history rewriting of a pushed branch.
+- **Merge where no agent works.** Do the merge in a worktree with no session working in it. That can be the target's own worktree, or a new one from `create_worktree`, never a busy child's. When there are conflicts, the parent stops and tells the user which files conflict, and resolves them only if the user asks.
+- **Pull requests go through the host's own checks.** `gh pr merge` without `--admin`, and only once the required checks pass.
+
 ### Coqo's orchestration skill
 
 `coqo-orchestrate` joins Coqo's built-in plugin (`integrations/claude-code/coqo-plugin/skills/`). It covers:
@@ -80,6 +92,7 @@ An orchestrator shouldn't hold its turn open in `await_agent` while the user wan
 - children deliver through their own worktree and pull request;
 - never answering a child's questions for the user; tell the user where to look instead;
 - waiting for wake notes rather than polling;
+- pushing and merging children's branches only when the user asks, with the rules above;
 - reporting progress to the user in a few lines.
 
 The guide stays within its word budget and doesn't name the tools; the skill does.
@@ -88,6 +101,6 @@ The guide stays within its word budget and doesn't name the tools; the skill doe
 
 - One Home is enough to start with. Several Homes, such as one per client, would be a `kind` value and a setting later.
 - Each child runs its own adapter process, as every worktree session already does, so `agents.max_children` is a resource limit as much as a usage one.
-- Children don't merge into each other. Integration is one pull request per child, through the PR Inbox. Merging children's branches for the user is left for later.
+- By default each child delivers its own pull request, through the PR Inbox. When the user asks, the parent pushes and merges children's branches with its own `git` and `gh`. A dedicated merge tool or view (a merge queue of children) can come later, if the harness's tools prove too blunt.
 - Coqo sends prompts to the user's own Claude Code on the user's behalf (the wake notes). This stays inside PLAN §7.3: the binary is unmodified, Coqo uses no credentials, and the user signs in there.
 - #359 is superseded by epic #986. Its part 1 (#381, worktrees made outside Coqo shown live) stays.
