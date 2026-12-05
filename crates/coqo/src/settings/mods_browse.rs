@@ -360,11 +360,13 @@ impl ModsPage {
                 button(id("open"), "Open on GitHub", false, cx)
                     .on_click(move |_, _, cx| cx.open_url(&open_url)),
             )
-            .child(
-                button(id("install"), "Install…", true, cx).on_click(cx.listener(
-                    move |this, _, window, cx| this.install_result(&install_name, window, cx),
-                )),
-            )
+            .when(hit.installed.is_none(), |d| {
+                d.child(
+                    button(id("install"), "Install…", true, cx).on_click(cx.listener(
+                        move |this, _, window, cx| this.install_result(&install_name, window, cx),
+                    )),
+                )
+            })
             .into_any_element()
     }
 

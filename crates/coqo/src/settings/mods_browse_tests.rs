@@ -232,7 +232,11 @@ fn browse_lists_the_repositories_with_their_details_and_the_trust_line() {
         );
     }
     assert!(ui.shows("browse-open-acme-example/coqo-deploys"));
-    assert!(ui.shows("browse-install-acme-example/coqo-deploys"));
+    assert!(
+        !ui.shows("browse-install-acme-example/coqo-deploys"),
+        "an installed result has no Install…"
+    );
+    assert!(ui.shows("browse-install-someone-example/old-notes"));
     assert!(
         ui.shows("browse-installed-acme-example/coqo-deploys"),
         "installed from the same remote"
