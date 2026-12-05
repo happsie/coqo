@@ -276,8 +276,8 @@ impl ReviewState {
     ) -> Self {
         let source = view.read(cx).source().clone();
         let subscriptions = vec![
-            cx.observe_in(&store, window, |this, _, window, cx| {
-                this.sync_inputs(window, cx);
+            cx.observe_in(&store, window, |this, _, _, cx| {
+                this.prune_inputs(cx);
                 cx.notify();
             }),
             // The files changed: list again for where the anchors are now,
@@ -309,7 +309,6 @@ impl ReviewState {
                 .push(cx.observe(&list, |_, _, cx| cx.notify()));
         }
         this.load_changed_by(view, cx);
-        this.sync_inputs(window, cx);
         this
     }
 
@@ -383,11 +382,11 @@ impl ReviewState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let subscriptions = vec![cx.observe_in(&store, window, |this, _, window, cx| {
-            this.sync_inputs(window, cx);
+        let subscriptions = vec![cx.observe_in(&store, window, |this, _, _, cx| {
+            this.prune_inputs(cx);
             cx.notify();
         })];
-        let mut this = Self {
+        Self {
             store,
             source: None,
             composer: None,
@@ -401,9 +400,7 @@ impl ReviewState {
             changed_by: Vec::new(),
             _changed_by: None,
             _subscriptions: subscriptions,
-        };
-        this.sync_inputs(window, cx);
-        this
+        }
     }
 
     // ---- sending (#95) ---------------------------------------------------------
@@ -707,38 +704,48 @@ impl ReviewState {
             .collect()
     }
 
-    /// Keep a reply field for each thread, and drop those of threads gone.
-    fn sync_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ids: Vec<ThreadId> = self.store.read(cx).all().iter().map(|t| t.id).collect();
-        self.replies.retain(|id, _| ids.contains(id));
-        for id in ids {
-            if self.replies.contains_key(&id) {
-                continue;
-            }
-            let input = cx.new(|cx| PromptInput::new("Add to this thread", 1, 6, window, cx));
-            let events = cx.subscribe_in(
-                &input,
-                window,
-                move |this, _, event: &PromptInputEvent, window, cx| match event {
-                    PromptInputEvent::Submit => this.send_reply(id, window, cx),
-                    PromptInputEvent::Changed
-                        if this.error.as_ref().is_some_and(|(t, _)| *t == Some(id)) =>
-                    {
-                        this.error = None;
-                        cx.notify();
-                    }
-                    _ => {}
-                },
-            );
-            self.replies.insert(id, (input, events));
-        }
+    /// Drop the reply fields and the edit of threads gone.
+    fn prune_inputs(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        self.replies.retain(|id, _| store.get(*id).is_some());
         if self
             .editing
             .as_ref()
-            .is_some_and(|(t, ..)| self.store.read(cx).get(*t).is_none())
+            .is_some_and(|(t, ..)| store.get(*t).is_none())
         {
             self.editing = None;
         }
+    }
+
+    /// Thread `id`'s reply field, made when its card is first shown or
+    /// focused: a diff shows a few of the workspace's threads, a file tab's
+    /// card one.
+    pub fn ensure_reply(
+        &mut self,
+        id: ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<PromptInput> {
+        if let Some((input, _)) = self.replies.get(&id) {
+            return input.clone();
+        }
+        let input = cx.new(|cx| PromptInput::new("Add to this thread", 1, 6, window, cx));
+        let events = cx.subscribe_in(
+            &input,
+            window,
+            move |this, _, event: &PromptInputEvent, window, cx| match event {
+                PromptInputEvent::Submit => this.send_reply(id, window, cx),
+                PromptInputEvent::Changed
+                    if this.error.as_ref().is_some_and(|(t, _)| *t == Some(id)) =>
+                {
+                    this.error = None;
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
+        self.replies.insert(id, (input.clone(), events));
+        input
     }
 
     // ---- actions --------------------------------------------------------------
@@ -1168,6 +1175,16 @@ fn raised_button(
 }
 
 impl ThreadsOverlay {
+    /// Make thread `id`'s reply field the first time its card is drawn.
+    fn ensure_reply(&self, id: ThreadId, window: &mut Window, cx: &mut App) {
+        let state = self.state.read(cx);
+        if state.reply_input(id).is_none() && state.store.read(cx).get(id).is_some() {
+            self.state.update(cx, |s, cx| {
+                s.ensure_reply(id, window, cx);
+            });
+        }
+    }
+
     fn render_comment(
         &self,
         t: &Thread,
@@ -1907,7 +1924,8 @@ impl DiffOverlay for ThreadsOverlay {
                 weak.update(cx, |s, cx| {
                     if resolved {
                         s.toggle_expanded(id, cx);
-                    } else if let Some(input) = s.reply_input(id) {
+                    } else {
+                        let input = s.ensure_reply(id, window, cx);
                         let handle = input.read(cx).focus_handle(cx);
                         window.focus(&handle, cx);
                     }
@@ -1952,11 +1970,12 @@ impl DiffOverlay for ThreadsOverlay {
         slots
     }
 
-    fn render_slot(&self, slot: &Slot, _: &mut Window, cx: &mut App) -> AnyElement {
+    fn render_slot(&self, slot: &Slot, window: &mut Window, cx: &mut App) -> AnyElement {
         let kind = self.slots.borrow().get(&slot.id).copied();
         match kind {
             Some(SlotKind::Composer) => self.render_composer(cx),
             Some(SlotKind::Thread(id)) => {
+                self.ensure_reply(id, window, cx);
                 let state = self.state.read(cx);
                 let Some(v) = state.versions(cx) else {
                     return div().into_any_element();
@@ -2249,7 +2268,7 @@ impl ThreadCard {
 }
 
 impl Render for ThreadCard {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let thread = self
             .overlay
             .state
@@ -2258,6 +2277,9 @@ impl Render for ThreadCard {
             .read(cx)
             .get(self.thread)
             .cloned();
+        if thread.is_some() {
+            self.overlay.ensure_reply(self.thread, window, cx);
+        }
         let card = thread.map(|t| {
             let lines = t.anchor.lines;
             self.overlay.render_thread(

@@ -1867,3 +1867,39 @@ fn a_review_is_kept_while_the_chat_list_does_not_have_its_session() {
     );
     assert!(still_running(5, None, false, true), "no chat list");
 }
+
+/// #879: a file tab's card makes the reply field of its own thread only,
+/// not one per thread of the workspace; a deleted thread's field goes.
+#[test]
+fn a_card_makes_only_its_own_reply_field() {
+    let mut cx = TestAppContext::single();
+    let threads: Vec<Thread> = (1..=40)
+        .map(|i| {
+            let line = u32::try_from(i).unwrap();
+            let comments = vec![(Author::User, "Why?", false)];
+            sample_thread(i, "a.rs", (line, line), ThreadStatus::Open, comments)
+        })
+        .collect();
+    let (window, card) = cx.update(|cx| {
+        coqo_ui::init(Appearance::Dark, cx);
+        let store = super::WorkspaceThreads::fixed(WorkspaceId("ws".into()), threads, cx);
+        coqo_ui::open_window(WindowOptions::default(), cx, |window, cx| {
+            let state = cx.new(|cx| ReviewState::standalone(store, window, cx));
+            cx.new(|cx| super::overlay::ThreadCard::new(state, ThreadId(7), cx))
+        })
+        .unwrap()
+    });
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    let state = cx.read(|cx| card.read(cx).state().clone());
+    let made: Vec<u64> = cx.read(|cx| {
+        (1..=40)
+            .filter(|&i| state.read(cx).reply_input(ThreadId(i)).is_some())
+            .collect()
+    });
+    assert_eq!(made, [7]);
+    let store = cx.read(|cx| state.read(cx).store().clone());
+    store.update(&mut cx, |s, cx| s.forget(ThreadId(7), cx));
+    cx.run_until_parked();
+    assert!(cx.read(|cx| state.read(cx).reply_input(ThreadId(7)).is_none()));
+}
