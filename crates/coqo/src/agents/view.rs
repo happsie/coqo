@@ -3,7 +3,7 @@
 //! The agents overview tab (board 6's "Agents" column). See the module docs
 //! of [`crate::agents`] and `docs/design/agents.md`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use coqo_protocol::{
@@ -70,6 +70,9 @@ pub struct AgentsTab {
     focus: FocusHandle,
     window: AnyWindowHandle,
     selected: Option<SessionId>,
+    /// The sessions whose children are folded away: their row is followed
+    /// by "3 agents started by …" instead of the children.
+    collapsed: HashSet<SessionId>,
     /// The questions of the workspaces that have sessions.
     stores: HashMap<WorkspaceId, Entity<WorkspaceQuestions>>,
     /// Permission requests of sessions that need permission.
@@ -135,6 +138,7 @@ impl AgentsTab {
             focus: cx.focus_handle(),
             window: window.window_handle(),
             selected: None,
+            collapsed: HashSet::new(),
             stores: HashMap::new(),
             asks: HashMap::new(),
             walkthroughs: HashMap::new(),
@@ -308,13 +312,56 @@ impl AgentsTab {
         cx.notify();
     }
 
-    /// The sessions as listed, top to bottom: children follow their parent.
+    /// The sessions as listed, top to bottom: children follow their parent,
+    /// unless it is collapsed.
     pub fn rows(&self, cx: &App) -> Vec<SessionInfo> {
         self.nested_rows(cx).into_iter().map(|(s, _)| s).collect()
     }
 
     /// [`Self::rows`], with whether each is indented under its parent.
     fn nested_rows(&self, cx: &App) -> Vec<(SessionInfo, bool)> {
+        let all = self.all_rows(cx);
+        let parent_of: HashMap<SessionId, SessionId> = all
+            .iter()
+            .filter_map(|(s, _)| Some((s.id.clone(), s.parent.clone()?)))
+            .collect();
+        let hidden = |id: &SessionId| {
+            let mut at = id;
+            while let Some(parent) = parent_of.get(at) {
+                if self.collapsed.contains(parent) {
+                    return true;
+                }
+                at = parent;
+            }
+            false
+        };
+        all.iter()
+            .filter(|(s, _)| !hidden(&s.id))
+            .cloned()
+            .collect()
+    }
+
+    /// Fold `session`'s children away, or show them again.
+    pub fn toggle_group(&mut self, session: &SessionId, cx: &mut Context<Self>) {
+        if !self.collapsed.remove(session) {
+            self.collapsed.insert(session.clone());
+        }
+        if let Some(selected) = &self.selected
+            && !self.rows(cx).iter().any(|r| &r.id == selected)
+        {
+            self.selected = Some(session.clone());
+        }
+        cx.notify();
+    }
+
+    /// Whether `session`'s children are folded away.
+    #[cfg(test)]
+    pub fn is_collapsed(&self, session: &SessionId) -> bool {
+        self.collapsed.contains(session)
+    }
+
+    /// Every session, nested under its parent, collapsed or not.
+    fn all_rows(&self, cx: &App) -> Vec<(SessionInfo, bool)> {
         AgentActivity::global(cx)
             .map(|a| {
                 nest(
@@ -674,6 +721,58 @@ fn icon_button(
 }
 
 impl AgentsTab {
+    /// The line after a session that started others: "3 agents started by
+    /// *<title>*", with a chevron that shows whether they are listed. A
+    /// click folds them away or shows them.
+    fn render_group_toggle(
+        &self,
+        ix: usize,
+        parent: &SessionInfo,
+        started: usize,
+        nested: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (&t.palette, &t.metrics);
+        let collapsed = self.collapsed.contains(&parent.id);
+        let id = parent.id.clone();
+        div()
+            .id(("agents-group", ix))
+            .test_support()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .when(nested, |d| d.ml(px(26.)))
+            .px(px(6.))
+            .py(px(2.))
+            .cursor_pointer()
+            .text_size(m.text_label)
+            .text_color(p.text_subtle.hsla())
+            .hover(|d| d.text_color(p.text_muted.hsla()))
+            .child(icon(
+                if collapsed {
+                    Icon::ChevronRight
+                } else {
+                    Icon::ChevronDown
+                },
+                px(12.),
+                p.text_subtle.hsla(),
+            ))
+            .child(group_label(started))
+            .child(div().italic().truncate().child(title(parent)))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(&id, cx)))
+            .into_any_element()
+    }
+
+    /// The text of the group line (a test hook).
+    #[cfg(test)]
+    pub fn group_line(&self, session: &SessionId, cx: &App) -> Option<String> {
+        let all = self.all_rows(cx);
+        let parent = all.iter().find(|(s, _)| &s.id == session)?.0.clone();
+        let n = descendants(&all, session);
+        (n > 0).then(|| format!("{} {}", group_label(n), title(&parent)))
+    }
+
     fn render_row(
         &self,
         ix: usize,
@@ -991,6 +1090,22 @@ impl AgentsTab {
     }
 }
 
+/// How many sessions `parent` started, children and theirs.
+fn descendants(all: &[(SessionInfo, bool)], parent: &SessionId) -> usize {
+    all.iter()
+        .filter(|(s, _)| s.parent.as_ref() == Some(parent))
+        .map(|(s, _)| 1 + descendants(all, &s.id))
+        .sum()
+}
+
+/// "3 agents started by", before the parent's title.
+fn group_label(n: usize) -> String {
+    match n {
+        1 => "1 agent started by".to_owned(),
+        n => format!("{n} agents started by"),
+    }
+}
+
 fn tooltip(text: &'static str, cx: &mut App) -> coqo_ui::gpui::AnyView {
     cx.new(|_| Tip(text)).into()
 }
@@ -1013,31 +1128,36 @@ impl Render for Tip {
 impl Render for AgentsTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = now_ms();
-        let rows = self.rows(cx);
+        let all = self.all_rows(cx);
+        let rows: Vec<SessionInfo> = all.iter().map(|(s, _)| s.clone()).collect();
         let facts = self.facts(&rows, now);
         let nested = self.nested_rows(cx);
         let guide = cx.tokens().palette.surface_strong;
-        let cards: Vec<AnyElement> = nested
-            .iter()
-            .enumerate()
-            .map(|(ix, (info, nested))| {
-                let row = self.render_row(ix, info, *nested, now, cx);
-                if !*nested {
-                    return row;
-                }
+        let mut cards: Vec<AnyElement> = Vec::new();
+        for (ix, (info, nested)) in nested.iter().enumerate() {
+            let row = self.render_row(ix, info, *nested, now, cx);
+            if !*nested {
+                cards.push(row);
+            } else {
                 // Indented 16 px, with a hairline guide down its left.
-                div()
-                    .id(("agents-child", ix))
-                    .test_support()
-                    .flex()
-                    .ml(px(16.))
-                    .border_l_1()
-                    .border_color(guide.hsla())
-                    .pl(px(10.))
-                    .child(div().flex_1().min_w_0().child(row))
-                    .into_any_element()
-            })
-            .collect();
+                cards.push(
+                    div()
+                        .id(("agents-child", ix))
+                        .test_support()
+                        .flex()
+                        .ml(px(16.))
+                        .border_l_1()
+                        .border_color(guide.hsla())
+                        .pl(px(10.))
+                        .child(div().flex_1().min_w_0().child(row))
+                        .into_any_element(),
+                );
+            }
+            let started = descendants(&all, &info.id);
+            if started > 0 {
+                cards.push(self.render_group_toggle(ix, info, started, *nested, cx));
+            }
+        }
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let empty = rows.is_empty().then(|| {

@@ -268,6 +268,7 @@ impl ChatTab {
             _subscriptions: subscriptions,
         };
         this.follow(cx);
+        this.sync_team(cx);
         this
     }
 

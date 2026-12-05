@@ -13,6 +13,7 @@ use coqo_workspace_hack as _;
 mod activity;
 mod agents;
 mod alerts;
+mod branches;
 mod chat;
 mod codenav;
 mod commands;
