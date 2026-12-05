@@ -177,6 +177,15 @@ impl<S: Send + 'static, E: Send + 'static> Resumable<S, E> {
         self.snapshots
     }
 
+    /// Take a fresh snapshot and follow from it, as after a gap: for a view
+    /// that changed its copy ahead of the daemon and was refused.
+    pub fn resnapshot(&mut self, cx: &mut Context<Self>) {
+        self.last_seq = None;
+        if self._run.is_some() {
+            self.start(cx);
+        }
+    }
+
     fn start(&mut self, cx: &mut Context<Self>) {
         self._run = Some(cx.spawn(async move |this, cx| {
             Self::run(this, cx).await;

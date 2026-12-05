@@ -421,6 +421,38 @@ fn reattaches_after_a_daemon_restart_and_replays_what_it_missed() {
     });
 }
 
+/// A view that changed its copy ahead of the daemon and was refused asks
+/// for a fresh snapshot (an alert request that failed).
+#[test]
+fn a_resnapshot_takes_a_fresh_snapshot_and_keeps_following() {
+    let fixture = Fixture::new();
+    let mut ui = start_ui(
+        &fixture,
+        Some(fixture.project.clone()),
+        MemoryLayoutStore::default(),
+    );
+    ui.wait_for("the workspace", |ui| {
+        ui.current_name(0).as_deref() == Some("demo-project") && ui.snapshots() == 1
+    });
+    let feed = ui.feed();
+    ui.cx.update(|cx| feed.update(cx, |f, cx| f.resnapshot(cx)));
+    ui.wait_for("a fresh snapshot", |ui| ui.snapshots() == 2);
+    let id = ui.current(0).unwrap().0;
+    fixture.daemon.with_client(async move |client| {
+        client
+            .request::<ws::Rename>(RenameParams {
+                id,
+                name: "renamed-project".into(),
+            })
+            .await
+            .unwrap();
+    });
+    ui.wait_for("events after it", |ui| {
+        ui.current_name(0).as_deref() == Some("renamed-project")
+    });
+    assert_eq!(ui.snapshots(), 2);
+}
+
 #[test]
 fn a_resume_gap_takes_a_fresh_snapshot() {
     let mut fixture = Fixture::new();

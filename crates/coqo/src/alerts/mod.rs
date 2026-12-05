@@ -325,11 +325,17 @@ impl AlertCenter {
             });
             let session = session.clone();
             cx.spawn(async move |this, cx| {
-                if let Err(err) = marked.await {
+                let failed = marked.await.err();
+                if let Some(err) = &failed {
                     eprintln!("coqo: couldn't mark alerts read: {err}");
                 }
-                this.update(cx, |this, _| this.marking.remove(&session))
-                    .ok();
+                this.update(cx, |this, cx| {
+                    this.marking.remove(&session);
+                    if failed.is_some() {
+                        this.resync(cx);
+                    }
+                })
+                .ok();
             })
             .detach();
         }
@@ -382,12 +388,23 @@ impl AlertCenter {
             return;
         };
         let sent = daemon.read(cx).request::<M>(params);
-        cx.background_spawn(async move {
+        cx.spawn(async move |this, cx| {
             if let Err(err) = sent.await {
                 eprintln!("coqo: couldn't {what}: {err}");
+                this.update(cx, |this, cx| this.resync(cx)).ok();
             }
         })
         .detach();
+    }
+
+    /// A change made here was refused: show what the daemon has, the alerts
+    /// from a fresh snapshot and the do-not-disturb setting again.
+    fn resync(&mut self, cx: &mut Context<Self>) {
+        self._feed.update(cx, |feed, cx| feed.resnapshot(cx));
+        // Not a choice waiting to be sent: the daemon's answer stands.
+        if !self.dnd_unsent {
+            self.fetch_settings(cx);
+        }
     }
 }
 
