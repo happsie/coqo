@@ -5,17 +5,32 @@
 //! player's step popover (#100). A file tab's own walkthrough steps are in
 //! `steps`, review threads in `threads`; they show in the step popover's
 //! slot.
+//!
+//! The editor has one overlay, and [`Overlay`] says who owns it (#902).
+//! Every overlay opens through [`FileEditor::take_slot`], which closes the
+//! one that had the slot, and closes through [`FileEditor::close_slot`]:
+//!
+//! - **Opening one closes the other**, for good, whichever two they are:
+//!   a question's popover, the ask popover, the player's step, a file
+//!   tab's own step, a review thread's card and the composer of a new one.
+//! - **Except the player's step**, which a question's popover or the ask
+//!   popover only covers: it comes back when they close. Anything else
+//!   opened closes it (the player shows it again on its next step).
+//! - **The keyboard** goes back to the code when the overlay it was in
+//!   closes, unless the new one takes it.
+//! - **A deleted file** closes them all but the player's step, which shows
+//!   again when the file is back.
 
 use coqo_protocol::methods::questions::{Question, QuestionId, QuestionStatus};
 use coqo_ui::{
     editor::{CodeMarker, OverlayAnchor},
-    gpui::{AnyView, App, AppContext as _, Context, FocusHandle, Window},
+    gpui::{AnyView, App, AppContext as _, Context, Entity, FocusHandle, Subscription, Window},
     widgets::Icon,
 };
 
 use super::{
     FileEditor, MARKERS_PER_QUESTION, PendingQuestion, STEP_BAND, STEP_OUTLINE, StepMark,
-    StepOverlay, layer, overlay_anchor,
+    StepOverlay, layer, overlay_anchor, steps::FileStepPopover, threads,
 };
 use crate::questions::{
     self,
@@ -23,7 +38,204 @@ use crate::questions::{
     popover::{PopoverEvent, QuestionPopover},
 };
 
+/// What owns the editor's one overlay. See the module docs.
+#[derive(Default)]
+pub(super) enum Overlay {
+    #[default]
+    None,
+    /// A question's popover.
+    Question {
+        popover: Entity<QuestionPopover>,
+        _events: Subscription,
+    },
+    /// The ask popover (#229).
+    Ask {
+        popover: Entity<AskPopover>,
+        _events: Subscription,
+    },
+    /// The walkthrough player's step popover, at
+    /// [`FileEditor::player_step`].
+    PlayerStep,
+    /// A file tab's own walkthrough step (#260).
+    FileStep {
+        open: FileStepPopover,
+        at: StepOverlay,
+    },
+    /// A review thread's card (#258).
+    ThreadCard {
+        open: threads::OpenCard,
+        at: StepOverlay,
+    },
+    /// The composer of a new review thread (#311).
+    Composer {
+        open: threads::OpenComposer,
+        at: StepOverlay,
+    },
+}
+
+/// Which overlay: what [`Overlay`] holds, without it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayKind {
+    Question,
+    Ask,
+    PlayerStep,
+    FileStep,
+    ThreadCard,
+    Composer,
+}
+
+impl OverlayKind {
+    #[cfg(test)]
+    pub const ALL: [OverlayKind; 6] = [
+        OverlayKind::Question,
+        OverlayKind::Ask,
+        OverlayKind::PlayerStep,
+        OverlayKind::FileStep,
+        OverlayKind::ThreadCard,
+        OverlayKind::Composer,
+    ];
+
+    /// Whether the player's step waits behind this one, to come back when
+    /// it closes. Anything else closes it.
+    pub fn covers_player_step(self) -> bool {
+        matches!(self, OverlayKind::Question | OverlayKind::Ask)
+    }
+}
+
+impl Overlay {
+    pub(super) fn kind(&self) -> Option<OverlayKind> {
+        Some(match self {
+            Overlay::None => return None,
+            Overlay::Question { .. } => OverlayKind::Question,
+            Overlay::Ask { .. } => OverlayKind::Ask,
+            Overlay::PlayerStep => OverlayKind::PlayerStep,
+            Overlay::FileStep { .. } => OverlayKind::FileStep,
+            Overlay::ThreadCard { .. } => OverlayKind::ThreadCard,
+            Overlay::Composer { .. } => OverlayKind::Composer,
+        })
+    }
+}
+
 impl FileEditor {
+    // ---- the slot (#902) ------------------------------------------------------
+
+    /// What owns the overlay slot, if anything.
+    #[cfg(test)]
+    pub fn overlay_kind(&self) -> Option<OverlayKind> {
+        self.overlay.kind()
+    }
+
+    /// Whether the player's step waits behind the overlay that owns the
+    /// slot (or shows).
+    #[cfg(test)]
+    pub fn has_player_step(&self) -> bool {
+        self.player_step.is_some()
+    }
+
+    /// Where the step-slot view that owns the overlay goes: the player's
+    /// step, a file step, a card or the composer.
+    fn placement_mut(&mut self) -> Option<&mut StepOverlay> {
+        match &mut self.overlay {
+            Overlay::PlayerStep => self.player_step.as_mut(),
+            Overlay::FileStep { at, .. }
+            | Overlay::ThreadCard { at, .. }
+            | Overlay::Composer { at, .. } => Some(at),
+            Overlay::None | Overlay::Question { .. } | Overlay::Ask { .. } => None,
+        }
+    }
+
+    fn placement(&self) -> Option<&StepOverlay> {
+        match &self.overlay {
+            Overlay::PlayerStep => self.player_step.as_ref(),
+            Overlay::FileStep { at, .. }
+            | Overlay::ThreadCard { at, .. }
+            | Overlay::Composer { at, .. } => Some(at),
+            Overlay::None | Overlay::Question { .. } | Overlay::Ask { .. } => None,
+        }
+    }
+
+    /// Whether the keyboard is in the overlay that owns the slot. The
+    /// player's step is the player's to manage.
+    fn slot_focused(&self, window: &Window, cx: &App) -> bool {
+        match &self.overlay {
+            Overlay::None | Overlay::PlayerStep => false,
+            Overlay::Question { popover, .. } => popover.read(cx).contains_focus(window, cx),
+            Overlay::Ask { popover, .. } => popover.read(cx).contains_focus(window, cx),
+            Overlay::FileStep { open, .. } => open.popover.read(cx).contains_focus(window, cx),
+            Overlay::ThreadCard { open, .. } => open.card.read(cx).contains_focus(window, cx),
+            Overlay::Composer { open, .. } => open.field.contains_focused(window, cx),
+        }
+    }
+
+    /// Let go of the overlay that owns the slot, leaving the editor's
+    /// overlay to the caller. What it leaves behind is tidied: a file
+    /// step's badge dims, a resolved thread shown only while its card was
+    /// open goes, the composer's draft is dropped.
+    fn release_slot(&mut self, cx: &mut Context<Self>) {
+        match std::mem::take(&mut self.overlay) {
+            Overlay::FileStep { .. } => self.sync_file_steps(cx),
+            Overlay::ThreadCard { .. } => self.sync_thread_marks(cx),
+            Overlay::Composer { .. } => self.composer_closed(cx),
+            Overlay::None
+            | Overlay::Question { .. }
+            | Overlay::Ask { .. }
+            | Overlay::PlayerStep => {}
+        }
+    }
+
+    /// Make room for a `next` overlay: the one way an overlay opens. Closes
+    /// whatever owns the slot, and the player's step too unless `next` only
+    /// covers it. The keyboard goes to the code if it was in what closed
+    /// (`next` takes it from there if it wants it). The caller then puts
+    /// `next` in [`Self::overlay`] and shows it.
+    pub(super) fn take_slot(
+        &mut self,
+        next: OverlayKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focused = self.slot_focused(window, cx);
+        self.release_slot(cx);
+        if !next.covers_player_step() {
+            self.player_step = None;
+        }
+        if focused && let Some(editor) = self.editor().cloned() {
+            editor.update(cx, |editor, cx| editor.focus(window, cx));
+        }
+    }
+
+    /// Close the overlay that owns the slot: the one way an overlay closes.
+    /// The player's step comes back if it waited behind; the keyboard goes
+    /// back to the code if it was in what closed.
+    pub(super) fn close_slot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.slot_focused(window, cx);
+        self.release_slot(cx);
+        if self.player_step.is_some() {
+            self.overlay = Overlay::PlayerStep;
+            self.place_step(window, cx);
+        } else if let Some(editor) = self.editor().cloned() {
+            editor.update(cx, |editor, cx| editor.clear_overlay(cx));
+        }
+        if focused && let Some(editor) = self.editor().cloned() {
+            editor.update(cx, |editor, cx| editor.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Close every overlay but the player's step, which shows again once
+    /// placed (the file was deleted, or this tab became a player's).
+    pub(super) fn reset_slot(&mut self, cx: &mut Context<Self>) {
+        let shown = self.overlay.kind().is_some();
+        self.release_slot(cx);
+        if let Some(step) = self.player_step.as_mut() {
+            step.placed = false;
+            self.overlay = Overlay::PlayerStep;
+        }
+        if shown && let Some(editor) = self.editor().cloned() {
+            editor.update(cx, |editor, cx| editor.clear_overlay(cx));
+        }
+    }
+
     // ---- questions ----------------------------------------------------------
 
     /// The open questions and notes pinned to this file.
@@ -44,7 +256,7 @@ impl FileEditor {
     pub(super) fn questions_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_markers(cx);
         // Close the popover of a question answered or dismissed elsewhere.
-        let closed = self.popover.as_ref().is_some_and(|(popover, _)| {
+        let closed = self.question_popover().is_some_and(|popover| {
             let id = popover.read(cx).question_id();
             self.questions
                 .as_ref()
@@ -54,7 +266,7 @@ impl FileEditor {
         if closed {
             self.close_popover(window, cx);
         } else if let Some(editor) = self.editor().cloned()
-            && let Some((popover, _)) = &self.popover
+            && let Some(popover) = self.question_popover()
         {
             // The question's anchor in this file may have appeared or gone.
             let anchor = self.overlay_anchor(popover.read(cx).question_id(), cx);
@@ -125,7 +337,7 @@ impl FileEditor {
             for mark in &self.step_marks {
                 // Kept where edits took it while the daemon's lines agree
                 // with the ones it was placed at.
-                let tracked = (self.step_placed.get(&mark.id) == Some(&mark.lines))
+                let tracked = (session.step_placed.get(&mark.id) == Some(&mark.lines))
                     .then(|| code.marker_range(mark.id, cx))
                     .flatten();
                 let range = tracked.unwrap_or_else(|| {
@@ -146,7 +358,7 @@ impl FileEditor {
             }
             for mark in &self.thread_marks {
                 // As steps: the daemon's lines are of the saved file.
-                let tracked = (self.thread_placed.get(&mark.id) == Some(&mark.lines))
+                let tracked = (session.thread_placed.get(&mark.id) == Some(&mark.lines))
                     .then(|| code.marker_range(mark.id, cx))
                     .flatten();
                 let range = tracked.unwrap_or_else(|| {
@@ -168,16 +380,20 @@ impl FileEditor {
                 });
             }
         }
-        self.step_placed = self
+        let step_placed = self
             .step_marks
             .iter()
             .map(|m| (m.id, m.lines.clone()))
             .collect();
-        self.thread_placed = self
+        let thread_placed = self
             .thread_marks
             .iter()
             .map(|m| (m.id, m.lines.clone()))
             .collect();
+        if let Some(session) = self.session.as_mut() {
+            session.step_placed = step_placed;
+            session.thread_placed = thread_placed;
+        }
         if editor.read(cx).markers() != markers {
             editor.update(cx, |editor, cx| editor.set_markers(markers, cx));
         }
@@ -230,31 +446,30 @@ impl FileEditor {
         if status != QuestionStatus::Open {
             return; // Answered or dismissed meanwhile: nothing to ask.
         }
-        self.ask = None;
-        // A file tab's step popover gives way for good (the player's comes
-        // back once the question closes).
-        self.drop_shared_slot(cx);
-        self.sync_markers(cx);
         let reused = self
-            .popover
-            .as_ref()
-            .filter(|(p, _)| p.read(cx).question_id() == pending.id)
-            .map(|(p, _)| p.clone());
+            .question_popover()
+            .filter(|p| p.read(cx).question_id() == pending.id)
+            .cloned();
         let popover = match reused {
             Some(popover) => popover,
             None => {
+                self.take_slot(OverlayKind::Question, window, cx);
                 let (root, path) = (self.root, self.path.clone());
                 let popover = cx.new(|cx| {
                     QuestionPopover::new(pending.id, store.clone(), root, path, window, cx)
                 });
-                let closed =
+                let events =
                     cx.subscribe_in(&popover, window, |this, _, event, window, cx| match event {
                         PopoverEvent::Close => this.close_popover(window, cx),
                     });
-                self.popover = Some((popover.clone(), closed));
+                self.overlay = Overlay::Question {
+                    popover: popover.clone(),
+                    _events: events,
+                };
                 popover
             }
         };
+        self.sync_markers(cx);
         let anchor = self.overlay_anchor(pending.id, cx);
         let view = popover.clone();
         editor.update(cx, |editor, cx| {
@@ -273,22 +488,20 @@ impl FileEditor {
         cx.notify();
     }
 
-    /// Close the popover; the keyboard goes back to the code if it was in it.
+    /// Close the question's popover; the keyboard goes back to the code if
+    /// it was in it, and the player's step comes back if it waited.
     pub fn close_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((popover, _)) = self.popover.take() else {
-            return;
-        };
-        let focused = popover.read(cx).contains_focus(window, cx);
-        if let Some(editor) = self.editor().cloned() {
-            editor.update(cx, |editor, cx| {
-                editor.clear_overlay(cx);
-                if focused {
-                    editor.focus(window, cx);
-                }
-            });
+        if matches!(self.overlay, Overlay::Question { .. }) {
+            self.close_slot(window, cx);
         }
-        self.restore_step(cx);
-        cx.notify();
+    }
+
+    /// The open question popover.
+    fn question_popover(&self) -> Option<&Entity<QuestionPopover>> {
+        match &self.overlay {
+            Overlay::Question { popover, .. } => Some(popover),
+            _ => None,
+        }
     }
 
     /// Ask an agent about `lines` (0-based, `end` exclusive): open the ask
@@ -302,10 +515,7 @@ impl FileEditor {
         let (Some(editor), Some(store)) = (self.editor().cloned(), self.questions.clone()) else {
             return;
         };
-        if self.popover.is_some() {
-            self.close_popover(window, cx);
-        }
-        self.drop_shared_slot(cx);
+        self.take_slot(OverlayKind::Ask, window, cx);
         let shown = crate::shell::shown_chats(&self.workspace, cx);
         let sessions = questions::ask::choices(&self.workspace, &shown, cx);
         let (workspace, root, path) = (self.workspace.clone(), self.root, self.path.clone());
@@ -319,7 +529,10 @@ impl FileEditor {
                 this.show_question(*id, true, false, window, cx);
             }
         });
-        self.ask = Some((ask.clone(), events));
+        self.overlay = Overlay::Ask {
+            popover: ask.clone(),
+            _events: events,
+        };
         let view = ask.clone();
         editor.update(cx, |editor, cx| {
             // Edits above or in the lines before it is sent move them (#248).
@@ -336,7 +549,8 @@ impl FileEditor {
     /// Keep the ask popover's lines where edits took them (its overlay
     /// follows them).
     pub(super) fn follow_ask(&mut self, cx: &mut Context<Self>) {
-        let (Some((ask, _)), Some(editor)) = (&self.ask, self.editor()) else {
+        let (Overlay::Ask { popover: ask, .. }, Some(editor)) = (&self.overlay, self.editor())
+        else {
             return;
         };
         if let Some(OverlayAnchor::Tracked { start, end }) = editor.read(cx).overlay_anchor() {
@@ -364,41 +578,32 @@ impl FileEditor {
     }
 
     /// Close the ask popover; the keyboard goes back to the code if it was
-    /// in it.
+    /// in it, and the player's step comes back if it waited.
     pub fn close_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((ask, _)) = self.ask.take() else {
-            return;
-        };
-        let focused = ask.read(cx).contains_focus(window, cx);
-        if let Some(editor) = self.editor().cloned() {
-            editor.update(cx, |editor, cx| {
-                editor.clear_overlay(cx);
-                if focused {
-                    editor.focus(window, cx);
-                }
-            });
+        if matches!(self.overlay, Overlay::Ask { .. }) {
+            self.close_slot(window, cx);
         }
-        self.restore_step(cx);
-        cx.notify();
     }
 
     /// The ask popover, if open.
     #[cfg(test)]
-    pub fn ask_popover(&self) -> Option<&coqo_ui::gpui::Entity<AskPopover>> {
-        self.ask.as_ref().map(|(ask, _)| ask)
+    pub fn ask_popover(&self) -> Option<&Entity<AskPopover>> {
+        match &self.overlay {
+            Overlay::Ask { popover, .. } => Some(popover),
+            _ => None,
+        }
     }
 
     /// The question whose popover is open.
     pub fn popover_question(&self, cx: &App) -> Option<QuestionId> {
-        self.popover
-            .as_ref()
-            .map(|(popover, _)| popover.read(cx).question_id())
+        self.question_popover()
+            .map(|popover| popover.read(cx).question_id())
     }
 
     /// The popover, if open.
     #[cfg(test)]
-    pub fn popover(&self) -> Option<&coqo_ui::gpui::Entity<QuestionPopover>> {
-        self.popover.as_ref().map(|(popover, _)| popover)
+    pub fn popover(&self) -> Option<&Entity<QuestionPopover>> {
+        self.question_popover()
     }
 
     // ---- walkthrough steps (#100) ---------------------------------------------
@@ -412,10 +617,10 @@ impl FileEditor {
         }
     }
 
-    /// Show the walkthrough's step popover `view` at step marker `marker`
-    /// (at the top without one), scrolling it near the top with `reveal`
-    /// and putting the keyboard in `focus`. Replaces a question popover.
-    /// Waits for the file to open.
+    /// Show the walkthrough player's step popover `view` at step marker
+    /// `marker` (at the top without one), scrolling it near the top with
+    /// `reveal` and putting the keyboard in `focus`. Closes any other
+    /// overlay. Waits for the file to open.
     pub fn show_step(
         &mut self,
         view: AnyView,
@@ -425,10 +630,11 @@ impl FileEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.ask = None;
-        self.popover = None;
-        self.drop_thread_composer(cx);
-        self.step = Some(StepOverlay {
+        if !matches!(self.overlay, Overlay::PlayerStep) {
+            self.take_slot(OverlayKind::PlayerStep, window, cx);
+            self.overlay = Overlay::PlayerStep;
+        }
+        self.player_step = Some(StepOverlay {
             view,
             marker,
             lines: None,
@@ -439,29 +645,37 @@ impl FileEditor {
         self.place_step(window, cx);
     }
 
-    /// Remove the step popover (the markers stay).
+    /// Remove the player's step popover (the markers stay). An overlay that
+    /// covers it stays.
     pub fn clear_step(&mut self, cx: &mut Context<Self>) {
-        if self.step.take().is_some()
-            && self.popover.is_none()
-            && self.ask.is_none()
-            && let Some(editor) = self.editor().cloned()
-        {
-            editor.update(cx, |editor, cx| editor.clear_overlay(cx));
+        self.player_step = None;
+        if matches!(self.overlay, Overlay::PlayerStep) {
+            self.overlay = Overlay::None;
+            if let Some(editor) = self.editor().cloned() {
+                editor.update(cx, |editor, cx| editor.clear_overlay(cx));
+            }
         }
         cx.notify();
     }
 
-    /// Whether the step popover is shown in the editor.
+    /// Whether a view in the step popover's slot (the player's step, a file
+    /// step, a thread card or the composer) is shown in the editor.
     pub fn shows_step(&self) -> bool {
-        self.step.as_ref().is_some_and(|s| s.placed) && self.popover.is_none() && self.ask.is_none()
+        self.placement().is_some_and(|s| s.placed)
     }
 
+    /// Put the step-slot view that owns the overlay in the editor, if the
+    /// file is open: at its marker if placed, else at its lines, else at
+    /// the top.
     pub(super) fn place_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editor().cloned() else {
             return;
         };
+        if self.placement().is_none() {
+            return;
+        }
         self.sync_markers(cx);
-        let Some(step) = self.step.as_mut() else {
+        let Some(step) = self.placement_mut() else {
             return;
         };
         let marker = step
@@ -486,28 +700,5 @@ impl FileEditor {
             window.focus(&focus, cx);
         }
         cx.notify();
-    }
-
-    /// Close what shows in the step popover's slot for good: a file tab's
-    /// walkthrough step, a review thread's card or its composer.
-    pub(super) fn drop_shared_slot(&mut self, cx: &mut Context<Self>) {
-        self.drop_file_step(cx);
-        self.drop_thread_card(cx);
-        self.drop_thread_composer(cx);
-    }
-
-    /// Put the step popover back after a question's or the ask popover.
-    pub(super) fn restore_step(&mut self, cx: &mut Context<Self>) {
-        let (Some(editor), Some(step)) = (self.editor().cloned(), self.step.as_ref()) else {
-            return;
-        };
-        let marker = step
-            .marker
-            .filter(|id| editor.read(cx).markers().iter().any(|m| m.id == *id));
-        let anchor = overlay_anchor(marker, step.lines.clone());
-        let view = step.view.clone();
-        editor.update(cx, |editor, cx| {
-            editor.set_shrinking_overlay(anchor, view, cx)
-        });
     }
 }

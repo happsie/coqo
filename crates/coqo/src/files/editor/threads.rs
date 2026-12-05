@@ -31,11 +31,15 @@ use coqo_protocol::methods::{
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
-        AppContext as _, Context, Entity, FocusHandle, Focusable as _, Hsla, Subscription, Window,
+        App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Hsla, Subscription,
+        Window,
     },
 };
 
-use super::{FileEditor, StepOverlay};
+use super::{
+    FileEditor, StepOverlay,
+    overlays::{Overlay, OverlayKind},
+};
 use crate::threads::{
     OpenReviewDiff, ThreadsEvent, WorkspaceThreads,
     overlay::{CardEvent, ComposerEvent, FileLines, ReviewState, ThreadCard, ThreadComposer},
@@ -73,7 +77,7 @@ pub(super) struct OpenComposer {
     #[cfg(test)]
     pub(super) view: Entity<ThreadComposer>,
     /// Its field's focus, to give the keyboard back to the code on close.
-    field: FocusHandle,
+    pub(super) field: FocusHandle,
     _events: Subscription,
 }
 
@@ -118,18 +122,51 @@ impl FileEditor {
     /// The thread card open in this tab, if any.
     #[cfg(test)]
     pub fn thread_card(&self) -> Option<&Entity<ThreadCard>> {
-        self.thread_card.as_ref().map(|c| &c.card)
+        self.open_card().map(|c| &c.card)
+    }
+
+    /// The card that owns the overlay, if one does.
+    fn open_card(&self) -> Option<&OpenCard> {
+        match &self.overlay {
+            Overlay::ThreadCard { open, .. } => Some(open),
+            _ => None,
+        }
     }
 
     /// The markers and the open card follow the store.
     pub(super) fn threads_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.walkthrough_host {
-            return;
-        }
-        let Some(store) = self.threads.clone() else {
+        let Some(marks) = self.marks_now(cx) else {
             return;
         };
-        let open = self.thread_card.as_ref().map(|c| c.card.read(cx).thread());
+        let open = self.open_card().map(|c| c.card.read(cx).thread());
+        let gone = open.is_some_and(|id| !marks.iter().any(|m| m.thread == id));
+        self.thread_marks = marks;
+        if gone {
+            self.close_thread_card(window, cx);
+        } else {
+            self.sync_markers(cx);
+        }
+        self.open_pending_card(window, cx);
+        cx.notify();
+    }
+
+    /// Mark the threads as the store has them now (the open card's
+    /// resolved thread among them).
+    pub(super) fn sync_thread_marks(&mut self, cx: &mut Context<Self>) {
+        if let Some(marks) = self.marks_now(cx) {
+            self.thread_marks = marks;
+            self.sync_markers(cx);
+        }
+    }
+
+    /// This file's thread markers as the store has them now. `None` where
+    /// threads are not shown.
+    fn marks_now(&self, cx: &App) -> Option<Vec<ThreadMark>> {
+        if self.walkthrough_host {
+            return None;
+        }
+        let store = self.threads.clone()?;
+        let open = self.open_card().map(|c| c.card.read(cx).thread());
         let p = cx.tokens().palette.clone();
         let (root, path) = (self.root, self.path.as_str());
         let store = store.read(cx);
@@ -161,15 +198,7 @@ impl FileEditor {
                 })
             })
             .collect();
-        let gone = open.is_some_and(|id| !marks.iter().any(|m| m.thread == id));
-        self.thread_marks = marks;
-        if gone {
-            self.close_thread_card(window, cx);
-        } else {
-            self.sync_markers(cx);
-        }
-        self.open_pending_card(window, cx);
-        cx.notify();
+        Some(marks)
     }
 
     /// A click on marker `id`: open its thread's card here. `false` if it
@@ -219,7 +248,7 @@ impl FileEditor {
         let Some(review) = self.review_state(window, cx) else {
             return;
         };
-        self.drop_file_step(cx);
+        self.take_slot(OverlayKind::ThreadCard, window, cx);
         if reply && review.read(cx).store().read(cx).get(thread).is_some() {
             // The keyboard goes to its reply field: make it now.
             review.update(cx, |r, cx| {
@@ -230,16 +259,28 @@ impl FileEditor {
         let events = cx.subscribe_in(&card, window, |this, _, event: &CardEvent, window, cx| {
             this.card_event(*event, window, cx)
         });
-        self.thread_card = Some(OpenCard {
-            card: card.clone(),
-            _events: events,
-        });
         let focus = if reply {
             card.read(cx).focus_target(cx)
         } else {
             card.read(cx).card_focus()
         };
-        self.show_step(card.into(), Some(marker), false, Some(focus), window, cx);
+        self.overlay = Overlay::ThreadCard {
+            open: OpenCard {
+                card: card.clone(),
+                _events: events,
+            },
+            at: StepOverlay {
+                view: card.into(),
+                marker: Some(marker),
+                lines: None,
+                reveal: false,
+                focus: Some(focus),
+                placed: false,
+            },
+        };
+        // A resolved thread shows while its card is open.
+        self.sync_thread_marks(cx);
+        self.place_step(window, cx);
     }
 
     /// The state of this tab's cards and composer, made on first use.
@@ -264,7 +305,10 @@ impl FileEditor {
     /// The composer open in this tab, if any.
     #[cfg(test)]
     pub fn thread_composer(&self) -> Option<&Entity<ThreadComposer>> {
-        self.thread_composer.as_ref().map(|c| &c.view)
+        match &self.overlay {
+            Overlay::Composer { open, .. } => Some(&open.view),
+            _ => None,
+        }
     }
 
     /// The state behind this tab's cards and composer, once made.
@@ -295,11 +339,7 @@ impl FileEditor {
         let Some(review) = self.review_state(window, cx) else {
             return;
         };
-        if self.popover.is_some() {
-            self.close_popover(window, cx);
-        }
-        self.ask = None;
-        self.drop_shared_slot(cx);
+        self.take_slot(OverlayKind::Composer, window, cx);
         self.card_pending = None;
         let end = lines.end.max(lines.start + 1);
         let target = FileLines {
@@ -316,6 +356,8 @@ impl FileEditor {
             .composer_input()
             .map(|i| i.read(cx).focus_handle(cx))
         else {
+            // Nothing to show: what had the slot is gone from the editor too.
+            self.close_slot(window, cx);
             return;
         };
         let view = cx.new(|cx| ThreadComposer::new(review.clone(), cx));
@@ -324,21 +366,23 @@ impl FileEditor {
             window,
             |this, _, event: &ComposerEvent, window, cx| this.composer_event(*event, window, cx),
         );
-        self.thread_composer = Some(OpenComposer {
-            #[cfg(test)]
-            view: view.clone(),
-            field,
-            _events: events,
-        });
+        self.overlay = Overlay::Composer {
+            open: OpenComposer {
+                #[cfg(test)]
+                view: view.clone(),
+                field,
+                _events: events,
+            },
+            at: StepOverlay {
+                view: view.into(),
+                marker: None,
+                lines: Some(lines.start..end),
+                reveal: false,
+                focus: None,
+                placed: false,
+            },
+        };
         self.sync_composer_blocked(cx);
-        self.step = Some(StepOverlay {
-            view: view.into(),
-            marker: None,
-            lines: Some(lines.start..end),
-            reveal: false,
-            focus: None,
-            placed: false,
-        });
         self.place_step(window, cx);
     }
 
@@ -374,44 +418,25 @@ impl FileEditor {
     /// Close the composer; the keyboard goes back to the code if it was in
     /// it.
     pub fn close_thread_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self
-            .thread_composer
-            .as_ref()
-            .is_some_and(|c| c.field.contains_focused(window, cx));
-        if !self.drop_thread_composer(cx) {
-            return;
+        if matches!(self.overlay, Overlay::Composer { .. }) {
+            self.close_slot(window, cx);
         }
-        if let Some(editor) = self.editor().cloned() {
-            editor.update(cx, |editor, cx| {
-                editor.clear_overlay(cx);
-                if focused {
-                    editor.focus(window, cx);
-                }
-            });
-        }
-        cx.notify();
     }
 
-    /// Forget the composer without touching the overlay (another popover
-    /// takes it). Whether one was open.
-    pub(super) fn drop_thread_composer(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.thread_composer.take().is_none() {
-            return false;
-        }
-        self.step = None;
+    /// The composer let go of the slot: its draft goes.
+    pub(super) fn composer_closed(&mut self, cx: &mut Context<Self>) {
         if let Some(review) = self.thread_review.clone() {
             review.update(cx, |s, cx| {
                 s.close_composer(cx);
                 s.set_composer_blocked(None, cx);
             });
         }
-        true
     }
 
     /// "Add to review" waits while the tab has unsaved edits: the daemon
     /// pins the thread to the saved file, whose lines may differ.
     pub(super) fn sync_composer_blocked(&mut self, cx: &mut Context<Self>) {
-        if self.thread_composer.is_none() {
+        if !matches!(self.overlay, Overlay::Composer { .. }) {
             return;
         }
         let Some(review) = self.thread_review.clone() else {
@@ -421,26 +446,15 @@ impl FileEditor {
         review.update(cx, |s, cx| s.set_composer_blocked(reason, cx));
     }
 
-    /// Forget the card without touching the overlay (another popover takes
-    /// it).
-    pub(super) fn drop_thread_card(&mut self, _: &mut Context<Self>) {
-        if self.thread_card.take().is_some() {
-            self.step = None;
-        }
-    }
-
     /// Close the card; the keyboard goes back to the code if it was in it.
+    /// A resolved thread shown only while it was open goes.
     pub fn close_thread_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = self.thread_card.take() else {
+        if !matches!(self.overlay, Overlay::ThreadCard { .. }) {
             return;
-        };
-        let focused = open.card.read(cx).contains_focus(window, cx);
-        self.clear_step(cx);
-        if focused && let Some(editor) = self.editor().cloned() {
-            editor.update(cx, |editor, cx| editor.focus(window, cx));
         }
-        // A resolved thread shown only while open goes.
-        self.threads_changed(window, cx);
+        self.close_slot(window, cx);
+        // A thread added in the composer meanwhile may be marked now.
+        self.open_pending_card(window, cx);
     }
 
     fn card_event(&mut self, event: CardEvent, window: &mut Window, cx: &mut Context<Self>) {

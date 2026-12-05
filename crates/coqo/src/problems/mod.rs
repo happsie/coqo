@@ -100,14 +100,21 @@ pub struct FileProblems {
 }
 
 impl FileProblems {
+    /// This file's identity without its diagnostics.
+    pub(crate) fn clone_without_diagnostics(&self) -> Self {
+        Self {
+            target: self.target.clone(),
+            uri: self.uri.clone(),
+            server: self.server.clone(),
+            rev: self.rev,
+            generation: self.generation,
+            diagnostics: Vec::new(),
+        }
+    }
+
     /// A sort key: workspace files by path first, then by server.
     fn order(&self) -> Key {
-        let (kind, path) = match &self.target {
-            Target::Workspace { root, path } => (0, format!("{}/{path}", root.0)),
-            Target::External { path } => (1, path.clone()),
-            Target::Virtual { name, .. } => (2, name.clone()),
-        };
-        (kind, path, self.server.clone())
+        key(&self.target, &self.server)
     }
 
     fn counts(&self) -> Counts {
@@ -125,6 +132,17 @@ impl FileProblems {
 
 /// The order key of a file: see [`FileProblems::order`].
 type Key = (u8, String, String);
+
+/// The key of `target`'s set from `server`. A target's sets are next to
+/// each other, from the smallest key (server `""`) on.
+fn key(target: &Target, server: &str) -> Key {
+    let (kind, path) = match target {
+        Target::Workspace { root, path } => (0, format!("{}/{path}", root.0)),
+        Target::External { path } => (1, path.clone()),
+        Target::Virtual { name, .. } => (2, name.clone()),
+    };
+    (kind, path, server.to_owned())
+}
 
 struct Entry {
     /// Kept in path order, so a push costs one insert, not a sort of all.
@@ -286,6 +304,24 @@ impl Problems {
             .get(workspace)
             .map(|e| e.files.values().collect())
             .unwrap_or_default()
+    }
+
+    /// `target`'s sets, one per server, found by key rather than by a walk
+    /// over every file: each file tab asks on every push.
+    pub fn files_for<'a>(
+        &'a self,
+        workspace: &WorkspaceId,
+        target: &'a Target,
+    ) -> impl Iterator<Item = &'a FileProblems> + 'a {
+        let start = key(target, "");
+        let (kind, path) = (start.0, start.1.clone());
+        self.workspaces
+            .get(workspace)
+            .into_iter()
+            .flat_map(move |e| e.files.range(start.clone()..))
+            .take_while(move |(k, _)| k.0 == kind && k.1 == path)
+            .map(|(_, f)| f)
+            .filter(move |f| f.target == *target)
     }
 
     pub fn counts(&self, workspace: &WorkspaceId) -> Counts {

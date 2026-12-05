@@ -330,10 +330,9 @@ impl CommitCache {
                         rev: rev.to_owned(),
                     });
                 cx.background_spawn(async move {
-                    call.await.map(Arc::new).map_err(|e| match e {
-                        DaemonError::NotConnected => "Not connected to coqod".to_owned(),
-                        e => e.to_string(),
-                    })
+                    call.await
+                        .map(Arc::new)
+                        .map_err(crate::diff::source::message)
                 })
             }
         }

@@ -807,3 +807,62 @@ fn a_workspace_is_followed_until_its_last_view_lets_go() {
         assert!(problems.read(cx).is_watching(&other));
     });
 }
+
+/// A tab's lookup of its own file's sets finds what a walk over every
+/// file found: each server's set of that target, and none of a target whose
+/// key starts the same (a longer path, another root, an external file).
+#[test]
+fn a_targets_sets_are_found_by_key() {
+    let mut cx = TestAppContext::single();
+    let problems = cx.new(|_| Problems::default());
+    let ws = WorkspaceId("w".into());
+    let at = |root: u32, path: &str| Target::Workspace {
+        root: RootId(root),
+        path: path.into(),
+    };
+    let targets = [
+        at(1, "a.kt"),
+        at(1, "a.kt.bak"),
+        at(1, "a"),
+        at(1, "2/a.kt"),
+        at(12, "a.kt"),
+        Target::External {
+            path: "1/a.kt".into(),
+        },
+    ];
+    cx.update(|cx| {
+        let holder = problems.entity_id();
+        problems.update(cx, |p, cx| {
+            p.watch(ws.clone(), holder, cx);
+            for (ix, target) in targets.iter().enumerate() {
+                for server in ["s", "other", ""] {
+                    if ix % 2 == 1 && server == "other" {
+                        continue;
+                    }
+                    let mut fd = pushed("x", server, &[None]);
+                    fd.target = target.clone();
+                    p.received(&ws, fd, cx);
+                }
+            }
+        });
+        let p = problems.read(cx);
+        for target in &targets {
+            let found: Vec<_> = p
+                .files_for(&ws, target)
+                .map(|f| (f.target.clone(), f.server.clone()))
+                .collect();
+            let walked: Vec<_> = p
+                .files(&ws)
+                .into_iter()
+                .filter(|f| f.target == *target)
+                .map(|f| (f.target.clone(), f.server.clone()))
+                .collect();
+            assert!(!found.is_empty(), "{target:?}");
+            assert_eq!(found, walked, "{target:?}");
+        }
+        assert_eq!(p.files_for(&ws, &at(1, "a.kt")).count(), 3);
+        assert_eq!(p.files_for(&ws, &at(1, "b.kt")).count(), 0);
+        let none = WorkspaceId("none".into());
+        assert_eq!(p.files_for(&none, &at(1, "a.kt")).count(), 0);
+    });
+}

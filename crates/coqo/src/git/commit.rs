@@ -36,7 +36,7 @@ use crate::{
     daemon::{Daemon, DaemonError},
     diff::{
         DiffOverlay, DiffView,
-        source::{DiffSource, FULL_CONTEXT, SourceError, SourceFile},
+        source::{DiffSource, FULL_CONTEXT, SourceError, SourceFile, message},
     },
 };
 
@@ -92,13 +92,6 @@ impl CommitDiffSource {
             DiffSide::Rev(self.parent.clone().unwrap_or_else(|| EMPTY_TREE.to_owned())),
             DiffSide::Rev(self.oid.clone()),
         )
-    }
-}
-
-fn message(err: DaemonError) -> SourceError {
-    match err {
-        DaemonError::NotConnected => "Not connected to coqod".to_owned(),
-        err => err.to_string(),
     }
 }
 

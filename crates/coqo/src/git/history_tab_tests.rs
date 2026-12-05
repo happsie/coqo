@@ -121,6 +121,46 @@ fn a_history_read_before_head_moved_says_so_and_refreshes() {
 }
 
 #[test]
+fn a_change_in_another_workspaces_root_is_not_this_historys_head_moving() {
+    use crate::git::model::{GitModel, GitModelEvent};
+    use coqo_protocol::methods::{git::GitChangeKind, workspace::WorkspaceId};
+    let (tmp, repo, _) = scripted_repo();
+    let mut ui = open_ui(repo.path().to_owned(), tmp);
+    let tab = ui.open_file("src/app.rs");
+    ui.wait_git();
+    ui.run_in_file(&tab, Box::new(FileHistory));
+    let history = ui.history_tab(HistoryScope::File);
+    let model = ui.frame(GitModel::for_window);
+    let (workspace, root) = ui.read(|cx| {
+        let t = history.read(cx);
+        (t.workspace().clone(), t.root())
+    });
+    let head_changed = |ui: &mut Ui| {
+        ui.frame(|_, cx| {
+            model.update(cx, |_, cx| {
+                cx.emit(GitModelEvent::Changed {
+                    root,
+                    kinds: vec![GitChangeKind::Head],
+                })
+            })
+        })
+    };
+
+    // Same root id, but the tab belongs to another workspace.
+    ui.frame(|_, cx| history.update(cx, |t, _| t.move_to_workspace(WorkspaceId("other".into()))));
+    head_changed(&mut ui);
+    assert!(
+        !ui.read(|cx| history.read(cx).is_checking()),
+        "not its root"
+    );
+
+    // The same change in its own workspace is checked.
+    ui.frame(|_, cx| history.update(cx, |t, _| t.move_to_workspace(workspace)));
+    head_changed(&mut ui);
+    assert!(ui.read(|cx| history.read(cx).is_checking()));
+}
+
+#[test]
 fn selected_lines_count_whole_lines() {
     let text = "a\nb\nc\nd\n";
     // A cursor: its line.

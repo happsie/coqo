@@ -23,7 +23,7 @@ use coqo_protocol::methods::lsp::{
 };
 use coqo_ui::{
     editor::{self, CodeEditor, HoverRequested, QuickFix, QuickFixChosen, Severity},
-    gpui::{App, Context, Entity, SharedString, Task, Window},
+    gpui::{App, Context, Entity, SharedString, Subscription, Task, Window},
 };
 
 use super::{
@@ -76,10 +76,12 @@ fn severity(d: &lspm::Diagnostic) -> Severity {
 }
 
 impl FileEditor {
-    /// Follow the workspace's diagnostics, and the editor's hover card.
+    /// Follow the workspace's diagnostics, and the editor's hover card: into
+    /// `subscriptions`, which go with the session.
     pub(super) fn follow_problems(
         &mut self,
         editor: &Entity<CodeEditor>,
+        subscriptions: &mut Vec<Subscription>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -95,15 +97,14 @@ impl FileEditor {
                     held.update(cx, |p, cx| p.unwatch(&ws, id, cx));
                 }));
             }
-            self._session_subscriptions
-                .push(cx.observe(&problems, |this, _, cx| this.sync_diagnostics(cx)));
+            subscriptions.push(cx.observe(&problems, |this, _, cx| this.sync_diagnostics(cx)));
         }
-        self._session_subscriptions.push(cx.subscribe_in(
+        subscriptions.push(cx.subscribe_in(
             editor,
             window,
             |this, _, e: &HoverRequested, _, cx| this.hover_requested(e, cx),
         ));
-        self._session_subscriptions.push(cx.subscribe_in(
+        subscriptions.push(cx.subscribe_in(
             editor,
             window,
             |this, _, e: &QuickFixChosen, _, cx| this.apply_fix(e.handle.to_string(), cx),
@@ -115,40 +116,36 @@ impl FileEditor {
         let Some(problems) = Problems::global(cx) else {
             return;
         };
-        let Some(session) = &self.session else {
+        let Some(session) = self.session.as_mut() else {
             return;
-        };
-        let target = Target::Workspace {
-            root: self.root,
-            path: self.path.clone(),
         };
         // Positions are of the daemon's text: wait for this tab's edits to
         // be in it.
         if !session.replica.is_synced() {
             return;
         }
+        let target = Target::Workspace {
+            root: self.root,
+            path: self.path.clone(),
+        };
         let rev = session.replica.rev();
         let text = session.replica.text().clone();
         let editor = session.editor.clone();
+        let given = &mut session.diagnostic_sets;
         // Each server's set not given to the editor yet, if it is for the
         // text the tab has: an older one is skipped, a newer one waits.
         let mut seen = Vec::new();
         let mut sets: Vec<(String, Vec<editor::Diagnostic>)> = Vec::new();
-        for file in problems.read(cx).files(&self.workspace) {
-            if file.target != target {
-                continue;
-            }
+        for file in problems.read(cx).files_for(&self.workspace, &target) {
             seen.push(file.server.clone());
-            let done = self
-                .diagnostic_sets
+            let done = given
                 .iter()
                 .any(|(s, g)| *s == file.server && *g == file.generation);
             if done || file.rev.is_some_and(|r| r > rev) {
                 continue;
             }
-            self.diagnostic_sets.retain(|(s, _)| *s != file.server);
-            self.diagnostic_sets
-                .push((file.server.clone(), file.generation));
+            given.retain(|(s, _)| *s != file.server);
+            given.push((file.server.clone(), file.generation));
             if file.rev.is_some_and(|r| r < rev) {
                 continue;
             }
@@ -170,13 +167,12 @@ impl FileEditor {
             sets.push((file.server.clone(), set));
         }
         // A server whose diagnostics were cleared.
-        let gone: Vec<String> = self
-            .diagnostic_sets
+        let gone: Vec<String> = given
             .iter()
             .filter(|(s, _)| !seen.contains(s))
             .map(|(s, _)| s.clone())
             .collect();
-        self.diagnostic_sets.retain(|(s, _)| seen.contains(s));
+        given.retain(|(s, _)| seen.contains(s));
         if sets.is_empty() && gone.is_empty() {
             return;
         }
@@ -226,7 +222,7 @@ impl FileEditor {
                 })
         });
         let id = e.id;
-        self.hover_request = cx.spawn(async move |_, cx| {
+        let request = cx.spawn(async move |_, cx| {
             let docs = hover.await.ok().and_then(|r| {
                 let parts: Vec<String> = r
                     .hovers
@@ -261,6 +257,9 @@ impl FileEditor {
             fixes.sort_by_key(|f| !f.preferred);
             editor.update(cx, |ed, cx| ed.set_hover_content(id, docs, fixes, cx));
         });
+        if let Some(session) = self.session.as_mut() {
+            session.hover_request = request;
+        }
     }
 
     /// Apply a quick fix chosen in the hover card.

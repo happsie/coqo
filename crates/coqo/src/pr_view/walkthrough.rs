@@ -50,17 +50,19 @@ use coqo_protocol::methods::{
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
-        AnyElement, App, AppContext as _, AsyncApp, Context, Div, Entity, FontWeight,
+        AnyElement, App, AppContext as _, AsyncApp, Context, Entity, FontWeight,
         InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-        SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity,
-        Window, base::ObservedElement, div, px,
+        SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div,
+        px,
     },
-    widgets::{Glyph, Icon, TestSupportExt as _, glyph, icon, raised},
+    widgets::{Glyph, Icon, TestSupportExt as _, glyph, icon},
 };
 
+use super::{ButtonKind, button, link};
 use crate::{
     chat,
     daemon::{Daemon, DaemonError, EventStream},
+    diff::source::message,
     inbox::Inbox,
     shell::Shell,
     walkthrough::player::WalkthroughPlayer,
@@ -196,15 +198,6 @@ where
     }
 }
 
-/// What a failure says.
-pub(super) fn failure(e: &DaemonError) -> String {
-    match e {
-        DaemonError::NotConnected => "Not connected to coqod".to_owned(),
-        DaemonError::Rpc(e) => e.message.clone(),
-        DaemonError::Protocol(m) => m.clone(),
-    }
-}
-
 impl PrWalkthroughPanel {
     /// The tab of change request `id`. Nothing is asked until it shows.
     pub fn new(id: ChangeRef) -> Self {
@@ -285,7 +278,7 @@ impl PrWalkthroughPanel {
             let found = call::<FindWalkthrough>(PrParams { id }, cx).await;
             this.update(cx, |this, cx| match found {
                 Ok(found) => this.found_it(found, cx),
-                Err(e) => this.set_stage(Stage::Failed(failure(&e)), cx),
+                Err(e) => this.set_stage(Stage::Failed(message(e)), cx),
             })
             .ok();
         }));
@@ -356,7 +349,7 @@ impl PrWalkthroughPanel {
         let worktree = match checkout {
             Ok(done) => done.worktree,
             Err(e) if e.code() == Some(codes::PR_NOT_CLONED) => return Ok(None),
-            Err(e) => return Err(format!("Couldn't check #{number} out: {}", failure(&e))),
+            Err(e) => return Err(format!("Couldn't check #{number} out: {}", message(e))),
         };
         let state = call::<pw::LocalStateOf>(pw::PrParams { id: id.clone() }, cx).await;
         if matches!(state, Ok(LocalState::Behind { .. })) {
@@ -366,7 +359,7 @@ impl PrWalkthroughPanel {
             .ok();
             call::<pw::UpdateWorktree>(pw::PrParams { id: id.clone() }, cx)
                 .await
-                .map_err(|e| format!("Couldn't update #{number}: {}", failure(&e)))?;
+                .map_err(|e| format!("Couldn't update #{number}: {}", message(e)))?;
         }
         Ok(Some(worktree))
     }
@@ -388,7 +381,7 @@ impl PrWalkthroughPanel {
                     None => {
                         let f = call::<FindWalkthrough>(PrParams { id: id.clone() }, cx)
                             .await
-                            .map_err(|e| failure(&e))?;
+                            .map_err(message)?;
                         (f.merge_base, f.head_sha)
                     }
                 };
@@ -399,9 +392,7 @@ impl PrWalkthroughPanel {
                     this.set_stage(Stage::Busy("Starting the agent…".into()), cx)
                 })
                 .ok();
-                let providers = call::<agm::Providers>((), cx)
-                    .await
-                    .map_err(|e| failure(&e))?;
+                let providers = call::<agm::Providers>((), cx).await.map_err(message)?;
                 let provider = chat::preferred_provider(&providers)
                     .cloned()
                     .ok_or_else(|| "No agent is available to write it".to_owned())?;
@@ -417,7 +408,7 @@ impl PrWalkthroughPanel {
                     cx,
                 )
                 .await
-                .map_err(|e| format!("Couldn't start {}: {}", provider.name, failure(&e)))?;
+                .map_err(|e| format!("Couldn't start {}: {}", provider.name, message(e)))?;
                 Ok(Some((worktree, provider, info, merge_base, head)))
             }
             .await;
@@ -490,7 +481,7 @@ impl PrWalkthroughPanel {
                     }
                 }
                 Err(e) => this.set_stage(
-                    Stage::Failed(format!("Couldn't ask {}: {}", provider.name, failure(&e))),
+                    Stage::Failed(format!("Couldn't ask {}: {}", provider.name, message(e))),
                     cx,
                 ),
             })
@@ -575,7 +566,7 @@ impl PrWalkthroughPanel {
                 call::<ImportWalkthrough>(ImportParams { id, path }, cx)
                     .await
                     .map(Some)
-                    .map_err(|e| format!("Couldn't load the walkthrough: {}", failure(&e)))
+                    .map_err(|e| format!("Couldn't load the walkthrough: {}", message(e)))
             }
             .await;
             this.update(cx, |this, cx| match result {
@@ -642,7 +633,7 @@ impl PrWalkthroughPanel {
             let result = async {
                 let done = call::<CloneRepo>(params, cx)
                     .await
-                    .map_err(|e| format!("Couldn't clone {repo}: {}", failure(&e)))?;
+                    .map_err(|e| format!("Couldn't clone {repo}: {}", message(e)))?;
                 call::<wsm::Open>(
                     OpenParams {
                         path: Some(done.path),
@@ -652,7 +643,7 @@ impl PrWalkthroughPanel {
                     cx,
                 )
                 .await
-                .map_err(|e| format!("Couldn't open {repo}: {}", failure(&e)))
+                .map_err(|e| format!("Couldn't open {repo}: {}", message(e)))
             }
             .await;
             this.update(cx, |this, cx| match result {
@@ -695,46 +686,6 @@ impl PrWalkthroughPanel {
 }
 
 // ---- rendering ------------------------------------------------------------------
-
-pub(super) fn button(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    primary: bool,
-    cx: &App,
-) -> ObservedElement<Stateful<Div>> {
-    let p = &cx.tokens().palette;
-    let base = div()
-        .px(px(12.))
-        .py(px(7.))
-        .rounded(px(10.))
-        .text_size(px(12.))
-        .cursor_pointer();
-    let base = if primary {
-        raised(base, cx)
-            .text_color(p.text.hsla())
-            .font_weight(FontWeight::SEMIBOLD)
-    } else {
-        base.border_1()
-            .border_color(p.border.hsla())
-            .text_color(p.text_muted.hsla())
-    };
-    base.id(id).test_support().flex_none().child(label.into())
-}
-
-pub(super) fn link(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    cx: &App,
-) -> ObservedElement<Stateful<Div>> {
-    let p = &cx.tokens().palette;
-    div()
-        .id(id)
-        .test_support()
-        .text_color(p.blue.hsla())
-        .cursor_pointer()
-        .hover(|d| d.underline())
-        .child(label.into())
-}
 
 impl PrWalkthroughPanel {
     /// A card: an icon, a title, a line of text, and buttons.
@@ -808,13 +759,22 @@ impl PrWalkthroughPanel {
     fn render_offer(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.tokens().palette.clone();
         let generate = |label: &'static str, primary: bool, cx: &mut Context<Self>| {
-            button("pr-walkthrough-generate", label, primary, cx)
-                .on_click(cx.listener(|this, _, _, cx| this.generate(cx)))
-                .into_any_element()
+            button(
+                "pr-walkthrough-generate",
+                label,
+                if primary {
+                    ButtonKind::Go
+                } else {
+                    ButtonKind::Quiet
+                },
+                cx,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.generate(cx)))
+            .into_any_element()
         };
         match self.found.as_ref().map(|f| &f.walkthrough) {
             Some(PrWalkthrough::Committed { title, steps, .. }) => {
-                let play = button("pr-walkthrough-play", "Play walkthrough", true, cx)
+                let play = button("pr-walkthrough-play", "Play walkthrough", ButtonKind::Go, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.play_committed(cx)))
                     .into_any_element();
                 self.card(
@@ -830,7 +790,7 @@ impl PrWalkthroughPanel {
                 )
             }
             Some(PrWalkthrough::Attached { title, steps, .. }) => {
-                let play = button("pr-walkthrough-play", "Play walkthrough", true, cx)
+                let play = button("pr-walkthrough-play", "Play walkthrough", ButtonKind::Go, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.play_committed(cx)))
                     .into_any_element();
                 self.card(
@@ -906,7 +866,7 @@ impl PrWalkthroughPanel {
         let mut actions = vec![progress, chat];
         if unpublished {
             actions.push(
-                button("pr-walkthrough-generate", "Try again", true, cx)
+                button("pr-walkthrough-generate", "Try again", ButtonKind::Go, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.generate(cx)))
                     .into_any_element(),
             );
@@ -1015,9 +975,14 @@ impl Render for PrWalkthroughPanel {
             ),
             Stage::NotCloned => {
                 let repo = self.id.repo.to_string();
-                let clone = button("pr-walkthrough-clone", format!("Clone {repo}…"), true, cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.pick_clone_folder(cx)))
-                    .into_any_element();
+                let clone = button(
+                    "pr-walkthrough-clone",
+                    format!("Clone {repo}…"),
+                    ButtonKind::Go,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.pick_clone_folder(cx)))
+                .into_any_element();
                 self.card(
                     "pr-walkthrough-not-cloned",
                     (Icon::GitBranch, p.sand),

@@ -30,9 +30,9 @@ use coqo_ui::{
 };
 
 use super::{
-    KIND, author_letter,
+    ButtonKind, KIND, author_letter,
     backend::{Backend, DaemonBackend, PrError},
-    key, open_on_label, provider_name,
+    button, key, link, open_on_label, provider_name,
     review::render_review,
     source::ChangeRequestDiffSource,
     threads::{PrThreadsOverlay, PrThreadsState, ReviewEvent, flat},
@@ -44,6 +44,7 @@ use crate::{
     diff::{DiffView, DiffViewEvent},
     inbox::Inbox,
     settings::{code_hosts, page::OpenSettingsAt},
+    threads::card,
 };
 
 /// Recreate a saved PR view.
@@ -628,51 +629,6 @@ fn branch(name: &str, cx: &App) -> Div {
         .child(name.to_owned())
 }
 
-fn raised_button(
-    id: &'static str,
-    label: &'static str,
-    cx: &App,
-) -> ObservedElement<Stateful<Div>> {
-    let p = &cx.tokens().palette;
-    raised(div(), cx)
-        .id(id)
-        .test_support()
-        .flex_none()
-        .px(px(12.))
-        .py(px(7.))
-        .rounded(px(10.))
-        .text_size(px(12.))
-        .text_color(p.text.hsla())
-        .cursor_pointer()
-        .child(label)
-}
-
-fn link(id: &'static str, label: &'static str, cx: &App) -> ObservedElement<Stateful<Div>> {
-    let p = &cx.tokens().palette;
-    div()
-        .id(id)
-        .test_support()
-        .text_color(p.blue.hsla())
-        .cursor_pointer()
-        .hover(|d| d.underline())
-        .child(label)
-}
-
-fn avatar(login: &str, color: Rgb) -> Div {
-    div()
-        .size(px(22.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(8.))
-        .bg(color.alpha(0.18))
-        .text_color(color.hsla())
-        .text_size(px(11.))
-        .font_weight(FontWeight::BOLD)
-        .child(author_letter(login))
-}
-
 impl PrView {
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
@@ -844,7 +800,7 @@ impl PrView {
                     .children(failed.clone().map(error))
                     .child(status(p.sand, "Local worktree behind".into()))
                     .child(
-                        raised_button("pr-local-update", "Update", cx)
+                        button("pr-local-update", "Update", ButtonKind::Raised, cx)
                             .on_click(cx.listener(|this, _, _, cx| this.update_worktree(cx))),
                     )
                     .into_any_element(),
@@ -857,7 +813,7 @@ impl PrView {
                     .gap(px(8.))
                     .children(failed.map(error))
                     .child(
-                        raised_button("pr-local", "Check out locally", cx)
+                        button("pr-local", "Check out locally", ButtonKind::Raised, cx)
                             .on_click(cx.listener(|this, _, _, cx| this.check_out(cx))),
                     )
                     .into_any_element(),
@@ -919,8 +875,13 @@ impl PrView {
                             .on_click(move |_, _, cx| cx.open_url(&url))
                     }))
                     .child(
-                        raised_button("pr-open-walkthrough", "Open walkthrough", cx)
-                            .on_click(cx.listener(|this, _, _, cx| this.open_walkthrough(cx))),
+                        button(
+                            "pr-open-walkthrough",
+                            "Open walkthrough",
+                            ButtonKind::Raised,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.open_walkthrough(cx))),
                     )
                     .child(fold),
             )
@@ -1136,7 +1097,7 @@ impl PrView {
                         .items_center()
                         .gap(px(8.))
                         .text_size(px(12.))
-                        .child(avatar(login, p.blue))
+                        .child(card::avatar(author_letter(login), p.blue))
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)

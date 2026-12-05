@@ -62,6 +62,18 @@ struct Fixture {
 
 impl Fixture {
     fn new(provider: &ScriptedProvider) -> Self {
+        Self::with_daemon(provider, TestDaemon::start)
+    }
+
+    /// A daemon that lists alerts but refuses every change to them.
+    fn refusing_edits(provider: &ScriptedProvider) -> Self {
+        Self::with_daemon(provider, TestDaemon::refusing_alert_edits)
+    }
+
+    fn with_daemon(
+        provider: &ScriptedProvider,
+        start: impl FnOnce(&std::path::Path, &ScriptedProvider) -> TestDaemon,
+    ) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path().join("demo-project");
         std::fs::create_dir_all(project.join("src")).unwrap();
@@ -71,7 +83,7 @@ impl Fixture {
         )
         .unwrap();
         let project = project.canonicalize().unwrap();
-        let daemon = TestDaemon::start(tmp.path(), provider);
+        let daemon = start(tmp.path(), provider);
         Self {
             _tmp: tmp,
             project,
@@ -759,4 +771,48 @@ fn a_notification_is_closed_when_its_alert_is_read_or_dismissed() {
         center.update(cx, |c, cx| c.dismiss(alert.id, cx));
     });
     assert_eq!(fake.open(), 0, "dismissing closes it");
+}
+
+#[test]
+fn a_change_the_daemon_refuses_is_taken_back() {
+    let provider =
+        ScriptedProvider::new().turn([Step::Permission(ask()), Step::Stop(StopReason::EndTurn)]);
+    let fixture = Fixture::refusing_edits(&provider);
+    let mut ui = open_ui(&fixture);
+    let ws = ui.workspace().unwrap();
+    let id = fixture.start_session(&ws);
+    let alert = ui.alert(&id, |a| a.is_unread() && a.kind == AlertKind::NeedsYou);
+    let unread = |ui: &mut Ui| {
+        ui.cx.read(|cx| {
+            AlertCenter::global(cx)
+                .unwrap()
+                .read(cx)
+                .get(alert.id)
+                .map(Alert::is_unread)
+        })
+    };
+
+    // Marking it read shows at once, then the refusal puts it back.
+    ui.cx.update(|cx| {
+        let center = AlertCenter::global(cx).unwrap();
+        center.update(cx, |c, cx| c.mark_read(vec![alert.id], cx));
+        assert_eq!(
+            center.read(cx).get(alert.id).map(Alert::is_unread),
+            Some(false),
+            "the change shows before the daemon answers"
+        );
+    });
+    ui.wait_for("the refused read to be taken back", |ui| {
+        unread(ui) == Some(true)
+    });
+
+    // The same for dismissing: the alert comes back.
+    ui.cx.update(|cx| {
+        let center = AlertCenter::global(cx).unwrap();
+        center.update(cx, |c, cx| c.dismiss(alert.id, cx));
+        assert!(center.read(cx).get(alert.id).is_none());
+    });
+    ui.wait_for("the refused dismissal to be taken back", |ui| {
+        unread(ui) == Some(true)
+    });
 }
