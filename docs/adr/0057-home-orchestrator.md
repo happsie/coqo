@@ -1,0 +1,93 @@
+# 57. Home: chats that orchestrate agents across every project
+
+- **Status:** Accepted
+- **Date:** 2026-12-05
+- **Issue:** epic #986 (M5; tasks #987–#994); supersedes #359 (its part 1, #381, stays)
+
+## Context
+
+With several projects and worktrees open, the user ends up being the dispatcher. They make a worktree, start a chat in it, paste the task, check back, and repeat in another project. Claude Code's own subagents and agent teams can fan work out, but they run inside one process. Coqo can't see them, and the user can't steer them, review their skeletons or answer their questions where the code is.
+
+#359 specified editor-MCP tools so that an agent in one chat can make worktrees and start real Coqo sessions in them, but only inside the caller's own project. Cross-repository work was out of scope, and the issue was paused until the maintainer decided it was needed. On 2026-12-05 the maintainer asked for a parent chat that "can manage worktrees inside Coqo" across **all projects added to Coqo**, while they keep jumping around in Coqo. They also decided:
+
+- **The parent chat lives in Home**, a button on the rail with its own chats list. Any Home chat is an orchestrator.
+- **Home runs in Coqo's data folder** by default, or in a folder the user sets in Settings.
+
+## Decision
+
+### Home is a workspace of kind `home`
+
+The daemon keeps exactly one **Home workspace**. It is an ordinary folder workspace, so its window, its CHATS list, its terminals and its Files pane work unchanged, and it carries `kind = 'home'`. That is global migration 27, a `workspaces.kind` column that is NULL for every other workspace. It reaches clients as `WorkspaceInfo.home: true`.
+
+- **Its folder** is the `home.folder` setting (user-only, a string). Empty means `<data dir>/home`, which the daemon creates. The default must never be the data folder itself. A folder the user picks can be a repository of their own ("a home repo" with a `CLAUDE.md` and skills for orchestrating). Changing the setting re-points the Home workspace's root. Running Home sessions keep their working directory, and new chats use the new folder.
+- **It is never a project.** The daemon skips project detection for it, so a home folder inside a dotfiles repository doesn't join that repository's project. `workspace/remove` refuses it. The daemon creates it at start-up if it is missing.
+- **On the rail** a Home button (house icon) sits at the top, above the projects and apart from them. It isn't counted in `Ctrl/Cmd+1..9`, can't be dragged, and has no "Remove from list". Its badges count the Home chats only, because children show on their own projects. This amends [ADR 0028](0028-worktrees-and-projects.md): the rail is one button per project **plus Home**.
+
+### Children are real sessions with a parent
+
+`CreateSessionParams.parent` and `SessionInfo.parent` hold the session that started the child. They are stored in `agent_sessions.parent` (migration 27, indexed). A child is an ordinary session in its worktree's workspace:
+
+- it appears on the rail, in the worktree switcher, the overview and alerts;
+- it gets Coqo's guide and plugin like any session;
+- it uses the default provider (`agents.default`, #642, or the preferred provider until that lands).
+
+**The child's questions go to the user, never to the parent.** Anchored questions, the agent's own questions, permission requests and skeleton reviews stay in the child's worktree, where the code is. The parent learns that a child is waiting, and why, but it can't answer for the user, and it can't approve a skeleton or a walkthrough. That is the point of Coqo ([PLAN §1](../PLAN.md); the maintainer: understanding "should NEVER be signed off as rubber stamping").
+
+### Orchestrator tools are daemon tools, scoped by the caller's workspace
+
+The tools are `DaemonTool`s in `coqod` (`crates/coqod/src/orchestrator/`), not bridge tools. A bridge tool only holds the session's token, and that token reaches its own workspace alone. A daemon tool receives the verified workspace and session (`mcp/call`) and enforces its own scope:
+
+- **from a Home session:** every project and worktree Coqo knows;
+- **from any other session:** only the caller's own project (#359's scope).
+
+`DaemonTool` gains `offered(workspace) -> bool`, so a tool can be left out of a workspace's `mcp/tools` (default: offered). The orchestrator tools are offered to every session except children (sessions with a `parent`), which keeps the team one level deep: only the user and the parent start agents. They add no session routes: [ADR 0014](0014-editor-tools-and-mod-tools.md)'s `SESSION_ROUTES` allowlist and ADR 0028's "worktree routes aren't open to agent sessions" still hold for the routes, and these tools are the deliberate, audited exception.
+
+| Tool | What it does |
+|---|---|
+| `list_projects` | Projects in scope, each with its worktrees: path, branch, change count, and sessions with state. |
+| `create_worktree {project?, branch, base?}` | `git/addWorktree` with #92's rules. Opens the workspace **in the background**, so it neither steals a window nor moves the project's rail button to the new worktree (no `last_opened_at` bump). Returns `{path, workspace}`. |
+| `remove_worktree {project?, branch \| path}` | #92's rules, always with `confirm: false` and `unlock: false`. It never forces and never removes the main worktree. It refuses while any session in that worktree is working, and returns the reason when work is at risk. Only the user can remove it anyway, in the UI. |
+| `start_agent {worktree, prompt, title?, mode?}` | Asks the user first (below), creates the child with `parent`, sends the prompt, and returns `{session}`. |
+| `list_agents {mine?}` / `agent_status {session}` | State, `state_reason`, the last `set_status`, criteria with evidence, worktree and branch, changed files, and the skeleton stage. Any session in scope can be read. |
+| `send_to_agent {session, message, queue?}` | A follow-up prompt, **only to the caller's own children**. Refused while a turn runs, unless `queue: true`. |
+| `await_agent {sessions, until, timeout_s}` | Blocks until `done`, `needs_input` or `any` holds, or the timeout passes (default 600 s, max 3600). A bridge tool loops over short daemon waits and reports progress, because `mcp/call` carries none. It is for agents that can't be woken, such as terminal mode. |
+
+### Asking before starting an agent: one card
+
+`start_agent` asks the user in the **parent's** chat through a new `SessionManager::ask(session, PermissionAsk)`, which reuses the permission-card path: "Start an agent in `<project> · <branch>`: `<title>`" with the prompt shown. The options are **Allow once**, **Allow for this chat** (kept per parent by the orchestrator, not as a workspace rule) and **Deny**. `agents.max_children` (default 4) limits the children of one parent that are not `done` or ended. Over the limit the tool returns an error, not a queue.
+
+To avoid two cards, Coqo's permission rules answer the harness's own permission request for the orchestrator's read-only tools and for `start_agent` and `send_to_agent` with *allow* (`crates/agents/src/rules.rs`). The daemon asks the real question itself, and it also asks when the harness's mode skips permission requests. `create_worktree` and `remove_worktree` keep the harness's normal permission request.
+
+### The daemon wakes the parent
+
+An orchestrator shouldn't hold its turn open in `await_agent` while the user wants to talk to it. A daemon **wake service** follows `sessions/changes`. When a child reaches `done`, `needs_input`, `needs_permission`, `blocked`, `error` or ends, it sends the parent a short note as a prompt with `PromptSource::Child { session }`, for example: "Agent *Split the parser* (coqo · parser-split) is done: 4 of 4 criteria met." Unlike `Settings`, that source has normal turn semantics: the parent's state and title change as for any prompt. The transcript shows the note as a system row that links to the child, not as the user's words.
+
+- **If the parent is in a turn**, notes wait and are merged into one prompt when the turn ends. If the user's queued message wins the race, the note waits for the next idle moment.
+- **A closed or ended parent isn't woken.** Its children carry on, and the overview still groups them under it.
+- **Terminal-mode parents** can't take prompts from Coqo, so they use `await_agent`.
+
+### Seeing the team
+
+- **The team card** in a chat's session panel, shown when the session has children: rows grouped by project, each with state, title, `project · branch`, the status line, criteria met/total and the skeleton stage. A row opens the child's chat in its worktree (`Shell::open_agent`).
+- **"Started by `<parent>`"** in a child's status card links back to the parent.
+- **The agents overview** groups children under their parent ("3 agents started by *Release prep*").
+
+### Coqo's orchestration skill
+
+`coqo-orchestrate` joins Coqo's built-in plugin (`integrations/claude-code/coqo-plugin/skills/`). It covers:
+
+- one worktree per independent task, and a self-contained prompt per child;
+- children deliver through their own worktree and pull request;
+- never answering a child's questions for the user; tell the user where to look instead;
+- waiting for wake notes rather than polling;
+- reporting progress to the user in a few lines.
+
+The guide stays within its word budget and doesn't name the tools; the skill does.
+
+## Consequences
+
+- One Home is enough to start with. Several Homes, such as one per client, would be a `kind` value and a setting later.
+- Each child runs its own adapter process, as every worktree session already does, so `agents.max_children` is a resource limit as much as a usage one.
+- Children don't merge into each other. Integration is one pull request per child, through the PR Inbox. Merging children's branches for the user is left for later.
+- Coqo sends prompts to the user's own Claude Code on the user's behalf (the wake notes). This stays inside PLAN §7.3: the binary is unmodified, Coqo uses no credentials, and the user signs in there.
+- #359 is superseded by epic #986. Its part 1 (#381, worktrees made outside Coqo shown live) stays.
