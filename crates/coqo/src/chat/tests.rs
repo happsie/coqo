@@ -241,7 +241,11 @@ impl Ui {
             .read(|cx| ChatList::global(cx).unwrap().read(cx).sessions().to_vec())
     }
 
-    /// Start a chat with Ctrl/Cmd+Shift+N.
+    /// Start a chat with Ctrl/Cmd+Shift+N, and wait until it knows its
+    /// session's provider. The tab is there before its snapshot and the
+    /// providers list, two separate requests, come in; until both are in,
+    /// the provider menu, a mention's embedding and an image's check have
+    /// nothing to go on (#912, #940).
     fn new_chat(&mut self) -> Entity<ChatTab> {
         self.press(if cfg!(target_os = "macos") {
             "cmd-shift-n"
@@ -250,6 +254,9 @@ impl Ui {
         });
         let chat = self.chat();
         self.wait_for("the chat in the sidebar", |ui| ui.listed().len() == 1);
+        self.wait_for("the session's provider", |ui| {
+            ui.cx.read(|cx| chat.read(cx).knows_provider())
+        });
         chat
     }
 
@@ -1788,12 +1795,18 @@ fn the_provider_dropdown_starts_the_chat_on_the_chosen_provider() {
     assert!(!ui.shows("chat-menu"));
 }
 
+/// Whether the session's modes have reached `chat`. The session button
+/// shows before they do; its mode row only after.
+fn has_modes(ui: &mut Ui, chat: &Entity<ChatTab>) -> bool {
+    ui.cx.read(|cx| chat.read(cx).transcript().modes.is_some())
+}
+
 #[test]
 fn the_mode_dropdown_switches_the_mode() {
     let fixture = Fixture::new(ScriptedProvider::new());
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
     let chat = ui.new_chat();
-    ui.wait_for("the modes", |ui| ui.shows("chat-session"));
+    ui.wait_for("the modes", |ui| has_modes(ui, &chat));
     ui.frame(|window, cx| window.click("chat-session", cx));
     // The menu has a row for the mode; its values are behind it.
     assert!(ui.shows("chat-menu-item-mode"));
@@ -2026,8 +2039,11 @@ fn the_menus_only_offer_what_the_session_advertises() {
     // A session with no options at all has no model chip.
     let bare = Fixture::new(ScriptedProvider::new());
     let mut ui = open_ui(&bare, MemoryLayoutStore::default());
-    let _chat = ui.new_chat();
-    ui.wait_for("the session button", |ui| ui.shows("chat-session"));
+    let chat = ui.new_chat();
+    // Modes are all it reports at start: once they are in, so is anything
+    // that could have made a model chip.
+    ui.wait_for("the session's modes", |ui| has_modes(ui, &chat));
+    assert!(ui.shows("chat-session"));
     assert!(!ui.shows("chat-config"));
 }
 
@@ -4513,15 +4529,6 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 impl Ui {
     /// Drop `paths` on the element `target` as the OS does: enter, move,
     /// submit.
-    /// Wait until `chat` knows its session's provider: the providers list
-    /// and the session's snapshot come from separate requests, and an image
-    /// is refused until both are in (#912).
-    fn wait_for_provider(&mut self, chat: &Entity<ChatTab>) {
-        self.wait_for("the session's provider", |ui| {
-            ui.cx.read(|cx| chat.read(cx).knows_provider())
-        });
-    }
-
     fn drop_files(&mut self, target: &str, paths: Vec<PathBuf>) {
         use coqo_ui::gpui::{ExternalPaths, FileDropEvent, PlatformInput};
         let target = name(target);
@@ -4564,7 +4571,6 @@ fn a_dropped_image_is_downscaled_sent_first_and_shown_as_a_thumbnail() {
     std::fs::write(&shot, png(3136, 1000)).unwrap();
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
     let chat = ui.new_chat();
-    ui.wait_for_provider(&chat);
 
     // An image and a source file, dropped together.
     let main = PathBuf::from(fixture.path("src/main.rs"));
@@ -4625,7 +4631,6 @@ fn an_agent_without_image_support_gets_no_image() {
     std::fs::write(&shot, png(10, 10)).unwrap();
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
     let chat = ui.new_chat();
-    ui.wait_for_provider(&chat);
     ui.drop_files("chat-tab", vec![shot]);
     let error = ui.cx.read(|cx| chat.read(cx).error().map(str::to_owned));
     assert!(
@@ -4643,7 +4648,6 @@ fn a_pasted_image_is_attached() {
     let fixture = Fixture::new(ScriptedProvider::new().capabilities(takes_images()));
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
     let chat = ui.new_chat();
-    ui.wait_for_provider(&chat);
     let item = ClipboardItem {
         entries: vec![ClipboardEntry::Image(Image::from_bytes(
             ImageFormat::Png,
