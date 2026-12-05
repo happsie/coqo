@@ -1795,7 +1795,7 @@ async fn a_stopped_turn_keeps_the_skeleton_and_the_next_turn_hears_the_outcome()
     })
     .await;
     assert!(told.contains("The user approved skeleton"), "{told}");
-    assert!(told.contains("Coqo wrote the approved stubs"), "{told}");
+    assert!(told.contains("Coqo wrote the approved skeleton"), "{told}");
     assert!(told.contains("src/refund.rs"), "{told}");
     until("the delivering turn to end", async || {
         let snap = ui
