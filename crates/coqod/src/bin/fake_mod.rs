@@ -22,10 +22,12 @@
 //! | `{"hang": {}}` | Sleep until killed, reading nothing |
 //! | `{"views": {…}}` | Until stdin ends (then exit 0): draw views and answer events and commands, below |
 //! | `{"call": {"method", "params"?, "as", "count"?}}` | Send `count` (default 1) requests, then wait for every answer, reporting each |
+//! | `{"settingsTo": "/path.jsonl"}` | Serve as `serve` does, appending each `settings/changed`'s params to the file as a line, then logging `settings/changed <n>`: the file's line count, across processes (never the values) |
 //!
 //! `views` logs `got <method> <params>` (a `log` notification) for every
 //! message it reads, before it does anything else with it, so a test waits
-//! on `mods/log` for what the mod heard. Then:
+//! on `mods/log` for what the mod heard; `settings/changed` is logged
+//! without its params, which may hold a secret. Then:
 //!
 //! - `view/open`: renders `trees[workspace]`, else `tree`, with `title`;
 //!   with `renders: n`, renders `n` trees `{"type": "text", "text": "<i>"}`
@@ -82,6 +84,7 @@ enum Step {
     Serve {},
     Hang {},
     Views(Box<Views>),
+    SettingsTo(PathBuf),
     Call {
         method: String,
         #[serde(default)]
@@ -293,6 +296,29 @@ fn run() -> Result<ExitCode, String> {
                     report(&format!("answer {label} {outcome}")).map_err(io)?;
                 }
             }
+            Step::SettingsTo(path) => {
+                for line in stdin.by_ref() {
+                    let message: Value =
+                        serde_json::from_str(&line.map_err(io)?).unwrap_or_default();
+                    if message["method"] == "settings/changed" {
+                        let mut file = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(&path)
+                            .map_err(|e| format!("{}: {e}", path.display()))?;
+                        writeln!(file, "{}", message["params"]).map_err(io)?;
+                        drop(file);
+                        let count = std::fs::read_to_string(&path)
+                            .map_err(|e| format!("{}: {e}", path.display()))?
+                            .lines()
+                            .count();
+                        report(&format!("settings/changed {count}")).map_err(io)?;
+                        continue;
+                    }
+                    handle(message).map_err(io)?;
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
             Step::Hang {} => loop {
                 std::thread::park();
             },
@@ -322,10 +348,16 @@ fn serve_views(views: &Views, line: &str) -> std::io::Result<()> {
         return Ok(());
     };
     let params = &message["params"];
+    // A mod's settings may hold a secret: never in the log.
+    let heard = if method == "settings/changed" {
+        format!("got {method}")
+    } else {
+        format!("got {method} {params}")
+    };
     send(&json!({
         "jsonrpc": "2.0",
         "method": "log",
-        "params": { "level": "info", "message": format!("got {method} {params}") },
+        "params": { "level": "info", "message": heard },
     }))?;
     let answer =
         |result: Value| send(&json!({ "jsonrpc": "2.0", "id": message["id"], "result": result }));

@@ -10105,6 +10105,13 @@
           },
           "type": "array"
         },
+        "settings": {
+          "description": "Its own settings (ADR 0055, \"Mod settings\"), in the manifest's\norder. In `mods/list`, with whether each is set and its value.",
+          "items": {
+            "$ref": "#/$defs/ModSetting"
+          },
+          "type": "array"
+        },
         "statusItems": {
           "default": [],
           "description": "Its status bar items.",
@@ -10627,6 +10634,129 @@
         "authenticated"
       ],
       "type": "object"
+    },
+    "ModSetting": {
+      "description": "One of a mod's settings, as its manifest declares it, and in `mods/list`\nits state. A secret's value is never here.",
+      "properties": {
+        "default": {
+          "description": "Its value when the user set none."
+        },
+        "description": {
+          "description": "One line about it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "https": {
+          "description": "A `string`'s value must be an `https` URL.",
+          "type": "boolean"
+        },
+        "integer": {
+          "description": "A `number` must be whole.",
+          "type": "boolean"
+        },
+        "key": {
+          "description": "Its key in the mod (`host`).",
+          "type": "string"
+        },
+        "max": {
+          "description": "A `number`'s highest value.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "min": {
+          "description": "A `number`'s lowest value.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "missing": {
+          "description": "`mods/list` only: it is required and has no value, so the mod's card\nsays \"Needs setup\".",
+          "type": "boolean"
+        },
+        "options": {
+          "description": "A `select`'s choices.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "pattern": {
+          "description": "A `string`'s whole value must match this regular expression.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "placeholder": {
+          "description": "Shown in an empty field.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "required": {
+          "description": "The mod needs a value.",
+          "type": "boolean"
+        },
+        "set": {
+          "description": "`mods/list` only: the user set it (a secret: it is in the keychain).",
+          "type": "boolean"
+        },
+        "title": {
+          "description": "Its title.",
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/ModSettingType",
+          "description": "What it holds."
+        },
+        "value": {
+          "description": "`mods/list` only: the user's value of a setting that isn't a secret."
+        }
+      },
+      "required": [
+        "key",
+        "title",
+        "type"
+      ],
+      "type": "object"
+    },
+    "ModSettingType": {
+      "description": "What kind of value a mod's setting holds.",
+      "oneOf": [
+        {
+          "const": "string",
+          "description": "Text: a text field.",
+          "type": "string"
+        },
+        {
+          "const": "secret",
+          "description": "Text kept in the OS keychain; never shown, never sent back.",
+          "type": "string"
+        },
+        {
+          "const": "boolean",
+          "description": "`true` or `false`: a switch.",
+          "type": "string"
+        },
+        {
+          "const": "number",
+          "description": "A number: a text field.",
+          "type": "string"
+        },
+        {
+          "const": "select",
+          "description": "One of `options`: a choice.",
+          "type": "string"
+        }
+      ]
     },
     "ModSource": {
       "description": "Where a mod comes from: `{ \"git\": { url, ref?, subdir? } }` or\n`{ \"local\": { path } }`.",
@@ -14799,7 +14929,7 @@
         },
         "keepData": {
           "default": false,
-          "description": "Keep its data folder (`<data>/mod-data/<id>/`).",
+          "description": "Keep its data folder (`<data>/mod-data/<id>/`), its settings and\nits secret settings in the keychain.",
           "type": "boolean"
         }
       },
@@ -16469,6 +16599,42 @@
     "Secret": {
       "description": "A secret value (a token, an API key). The daemon keeps it in the OS keychain and never logs or returns it.",
       "type": "string"
+    },
+    "SecretSettingParams": {
+      "description": "Params of `mods/setSecretSetting`. The value is a [`Secret`]: never\nlogged.",
+      "properties": {
+        "id": {
+          "description": "The mod.",
+          "type": "string"
+        },
+        "key": {
+          "description": "The setting's key; a `secret` setting of its manifest.",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/Secret",
+          "description": "The value, not empty."
+        }
+      },
+      "required": [
+        "id",
+        "key",
+        "value"
+      ],
+      "type": "object"
+    },
+    "SecretSettingResult": {
+      "description": "Result of `mods/setSecretSetting` and `mods/clearSecretSetting`: never\nthe value.",
+      "properties": {
+        "set": {
+          "description": "Whether a value is in the keychain now.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "set"
+      ],
+      "type": "object"
     },
     "SecretsStatus": {
       "description": "Result of `secrets/status`.",
@@ -18272,6 +18438,24 @@
         "provider",
         "host",
         "token"
+      ],
+      "type": "object"
+    },
+    "SettingKeyParams": {
+      "description": "Params of `mods/clearSecretSetting`.",
+      "properties": {
+        "id": {
+          "description": "The mod.",
+          "type": "string"
+        },
+        "key": {
+          "description": "The setting's key; a `secret` setting of its manifest.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "key"
       ],
       "type": "object"
     },
@@ -25686,6 +25870,17 @@
         "$ref": "#/$defs/ModsList"
       }
     },
+    "mods/clearSecretSetting": {
+      "description": "Remove a mod's secret setting from the OS keychain (daemon token only).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/SettingKeyParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SecretSettingResult"
+      }
+    },
     "mods/disable": {
       "description": "Turn a mod off and stop it.",
       "direction": "client→server",
@@ -25805,6 +26000,17 @@
       },
       "result": {
         "$ref": "#/$defs/ModSearchResults"
+      }
+    },
+    "mods/setSecretSetting": {
+      "description": "Put a value for a mod's secret setting into the OS keychain; nothing reads it back (daemon token only).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/SecretSettingParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SecretSettingResult"
       }
     },
     "mods/view": {

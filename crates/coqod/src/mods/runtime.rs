@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use coqo_mods::{Manifest, Permission};
 use coqo_protocol::SeqLog;
 use coqo_protocol::methods::mods::ModLogLine;
+use coqo_protocol::modwire::SettingsChangedParams;
 use futures_util::future::BoxFuture;
 
 /// Lines kept in a mod's log (`mods/log`).
@@ -77,6 +78,11 @@ pub trait ModRuntime: Send + Sync + fmt::Debug {
     fn log(&self, _id: &str) -> Arc<SeqLog<ModLogLine>> {
         Arc::new(SeqLog::new(1))
     }
+
+    /// Mod `id`'s settings changed (#944): tell its running process with
+    /// `settings/changed`, unless it has them already. A runtime that runs
+    /// nothing has no one to tell.
+    fn settings_changed(&self, _id: &str, _settings: SettingsChangedParams) {}
 }
 
 /// A runtime that remembers what it was asked to start, runs nothing, and

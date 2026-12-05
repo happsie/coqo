@@ -55,6 +55,41 @@ impl Method for Shutdown {
     type Result = ShutdownResult;
 }
 
+/// `settings/changed`, coqod → mod: the user changed one of the mod's
+/// settings (ADR 0055, "Mod settings"). Carries the full set, secrets
+/// included, as `initialize` does. coqod never logs it.
+#[derive(Debug)]
+pub enum SettingsChanged {}
+impl NotificationMethod for SettingsChanged {
+    const NAME: &'static str = "settings/changed";
+    type Params = SettingsChangedParams;
+}
+
+/// Params of `settings/changed`: the mod's settings after a change.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsChangedParams {
+    /// Every declared setting by key: the user's value, else the default.
+    /// A secret is here when it is set. A setting with neither is absent.
+    pub settings: SettingValues,
+    /// The `required` settings without a value, by key.
+    pub missing: Vec<String>,
+}
+
+/// A mod's settings by key, secrets included. Its `Debug` shows the keys
+/// only, so a secret can't reach a log line through it.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(transparent)]
+pub struct SettingValues(pub serde_json::Map<String, Value>);
+
+impl std::fmt::Debug for SettingValues {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.0.keys()).finish()
+    }
+}
+
 /// `log`, mod → coqod: a line for the mod's log in Settings → Mods.
 #[derive(Debug)]
 pub enum Log {}
@@ -238,8 +273,9 @@ pub struct ActionResult {
     pub action: Option<Value>,
 }
 
-/// Params of `initialize`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Params of `initialize`. coqod never logs them: `settings` may hold a
+/// secret.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct InitializeParams {
@@ -257,6 +293,14 @@ pub struct InitializeParams {
     pub methods: Vec<String>,
     /// The view tree primitives this Coqo draws, for feature checks.
     pub primitives: Vec<String>,
+    /// The mod's own settings by key (ADR 0055, "Mod settings"): the user's
+    /// value, else the default; secrets included, from the keychain. A
+    /// setting with neither is absent.
+    #[serde(default)]
+    pub settings: SettingValues,
+    /// The `required` settings without a value, by key.
+    #[serde(default)]
+    pub missing: Vec<String>,
 }
 
 /// `initialize`'s `coqo`.
@@ -348,7 +392,19 @@ mod tests {
             granted: vec!["git.read".into()],
             methods: vec![],
             primitives: vec![],
+            settings: SettingValues(
+                [("token".to_owned(), json!("s3cr3t-canary"))]
+                    .into_iter()
+                    .collect(),
+            ),
+            missing: vec![],
         };
+        // Its `Debug` names the keys, never a value.
+        let debug = format!("{params:?}");
+        assert!(
+            debug.contains("token") && !debug.contains("s3cr3t-canary"),
+            "{debug}"
+        );
         assert_eq!(
             serde_json::to_value(&params).unwrap(),
             json!({
@@ -358,6 +414,8 @@ mod tests {
                 "granted": ["git.read"],
                 "methods": [],
                 "primitives": [],
+                "settings": { "token": "s3cr3t-canary" },
+                "missing": [],
             })
         );
         let log: LogParams =

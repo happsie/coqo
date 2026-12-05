@@ -2758,7 +2758,7 @@
       "type": "object"
     },
     "InitializeParams": {
-      "description": "Params of `initialize`.",
+      "description": "Params of `initialize`. coqod never logs them: `settings` may hold a\nsecret.",
       "properties": {
         "api": {
           "description": "The mod API coqod speaks with this mod: its manifest's `api`.",
@@ -2784,6 +2784,14 @@
           },
           "type": "array"
         },
+        "missing": {
+          "default": [],
+          "description": "The `required` settings without a value, by key.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "mod": {
           "$ref": "#/$defs/ModSelf",
           "description": "The mod itself."
@@ -2794,6 +2802,11 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "settings": {
+          "$ref": "#/$defs/SettingValues",
+          "default": {},
+          "description": "The mod's own settings by key (ADR 0055, \"Mod settings\"): the user's\nvalue, else the default; secrets included, from the keychain. A\nsetting with neither is absent."
         }
       },
       "required": [
@@ -4843,6 +4856,32 @@
         "pendingPermissions",
         "plan",
         "availableCommands"
+      ],
+      "type": "object"
+    },
+    "SettingValues": {
+      "additionalProperties": true,
+      "description": "A mod's settings by key, secrets included. Its `Debug` shows the keys\nonly, so a secret can't reach a log line through it.",
+      "type": "object"
+    },
+    "SettingsChangedParams": {
+      "description": "Params of `settings/changed`: the mod's settings after a change.",
+      "properties": {
+        "missing": {
+          "description": "The `required` settings without a value, by key.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "settings": {
+          "$ref": "#/$defs/SettingValues",
+          "description": "Every declared setting by key: the user's value, else the default.\nA secret is here when it is set. A setting with neither is absent."
+        }
+      },
+      "required": [
+        "settings",
+        "missing"
       ],
       "type": "object"
     },

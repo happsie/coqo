@@ -42,7 +42,8 @@ use coqo_kernel::{
 use coqo_protocol::SeqLog;
 use coqo_protocol::methods::mods::{ModLogLine, ModLogSource};
 use coqo_protocol::modwire::{
-    CoqoInfo, Initialize, InitializeParams, LogLevel, ModSelf, Shutdown, ShutdownParams,
+    CoqoInfo, Initialize, InitializeParams, LogLevel, ModSelf, SettingsChanged,
+    SettingsChangedParams, Shutdown, ShutdownParams,
 };
 use futures_util::future::{BoxFuture, join_all};
 use tokio::sync::mpsc;
@@ -51,7 +52,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::conn::{CallError, ModConn, ModHandler, NoHandler, Wiring, human};
 use super::modlog::ModLog;
+use super::settings::ModSettingsSource;
 use super::{ModChanges, ModLaunch, ModRuntime, RuntimeState};
+
+/// Where the host reads a mod's settings at each handshake (#944).
+type SettingsSlot = Arc<RwLock<Option<Arc<dyn ModSettingsSource>>>>;
 
 /// The daemon's variables a mod gets (with every `LC_*`), and nothing
 /// else of its environment (ADR 0055, "The mod model in coqod").
@@ -168,6 +173,7 @@ pub struct Host {
     config: HostConfig,
     supervisor: Supervisor,
     handler: Arc<RwLock<Arc<dyn ModHandler>>>,
+    settings: SettingsSlot,
     started: Mutex<HashMap<String, Started>>,
     logs: Mutex<HashMap<String, Arc<ModLog>>>,
 }
@@ -195,6 +201,9 @@ struct Shared {
     state: Mutex<RuntimeState>,
     /// The running process's channel, once its handshake is done.
     conn: Mutex<Option<Arc<ModConn>>>,
+    /// The settings the running process was last given, in `initialize` or
+    /// `settings/changed`.
+    settings: Mutex<Option<SettingsChangedParams>>,
     changes: ModChanges,
 }
 
@@ -203,6 +212,7 @@ impl Shared {
         Self {
             state: Mutex::new(RuntimeState::Starting),
             conn: Mutex::new(None),
+            settings: Mutex::new(None),
             changes,
         }
     }
@@ -230,6 +240,19 @@ impl Shared {
     fn set_conn(&self, conn: Option<Arc<ModConn>>) {
         *self.conn.lock().unwrap_or_else(|e| e.into_inner()) = conn;
     }
+
+    /// Give the running process `settings` with `settings/changed`, unless
+    /// it has them already. Never logged: they may hold a secret.
+    fn send_settings(&self, settings: SettingsChangedParams) {
+        let Some(conn) = self.conn() else { return };
+        let mut sent = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+        if sent.as_ref() == Some(&settings) {
+            return;
+        }
+        if conn.notify_typed::<SettingsChanged>(settings.clone()) {
+            *sent = Some(settings);
+        }
+    }
 }
 
 impl Host {
@@ -241,6 +264,7 @@ impl Host {
             config,
             supervisor: Supervisor::new(),
             handler: Arc::new(RwLock::new(Arc::new(NoHandler))),
+            settings: Arc::new(RwLock::new(None)),
             started: Mutex::new(HashMap::new()),
             logs: Mutex::new(HashMap::new()),
         })
@@ -251,6 +275,12 @@ impl Host {
     /// again: see [`Self::connections`].
     pub fn set_handler(&self, handler: Arc<dyn ModHandler>) {
         *self.handler.write().unwrap_or_else(|e| e.into_inner()) = handler;
+    }
+
+    /// Where each mod's settings come from, for `initialize` (#944). Set
+    /// before the first mod starts.
+    pub fn set_settings(&self, source: Arc<dyn ModSettingsSource>) {
+        *self.settings.write().unwrap_or_else(|e| e.into_inner()) = Some(source);
     }
 
     /// The channel of mod `id`'s running process, once its handshake is
@@ -436,6 +466,7 @@ impl ModRuntime for Host {
                     shared: Arc::clone(&shared),
                     log,
                     handler: Arc::clone(&self.handler),
+                    settings: Arc::clone(&self.settings),
                     initialize_timeout: self.config.initialize_timeout,
                     shutdown_timeout: self.config.shutdown_timeout,
                     max_restarts: self.config.restart.max_restarts,
@@ -478,6 +509,13 @@ impl ModRuntime for Host {
     fn log(&self, id: &str) -> Arc<SeqLog<ModLogLine>> {
         self.log_for(id).lines()
     }
+
+    fn settings_changed(&self, id: &str, settings: SettingsChangedParams) {
+        let shared = self.started().get(id).map(|s| Arc::clone(&s.shared));
+        if let Some(shared) = shared {
+            shared.send_settings(settings);
+        }
+    }
 }
 
 /// Follows one started mod: its processes, handshakes, output and exits.
@@ -486,14 +524,16 @@ struct Driver {
     shared: Arc<Shared>,
     log: Arc<ModLog>,
     handler: Arc<RwLock<Arc<dyn ModHandler>>>,
+    settings: SettingsSlot,
     initialize_timeout: Duration,
     shutdown_timeout: Duration,
     max_restarts: Option<u32>,
 }
 
-/// A process's handshake: done, failed (why), or its process went away.
+/// A process's handshake: done (with the settings it was given), failed
+/// (why), or its process went away.
 enum Handshake {
-    Done,
+    Done(SettingsChangedParams),
     Failed(String),
     Gone,
 }
@@ -519,7 +559,17 @@ impl Driver {
             granted: launch.granted.iter().map(|p| p.id().to_owned()).collect(),
             methods: handler.methods(launch),
             primitives: handler.primitives(),
+            // Filled in by the handshake, from the settings source.
+            settings: Default::default(),
+            missing: Vec::new(),
         }
+    }
+
+    fn settings_source(&self) -> Option<Arc<dyn ModSettingsSource>> {
+        self.settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     async fn run(self, mut child: ChildHandle, stop: CancellationToken) {
@@ -571,6 +621,7 @@ impl Driver {
                             tokio::spawn(handshake(
                                 conn,
                                 self.initialize_params(),
+                                self.settings_source(),
                                 self.initialize_timeout,
                                 handshakes_tx.clone(),
                             ));
@@ -649,13 +700,27 @@ impl Driver {
                         continue;
                     };
                     match result {
-                        Handshake::Done => {
+                        Handshake::Done(given) => {
                             self.log.coqo(LogLevel::Info, "Running");
+                            *self.shared.settings.lock().unwrap_or_else(|e| e.into_inner()) = Some(given);
                             self.shared.set_conn(Some(Arc::clone(&conn)));
+                            // A change while it started reached no one:
+                            // compare with the settings now.
+                            if let Some(source) = self.settings_source() {
+                                let (shared, id) = (Arc::clone(&self.shared), self.launch.id.clone());
+                                tokio::spawn(async move {
+                                    let now = source.current(&id).await;
+                                    if shared.conn().is_some_and(|c| Arc::ptr_eq(&c, &conn)) {
+                                        shared.send_settings(now);
+                                    }
+                                });
+                            }
                             if !failed {
                                 self.shared.set_state(RuntimeState::Running);
                             }
-                            self.handler().connected(&conn);
+                            if let Some(conn) = self.shared.conn() {
+                                self.handler().connected(&conn);
+                            }
                         }
                         Handshake::Failed(why) => {
                             failed = true;
@@ -710,16 +775,25 @@ impl Driver {
     }
 }
 
-/// `initialize` on a new process; the answer goes to the driver.
+/// `initialize` on a new process, with the mod's settings as they are now;
+/// the answer goes to the driver. The params are never logged: they may
+/// hold a secret.
 async fn handshake(
     conn: Arc<ModConn>,
-    params: InitializeParams,
+    mut params: InitializeParams,
+    settings: Option<Arc<dyn ModSettingsSource>>,
     timeout: Duration,
     done: mpsc::UnboundedSender<(u32, Handshake)>,
 ) {
     let want = params.api;
+    let given = match settings {
+        Some(source) => source.current(conn.id()).await,
+        None => SettingsChangedParams::default(),
+    };
+    params.settings = given.settings.clone();
+    params.missing = given.missing.clone();
     let result = match conn.call::<Initialize>(params, timeout).await {
-        Ok(answer) if answer.api == want => Handshake::Done,
+        Ok(answer) if answer.api == want => Handshake::Done(given),
         Ok(answer) => Handshake::Failed(format!(
             "it speaks mod API {}, but its manifest says {want}",
             answer.api

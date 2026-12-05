@@ -30,6 +30,11 @@
 //!   the mod; the answer may carry an action.
 //! - [`RunCommand`] (`mods/runCommand`): run a mod's palette command; the
 //!   answer may carry an action.
+//! - [`SetSecretSetting`] (`mods/setSecretSetting`),
+//!   [`ClearSecretSetting`] (`mods/clearSecretSetting`): a mod's `secret`
+//!   setting into or out of the OS keychain. Nothing reads it back. A
+//!   mod's other settings are written with `settings/set` under the key
+//!   `mods."<id>".<key>`.
 //!
 //! Errors: [`MOD_UNKNOWN`](super::codes::MOD_UNKNOWN),
 //! [`MOD_INVALID`](super::codes::MOD_INVALID) (with [`ModProblems`] as
@@ -42,6 +47,7 @@ use serde_json::Value;
 
 use crate::method::{Method, Topic};
 use crate::modwire::{ActionResult, LogLevel, ViewEventParams, ViewKind};
+use crate::secret::Secret;
 
 /// `mods/list`: every installed mod.
 #[derive(Debug)]
@@ -118,13 +124,36 @@ impl Method for Disable {
 }
 
 /// `mods/remove`: stop a mod, delete its store folders and its lock entry,
-/// and its data folder unless `keepData`.
+/// and unless `keepData` its data folder, its settings (`[mods."<id>"]` in
+/// the user's `settings.toml`) and its secret settings in the keychain.
 #[derive(Debug)]
 pub enum Remove {}
 impl Method for Remove {
     const NAME: &'static str = "mods/remove";
     type Params = RemoveParams;
     type Result = ();
+}
+
+/// `mods/setSecretSetting`: put a value for one of a mod's `secret`
+/// settings into the OS keychain (`mod-setting.<id>:<key>`), replacing one
+/// there. The running mod gets `settings/changed`. No method reads it back:
+/// `mods/list` only says whether it is set.
+#[derive(Debug)]
+pub enum SetSecretSetting {}
+impl Method for SetSecretSetting {
+    const NAME: &'static str = "mods/setSecretSetting";
+    type Params = SecretSettingParams;
+    type Result = SecretSettingResult;
+}
+
+/// `mods/clearSecretSetting`: remove one of a mod's `secret` settings from
+/// the keychain. The running mod gets `settings/changed`.
+#[derive(Debug)]
+pub enum ClearSecretSetting {}
+impl Method for ClearSecretSetting {
+    const NAME: &'static str = "mods/clearSecretSetting";
+    type Params = SettingKeyParams;
+    type Result = SecretSettingResult;
 }
 
 /// `mods/restart`: stop a mod and start it again. Its manifest is read
@@ -602,7 +631,7 @@ pub struct ModTool {
 }
 
 /// What a mod adds to Coqo.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ModContributions {
@@ -618,6 +647,82 @@ pub struct ModContributions {
     /// Its status bar items.
     #[serde(default)]
     pub status_items: Vec<ModStatusItem>,
+    /// Its own settings (ADR 0055, "Mod settings"), in the manifest's
+    /// order. In `mods/list`, with whether each is set and its value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<ModSetting>,
+}
+
+/// What kind of value a mod's setting holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ModSettingType {
+    /// Text: a text field.
+    String,
+    /// Text kept in the OS keychain; never shown, never sent back.
+    Secret,
+    /// `true` or `false`: a switch.
+    Boolean,
+    /// A number: a text field.
+    Number,
+    /// One of `options`: a choice.
+    Select,
+}
+
+/// One of a mod's settings, as its manifest declares it, and in `mods/list`
+/// its state. A secret's value is never here.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModSetting {
+    /// Its key in the mod (`host`).
+    pub key: String,
+    /// Its title.
+    pub title: String,
+    /// One line about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// What it holds.
+    #[serde(rename = "type")]
+    pub kind: ModSettingType,
+    /// Its value when the user set none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<Value>,
+    /// A `select`'s choices.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    /// Shown in an empty field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    /// The mod needs a value.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
+    /// A `string`'s whole value must match this regular expression.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    /// A `string`'s value must be an `https` URL.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub https: bool,
+    /// A `number`'s lowest value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    /// A `number`'s highest value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    /// A `number` must be whole.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub integer: bool,
+    /// `mods/list` only: the user set it (a secret: it is in the keychain).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub set: bool,
+    /// `mods/list` only: the user's value of a setting that isn't a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+    /// `mods/list` only: it is required and has no value, so the mod's card
+    /// says "Needs setup".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
 }
 
 /// A mod's tab.
@@ -857,6 +962,41 @@ pub struct IdParams {
     pub id: String,
 }
 
+/// Params of `mods/setSecretSetting`. The value is a [`Secret`]: never
+/// logged.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SecretSettingParams {
+    /// The mod.
+    pub id: String,
+    /// The setting's key; a `secret` setting of its manifest.
+    pub key: String,
+    /// The value, not empty.
+    pub value: Secret,
+}
+
+/// Params of `mods/clearSecretSetting`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SettingKeyParams {
+    /// The mod.
+    pub id: String,
+    /// The setting's key; a `secret` setting of its manifest.
+    pub key: String,
+}
+
+/// Result of `mods/setSecretSetting` and `mods/clearSecretSetting`: never
+/// the value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SecretSettingResult {
+    /// Whether a value is in the keychain now.
+    pub set: bool,
+}
+
 /// Params of `mods/remove`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -864,7 +1004,8 @@ pub struct IdParams {
 pub struct RemoveParams {
     /// The mod.
     pub id: String,
-    /// Keep its data folder (`<data>/mod-data/<id>/`).
+    /// Keep its data folder (`<data>/mod-data/<id>/`), its settings and
+    /// its secret settings in the keychain.
     #[serde(default)]
     pub keep_data: bool,
 }

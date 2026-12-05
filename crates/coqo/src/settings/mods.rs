@@ -14,6 +14,10 @@
 //! optional ref and folder fields); **Check** resolves it to a commit with
 //! `mods/inspect`, and the consent dialog shows that commit above what the
 //! mod runs and asks for, with **Install** and **Install and turn on**.
+//!
+//! A mod's own settings (#944) open under its card from the overflow
+//! menu's **Settings**; the card says **Needs setup** while a required one
+//! has no value, and the consent dialog lists what it asks you for.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -39,7 +43,7 @@ use coqo_ui::{
 };
 
 use super::daemon_list::{self, DaemonList};
-use super::page::{CustomPage, register_page, switch};
+use super::page::{CustomPage, choice_label, register_page, switch};
 use super::widgets::{button, page_warn, warn};
 use crate::daemon::{Daemon, DaemonError};
 use browse::Browse;
@@ -493,7 +497,11 @@ pub struct ModsPage {
     /// `open_settings`, "Open Mods settings" in a mod's tab).
     scroll: ScrollHandle,
     revealed: Option<(String, ScrollAnchor)>,
+    /// The mod's own settings open under its card (#944).
+    own: Option<own_settings::OwnSettings>,
     _action: Option<Task<()>>,
+    /// A write of the open settings.
+    _own_action: Option<Task<()>>,
     _subscriptions: Vec<coqo_ui::gpui::Subscription>,
 }
 
@@ -556,7 +564,9 @@ impl ModsPage {
             notice: None,
             scroll: ScrollHandle::new(),
             revealed: None,
+            own: None,
             _action: None,
+            _own_action: None,
             _subscriptions: subscriptions,
         };
         page.follow(cx);
@@ -951,6 +961,9 @@ impl ModsPage {
         let Some(daemon) = self.daemon(cx) else {
             return;
         };
+        if self.own.as_ref().is_some_and(|o| o.id == r.id) {
+            self.own = None;
+        }
         let request = daemon.read(cx).request::<mm::Remove>(RemoveParams {
             id: r.id,
             keep_data: !r.delete_data,
@@ -1011,9 +1024,9 @@ impl ModsPage {
             .bg(p.surface.mix(p.blue, 0.16).hsla())
             .text_color(p.blue.hsla())
             .child("PROCESS");
-        // The card's actions live in this one overflow menu: Check now (a
-        // git mod), Show log, Restart and Remove; a mod's own settings (a
-        // later task) add a "Settings" entry that opens its section.
+        // The card's actions live in this one overflow menu: Settings (a mod
+        // with its own settings, #944), Check now (a git mod), Show log,
+        // Restart and Remove.
         let more_open = self.more.as_deref() == Some(m.id.as_str());
         let mod_id = m.id.clone();
         let more = div()
@@ -1054,6 +1067,8 @@ impl ModsPage {
                         .child(label)
                 };
                 let (log_id, restart_id) = (m.id.clone(), m.id.clone());
+                let settings_id = m.id.clone();
+                let has_settings = !m.contributions.settings.is_empty();
                 d.child(popup::below(
                     popup::dropdown(id("more-menu"), cx)
                         .test_support()
@@ -1061,9 +1076,16 @@ impl ModsPage {
                             this.more = None;
                             cx.notify();
                         }))
-                        .when(matches!(m.source, ModSource::Git(_)), |d| {
+                        .when(has_settings, |menu| {
+                            menu.child(item("settings", "Settings").on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.open_settings(&settings_id, window, cx)
+                                },
+                            )))
+                        })
+                        .when(matches!(m.source, ModSource::Git(_)), |menu| {
                             let mod_id = m.id.clone();
-                            d.child(
+                            menu.child(
                                 div()
                                     .id(id("check"))
                                     .test_support()
@@ -1185,6 +1207,8 @@ impl ModsPage {
             .child(source);
         let upstream_row = self.upstream_row(m, cx);
         let state_row = self.state_row(m, cx);
+        let needs_setup = self.needs_setup_row(m, cx);
+        let own = self.own_settings_view(m, cx);
         let problems: Vec<AnyElement> = m
             .problems
             .iter()
@@ -1242,6 +1266,8 @@ impl ModsPage {
                         .children(problems),
                 )
             })
+            .children(needs_setup)
+            .children(own)
             .children(confirm)
             .into_any_element()
     }
@@ -1748,6 +1774,15 @@ impl ModsPage {
                 card.child(heading("It says it uses"))
                     .child(chip_row("mod-consent-declared", &declared))
             })
+            .when(!c.settings.is_empty(), |card| {
+                card.child(heading("It asks you for")).child(
+                    div()
+                        .id("mod-consent-settings")
+                        .test_support()
+                        .text_size(t.metrics.text_sm)
+                        .child(own_settings::asks_for(&c.settings)),
+                )
+            })
             .when(!adds.is_empty() || !d.consent.tools.is_empty(), |card| {
                 card.child(heading("It adds"))
             })
@@ -1990,6 +2025,14 @@ impl ModsPage {
         };
         let anchor = ScrollAnchor::for_handle(self.scroll.clone());
         anchor.scroll_to(window, cx);
+        // A mod with settings of its own opens them (#944).
+        let has_settings = self
+            .mods()
+            .iter()
+            .any(|m| m.id == id && !m.contributions.settings.is_empty());
+        if has_settings {
+            self.open_settings(&id, window, cx);
+        }
         self.revealed = Some((id, anchor));
     }
 }
@@ -1997,6 +2040,7 @@ impl ModsPage {
 impl Render for ModsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.reveal(window, cx);
+        self.sync_own_inputs(window, cx);
         let t = cx.tokens();
         let p = &t.palette;
         let cards: Vec<AnyElement> = self.mods().iter().map(|m| self.card(m, cx)).collect();
@@ -2072,6 +2116,9 @@ impl Render for ModsPage {
 
 #[path = "mods_browse.rs"]
 mod browse;
+
+#[path = "mods_settings.rs"]
+pub mod own_settings;
 
 #[cfg(test)]
 #[path = "mods_tests.rs"]

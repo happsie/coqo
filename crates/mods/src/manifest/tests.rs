@@ -691,3 +691,438 @@ fn read_checks_the_file_in_the_folder() {
     std::fs::write(dir.path().join(FILE_NAME), b"name = \"\xff\"").unwrap();
     assert!(read(dir.path()).problems[0].message.contains("UTF-8"));
 }
+
+// ---- [[settings]] (ADR 0055, "Mod settings") --------------------------------
+
+/// The ADR's Jira example.
+const JIRA_SETTINGS: &str = r#"
+[[settings]]
+key = "host"
+title = "Jira host"
+description = "Your Jira Cloud or Server address."
+type = "string"
+https = true
+required = true
+placeholder = "https://acme.atlassian.net"
+
+[[settings]]
+key = "token"
+title = "Personal access token"
+description = "Create one in Jira under Profile → Personal access tokens."
+type = "secret"
+required = true
+
+[[settings]]
+key = "project"
+title = "Default project"
+type = "string"
+pattern = "^[A-Z][A-Z0-9]{1,9}$"
+
+[[settings]]
+key = "max_issues"
+title = "Issues to show"
+type = "number"
+default = 25
+min = 1
+max = 200
+
+[[settings]]
+key = "deployment"
+title = "Deployment"
+type = "select"
+options = ["cloud", "server"]
+default = "cloud"
+
+[[settings]]
+key = "watch"
+title = "Watch my issues"
+type = "boolean"
+default = true
+"#;
+
+/// One setting with `lines` after its `key` and `title`.
+fn setting(lines: &str) -> String {
+    tables(&format!(
+        "[[settings]]\nkey = \"k\"\ntitle = \"K\"\n{lines}\n"
+    ))
+}
+
+#[test]
+fn the_adr_settings_example_is_valid() {
+    let m = valid(&tables(JIRA_SETTINGS));
+    let keys: Vec<_> = m.settings.iter().map(|s| s.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "host",
+            "token",
+            "project",
+            "max_issues",
+            "deployment",
+            "watch"
+        ]
+    );
+    let host = m.setting("host").unwrap();
+    assert_eq!(host.ty, SettingType::String);
+    assert!(host.required && host.https);
+    assert_eq!(
+        host.placeholder.as_deref(),
+        Some("https://acme.atlassian.net")
+    );
+    assert!(m.setting("token").unwrap().is_secret());
+    assert_eq!(m.setting("max_issues").unwrap().default, Some(25.into()));
+    assert_eq!(
+        m.setting("deployment").unwrap().options,
+        ["cloud", "server"]
+    );
+    assert_eq!(m.setting("watch").unwrap().default, Some(true.into()));
+    assert!(parse(&tables(JIRA_SETTINGS)).problems.is_empty());
+}
+
+#[test]
+fn settings_are_not_in_the_consent_hash() {
+    let without = valid(&tables(""));
+    let with = valid(&tables(JIRA_SETTINGS));
+    assert_eq!(
+        crate::consent_sha256(&without),
+        crate::consent_sha256(&with)
+    );
+}
+
+#[test]
+fn setting_keys() {
+    let key = |k: &str| {
+        tables(&format!(
+            "[[settings]]\nkey = \"{k}\"\ntitle = \"K\"\ntype = \"boolean\"\n"
+        ))
+    };
+    valid(&key("a"));
+    valid(&key(&format!("a{}", "_9".repeat(20))));
+    let long = format!("a{}", "b".repeat(41));
+    for bad in ["A", "1a", "_a", "a-b", "a.b", "", long.as_str()] {
+        invalid(&key(bad), "settings[0].key");
+    }
+    invalid(
+        &tables("[[settings]]\ntitle = \"K\"\ntype = \"boolean\"\n"),
+        "settings[0].key",
+    );
+    invalid(
+        &tables(
+            "[[settings]]\nkey = \"a\"\ntitle = \"A\"\ntype = \"boolean\"\n\
+             [[settings]]\nkey = \"a\"\ntitle = \"B\"\ntype = \"string\"\n",
+        ),
+        "settings[1].key",
+    );
+}
+
+#[test]
+fn at_most_thirty_settings() {
+    let many = |n: usize| {
+        tables(
+            &(0..n)
+                .map(|i| {
+                    format!("[[settings]]\nkey = \"k{i}\"\ntitle = \"K\"\ntype = \"boolean\"\n")
+                })
+                .collect::<String>(),
+        )
+    };
+    assert_eq!(valid(&many(MAX_SETTINGS)).settings.len(), 30);
+    invalid(&many(MAX_SETTINGS + 1), "settings");
+    invalid(&tables("settings = 3\n"), "settings");
+}
+
+#[test]
+fn setting_titles_descriptions_and_types() {
+    valid(
+        &setting(&format!(
+            "title = \"{}\"\ntype = \"string\"",
+            "t".repeat(60)
+        ))
+        .replace("title = \"K\"\n", ""),
+    );
+    invalid(
+        &tables(&format!(
+            "[[settings]]\nkey = \"k\"\ntitle = \"{}\"\ntype = \"string\"\n",
+            "t".repeat(61)
+        )),
+        "settings[0].title",
+    );
+    invalid(
+        &tables("[[settings]]\nkey = \"k\"\ntitle = \"\"\ntype = \"string\"\n"),
+        "settings[0].title",
+    );
+    invalid(
+        &tables("[[settings]]\nkey = \"k\"\ntitle = \"a\\nb\"\ntype = \"string\"\n"),
+        "settings[0].title",
+    );
+    invalid(
+        &tables("[[settings]]\nkey = \"k\"\ntype = \"string\"\n"),
+        "settings[0].title",
+    );
+    valid(&setting(&format!(
+        "type = \"string\"\ndescription = \"{}\"",
+        "d".repeat(200)
+    )));
+    invalid(
+        &setting(&format!(
+            "type = \"string\"\ndescription = \"{}\"",
+            "d".repeat(201)
+        )),
+        "settings[0].description",
+    );
+    for ty in ["string", "secret", "boolean", "number"] {
+        assert_eq!(
+            valid(&setting(&format!("type = \"{ty}\""))).settings[0]
+                .ty
+                .as_str(),
+            ty
+        );
+    }
+    invalid(&setting(""), "settings[0].type");
+    let problem = invalid(&setting("type = \"url\""), "settings[0].type");
+    assert!(
+        problem
+            .message
+            .contains("string, secret, boolean, number, select")
+    );
+    invalid(
+        &setting("type = \"string\"\nrequired = \"yes\""),
+        "settings[0].required",
+    );
+    assert!(valid(&setting("type = \"secret\"\nrequired = true")).settings[0].required);
+    let checked = parse(&setting("type = \"string\"\nhint = \"x\""));
+    assert_eq!(
+        checked
+            .warnings()
+            .map(|p| p.field.as_str())
+            .collect::<Vec<_>>(),
+        ["settings[0].hint"]
+    );
+}
+
+#[test]
+fn setting_defaults_are_of_the_type() {
+    valid(&setting("type = \"string\"\ndefault = \"x\""));
+    valid(&setting("type = \"boolean\"\ndefault = false"));
+    valid(&setting("type = \"number\"\ndefault = 2.5"));
+    valid(&setting(
+        "type = \"select\"\noptions = [\"a\", \"b\"]\ndefault = \"b\"",
+    ));
+    invalid(
+        &setting("type = \"string\"\ndefault = 1"),
+        "settings[0].default",
+    );
+    invalid(
+        &setting("type = \"boolean\"\ndefault = \"no\""),
+        "settings[0].default",
+    );
+    invalid(
+        &setting("type = \"number\"\ndefault = \"1\""),
+        "settings[0].default",
+    );
+    invalid(
+        &setting("type = \"select\"\noptions = [\"a\", \"b\"]\ndefault = \"c\""),
+        "settings[0].default",
+    );
+    invalid(
+        &setting("type = \"number\"\nmin = 1\nmax = 5\ndefault = 6"),
+        "settings[0].default",
+    );
+    invalid(
+        &setting("type = \"number\"\ninteger = true\ndefault = 1.5"),
+        "settings[0].default",
+    );
+    invalid(
+        &setting("type = \"string\"\nhttps = true\ndefault = \"http://a\""),
+        "settings[0].default",
+    );
+    let problem = invalid(
+        &setting("type = \"secret\"\ndefault = \"hunter2\""),
+        "settings[0].default",
+    );
+    assert!(!problem.message.contains("hunter2"), "{problem}");
+}
+
+#[test]
+fn setting_options_are_for_selects() {
+    let m = valid(&setting(
+        "type = \"select\"\noptions = [\"cloud\", \"server\"]",
+    ));
+    assert_eq!(m.settings[0].options, ["cloud", "server"]);
+    invalid(&setting("type = \"select\""), "settings[0].options");
+    invalid(
+        &setting("type = \"select\"\noptions = [\"one\"]"),
+        "settings[0].options",
+    );
+    let thirty_one: Vec<String> = (0..31).map(|i| format!("\"o{i}\"")).collect();
+    invalid(
+        &setting(&format!(
+            "type = \"select\"\noptions = [{}]",
+            thirty_one.join(", ")
+        )),
+        "settings[0].options",
+    );
+    invalid(
+        &setting("type = \"select\"\noptions = [\"a\", \"a\"]"),
+        "settings[0].options[1]",
+    );
+    invalid(
+        &setting("type = \"select\"\noptions = [\"a\", \"\"]"),
+        "settings[0].options[1]",
+    );
+    invalid(
+        &setting("type = \"select\"\noptions = [\"a\", 2]"),
+        "settings[0].options[1]",
+    );
+    invalid(
+        &setting("type = \"string\"\noptions = [\"a\", \"b\"]"),
+        "settings[0].options",
+    );
+}
+
+#[test]
+fn setting_placeholders_are_for_text_and_numbers() {
+    for ty in ["string", "secret", "number"] {
+        valid(&setting(&format!(
+            "type = \"{ty}\"\nplaceholder = \"e.g.\""
+        )));
+    }
+    invalid(
+        &setting("type = \"boolean\"\nplaceholder = \"x\""),
+        "settings[0].placeholder",
+    );
+    invalid(
+        &setting("type = \"string\"\nplaceholder = 3"),
+        "settings[0].placeholder",
+    );
+}
+
+#[test]
+fn setting_patterns() {
+    let m = valid(&setting("type = \"string\"\npattern = \"[A-Z]{2,10}\""));
+    let s = &m.settings[0];
+    // The whole value must match.
+    assert!(s.check_value(&"ACME".into()).is_ok());
+    assert!(s.check_value(&"xACME".into()).is_err());
+    assert!(s.check_value(&"ACME1".into()).is_err());
+    valid(&setting(&format!(
+        "type = \"string\"\npattern = \"{}\"",
+        "a".repeat(200)
+    )));
+    invalid(
+        &setting(&format!(
+            "type = \"string\"\npattern = \"{}\"",
+            "a".repeat(201)
+        )),
+        "settings[0].pattern",
+    );
+    invalid(
+        &setting("type = \"string\"\npattern = \"[a-\""),
+        "settings[0].pattern",
+    );
+    invalid(
+        &setting("type = \"number\"\npattern = \"1\""),
+        "settings[0].pattern",
+    );
+}
+
+#[test]
+fn setting_https() {
+    let m = valid(&setting("type = \"string\"\nhttps = true"));
+    let s = &m.settings[0];
+    assert!(s.check_value(&"https://acme.atlassian.net".into()).is_ok());
+    assert!(s.check_value(&"HTTPS://acme.example/x?y".into()).is_ok());
+    for bad in [
+        "http://acme.example",
+        "acme.example",
+        "https://",
+        "https:///x",
+        "https://a b",
+    ] {
+        assert!(s.check_value(&bad.into()).is_err(), "{bad}");
+    }
+    invalid(
+        &setting("type = \"string\"\nhttps = \"yes\""),
+        "settings[0].https",
+    );
+    invalid(
+        &setting("type = \"secret\"\nhttps = true"),
+        "settings[0].https",
+    );
+}
+
+#[test]
+fn setting_numbers() {
+    let m = valid(&setting(
+        "type = \"number\"\nmin = 1\nmax = 200\ninteger = true",
+    ));
+    let s = &m.settings[0];
+    assert_eq!((s.min, s.max, s.integer), (Some(1.0), Some(200.0), true));
+    assert!(s.check_value(&20.into()).is_ok());
+    assert!(s.check_value(&20.0.into()).is_ok());
+    assert!(s.check_value(&0.into()).is_err());
+    assert!(s.check_value(&201.into()).is_err());
+    assert!(s.check_value(&2.5.into()).is_err());
+    assert!(s.check_value(&"20".into()).is_err());
+    valid(&setting("type = \"number\"\nmin = -1.5\nmax = 1.5"));
+    invalid(
+        &setting("type = \"number\"\nmin = 5\nmax = 1"),
+        "settings[0].max",
+    );
+    invalid(
+        &setting("type = \"number\"\nmin = \"1\""),
+        "settings[0].min",
+    );
+    invalid(
+        &setting("type = \"number\"\ninteger = 1"),
+        "settings[0].integer",
+    );
+    invalid(&setting("type = \"string\"\nmin = 1"), "settings[0].min");
+    invalid(
+        &setting("type = \"select\"\noptions = [\"a\", \"b\"]\nmax = 1"),
+        "settings[0].max",
+    );
+    invalid(
+        &setting("type = \"boolean\"\ninteger = true"),
+        "settings[0].integer",
+    );
+}
+
+#[test]
+fn setting_values_are_checked_without_quoting_them() {
+    let m = valid(&tables(JIRA_SETTINGS));
+    let token = m.setting("token").unwrap();
+    assert!(token.check_value(&"s3cr3t".into()).is_ok());
+    assert!(token.check_value(&"".into()).is_err());
+    assert!(token.check_value(&true.into()).is_err());
+    let select = m.setting("deployment").unwrap();
+    assert!(select.check_value(&"server".into()).is_ok());
+    assert!(select.check_value(&"onprem".into()).is_err());
+    let watch = m.setting("watch").unwrap();
+    assert!(watch.check_value(&false.into()).is_ok());
+    assert!(watch.check_value(&"false".into()).is_err());
+    let project = m.setting("project").unwrap();
+    let e = project
+        .check_value(&"lower-case-secret".into())
+        .unwrap_err();
+    assert!(!e.contains("lower-case-secret"), "{e}");
+}
+
+#[test]
+fn settings_keys_quote_the_mod_id() {
+    assert_eq!(settings_key("acme.jira", "host"), "mods.\"acme.jira\".host");
+    assert_eq!(settings_table("acme.jira"), "mods.\"acme.jira\"");
+    assert_eq!(
+        parse_settings_key("mods.\"acme.jira\".host"),
+        Some(("acme.jira", "host"))
+    );
+    for other in [
+        "mods.acme.jira.host",
+        "files.auto_reveal",
+        "mods.\"Acme\".host",
+        "mods.\"acme.jira\".Host",
+        "mods.\"acme.jira\"",
+    ] {
+        assert_eq!(parse_settings_key(other), None, "{other}");
+    }
+}

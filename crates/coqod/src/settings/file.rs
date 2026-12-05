@@ -3,9 +3,11 @@
 //! Reading and writing one `settings.toml`.
 //!
 //! [`parse`] flattens the file into dotted keys (`[files] auto_reveal` is
-//! `files.auto_reveal`) with the line each value is on. [`write_value`]
-//! changes one key with `toml_edit`, so the user's comments, blank lines and
-//! order stay as they were.
+//! `files.auto_reveal`) with the line each value is on. A part of the path
+//! that isn't a bare TOML key is quoted, as TOML writes it: a mod's settings
+//! table `[mods."acme.jira"]` gives `mods."acme.jira".host` (#944).
+//! [`write_value`] changes one key with `toml_edit`, so the user's comments,
+//! blank lines and order stay as they were.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -54,11 +56,65 @@ pub fn parse(file: &str, text: &str) -> Result<RawValues, SettingsProblem> {
     Ok(out)
 }
 
-fn join(prefix: &str, key: &str) -> String {
-    if prefix.is_empty() {
+/// Whether `key` is a bare TOML key, written without quotes.
+fn is_bare(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// One part of a dotted key: as it is when bare, else quoted.
+fn segment(key: &str) -> String {
+    if is_bare(key) {
         key.to_owned()
     } else {
-        format!("{prefix}.{key}")
+        format!("\"{}\"", key.replace('\\', "\\\\").replace('"', "\\\""))
+    }
+}
+
+fn join(prefix: &str, key: &str) -> String {
+    if prefix.is_empty() {
+        segment(key)
+    } else {
+        format!("{prefix}.{}", segment(key))
+    }
+}
+
+/// The parts of a dotted key [`join`] made: `mods."acme.jira".host` is
+/// `mods`, `acme.jira` and `host`.
+pub fn split_key(key: &str) -> Result<Vec<String>, String> {
+    let mut parts = Vec::new();
+    let mut rest = key;
+    loop {
+        let (part, after) = if let Some(quoted) = rest.strip_prefix('"') {
+            let mut part = String::new();
+            let mut chars = quoted.char_indices();
+            let end = loop {
+                match chars.next() {
+                    Some((i, '"')) => break i + 1,
+                    Some((_, '\\')) => match chars.next() {
+                        Some((_, c)) => part.push(c),
+                        None => return Err(format!("`{key}` has an unfinished quote")),
+                    },
+                    Some((_, c)) => part.push(c),
+                    None => return Err(format!("`{key}` has an unfinished quote")),
+                }
+            };
+            (part, &quoted[end..])
+        } else {
+            let end = rest.find('.').unwrap_or(rest.len());
+            (rest[..end].to_owned(), &rest[end..])
+        };
+        if part.is_empty() {
+            return Err(format!("`{key}` has an empty part"));
+        }
+        parts.push(part);
+        match after.strip_prefix('.') {
+            Some(next) => rest = next,
+            None if after.is_empty() => return Ok(parts),
+            None => return Err(format!("`{key}` is not a dotted key")),
+        }
     }
 }
 
@@ -157,23 +213,27 @@ pub fn write_value(
     let mut doc: DocumentMut = text
         .parse()
         .map_err(|e: toml_edit::TomlError| WriteError::Syntax(syntax_problem(file, text, &e)))?;
-    let segments: Vec<&str> = key.split('.').collect();
+    let segments = split_key(key).map_err(WriteError::Conflict)?;
     let Some((last, tables)) = segments.split_last() else {
         return Err(WriteError::Conflict("the key is empty".into()));
     };
     let mut table: &mut dyn TableLike = doc.as_table_mut();
-    for (i, segment) in tables.iter().enumerate() {
-        if value.is_none() && !table.contains_key(segment) {
+    for (i, part) in tables.iter().enumerate() {
+        if value.is_none() && !table.contains_key(part) {
             // Nothing to remove.
             return Ok(doc.to_string());
         }
-        let entry = table.entry(segment).or_insert_with(|| {
+        let entry = table.entry(part).or_insert_with(|| {
             let mut t = toml_edit::Table::new();
             // `[claude.acp]` alone, not an empty `[claude]` before it.
             t.set_implicit(i + 1 < tables.len());
             Item::Table(t)
         });
-        let path = segments[..=i].join(".");
+        let path = segments[..=i]
+            .iter()
+            .map(|s| segment(s))
+            .collect::<Vec<_>>()
+            .join(".");
         table = entry.as_table_like_mut().ok_or_else(|| {
             WriteError::Conflict(format!("`{path}` is set to a value, not a table"))
         })?;
@@ -293,6 +353,37 @@ mod tests {
         assert_eq!(out, "[claude.acp]\nplan-logins = false\n");
         let out = write_value("s", "", "a.list", Some(&json!(["x", "y"]))).unwrap();
         assert_eq!(out, "[a]\nlist = [\"x\", \"y\"]\n");
+    }
+
+    /// A mod's settings table has its id quoted (#944).
+    #[test]
+    fn quoted_parts_flatten_and_write() {
+        let text = "[mods.\"acme.jira\"]\nhost = \"https://a.example\"\n";
+        let values = parse("s", text).unwrap();
+        assert_eq!(
+            values["mods.\"acme.jira\".host"].value,
+            json!("https://a.example")
+        );
+        assert_eq!(
+            split_key("mods.\"acme.jira\".host").unwrap(),
+            ["mods", "acme.jira", "host"]
+        );
+        assert_eq!(split_key("a.b").unwrap(), ["a", "b"]);
+        for bad in ["", "a..b", "a.\"b", "a.\"b\"c", "a."] {
+            assert!(split_key(bad).is_err(), "{bad}");
+        }
+        let out = write_value("s", "", "mods.\"acme.jira\".host", Some(&json!("x"))).unwrap();
+        assert_eq!(out, "[mods.\"acme.jira\"]\nhost = \"x\"\n");
+        let out = write_value("s", &out, "mods.\"acme.jira\".max", Some(&json!(3))).unwrap();
+        assert_eq!(out, "[mods.\"acme.jira\"]\nhost = \"x\"\nmax = 3\n");
+        // The whole table goes; the rest stays.
+        let text = format!("# mine\n[files]\nauto_reveal = true\n\n{out}");
+        let out = write_value("s", &text, "mods.\"acme.jira\"", None).unwrap();
+        assert!(!out.contains("acme"), "{out}");
+        assert!(
+            out.starts_with("# mine\n[files]\nauto_reveal = true\n"),
+            "{out}"
+        );
     }
 
     #[test]
