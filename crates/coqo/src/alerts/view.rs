@@ -134,11 +134,22 @@ fn switch(on: bool, toggle: OnClick, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn row(ix: usize, alert: &Alert, now: i64, actions: &CenterActions, cx: &App) -> AnyElement {
+fn row(
+    ix: usize,
+    alert: &Alert,
+    from: Option<String>,
+    now: i64,
+    actions: &CenterActions,
+    cx: &App,
+) -> AnyElement {
     let t = cx.tokens();
     let (p, m) = (&t.palette, &t.metrics);
     let unread = alert.is_unread();
     let mut meta = age(alert.created_at, now);
+    // A mod's alert says which mod raised it.
+    if let Some(name) = from {
+        meta = format!("{name} · {meta}");
+    }
     if alert.resolved_at.is_some() {
         meta.push_str(" · resolved");
     }
@@ -251,7 +262,7 @@ pub fn center(center: &AlertCenter, actions: &CenterActions, cx: &App) -> AnyEle
                 .child(label.to_uppercase()),
         );
         for alert in group {
-            list = list.child(row(ix, alert, now, actions, cx));
+            list = list.child(row(ix, alert, center.mod_name(alert), now, actions, cx));
             ix += 1;
         }
     }
@@ -347,8 +358,11 @@ fn button(
 pub fn toast(alert: &Alert, open: OnAlert, later: OnClick, cx: &App) -> AnyElement {
     let t = cx.tokens();
     let (p, m) = (&t.palette, &t.metrics);
+    let app = AlertCenter::global(cx)
+        .and_then(|c| c.read(cx).mod_name(alert))
+        .unwrap_or_else(|| "Coqo".to_owned());
     let place = workspace_name(alert.workspace.as_ref(), cx)
-        .map_or_else(|| "Coqo".to_owned(), |w| format!("Coqo · {w}"));
+        .map_or_else(|| app.clone(), |w| format!("{app} · {w}"));
     let clicked = alert.clone();
     let opened = alert.clone();
     let open_row = Rc::clone(&open);

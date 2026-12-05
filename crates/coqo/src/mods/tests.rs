@@ -622,6 +622,54 @@ fn the_pane_follows_the_window_to_another_workspace() {
 // ---- tabs -------------------------------------------------------------------
 
 #[test]
+fn a_mod_alert_opens_its_tab_with_its_params() {
+    use coqo_protocol::methods::alerts::{Alert, AlertId, AlertKind, AlertTarget};
+    let mut ui = Ui::open();
+    let dir = ui.mod_folder(&notes_script());
+    ui.install(&dir);
+    ui.wait_until(|ui| assert_eq!(ui.mod_state(), Some(ModState::Running)));
+    let alert = Alert {
+        id: AlertId(1),
+        workspace: None,
+        session: None,
+        source: format!("mod.{ID}"),
+        key: "k".into(),
+        kind: AlertKind::NeedsYou,
+        title: "Look at the board".into(),
+        body: None,
+        target: Some(AlertTarget::ModTab {
+            mod_id: ID.into(),
+            tab: "board".into(),
+            params: json!({ "n": 7 }),
+        }),
+        created_at: 1,
+        updated_at: 1,
+        read: false,
+        dismissed: false,
+        resolved_at: None,
+        seq: 1,
+    };
+    let shell = ui.shell.clone();
+    ui.cx
+        .update_window(ui.window, |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.open_alert(alert, window, cx))
+        })
+        .unwrap();
+    let tab = ui.wait_until(|ui| {
+        ui.active_tab()
+            .unwrap()
+            .downcast::<ModTab>()
+            .expect("a mod tab")
+    });
+    ui.cx.read(|cx| {
+        assert_eq!(
+            AnyTab::new(tab).save(cx),
+            json!({ "mod": ID, "tab": "board", "params": { "n": 7 } })
+        );
+    });
+}
+
+#[test]
 fn a_saved_mod_tab_restores_in_every_state_and_comes_back_to_life() {
     let mut ui = Ui::open();
     let dir = ui.mod_folder(&notes_script());
