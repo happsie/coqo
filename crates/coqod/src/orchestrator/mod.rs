@@ -12,6 +12,7 @@
 //! They add no session routes (`SESSION_ROUTES` in `routes/tests.rs`).
 //!
 //! - [`read`]: `list_projects`, `list_agents`, `agent_status` (#989).
+//! - [`worktrees`]: `create_worktree`, `remove_worktree` (#990).
 //!
 //! [`team`] gathers the projects, worktrees and sessions in a scope, for
 //! every tool that needs them.
@@ -19,6 +20,7 @@
 pub mod read;
 pub mod scope;
 pub mod team;
+pub mod worktrees;
 
 #[cfg(test)]
 mod tests;
@@ -153,4 +155,5 @@ pub fn add(mcp: &McpToolService, cx: &Arc<Orchestrator>, tool: impl Orchestrator
 /// tools' line here.
 pub fn register(mcp: &McpToolService, cx: &Arc<Orchestrator>) {
     read::register(mcp, cx);
+    worktrees::register(mcp, cx);
 }
