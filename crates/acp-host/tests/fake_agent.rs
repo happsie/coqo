@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use coqo_acp_host::{AcpOptions, AcpProvider, AgentCommand, AgentFs, FsHandle};
+use coqo_acp_host::{
+    AcpExtensions, AcpOptions, AcpProvider, AgentCommand, AgentFs, FsHandle, ToolCallMeta,
+};
 use coqo_agents::model::*;
 use coqo_agents::{
     AgentError, ManagerOptions, McpServer, ProviderError, SessionManager, SessionStore,
@@ -873,9 +875,38 @@ async fn no_system_prompt_when_not_advertised_or_not_set() {
     }
 }
 
+/// A provider's ACP extensions that say which MCP tool a call is to, by
+/// splitting the fake agent's `_meta.claudeCode.toolName`
+/// (`mcp__<server>__<tool>`): a test hook, as `coqo-agent-claude`'s does
+/// for Claude Code (#1051).
+#[derive(Debug)]
+struct NamesMcpTools;
+
+impl AcpExtensions for NamesMcpTools {
+    fn tool_call_meta(&self, meta: &serde_json::Map<String, Value>) -> ToolCallMeta {
+        let name = meta
+            .get("claudeCode")
+            .and_then(|c| c.get("toolName"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let mcp = name
+            .strip_prefix("mcp__")
+            .and_then(|rest| rest.split_once("__"))
+            .map(|(server, tool)| McpToolRef {
+                server: server.into(),
+                tool: tool.into(),
+            });
+        ToolCallMeta {
+            mcp,
+            ..ToolCallMeta::default()
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tool_use_is_counted_per_session_by_name_and_group_and_persisted() {
     let env = Env::new();
+    let names = |o: &mut AcpOptions| o.extensions = Arc::new(NamesMcpTools);
     let script = "tool mcp__coqo-editor__editor_context\n\
                   tool Read\n\
                   tool mcp__coqo-editor__set_status\n\
@@ -883,7 +914,7 @@ async fn tool_use_is_counted_per_session_by_name_and_group_and_persisted() {
                   tool mcp__coqo-editor__maven_test\n\
                   tool mcp__github__get_issue";
     let id = {
-        let manager = env.manager(env.provider(&[]));
+        let manager = env.manager(env.provider_with(&[], names));
         let id = manager.create(env.params("ws-1")).await.unwrap().id;
         prompt(&manager, &id, script).await;
         until(&manager, &id, 0, turn_ended).await;
@@ -891,7 +922,7 @@ async fn tool_use_is_counted_per_session_by_name_and_group_and_persisted() {
         id
     };
     // Each call is reported twice with one id: counted once.
-    let manager = env.manager(env.provider(&[]));
+    let manager = env.manager(env.provider_with(&[], names));
     let info = manager.snapshot(&id).unwrap().info;
     let got: Vec<_> = info
         .tool_use
@@ -910,6 +941,62 @@ async fn tool_use_is_counted_per_session_by_name_and_group_and_persisted() {
     );
     let listed = manager.list(&ListSessionsParams::default()).unwrap();
     assert_eq!(listed.sessions[0].tool_use, info.tool_use);
+}
+
+/// #1051: Coqo answers the agent's own request for one of the
+/// orchestrator's tools (no card; the daemon asks itself) only when the
+/// provider's extensions say which MCP tool the call is to. Without them,
+/// whatever the agent's `_meta` or title, the request is asked as usual.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn coqos_own_tools_skip_the_card_only_when_the_provider_names_them() {
+    let script = "mcp coqo-editor start_agent\nsay done";
+    let env = Env::new();
+    let manager = env.manager(env.provider_with(&[], |o| o.extensions = Arc::new(NamesMcpTools)));
+    let id = manager.create(env.params("ws-1")).await.unwrap().id;
+    prompt(&manager, &id, script).await;
+    let updates = until(&manager, &id, 0, turn_ended).await;
+    assert!(
+        !updates
+            .iter()
+            .any(|u| matches!(u, SessionUpdate::PermissionRequested(_))),
+        "{updates:?}"
+    );
+    assert_eq!(said(&updates), "done");
+    manager.shutdown().await;
+
+    for env_vars in [&[][..], &[("FAKE_ACP_PLAIN", "1")][..]] {
+        let env = Env::new();
+        let manager = env.manager(env.provider(env_vars));
+        let id = manager.create(env.params("ws-1")).await.unwrap().id;
+        let since = head(&manager, &id);
+        prompt(&manager, &id, script).await;
+        let updates = until(&manager, &id, since, |u| {
+            matches!(u, SessionUpdate::PermissionRequested(_))
+        })
+        .await;
+        let SessionUpdate::PermissionRequested(request) = updates.last().unwrap().clone() else {
+            unreachable!()
+        };
+        assert_eq!(request.title, "start_agent", "{env_vars:?}");
+        assert_eq!(request.tool_call.and_then(|t| t.mcp), None);
+        let allow = request
+            .options
+            .iter()
+            .find(|o| o.kind == PermissionOptionKind::AllowOnce)
+            .unwrap();
+        manager
+            .respond_permission(
+                &id,
+                request.id,
+                PermissionOutcome::Selected {
+                    option_id: allow.id.clone(),
+                },
+            )
+            .unwrap();
+        let rest = until(&manager, &id, since + updates.len() as u64, turn_ended).await;
+        assert_eq!(said(&rest), "done");
+        manager.shutdown().await;
+    }
 }
 
 fn value(manager: &SessionManager, id: &SessionId, config_id: &str) -> ConfigValue {
@@ -1300,8 +1387,8 @@ async fn always_starts_a_plain_agent_in_the_plan_mode_its_provider_names() {
 /// A plain ACP agent (none of the Claude adapter's `_meta`, modes without
 /// a `plan`, #604): `always` has no plan mode to start in, so the session
 /// stays in the agent's own mode, and edits are still refused until a
-/// skeleton is approved. Its tool calls count by an MCP-shaped title or by
-/// kind, never by a Claude tool name.
+/// skeleton is approved. Its tool calls count by kind, never by a Claude
+/// tool name or an MCP-shaped title (#1051).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plain_acp_agent_keeps_its_mode_and_the_skeleton_gate_still_holds() {
     use coqo_protocol::methods::skeletons::SkeletonMode;
@@ -1338,8 +1425,11 @@ async fn a_plain_acp_agent_keeps_its_mode_and_the_skeleton_gate_still_holds() {
         .iter()
         .map(|u| (u.name.as_str(), u.group))
         .collect();
-    assert!(got.contains(&("set_status", ToolGroup::Coqo)), "{got:?}");
     assert!(got.contains(&("other", ToolGroup::Agent)), "{got:?}");
+    assert!(
+        got.iter().all(|(_, group)| *group == ToolGroup::Agent),
+        "{got:?}"
+    );
     manager.shutdown().await;
 }
 

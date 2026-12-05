@@ -10,7 +10,7 @@
 //! an agent without extensions gets the plain ACP behaviour (the rule in
 //! `docs/design/chat.md`, "Agent neutrality").
 
-use coqo_agents::model::{ToolCallId, ToolOutputUpdate};
+use coqo_agents::model::{McpToolRef, ToolCallId, ToolOutputUpdate};
 use serde_json::{Map, Value};
 
 /// What an agent's `_meta` on a tool call report says, in Coqo's terms.
@@ -24,6 +24,12 @@ pub struct ToolCallMeta {
     pub terminal: bool,
     /// A change to that output: more text, all of it, or the command's end.
     pub output: Option<ToolOutputUpdate>,
+    /// The MCP server and tool the call is to, in the agent's own naming
+    /// split by its provider. Shared code compares it, never a tool name:
+    /// Coqo answers the permission requests of a few of its own tools
+    /// itself (`coqo_agents` `rules::ALWAYS_ALLOWED`, #1051), and counts
+    /// tool use by server.
+    pub mcp: Option<McpToolRef>,
 }
 
 /// Agent-specific ACP extensions. Every method has the plain ACP default.
@@ -34,8 +40,9 @@ pub trait AcpExtensions: Send + Sync + std::fmt::Debug {
         None
     }
 
-    /// What a `tool_call`'s or `tool_call_update`'s `_meta` says. ACP has no
-    /// standard keys for any of it.
+    /// What a `tool_call`'s, a `tool_call_update`'s or a permission
+    /// request's tool call's `_meta` says. ACP has no standard keys for any
+    /// of it.
     fn tool_call_meta(&self, meta: &Map<String, Value>) -> ToolCallMeta {
         let _ = meta;
         ToolCallMeta::default()

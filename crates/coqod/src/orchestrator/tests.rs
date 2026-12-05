@@ -1128,6 +1128,51 @@ async fn send_to_agent_reaches_only_the_callers_children_and_queues_during_a_tur
     );
 }
 
+/// The rule in `docs/design/chat.md` ("Agent neutrality", #1051): shared
+/// code never recognises a tool by Claude Code's `mcp__<server>__<tool>`
+/// name; the provider's ACP extension says which MCP tool a call is to
+/// (`ToolCall.mcp`). Code only: comments, test modules and test files may
+/// show Claude's shape.
+#[test]
+fn shared_code_never_reads_claudes_mcp_tool_names() {
+    fn code(text: &str) -> &str {
+        // An inline test module ends the file's code, by this repo's style.
+        text.find("#[cfg(test)]\nmod tests {")
+            .map_or(text, |end| &text[..end])
+    }
+    fn scan(dir: &Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if name != "tests" {
+                    scan(&path, found);
+                }
+                continue;
+            }
+            let test_file =
+                name == "tests.rs" || name == "testing.rs" || name.ends_with("_tests.rs");
+            if !name.ends_with(".rs") || test_file {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for (n, line) in code(&text).lines().enumerate() {
+                if !line.trim_start().starts_with("//") && line.contains("mcp__") {
+                    found.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
+                }
+            }
+        }
+    }
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut found = Vec::new();
+    for dir in ["agents/src", "protocol/src", "coqod/src/orchestrator"] {
+        let dir = crates.join(dir);
+        assert!(dir.is_dir(), "{}", dir.display());
+        scan(&dir, &mut found);
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 /// Waking the parent, and `await_agent` (#992).
 mod rules;
 mod wake;

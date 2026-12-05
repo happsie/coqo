@@ -9994,6 +9994,24 @@
         }
       ]
     },
+    "McpToolRef": {
+      "description": "An MCP server's tool, such as `coqo-editor`'s `start_agent`.",
+      "properties": {
+        "server": {
+          "description": "The server's name, as Coqo configures it for the agent\n(`coqo-editor`).",
+          "type": "string"
+        },
+        "tool": {
+          "description": "The tool's name on that server (`start_agent`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "server",
+        "tool"
+      ],
+      "type": "object"
+    },
     "MemoryUsage": {
       "description": "The memory of the daemon and its child processes (`daemon/status`).",
       "properties": {
@@ -22369,8 +22387,19 @@
           },
           "type": "array"
         },
+        "mcp": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpToolRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The MCP server and tool the call is to, when the agent's provider\nsays (its ACP extension reads the agent's own shape, #1051). Left\nout otherwise: shared code never guesses it from a name or title."
+        },
         "name": {
-          "description": "The tool's name as the agent calls it, if the agent says (`Read`,\n`mcp__coqo-editor__ask_question`). The Claude adapter sends it as\n`_meta.claudeCode.toolName`. Tool-use stats count by it.",
+          "description": "The tool's name as the agent calls it, if the agent says (`Read`;\nan MCP tool in the agent's own naming). The Claude adapter sends it\nas `_meta.claudeCode.toolName`. Tool-use stats count by it.",
           "type": [
             "string",
             "null"
@@ -22587,6 +22616,17 @@
             "array",
             "null"
           ]
+        },
+        "mcp": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpToolRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The MCP server and tool the call is to (see [`ToolCall::mcp`])."
         },
         "output": {
           "anyOf": [
@@ -22834,7 +22874,7 @@
           "description": "Which kind of tool it is."
         },
         "name": {
-          "description": "The tool: its own name for `coqo-editor` tools (`ask_question`),\nelse the name the agent calls it by (`Read`,\n`mcp__github__get_issue`). Tool calls whose agent gives no name\ncount by their kind (`edit`).",
+          "description": "The tool: its own name for `coqo-editor` tools (`ask_question`),\nelse the name the agent calls it by (`Read`, or its own full name\nfor another server's tool), else `<server>/<tool>`. Tool calls\nwhose agent gives no name count by their kind (`edit`).",
           "type": "string"
         }
       },

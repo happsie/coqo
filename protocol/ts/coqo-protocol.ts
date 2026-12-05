@@ -3374,6 +3374,14 @@ export type McpServerState = {
   text: string;
 };
 
+/** An MCP server's tool, such as `coqo-editor`'s `start_agent`. */
+export type McpToolRef = {
+  /** The server's name, as Coqo configures it for the agent (`coqo-editor`). */
+  server: string;
+  /** The tool's name on that server (`start_agent`). */
+  tool: string;
+};
+
 /** The memory of the daemon and its child processes (`daemon/status`). */
 export type MemoryUsage = {
   /** How many processes: the daemon and its descendants. */
@@ -7337,7 +7345,9 @@ export type ToolCall = {
   kind?: ToolKind;
   /** Files it touches. */
   locations?: Array<ToolCallLocation>;
-  /** The tool's name as the agent calls it, if the agent says (`Read`, `mcp__coqo-editor__ask_question`). The Claude adapter sends it as `_meta.claudeCode.toolName`. Tool-use stats count by it. */
+  /** The MCP server and tool the call is to, when the agent's provider says (its ACP extension reads the agent's own shape, #1051). Left out otherwise: shared code never guesses it from a name or title. */
+  mcp?: McpToolRef | null;
+  /** The tool's name as the agent calls it, if the agent says (`Read`; an MCP tool in the agent's own naming). The Claude adapter sends it as `_meta.claudeCode.toolName`. Tool-use stats count by it. */
   name?: string | null;
   /** The command's output, when the agent shows it as a terminal: present, maybe empty, from the call's first report. */
   output?: ToolOutput | null;
@@ -7398,6 +7408,8 @@ export type ToolCallUpdate = {
   kind?: ToolKind | null;
   /** New locations (replace). */
   locations?: Array<ToolCallLocation> | null;
+  /** The MCP server and tool the call is to (see [`ToolCall::mcp`]). */
+  mcp?: McpToolRef | null;
   /** A change to the command's output (see [`ToolCall::output`]). */
   output?: ToolOutputUpdate | null;
   /** The tool call this one runs under (see [`ToolCall::parent`]). */
@@ -7464,7 +7476,7 @@ export type ToolUse = {
   count: number;
   /** Which kind of tool it is. */
   group: ToolGroup;
-  /** The tool: its own name for `coqo-editor` tools (`ask_question`), else the name the agent calls it by (`Read`, `mcp__github__get_issue`). Tool calls whose agent gives no name count by their kind (`edit`). */
+  /** The tool: its own name for `coqo-editor` tools (`ask_question`), else the name the agent calls it by (`Read`, or its own full name for another server's tool), else `<server>/<tool>`. Tool calls whose agent gives no name count by their kind (`edit`). */
   name: string;
 };
 

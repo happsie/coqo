@@ -38,6 +38,10 @@
 //!     `env=<k>=<v>`, `argv` (split the command into program and args),
 //!     `kill` (`terminal/kill` before waiting), `show` (a `tool_call` with
 //!     the terminal as content, completed at the end), `keep` (no release);
+//!   - `mcp <server> <tool>`: an MCP server's tool that asks first: a
+//!     `tool_call` named `mcp__<server>__<tool>` in
+//!     `_meta.claudeCode.toolName` and titled `<tool>`, then a permission
+//!     request for it like `run`'s; completed if allowed, else failed;
 //!   - `tool <name>`: a completed `tool_call` named `<name>` in
 //!     `_meta.claudeCode.toolName`, as the Claude adapter names its tools
 //!     (`Read`, `mcp__coqo-editor__ask_question`), reported twice with the
@@ -88,7 +92,7 @@
 //! - `FAKE_ACP_PLAIN=1`: a plain ACP agent with none of the Claude
 //!   adapter's shapes (#604): its modes are `ask` ("Ask first", the
 //!   current one), `auto` and `architect` (read-only planning under its
-//!   own id), with no `plan`, and `tool <name>`, `bash`,
+//!   own id), with no `plan`, and `tool <name>`, `mcp`, `bash`,
 //!   `background` and `subagent` send their tool calls with no `_meta`
 //!   (`tool`'s title is the name), and `usage` its `usage_update` with
 //!   none.
@@ -290,16 +294,18 @@ fn default_config(booleans: bool) -> Vec<acp::SessionConfigOption> {
     ]
 }
 
-/// Sends `fields` as a `tool_call`, then asks permission with the whole call
-/// again, as the Claude adapter does for a v1 client. `Some(allowed)`, or
-/// `None` when the turn was cancelled.
+/// Sends `fields` as a `tool_call` (with `meta`), then asks permission with
+/// the whole call again, as the Claude adapter does for a v1 client.
+/// `Some(allowed)`, or `None` when the turn was cancelled.
 async fn ask(
     cx: &ConnectionTo<Client>,
     id: &acp::SessionId,
     call_id: &acp::ToolCallId,
     fields: acp::ToolCallUpdateFields,
+    meta: Option<acp::Meta>,
 ) -> Result<Option<bool>, agent_client_protocol::Error> {
     let mut call = acp::ToolCall::new(call_id.clone(), fields.title.clone().unwrap_or_default());
+    call.meta = meta;
     call.kind = fields.kind.unwrap_or_default();
     call.status = fields.status.unwrap_or_default();
     call.content = fields.content.clone().unwrap_or_default();
@@ -897,7 +903,7 @@ async fn turn(
                         acp::Diff::new(path.clone(), new_text).old_text(old_text),
                     )])
                     .locations(vec![acp::ToolCallLocation::new(path.clone())]);
-                let allowed = match ask(&cx, &id, &call_id, fields).await? {
+                let allowed = match ask(&cx, &id, &call_id, fields, None).await? {
                     Some(allowed) => allowed,
                     None => return Ok(acp::StopReason::Cancelled),
                 };
@@ -926,7 +932,34 @@ async fn turn(
                     .status(acp::ToolCallStatus::Pending)
                     .raw_input(json!({"command": rest, "description": "Run it"}))
                     .content(vec![]);
-                let status = match ask(&cx, &id, &call_id, fields).await? {
+                let status = match ask(&cx, &id, &call_id, fields, None).await? {
+                    Some(true) => acp::ToolCallStatus::Completed,
+                    Some(false) => acp::ToolCallStatus::Failed,
+                    None => return Ok(acp::StopReason::Cancelled),
+                };
+                notify(
+                    &cx,
+                    &id,
+                    acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
+                        call_id,
+                        acp::ToolCallUpdateFields::new().status(status),
+                    )),
+                );
+            }
+            "mcp" => {
+                // An MCP server's tool that asks first: the call, then a
+                // permission request for it. Claude Code names it
+                // `mcp__<server>__<tool>` in `_meta.claudeCode.toolName`; a
+                // plain agent only titles it with the tool's name.
+                let (server, tool) = rest.split_once(' ').unwrap_or((rest, ""));
+                let call_id = acp::ToolCallId::new(format!("mcp-{n}"));
+                let fields = acp::ToolCallUpdateFields::new()
+                    .title(tool)
+                    .kind(acp::ToolKind::Other)
+                    .status(acp::ToolCallStatus::Pending)
+                    .raw_input(json!({}));
+                let meta = adapter_meta(&format!("mcp__{server}__{tool}"), json!({}), json!({}));
+                let status = match ask(&cx, &id, &call_id, fields, meta).await? {
                     Some(true) => acp::ToolCallStatus::Completed,
                     Some(false) => acp::ToolCallStatus::Failed,
                     None => return Ok(acp::StopReason::Cancelled),

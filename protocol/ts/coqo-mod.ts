@@ -894,6 +894,14 @@ export type LogSearch = {
 /** Where a [`LogSearch`] looks. */
 export type LogSearchField = "message" | "author" | "path";
 
+/** An MCP server's tool, such as `coqo-editor`'s `start_agent`. */
+export type McpToolRef = {
+  /** The server's name, as Coqo configures it for the agent (`coqo-editor`). */
+  server: string;
+  /** The tool's name on that server (`start_agent`). */
+  tool: string;
+};
+
 /** Where opening a mod's alert goes. */
 export type ModAlertLink = {
   kind: "file";
@@ -1720,6 +1728,8 @@ export type ToolCallUpdate = {
   kind?: ToolKind | null;
   /** New locations (replace). */
   locations?: Array<ToolCallLocation> | null;
+  /** The MCP server and tool the call is to (see [`ToolCall::mcp`]). */
+  mcp?: McpToolRef | null;
   /** A change to the command's output (see [`ToolCall::output`]). */
   output?: ToolOutputUpdate | null;
   /** The tool call this one runs under (see [`ToolCall::parent`]). */
@@ -1762,7 +1772,7 @@ export type ToolUse = {
   count: number;
   /** Which kind of tool it is. */
   group: ToolGroup;
-  /** The tool: its own name for `coqo-editor` tools (`ask_question`), else the name the agent calls it by (`Read`, `mcp__github__get_issue`). Tool calls whose agent gives no name count by their kind (`edit`). */
+  /** The tool: its own name for `coqo-editor` tools (`ask_question`), else the name the agent calls it by (`Read`, or its own full name for another server's tool), else `<server>/<tool>`. Tool calls whose agent gives no name count by their kind (`edit`). */
   name: string;
 };
 
