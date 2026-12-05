@@ -61,6 +61,10 @@ Boards 1 and 6; `crates/coqo/src/shell/rail.rs`.
 
 ![The rail with four projects: checkout-service (three worktrees, two waiting and one working), one working, one done, one failed](screenshots/rail-dark.png)
 
+- **Home:** above the projects, apart from them by a hairline, a house button shows the Home workspace (the orchestrator chats). It is not a project: not in `Ctrl/Cmd+1..9`, not draggable, no context menu. See [home.md](home.md).
+
+![The Home window: the house button lit, the sidebar headed Home](screenshots/rail-home-dark.png)
+
 - **Projects ([ADR 0028](../adr/0028-worktrees-and-projects.md)):** one button per repository, however many worktrees of it have a workspace; worktrees are grouped by the repository's git common directory (`WorkspaceInfo.project`), so ones made outside Coqo join too. A folder in no repository is a project of its own. The button is named after the main worktree's workspace (so renaming it renames the button), else the repository's folder.
 - **Order:** every project, in the order its first workspace was added, so a button and its `Ctrl/Cmd+1..9` stay put while you switch (most-recently-opened order would reshuffle the rail on every switch). A new project goes at the bottom, next to **+**.
 - **Drag to reorder** (#193): drag a button up or down. While it is held, the buttons move aside to show where it will land, the button stays there at 35% opacity, and a copy follows the pointer. Dropping it off the rail changes nothing. On a drop the rail moves at once, and `workspace/reorder` stores the order in the daemon (`WorkspaceInfo.railPosition`). Every window's rail and `Ctrl/Cmd+1..9` follow it through `workspace/events`, and it survives restarts. Projects that were never dragged, such as a newly added one, come after the dragged ones, in the order they were added.

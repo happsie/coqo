@@ -1312,7 +1312,7 @@ impl Shell {
             .workspaces
             .read(cx)
             .current()
-            .is_some_and(|w| w.project.is_some());
+            .is_some_and(|w| w.project.is_some() || w.home);
         let mut strip = strip.child(div().flex_1());
         let mut header = div().relative().child(self.switcher.clone());
         if switcher_shown {
@@ -1596,13 +1596,16 @@ fn register_builtin_slots(cx: &mut App) {
 /// What an empty tab area shows: with a folder open, a button that starts
 /// a chat there.
 fn empty_state(window: &mut Window, cx: &mut App) -> AnyElement {
-    let has_folder = Workspaces::for_window(window, cx)
+    let current = Workspaces::for_window(window, cx)
         .or_else(|| Workspaces::global(cx))
-        .and_then(|w| w.read(cx).current().map(|w| !w.roots.is_empty()))
-        .unwrap_or(false);
+        .and_then(|w| w.read(cx).current().cloned());
+    let has_folder = current.as_ref().is_some_and(|w| !w.roots.is_empty());
+    let home = current.is_some_and(|w| w.home);
     let t = cx.tokens();
     let p = &t.palette;
-    let hint = if has_folder {
+    let hint = if home {
+        "Chats here can start and follow agents in any project's worktrees."
+    } else if has_folder {
         "Chat with an agent or open a file."
     } else {
         "Open a folder to start a workspace, then chat with an agent or open a file."
@@ -1617,13 +1620,21 @@ fn empty_state(window: &mut Window, cx: &mut App) -> AnyElement {
         .justify_center()
         .gap_3()
         .child(icon(Icon::MessageCircle, px(28.), p.text_subtle.hsla()))
+        .when(!home, |el| {
+            el.child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Nothing open yet"),
+            )
+        })
         .child(
             div()
-                .text_size(px(15.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("Nothing open yet"),
+                .id("empty-state-hint")
+                .test_support()
+                .text_color(p.text_muted.hsla())
+                .child(hint),
         )
-        .child(div().text_color(p.text_muted.hsla()).child(hint))
         .when(has_folder, |el| {
             el.child(
                 primary(div(), cx)
