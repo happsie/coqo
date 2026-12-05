@@ -42,7 +42,10 @@
 //! a change inserts `READY_NOW`, a server's ready signal on cue),
 //! `--define <word>=<uri>` (repeatable: the word's definition is line 0 of
 //! that URI, a class file as JDT LS answers, #83), `--folder-changes` (it
-//! takes `workspace/didChangeWorkspaceFolders`).
+//! takes `workspace/didChangeWorkspaceFolders`), `--whole-member` (a
+//! definition is a plain location of the whole member, from the `/**`
+//! above it to the line after, as JDT LS answers when it has just
+//! downloaded a jar's sources, #966).
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
@@ -96,6 +99,7 @@ struct Mock {
     /// Definitions given by `--define <word>=<uri>`: the word's definition
     /// is line 0 of that URI (a class file, as JDT LS answers).
     defines: HashMap<String, String>,
+    whole_member: bool,
     waiting: Mutex<HashMap<String, mpsc::Sender<Value>>>,
     next: AtomicU64,
 }
@@ -507,6 +511,27 @@ impl Mock {
                     }]));
                 }
                 match self.all(&word).into_iter().next() {
+                    Some((target, r)) if self.whole_member => {
+                        let line = r["start"]["line"].as_u64().unwrap_or(0);
+                        let text = self
+                            .text_of(&target)
+                            .map(|t| t.to_string_lossless())
+                            .unwrap_or_default();
+                        let lines: Vec<&str> = text.lines().collect();
+                        let mut start = line;
+                        while start > 0
+                            && lines.get(start as usize - 1).is_some_and(|l| {
+                                let l = l.trim_start();
+                                l.starts_with("/**") || l.starts_with('*')
+                            })
+                        {
+                            start -= 1;
+                        }
+                        json!([{"uri": target, "range": {
+                            "start": {"line": start, "character": 0},
+                            "end": {"line": line + 1, "character": 0},
+                        }}])
+                    }
                     Some((target, r)) => json!([{
                         "originSelectionRange": origin,
                         "targetUri": target, "targetRange": r, "targetSelectionRange": r,
@@ -1102,6 +1127,7 @@ pub fn run(args: &[String]) {
             .filter_map(|w| w[1].split_once('='))
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
             .collect(),
+        whole_member: args.iter().any(|a| a == "--whole-member"),
         waiting: Mutex::default(),
         next: AtomicU64::new(1),
     });

@@ -920,6 +920,36 @@ async fn a_newer_request_cancels_the_stale_one() {
     }
 }
 
+/// A definition answered as the whole member, Javadoc first and no name
+/// (JDT LS, when it has just downloaded a jar's sources), lands on the
+/// name (#966).
+#[tokio::test]
+async fn a_whole_member_definition_lands_on_its_name() {
+    let text = "/**\n * Says hi.\n */\nfn hello\nhello\n";
+    let f = Fixture::new(
+        vec![mock_def("mock-a", "ma", &["--whole-member"])],
+        &[("a.ma", text), ("mock.root", "")],
+    );
+    f.open("a.ma", text);
+    f.start("mock-a").await;
+    let r = f
+        .mgr
+        .definition(None, &f.doc("a.ma"), Pos::new(4, 2))
+        .await
+        .unwrap();
+    let l = &r.locations[0];
+    assert_eq!(
+        l.range.start,
+        Pos::new(0, 0),
+        "the mock's whole member: {l:?}"
+    );
+    assert_eq!(
+        l.selection,
+        Some(TextRange::new(Pos::new(3, 3), Pos::new(3, 8))),
+        "{l:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn definition_adds_under_five_milliseconds_to_the_server() {
     let text = "fn greet\ngreet\n".repeat(200);
