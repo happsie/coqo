@@ -93,54 +93,9 @@ pub fn init(cx: &mut App) {
 
 // ---- order ------------------------------------------------------------------
 
-/// The overview's groups, top to bottom.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Group {
-    /// A question, a permission request, or blocked.
-    NeedsYou,
-    /// The last turn failed.
-    Error,
-    /// A turn is running.
-    Working,
-    /// Finished, or idle.
-    Done,
-}
-
-/// The group a state is shown in.
-pub fn group(state: AgentState) -> Group {
-    match state {
-        AgentState::NeedsInput | AgentState::NeedsPermission | AgentState::Blocked => {
-            Group::NeedsYou
-        }
-        AgentState::Error => Group::Error,
-        AgentState::Working => Group::Working,
-        AgentState::Done | AgentState::Idle => Group::Done,
-    }
-}
-
-/// When the session's state began: `state_since`, else its last change.
-pub fn since(info: &SessionInfo) -> i64 {
-    info.state_since.unwrap_or(info.updated_at)
-}
-
-/// The open sessions in overview order: by [`Group`]; what needs you the
-/// longest-waiting first; the rest most recent first (done before idle).
-pub fn ordered<'a>(sessions: impl IntoIterator<Item = &'a SessionInfo>) -> Vec<&'a SessionInfo> {
-    let mut list: Vec<_> = sessions.into_iter().filter(|s| !s.closed).collect();
-    list.sort_by(|a, b| {
-        let (ga, gb) = (group(a.state), group(b.state));
-        let when = if ga == Group::NeedsYou {
-            since(a).cmp(&since(b))
-        } else {
-            since(b).cmp(&since(a))
-        };
-        ga.cmp(&gb)
-            .then((a.state == AgentState::Idle).cmp(&(b.state == AgentState::Idle)))
-            .then(when)
-            .then(a.id.cmp(&b.id))
-    });
-    list
-}
+/// The overview's groups and order live with the activity, so the rail
+/// ranks sessions the same way.
+pub use crate::activity::{Group, group, ordered, since};
 
 // ---- what a row says -----------------------------------------------------------
 
