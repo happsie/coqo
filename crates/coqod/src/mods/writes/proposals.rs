@@ -387,13 +387,7 @@ impl ModWrites {
             // The user is accepting it: too late.
             Some((_, true)) | None => false,
             Some((_, false)) => self
-                .finish(
-                    &p.proposal,
-                    ProposalOutcome::Withdrawn,
-                    &[],
-                    false,
-                    Some(conn),
-                )
+                .finish(&p.proposal, ProposalOutcome::Withdrawn, &[], false)
                 .is_some(),
         };
         to_value(WithdrawProposalResult { withdrawn })
@@ -408,7 +402,7 @@ impl ModWrites {
             .map(|k| k.info.id.clone())
             .collect();
         for proposal in ids {
-            self.finish(&proposal, ProposalOutcome::Withdrawn, &[], false, None);
+            self.finish(&proposal, ProposalOutcome::Withdrawn, &[], false);
         }
     }
 
@@ -417,16 +411,16 @@ impl ModWrites {
     /// when it isn't open (or an accept is writing it and `writing` is
     /// false).
     ///
-    /// The mod hears it on `asking`, the connection that withdrew it, when
-    /// there is one: the host registers a new process's connection only
-    /// after its handshake, which may be after its first requests.
+    /// The mod hears it on its running process, found by its id: the host
+    /// registers a process before it reads anything the process sent after
+    /// its `initialize` answer, so a withdrawal it asks for first finds it
+    /// too (#1010).
     fn finish(
         &self,
         id: &ProposalId,
         outcome: ProposalOutcome,
         changed: &[usize],
         writing: bool,
-        asking: Option<&ModConn>,
     ) -> Option<ModProposal> {
         let info = {
             let mut state = lock(&self.proposals.state);
@@ -468,20 +462,12 @@ impl ModWrites {
                 .map(|f| f.path.clone())
                 .collect(),
         };
-        let running = match asking {
-            Some(conn) => {
-                conn.notify_typed::<EditResolved>(params);
-                true
-            }
-            None => {
-                let conn = lock(&self.conns)
-                    .get(&info.mod_id)
-                    .and_then(std::sync::Weak::upgrade);
-                conn.map(|conn| conn.notify_typed::<EditResolved>(params))
-                    .is_some()
-            }
-        };
-        if !running {
+        let conn = lock(&self.conns)
+            .get(&info.mod_id)
+            .and_then(std::sync::Weak::upgrade);
+        if let Some(conn) = conn {
+            conn.notify_typed::<EditResolved>(params);
+        } else {
             tracing::debug!(target: "mod", id = %info.mod_id, proposal = %id, "the mod isn't running to hear what became of its proposal");
         }
         tracing::debug!(target: "mod", id = %info.mod_id, proposal = %id, ?outcome, "a proposal was resolved");
@@ -568,7 +554,7 @@ impl ModWrites {
         };
         match outcome {
             Ok((outcome, changed)) => {
-                self.finish(&id, outcome, &changed, true, None);
+                self.finish(&id, outcome, &changed, true);
                 self.proposal(ProposalParams { proposal: id }).await
             }
             Err(e) => {

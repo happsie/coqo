@@ -1044,6 +1044,78 @@ async fn a_mods_question_carries_its_name_and_its_answer_goes_back_to_it() {
     d.stop().await;
 }
 
+/// #1010: a question asked as the mod's first request after `initialize`,
+/// and answered the moment it shows, carries the mod's name and its answer
+/// reaches the mod. Both are looked up by the mod's id, which the host
+/// registers before it reads anything after the `initialize` answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_asked_right_after_initialize_is_named_and_its_answer_reaches_the_mod() {
+    let env = Env::new();
+    let repo = repository(&env);
+    let d = env.start().await;
+    let ws = open(&d, repo.path()).await;
+    let mut changes = d
+        .client
+        .subscribe::<qm::Changes>(
+            qm::ChangesParams {
+                workspace: Some(ws.id.clone()),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let anchors =
+        json!([{ "root": ws.roots[0].id, "path": "a.txt", "lines": { "start": 0, "end": 0 } }]);
+    let script = json!([
+        { "initialize": 1 },
+        call(
+            "mod/createQuestion",
+            json!({
+                "workspace": ws.id, "kind": "decision", "body": "Ship it?",
+                "options": [{ "label": "Yes" }, { "label": "No" }], "anchors": anchors,
+            }),
+            "ask",
+        ),
+        { "serve": {} },
+    ]);
+    // Installed after the daemon started: only its process tells the
+    // daemon its name.
+    let dir = api_mod(&env, "early", &["questions.write"], &script);
+    turn_on(&d, &dir).await;
+
+    let question = tokio::time::timeout(TIMEOUT, changes.next())
+        .await
+        .expect("the question shows")
+        .expect("the subscription is open")
+        .unwrap()
+        .event;
+    let yes = question.options[0].id.clone();
+    d.client
+        .request::<qm::Answer>(qm::AnswerParams {
+            id: question.id,
+            option: Some(yes.clone()),
+            text: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(question.mod_name.as_deref(), Some("Scratchpad"));
+    let log = log_until(&d, "me.early", |l| {
+        l.iter()
+            .any(|l| l.text.starts_with("notified question/answered "))
+    })
+    .await;
+    let note: Value = log
+        .iter()
+        .find_map(|l| l.text.strip_prefix("notified question/answered "))
+        .map(|p| serde_json::from_str(p).unwrap())
+        .unwrap();
+    assert_eq!(
+        note,
+        json!({ "question": question.id.0, "answer": { "option": yes } })
+    );
+    d.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_mod_has_at_most_50_open_questions() {
     let env = Env::new();
