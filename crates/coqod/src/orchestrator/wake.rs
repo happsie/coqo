@@ -6,8 +6,10 @@
 //! in `await_agent`.
 //!
 //! - **What wakes:** a child's change on `sessions/changes` into `done`,
-//!   `needs_input`, `needs_permission`, `blocked` or `error`, or its
-//!   closing. Once per change: a child's state, its reason and when the
+//!   `needs_input`, `blocked` or `error`, or its closing. Never
+//!   `needs_permission` (#1048): the user has the card, the alert and the
+//!   notification in the child's chat, and the parent can't answer it.
+//!   Once per change: a child's state, its reason and when the
 //!   state began make the change, so `needs_input` with a new question
 //!   wakes again, and a later `set_status` while `done` doesn't. What the
 //!   children were when the service started is seeded first, so a daemon
@@ -78,7 +80,7 @@ impl Batch for ChildNote {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Why {
     Done,
-    /// `needs_input`, `needs_permission` or `blocked`, with the reason.
+    /// `needs_input` or `blocked`, with the reason.
     Waiting(AgentState, Option<String>),
     Failed(Option<String>),
     Closed,
@@ -91,11 +93,12 @@ impl Why {
         }
         match info.state {
             AgentState::Done => Some(Self::Done),
-            s @ (AgentState::NeedsInput | AgentState::NeedsPermission | AgentState::Blocked) => {
+            s @ (AgentState::NeedsInput | AgentState::Blocked) => {
                 Some(Self::Waiting(s, info.state_reason.clone()))
             }
             AgentState::Error => Some(Self::Failed(info.state_reason.clone())),
-            AgentState::Idle | AgentState::Working => None,
+            // A permission request is the user's, in the child's chat.
+            AgentState::NeedsPermission | AgentState::Idle | AgentState::Working => None,
         }
     }
 }
@@ -256,19 +259,8 @@ impl Wake {
     async fn note(&self, child: &SessionInfo, why: &Why) -> ChildNote {
         let text = match why {
             Why::Done => done(child),
-            Why::Waiting(state, reason) => {
-                let reason = match state {
-                    // The request's title says what it asks.
-                    AgentState::NeedsPermission => self
-                        .cx
-                        .sessions
-                        .snapshot(&child.id)
-                        .ok()
-                        .and_then(|s| s.pending_permissions.last().map(|r| r.title.clone()))
-                        .map(|t| format!("permission for {}", sentence(&t))),
-                    _ => reason.as_deref().map(sentence),
-                };
-                let waits = match reason.filter(|r| !r.is_empty()) {
+            Why::Waiting(_, reason) => {
+                let waits = match reason.as_deref().map(sentence).filter(|r| !r.is_empty()) {
                     Some(r) => format!("is waiting for the user: {}", stop(&r)),
                     None => "is waiting for the user.".to_owned(),
                 };
