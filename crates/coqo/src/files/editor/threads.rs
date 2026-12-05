@@ -70,7 +70,7 @@ pub(super) struct OpenCard {
 
 /// The composer of a new thread open in a file tab (#311).
 pub(super) struct OpenComposer {
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(super) view: Entity<ThreadComposer>,
     /// Its field's focus, to give the keyboard back to the code on close.
     field: FocusHandle,
@@ -110,13 +110,13 @@ impl FileEditor {
     }
 
     /// The review threads marked in this file.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn thread_marks(&self) -> &[ThreadMark] {
         &self.thread_marks
     }
 
     /// The thread card open in this tab, if any.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn thread_card(&self) -> Option<&Entity<ThreadCard>> {
         self.thread_card.as_ref().map(|c| &c.card)
     }
@@ -256,13 +256,13 @@ impl FileEditor {
     // ---- starting a thread (#311) ---------------------------------------------
 
     /// The composer open in this tab, if any.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn thread_composer(&self) -> Option<&Entity<ThreadComposer>> {
         self.thread_composer.as_ref().map(|c| &c.view)
     }
 
     /// The state behind this tab's cards and composer, once made.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn review(&self) -> Option<&Entity<ReviewState>> {
         self.thread_review.as_ref()
     }
@@ -321,6 +321,7 @@ impl FileEditor {
             |this, _, event: &ComposerEvent, window, cx| this.composer_event(*event, window, cx),
         );
         self.thread_composer = Some(OpenComposer {
+            #[cfg(test)]
             view: view.clone(),
             field,
             _events: events,

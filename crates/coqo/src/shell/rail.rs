@@ -271,7 +271,7 @@ impl Rail {
     }
 
     /// Where the dragged button would land, while one is dragged.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn drop_at(&self) -> Option<usize> {
         self.drag.and_then(|(_, to)| to)
     }
@@ -311,13 +311,13 @@ impl Rail {
     }
 
     /// The workspace whose context menu is open.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn menu(&self) -> Option<&WorkspaceId> {
         self.menu.as_ref()
     }
 
     /// The name field of a rename in progress.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn rename_input(&self) -> Option<&Entity<PromptInput>> {
         self.renaming.as_ref().map(|r| &r.input)
     }

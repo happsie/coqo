@@ -94,7 +94,7 @@ impl DiffPreview {
     }
 
     /// The file name, for compact labels.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn file_name(&self) -> &str {
         file_name(&self.path)
     }

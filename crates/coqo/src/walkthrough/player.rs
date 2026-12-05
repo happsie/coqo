@@ -269,29 +269,29 @@ impl WalkthroughPlayer {
     }
 
     /// The current step's index.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn current(&self) -> usize {
         self.current
     }
 
     /// The current anchor of the step.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn anchor(&self) -> usize {
         self.anchor
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn mode(&self) -> Mode {
         self.mode
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn popover(&self) -> &Entity<StepPopover> {
         &self.popover
     }
 
     /// The editor of `path` (root-relative), if the player opened it.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn editor(&self, path: &str) -> Option<&Entity<FileEditor>> {
         self.editors
             .iter()
@@ -300,7 +300,7 @@ impl WalkthroughPlayer {
     }
 
     /// The diff view and its overlay, once diff mode was used.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn diff(&self) -> Option<(&Entity<DiffView>, &Rc<StepOverlay>)> {
         self.diff.as_ref().map(|(v, o)| (v, o))
     }

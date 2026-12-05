@@ -274,7 +274,7 @@ impl WorkspaceQuestions {
 
     /// Open questions (not notes, not the user's threads): what needs the
     /// user.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn open_count(&self) -> usize {
         self.open()
             .iter()

@@ -24,7 +24,7 @@ use coqo_ui::{
 
 use crate::{
     diff::{DiffView, source::GitDiffSource},
-    threads::overlay::{ReviewState, ThreadsOverlay},
+    threads::overlay::ThreadsOverlay,
 };
 
 /// The tab kind. Persisted: never change it.
@@ -55,8 +55,8 @@ pub struct DiffTab {
     view: Entity<DiffView>,
     /// The comment threads in the view (#94), with a daemon. The view keeps
     /// the overlay alive; tests reach it here.
-    #[cfg_attr(not(test), allow(dead_code))]
-    review: Option<Entity<ReviewState>>,
+    #[cfg(test)]
+    review: Option<Entity<crate::threads::overlay::ReviewState>>,
 }
 
 impl std::fmt::Debug for DiffTab {
@@ -80,13 +80,15 @@ impl DiffTab {
         let source = GitDiffSource::new(workspace.clone(), root, staged, window, cx);
         let view = cx.new(|cx| DiffView::new(Rc::new(source), select, window, cx));
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
-        let review = ThreadsOverlay::attach(&view, window, cx);
+        // The overlay keeps its review state; the tab holds it for tests.
+        let _review = ThreadsOverlay::attach(&view, window, cx);
         Self {
             workspace,
             root,
             staged,
             view,
-            review,
+            #[cfg(test)]
+            review: _review,
         }
     }
 
@@ -103,6 +105,7 @@ impl DiffTab {
             root,
             staged,
             view,
+            #[cfg(test)]
             review: None,
         }
     }
@@ -112,8 +115,8 @@ impl DiffTab {
     }
 
     /// The comment threads' state, when the view shows them.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn review(&self) -> Option<&Entity<ReviewState>> {
+    #[cfg(test)]
+    pub fn review(&self) -> Option<&Entity<crate::threads::overlay::ReviewState>> {
         self.review.as_ref()
     }
 

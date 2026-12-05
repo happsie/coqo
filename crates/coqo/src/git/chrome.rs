@@ -125,7 +125,7 @@ impl GitChrome {
     }
 
     /// Whether the branch's menu is open.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn is_menu_open(&self) -> bool {
         self.menu_open
     }
@@ -188,7 +188,7 @@ impl GitChrome {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn model(&self) -> &Entity<GitModel> {
         &self.model
     }

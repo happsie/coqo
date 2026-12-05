@@ -91,12 +91,12 @@ impl Peek {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn snippet(&self, ix: usize) -> Option<&Snippet> {
         self.snippets.get(ix)?.as_ref()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn source(&self) -> &AnsweredBy {
         &self.source
     }

@@ -239,17 +239,17 @@ impl ReadOnlyDoc {
             .update(cx, |editor, cx| editor.reveal(a..b.max(a), window, cx));
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn body(&self) -> &Body {
         &self.body
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn location(&self) -> &Location {
         &self.location
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn editor(&self) -> &Entity<CodeEditor> {
         &self.editor
     }

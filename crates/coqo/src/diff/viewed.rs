@@ -108,7 +108,7 @@ impl Viewed {
     }
 
     /// How many paths are marked.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.0.len()
     }

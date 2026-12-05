@@ -191,7 +191,7 @@ struct Fallback(Rc<dyn ApproximateNav>);
 impl Global for Fallback {}
 
 /// Answer requests without a server with `source` from now on.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn set_fallback(source: Rc<dyn ApproximateNav>, cx: &mut App) {
     cx.set_global(Fallback(source));
 }

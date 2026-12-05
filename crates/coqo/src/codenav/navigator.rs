@@ -300,7 +300,7 @@ impl Navigator {
         self.dock.upgrade()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn history(&self) -> &NavHistory {
         &self.history
     }
@@ -314,7 +314,7 @@ impl Navigator {
     }
 
     /// The picker shown, if any.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn picker(&self) -> Option<&Entity<Picker>> {
         match &self.overlay {
             Some(Overlay::Picker(p, _)) => Some(p),
@@ -336,7 +336,7 @@ impl Navigator {
     }
 
     /// Whether the "Finding…" chip shows.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn is_busy(&self) -> bool {
         self.busy.is_some()
     }
@@ -748,7 +748,7 @@ impl Navigator {
     }
 
     /// The peek showing, if any.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn peek_card(&self) -> Option<&Entity<Peek>> {
         match &self.overlay {
             Some(Overlay::Peek(card, ..)) => Some(card),
@@ -1389,22 +1389,22 @@ impl Picker {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn locations(&self) -> &[Location] {
         &self.locations
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn previews(&self) -> &[Option<String>] {
         &self.previews
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn is_approximate(&self) -> bool {
         self.approximate
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn source(&self) -> &AnsweredBy {
         &self.source
     }

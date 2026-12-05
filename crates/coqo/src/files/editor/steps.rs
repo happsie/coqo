@@ -68,13 +68,13 @@ impl FileEditor {
     }
 
     /// The active walkthroughs' steps marked in this file.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn file_steps(&self) -> &[FileStep] {
         &self.file_steps
     }
 
     /// The step popover open in this tab (not the player's), if any.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn file_step_popover(&self) -> Option<&Entity<StepPopover>> {
         self.file_step.as_ref().map(|s| &s.popover)
     }

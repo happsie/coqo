@@ -316,18 +316,18 @@ impl SkeletonReview {
         self.skeleton.as_deref()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn files(&self) -> &[SkeletonFile] {
         &self.files
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     /// The diff the code shows in.
     pub fn view(&self) -> &Entity<DiffView> {
         &self.view
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn compare(&self) -> Compare {
         self.compare
     }
@@ -340,12 +340,12 @@ impl SkeletonReview {
         self.open_decision.as_deref()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn own_words(&self) -> Option<&Entity<PromptInput>> {
         self.own_words.as_ref()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn composer_input(&self) -> Option<&Entity<PromptInput>> {
         self.composer.as_ref().map(|c| &c.input)
     }
@@ -355,12 +355,12 @@ impl SkeletonReview {
         self.composer.as_ref().map(|c| &c.at)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn note_input(&self) -> Option<&Entity<PromptInput>> {
         self.note.as_ref()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     /// The code editor, while a file's proposed text is being edited.
     pub fn stub_editor(&self) -> Option<&Entity<CodeEditor>> {
         self.edit.as_ref().map(|e| &e.editor)
@@ -373,24 +373,24 @@ impl SkeletonReview {
             .is_some_and(|s| s.review.edited.iter().any(|e| e == id))
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn busy(&self) -> Option<Busy> {
         self.busy
     }
 
     /// The element the review is on (the shown file's).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn current(&self) -> Option<&str> {
         self.current.as_deref()
     }
 
     /// What each element needs on screen to be seen.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn probes(&self) -> &HashMap<String, Vec<Probe>> {
         &self.probes
     }
@@ -486,7 +486,7 @@ impl SkeletonReview {
     }
 
     /// The footer's reason beside Approve, as shown.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn reason_text(&self) -> String {
         self.approve_blocked()
             .unwrap_or_else(|| "Every decision answered and every file seen".to_owned())

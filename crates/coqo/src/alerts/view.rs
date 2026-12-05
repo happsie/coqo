@@ -11,7 +11,7 @@ use coqo_protocol::methods::workspace::WorkspaceId;
 use coqo_ui::{
     ActiveTokens as _, Appearance, Rgb,
     gpui::{
-        AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement as _,
+        AnyElement, App, FontWeight, InteractiveElement as _, IntoElement as _,
         ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
         div, prelude::FluentBuilder as _, px,
     },
@@ -412,7 +412,7 @@ pub fn toast(alert: &Alert, open: OnAlert, later: OnClick, cx: &App) -> AnyEleme
 }
 
 /// The element id of the `ix`th row of the alert center, top to bottom.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn row_id(ix: usize) -> ElementId {
+#[cfg(test)]
+pub fn row_id(ix: usize) -> coqo_ui::gpui::ElementId {
     ("alert", ix).into()
 }

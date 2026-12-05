@@ -396,7 +396,7 @@ impl WorktreeSwitcher {
     }
 
     /// Whether the list is open.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn is_open(&self) -> bool {
         self.open
     }
@@ -407,37 +407,37 @@ impl WorktreeSwitcher {
     }
 
     /// Whether a list, an add or a remove is in flight.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn is_busy(&self) -> bool {
         self.loading || self.busy
     }
 
     /// Why the last request failed.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
     /// A removal waiting for the user.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn pending_removal(&self) -> Option<&PendingRemoval> {
         self.removal.as_ref()
     }
 
     /// The form's branch field, while it is open.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn form_branch(&self) -> Option<Entity<PromptInput>> {
         self.form.as_ref().map(|f| f.branch.clone())
     }
 
     /// The form's base, while it is open.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn form_base(&self) -> Option<&str> {
         self.form.as_ref().map(|f| f.base.as_str())
     }
 
     /// The base dropdown's filter, while it is open.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn base_filter(&self) -> Option<Entity<PromptInput>> {
         self.form
             .as_ref()

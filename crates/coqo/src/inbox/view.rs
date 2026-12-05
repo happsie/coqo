@@ -148,7 +148,7 @@ impl InboxTab {
     }
 
     /// The filters in force.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn filters(&self) -> &Filters {
         &self.filters
     }
@@ -163,13 +163,13 @@ impl InboxTab {
     }
 
     /// The selected row.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn selected(&self) -> Option<&ChangeRef> {
         self.selected.as_ref()
     }
 
     /// The rows listed, top to bottom, and the sections with their counts.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn listed_rows(&self) -> Vec<ChangeRef> {
         self.items
             .iter()
@@ -181,7 +181,7 @@ impl InboxTab {
     }
 
     /// The sections listed, with their counts.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn listed_sections(&self) -> Vec<(SectionKey, usize)> {
         self.items
             .iter()

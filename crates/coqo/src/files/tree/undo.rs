@@ -59,13 +59,13 @@ fn capitalised(s: &str) -> String {
 
 impl FileTree {
     /// The window's history.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn history(&self) -> &Entity<History> {
         &self.history
     }
 
     /// The toast shown now, if any.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn toast(&self) -> Option<&str> {
         self.toast.as_deref()
     }

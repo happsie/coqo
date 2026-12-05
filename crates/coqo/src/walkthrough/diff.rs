@@ -329,7 +329,7 @@ impl StepOverlay {
     }
 
     /// The marks shown.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn marks(&self) -> Vec<DiffMark> {
         self.state.borrow().marks.clone()
     }

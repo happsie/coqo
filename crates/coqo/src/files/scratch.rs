@@ -363,31 +363,31 @@ impl ScratchEditor {
     }
 
     /// What the tab shows.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn content(&self) -> &Content {
         &self.content
     }
 
     /// The editor, once the text is there.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn editor(&self) -> Option<&Entity<CodeEditor>> {
         self.editor.as_ref()
     }
 
     /// The scratch file's id.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn id(&self) -> &ScratchId {
         &self.id
     }
 
     /// The tab's title.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn title(&self) -> &str {
         &self.title
     }
 
     /// The highlighted language, `None` for plain text.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn language(&self) -> Option<&str> {
         self.language.as_deref()
     }
@@ -398,13 +398,13 @@ impl ScratchEditor {
     }
 
     /// The Save as… field, while it is open.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn save_as_input(&self) -> Option<&Entity<PromptInput>> {
         self.save_as.as_ref().map(|s| &s.input)
     }
 
     /// Why the last Save as… failed.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn save_as_error(&self) -> Option<&str> {
         self.save_as.as_ref().and_then(|s| s.error.as_deref())
     }

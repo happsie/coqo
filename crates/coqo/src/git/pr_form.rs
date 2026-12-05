@@ -175,7 +175,7 @@ impl PrForm {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }
@@ -185,27 +185,27 @@ impl PrForm {
         self.open.as_ref().map(|o| o.root)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn target(&self) -> Option<&Target> {
         self.open.as_ref().map(|o| &o.target)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn step(&self) -> Option<Step> {
         self.open.as_ref().map(|o| o.step)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn note(&self) -> Option<&str> {
         self.note.as_deref()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn title_input(&self) -> &Entity<PromptInput> {
         &self.title
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn body_input(&self) -> &Entity<PromptInput> {
         &self.body
     }

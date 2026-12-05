@@ -245,7 +245,7 @@ impl GitPane {
     }
 
     /// Whether the branch picker is open.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn is_picker_open(&self) -> bool {
         self.picker_open
     }
@@ -295,7 +295,7 @@ impl GitPane {
     }
 
     /// The "New branch" form's name field, while it is open.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn new_branch_input(&self) -> Option<Entity<PromptInput>> {
         self.new_branch.as_ref().map(|f| f.name.clone())
     }
@@ -318,7 +318,7 @@ impl GitPane {
     }
 
     /// The discard waiting for a yes, if any.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn pending_discard(&self) -> Option<&PendingDiscard> {
         self.pending_discard.as_ref()
     }
@@ -441,12 +441,12 @@ impl GitPane {
         &self.model
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn message_input(&self) -> &Entity<PromptInput> {
         &self.message
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn pr_form(&self) -> &Entity<PrForm> {
         &self.pr_form
     }
@@ -508,7 +508,7 @@ impl GitPane {
         .into_any_element()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn drafter(&self) -> &Entity<CommitDrafter> {
         &self.drafter
     }
@@ -519,7 +519,7 @@ impl GitPane {
     }
 
     /// The rows of `group` in the shown root, top to bottom.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn rows(&self, group: Group, cx: &App) -> Vec<StatusEntry> {
         let Some(root) = self.root(cx).and_then(|r| self.model.read(cx).root(r)) else {
             return Vec::new();

@@ -347,14 +347,14 @@ impl ReviewState {
 
     /// The sessions the daemon records as the last to change this diff's
     /// files, most recent first.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn changed_by(&self) -> &[SessionChange] {
         &self.changed_by
     }
 
     /// Show `sessions` as the ones that changed the files (offscreen
     /// renders, with no daemon).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn set_changed_by(&mut self, sessions: Vec<SessionChange>, cx: &mut Context<Self>) {
         self.changed_by = sessions;
         cx.notify();
@@ -484,25 +484,25 @@ impl ReviewState {
     }
 
     /// Whether the send popover is open.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn is_sending_open(&self) -> bool {
         self.send.is_some()
     }
 
     /// Where the popover sends to.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn send_target(&self) -> Option<&AskTarget> {
         self.send.as_ref().map(|s| &s.target)
     }
 
     /// The chat the popover says made the change, if any.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn send_origin(&self) -> Option<&SessionId> {
         self.send.as_ref().and_then(|s| s.origin.as_ref())
     }
 
     /// The popover's error, if it shows one.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn send_error(&self) -> Option<&str> {
         self.send.as_ref().and_then(|s| s.error.as_deref())
     }
@@ -634,7 +634,7 @@ impl ReviewState {
         Some((store.agent_name(&sent.session, cx), sent.count))
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn store(&self) -> &Entity<WorkspaceThreads> {
         &self.store
     }
@@ -650,13 +650,13 @@ impl ReviewState {
     }
 
     /// The field of the comment being edited.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn edit_input(&self) -> Option<&Entity<PromptInput>> {
         self.editing.as_ref().map(|(_, _, input, _)| input)
     }
 
     /// The last failure, as shown.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn error(&self) -> Option<&str> {
         self.error.as_ref().map(|(_, e)| e.as_str())
     }
@@ -774,7 +774,7 @@ impl ReviewState {
     }
 
     /// Why "Add to review" is refused now, if it is.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn composer_blocked(&self) -> Option<&str> {
         self.composer_blocked.as_deref()
     }
@@ -2226,7 +2226,7 @@ impl ThreadCard {
     }
 
     /// Its state (the reply fields).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn state(&self) -> &Entity<ReviewState> {
         &self.overlay.state
     }

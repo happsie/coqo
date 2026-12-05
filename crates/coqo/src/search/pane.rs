@@ -231,37 +231,37 @@ impl SearchPane {
 
     // ---- accessors (tests and the shell) -------------------------------------
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn query_input(&self) -> &Entity<PromptInput> {
         &self.query
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn replace_input(&self) -> &Entity<PromptInput> {
         &self.replace
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn results(&self) -> &[FileResult] {
         &self.results
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn status(&self) -> &Status {
         &self.status
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn confirm(&self) -> Option<Confirm> {
         self.confirm
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn note(&self) -> Option<&str> {
         self.note.as_deref()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn is_replacing(&self) -> bool {
         self.replacing
     }
@@ -277,7 +277,7 @@ impl SearchPane {
     }
 
     /// Show `results` and `status` without a daemon, for screenshots.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn set_for_screenshot(
         &mut self,
         query: &str,

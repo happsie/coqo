@@ -97,12 +97,12 @@ impl NavHistory {
         Some(to)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn can_back(&self) -> bool {
         !self.back.is_empty()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn can_forward(&self) -> bool {
         !self.forward.is_empty()
     }

@@ -446,7 +446,7 @@ impl WorkspaceThreads {
     }
 
     /// Whether the first list arrived.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn is_loaded(&self) -> bool {
         self.loaded
     }

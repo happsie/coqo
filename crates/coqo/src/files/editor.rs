@@ -589,7 +589,7 @@ impl FileEditor {
     }
 
     /// What the tab shows.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn content(&self) -> &Content {
         &self.content
     }
@@ -605,7 +605,7 @@ impl FileEditor {
     }
 
     /// Whether every edit of this tab reached the daemon.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn is_synced(&self) -> bool {
         self.session.as_ref().is_some_and(|s| s.replica.is_synced())
     }
@@ -618,7 +618,7 @@ impl FileEditor {
     }
 
     /// The bar above the editor, if any.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn notice(&self) -> Option<&Notice> {
         self.notice.as_ref()
     }
@@ -2314,7 +2314,7 @@ impl FileEditor {
     }
 
     /// The ask popover, if open.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn ask_popover(&self) -> Option<&Entity<AskPopover>> {
         self.ask.as_ref().map(|(ask, _)| ask)
     }
@@ -2327,7 +2327,7 @@ impl FileEditor {
     }
 
     /// The popover, if open.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn popover(&self) -> Option<&Entity<QuestionPopover>> {
         self.popover.as_ref().map(|(popover, _)| popover)
     }
