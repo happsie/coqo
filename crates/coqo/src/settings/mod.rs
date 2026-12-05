@@ -14,8 +14,10 @@
 //!
 //! [`set`] applies the value at once (observers of [`Settings`] hear it) and
 //! writes it through the daemon, which keeps the file's comments. Until the
-//! first answer, the user's file is read directly ([`load`]), so the theme
-//! is right from the first frame.
+//! daemon has answered the write, it stays applied over every snapshot, so
+//! one fetched before the write reached the daemon can't put the old value
+//! back (#698). Until the first answer, the user's file is read directly
+//! ([`load`]), so the theme is right from the first frame.
 //!
 //! The settings page is [`page`]; the theme follows `appearance.theme`
 //! ([`init`]).
@@ -129,6 +131,19 @@ pub struct Settings {
     local: BTreeMap<String, Value>,
     /// Why the last write failed, for the settings page.
     error: Option<String>,
+    /// The writes the daemon hasn't answered yet, oldest first.
+    in_flight: Vec<Write>,
+    /// The id of the next write.
+    next_write: u64,
+}
+
+/// A [`set`] the daemon hasn't answered yet.
+#[derive(Debug, Clone, PartialEq)]
+struct Write {
+    id: u64,
+    key: String,
+    value: Option<Value>,
+    workspace: Option<WorkspaceId>,
 }
 
 impl Global for Settings {}
@@ -198,6 +213,43 @@ impl Settings {
             .filter(|s| !s.is_empty())
             .unwrap_or(crate::themes::SYSTEM)
             .to_owned()
+    }
+
+    /// Apply a write now and keep it until [`Self::written`].
+    fn start_write(
+        &mut self,
+        key: &str,
+        value: Option<Value>,
+        workspace: Option<WorkspaceId>,
+    ) -> u64 {
+        let id = self.next_write;
+        self.next_write += 1;
+        self.apply(key, value.clone(), workspace.as_ref());
+        self.error = None;
+        self.in_flight.push(Write {
+            id,
+            key: key.to_owned(),
+            value,
+            workspace,
+        });
+        id
+    }
+
+    /// The daemon answered write `id`: a snapshot fetched from now on has
+    /// it (or, if it failed, the daemon's values are right).
+    fn written(&mut self, id: u64) {
+        self.in_flight.retain(|w| w.id != id);
+    }
+
+    /// Take the daemon's `snapshot`, with the writes it may not have yet
+    /// applied over it: it can have been read before they reached the
+    /// daemon.
+    fn receive(&mut self, snapshot: GetResult) {
+        self.snapshot = Some(snapshot);
+        for w in std::mem::take(&mut self.in_flight) {
+            self.apply(&w.key, w.value.clone(), w.workspace.as_ref());
+            self.in_flight.push(w);
+        }
     }
 
     /// Put `value` into the snapshot's user or workspace file, as the
@@ -292,14 +344,18 @@ pub fn set_then(
     workspace: Option<WorkspaceId>,
     after: impl FnOnce(&mut App) + 'static,
 ) {
-    set_global(cx, |s| {
-        s.apply(key, value.clone(), workspace.as_ref());
-        s.error = None;
-    });
     let Some(daemon) = Daemon::global(cx) else {
+        set_global(cx, |s| {
+            s.apply(key, value.clone(), workspace.as_ref());
+            s.error = None;
+        });
         after(cx);
         return;
     };
+    let mut id = 0;
+    set_global(cx, |s| {
+        id = s.start_write(key, value.clone(), workspace.clone())
+    });
     let write = daemon.read(cx).request::<setm::Set>(setm::SetParams {
         key: key.to_owned(),
         value,
@@ -309,6 +365,7 @@ pub fn set_then(
     cx.spawn(async move |cx| {
         let result = write.await;
         cx.update(|cx| {
+            set_global(cx, |s| s.written(id));
             if let Err(e) = result {
                 let message = match &e {
                     crate::daemon::DaemonError::Rpc(e) => e.message.clone(),
@@ -460,7 +517,7 @@ impl SettingsSync {
         self._fetch = Some(cx.spawn(async move |_, cx| {
             let result = got.await;
             cx.update(|cx| match result {
-                Ok(snapshot) => set_global(cx, |s| s.snapshot = Some(snapshot)),
+                Ok(snapshot) => set_global(cx, |s| s.receive(snapshot)),
                 Err(e) => eprintln!("coqo: cannot get the settings: {e:?}"),
             });
         }));
