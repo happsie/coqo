@@ -1687,8 +1687,9 @@ fn undoes_and_redoes_file_operations_in_the_tree() {
     });
     ui.press(UNDO);
     ui.wait_for_toast("Undid delete of “README.md”");
-    ui.wait_for("README.md restored again", |_| {
-        fixture.project.join("README.md").is_file()
+    // On disk and in the tree: its row is used below (#904).
+    ui.wait_for("README.md restored again", |ui| {
+        fixture.project.join("README.md").is_file() && ui.names().contains(&"README.md".to_owned())
     });
 
     // A new, empty file: undo removes it (its tab says it's gone); redo
@@ -1789,6 +1790,14 @@ fn undoing_a_copy_with_unsaved_edits_keeps_it_until_confirmed() {
     });
     ui.press("escape");
     assert!(matches!(ui.next_undo(), Some(FileOp::Copy { .. })));
+    // The name field may have been a placeholder row, shown before the
+    // folder's listing had the copy (#662); Escape takes it away. Open the
+    // copy once the listing has it (#904).
+    ui.wait_for("README copy.md listed", |ui| {
+        ui.rows()
+            .iter()
+            .any(|r| r.path == "README copy.md" && !r.editing)
+    });
     let copy = ui.open_file("README copy.md");
     ui.type_at(&copy, 0, "x");
     ui.wait_for("the edit", |ui| ui.dirty(&copy));
