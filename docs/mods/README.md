@@ -283,7 +283,10 @@ stdin (from Coqo) and stdout (to Coqo). Nothing else may go to stdout: a
 line that isn't a JSON-RPC message goes to the log as `stdout: …` and is
 dropped. Use stderr or `log` for diagnostics. A line over 4 MiB, or an
 answer to a request Coqo never sent, is a protocol violation: Coqo kills the
-process and restarts it as a crash.
+process and restarts it as a crash. **Keep reading stdin**, even while busy:
+over 16 MiB waiting for the mod to read is a violation too, and a
+subscription whose events find 4 MiB waiting ends with
+`coqo/subscriptionEnded` (`RESUME_GAP`; subscribe again with `since`).
 
 **Environment.** The mod starts with an allowlist of variables, not Coqo's:
 `PATH` (the user's login-shell `PATH`), `HOME`, `USER`, `LOGNAME`, `SHELL`,
@@ -505,6 +508,10 @@ notify("status/set", {
   workspace's values go when it closes.
 - `onClick`: any action but `event` (a status item has no view); use a
   `command` to have the mod decide.
+- `onClick` is at most 8 KiB of JSON; `workspace` must be an open one, and
+  one item has values for at most 32 workspaces.
+- At most 20 `status/set`s a second: the rest are dropped (the log says so
+  once). Set what changed, not the same value in a loop.
 - A refused `status/set` (an undeclared item, a long text, an `event`) is a
   warning in the log; nothing changes.
 - Items are cleared when the process goes. **Set them again after every

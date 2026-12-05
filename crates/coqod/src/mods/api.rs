@@ -20,9 +20,13 @@
 //! - **Mod-only methods** are served here: the keychain (`mod/secret*`) on
 //!   the daemon's [`Secrets`], under the key `mod.<id>:<name>` only. Values
 //!   are [`Secret`](coqo_protocol::Secret)s and never logged.
-//! - **Limits:** [`MAX_IN_FLIGHT`] requests waiting for an answer and
-//!   [`MAX_SUBSCRIPTIONS`] subscriptions per process; over that,
-//!   [`MOD_BUSY`](codes::MOD_BUSY).
+//! - **Limits:** [`MAX_IN_FLIGHT`] requests waiting for an answer (each
+//!   until its answer is written to the mod, so a mod that doesn't read
+//!   can't pile up answers) and [`MAX_SUBSCRIPTIONS`] subscriptions per
+//!   process; over that, [`MOD_BUSY`](codes::MOD_BUSY). A subscription
+//!   whose event doesn't fit in what may wait for the mod
+//!   ([`EVENTS_QUEUED_BYTES`](super::EVENTS_QUEUED_BYTES)) ends as lagged:
+//!   `coqo/subscriptionEnded` with `RESUME_GAP`, and a line in its log.
 //!
 //! - **Writes** (#938) are [`ModWrites`]'s: a router write's paths and
 //!   options are checked after the gate grants it and before it goes on;
@@ -60,6 +64,7 @@ use tokio::sync::{OnceCell, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use super::conn::{Queued, human_bytes};
 use super::{ModConn, ModHandler, ModLaunch, ModWrites, OwnSecrets};
 
 /// Requests a mod process may have waiting for an answer at once.
@@ -456,6 +461,7 @@ impl Api {
             Arc::clone(&session.conn),
             Arc::clone(&session.subs),
             subscription,
+            p.topic.clone(),
             answered,
         ));
         table.live.insert(id, (p.topic, task));
@@ -511,11 +517,13 @@ impl Api {
 }
 
 /// Pass a subscription's events to the mod, after the answer that gave it
-/// its id; then say it ended, unless the mod unsubscribed or went.
+/// its id; then say it ended, unless the mod unsubscribed or went. An
+/// event that doesn't fit in what may wait for the mod ends it as lagged.
 async fn forward(
     conn: Arc<ModConn>,
     table: SharedSubs,
     mut subscription: Subscription<AnyTopic>,
+    topic: String,
     answered: oneshot::Receiver<()>,
 ) {
     if answered.await.is_err() {
@@ -523,6 +531,8 @@ async fn forward(
     }
     let id = subscription.id();
     let error = loop {
+        // Where the mod may resume: the last event it was given.
+        let resume_from = subscription.resume_from();
         match subscription.next().await {
             Some(Ok(event)) => {
                 let params = EventParams {
@@ -530,10 +540,18 @@ async fn forward(
                     seq: event.seq,
                     event: event.event,
                 };
-                conn.notify(
-                    builtin::Event::NAME,
-                    to_value(params).unwrap_or(Value::Null),
-                );
+                let params = to_value(params).unwrap_or(Value::Null);
+                if conn.notify_event(builtin::Event::NAME, params) == Queued::Behind {
+                    let waiting = human_bytes(conn.events_limit());
+                    conn.log(
+                        LogLevel::Warn,
+                        &format!(
+                            "Ended the subscription to {topic}: the mod fell behind reading \
+                             its stdin (over {waiting} was waiting for it)"
+                        ),
+                    );
+                    break Some(rpc_error(ProtocolError::Lagged { resume_from }));
+                }
             }
             Some(Err(e)) => break Some(rpc_error(e)),
             None => break None,
@@ -607,11 +625,13 @@ impl ModHandler for ModApi {
             );
             return Box::pin(std::future::ready(Err(busy)));
         };
+        // The slot is the request's until its answer is written: a mod
+        // that doesn't read has at most this many answers waiting.
+        conn.hold_until_answered(waiting);
         // A subscription's events follow its answer.
         let answered = (gate == Gate::Subscribe).then(|| conn.after_answer());
         let api = Arc::clone(&self.0);
         Box::pin(async move {
-            let _waiting = waiting;
             match gate {
                 Gate::Call(allowed) => {
                     let answer = match allowed.kind {

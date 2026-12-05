@@ -53,9 +53,13 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::conn::{CallError, ModConn, ModHandler, NoHandler, Wiring, human};
+use super::conn::{
+    CallError, EVENTS_QUEUED_BYTES, MAX_QUEUED_BYTES, ModConn, ModHandler, NoHandler, QueueLimits,
+    Wiring, human,
+};
 use super::modlog::ModLog;
 use super::settings::ModSettingsSource;
+use super::status::MAX_STATUS_WORKSPACES;
 use super::{ModChanges, ModLaunch, ModRuntime, RuntimeState};
 
 /// Where the host reads a mod's settings at each handshake (#944).
@@ -126,6 +130,15 @@ pub struct HostConfig {
     /// Where `mods/search` finds GitHub's API. `None`: github.com. Tests
     /// point it at a fake on a loopback address (plain `http`).
     pub github_api: Option<String>,
+    /// How many bytes Coqo may have waiting for a mod to read on its
+    /// stdin; over that is a protocol violation ([`MAX_QUEUED_BYTES`]).
+    pub max_queued_bytes: usize,
+    /// How many bytes may be waiting before a subscription's events stop
+    /// and it ends as lagged ([`EVENTS_QUEUED_BYTES`]).
+    pub events_queued_bytes: usize,
+    /// How many workspaces one status item may have values for
+    /// ([`MAX_STATUS_WORKSPACES`]).
+    pub status_workspaces: usize,
 }
 
 impl Default for HostConfig {
@@ -151,6 +164,9 @@ impl Default for HostConfig {
             environment: None,
             managed: None,
             github_api: None,
+            max_queued_bytes: MAX_QUEUED_BYTES,
+            events_queued_bytes: EVENTS_QUEUED_BYTES,
+            status_workspaces: MAX_STATUS_WORKSPACES,
         }
     }
 }
@@ -170,6 +186,9 @@ impl fmt::Debug for HostConfig {
             .field("environment", &self.environment.as_ref().map(Vec::len))
             .field("managed", &self.managed.is_some())
             .field("github_api", &self.github_api)
+            .field("max_queued_bytes", &self.max_queued_bytes)
+            .field("events_queued_bytes", &self.events_queued_bytes)
+            .field("status_workspaces", &self.status_workspaces)
             .finish()
     }
 }
@@ -478,6 +497,10 @@ impl ModRuntime for Host {
                     initialize_timeout: self.config.initialize_timeout,
                     shutdown_timeout: self.config.shutdown_timeout,
                     max_restarts: self.config.restart.max_restarts,
+                    limits: QueueLimits {
+                        max: self.config.max_queued_bytes,
+                        events: self.config.events_queued_bytes,
+                    },
                 };
                 Some(tokio::spawn(driver.run(child, stop.clone())))
             }
@@ -543,6 +566,8 @@ struct Driver {
     initialize_timeout: Duration,
     shutdown_timeout: Duration,
     max_restarts: Option<u32>,
+    /// How much may wait for each process to read.
+    limits: QueueLimits,
 }
 
 /// A process's handshake: done (with the settings it was given, and what
@@ -636,6 +661,7 @@ impl Driver {
                                     log: Arc::clone(&self.log),
                                     handler: self.handler(),
                                     violations: violations_tx.clone(),
+                                    limits: self.limits,
                                 },
                             );
                             current = Some((Arc::clone(&conn), pid));
@@ -976,6 +1002,9 @@ run = ["sh", "mod.sh"]
         assert_eq!(config.stop_timeout, Duration::from_secs(3));
         assert_eq!(config.view_event_timeout, Duration::from_secs(10));
         assert_eq!(config.command_timeout, Duration::from_secs(30));
+        assert_eq!(config.max_queued_bytes, 16 * 1024 * 1024);
+        assert_eq!(config.events_queued_bytes, 4 * 1024 * 1024);
+        assert_eq!(config.status_workspaces, 32);
     }
 
     #[test]

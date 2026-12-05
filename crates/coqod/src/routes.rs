@@ -96,7 +96,26 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     // as each process runs.
     let mcp_tool_service = McpToolService::new();
     let mod_tools = mods::ModTools::new(&mcp_tool_service, ctx.mod_host.tool_timeout);
-    let status_items = mods::StatusItems::new();
+    // Values for open workspaces only (#1021), asked of the service,
+    // held weakly as the rest of the mods' wiring is (#859).
+    let open_workspaces = Arc::downgrade(&workspaces);
+    let status_items = mods::StatusItems::new(
+        Arc::new(move |id: String| {
+            let workspaces = open_workspaces.clone();
+            Box::pin(async move {
+                let Some(workspaces) = workspaces.upgrade() else {
+                    return false;
+                };
+                workspaces
+                    .get(coqo_protocol::methods::workspace::WorkspaceParams {
+                        id: coqo_protocol::methods::workspace::WorkspaceId(id),
+                    })
+                    .await
+                    .is_ok_and(|info| info.open)
+            })
+        }),
+        ctx.mod_host.status_workspaces,
+    );
     // A closed workspace's status values go with it (#1000).
     status_items.follow_closings(workspaces.closings(), ctx.shutdown.clone());
     // Mods' writes (#938): served once the services below exist.
