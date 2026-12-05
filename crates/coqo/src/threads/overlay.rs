@@ -631,7 +631,6 @@ impl ReviewState {
         Some((store.agent_name(&sent.session, cx), sent.count))
     }
 
-    #[cfg(test)]
     pub fn store(&self) -> &Entity<WorkspaceThreads> {
         &self.store
     }
