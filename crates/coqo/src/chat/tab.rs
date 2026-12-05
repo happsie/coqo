@@ -259,7 +259,7 @@ impl ChatTab {
     }
 
     /// The composer.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn composer(&self) -> &Entity<PromptInput> {
         &self.composer
     }

@@ -56,7 +56,6 @@ use coqo_agents::SessionManager;
 use coqo_git::{ErrorKind as GitErrorKind, Git, GitError, Removal, Repo};
 use coqo_githost::remote::RemoteKey;
 use coqo_githost::{ChangeRef, ChangeState, GitHostError, ProviderKind, RepoRef};
-use coqo_kernel::Service as _;
 use coqo_protocol::methods::agents::{AgentState, ListSessionsParams};
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::inbox::{self as im};
@@ -70,7 +69,6 @@ use tokio_util::sync::CancellationToken;
 use crate::buffers::BufferService;
 use crate::inbox::{InboxService, Managed, change_key};
 use crate::workspace::WorkspaceService;
-use coqo_kernel::Registries;
 
 #[cfg(test)]
 mod tests;
@@ -89,26 +87,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Where the `coqo.git` service comes from.
-pub type GitSource = Arc<dyn Fn() -> Result<Arc<Git>, ErrorObject> + Send + Sync>;
 /// Reads `inbox.worktree_grace_h`.
 pub type GraceSource = Arc<dyn Fn() -> u64 + Send + Sync>;
-
-/// The `coqo.git` service in the daemon's registries.
-pub fn git_from(registries: &Registries) -> GitSource {
-    let registries = registries.clone();
-    Arc::new(move || {
-        registries
-            .services
-            .consume::<Git>(&Git::service_ref())
-            .map_err(|e| {
-                ErrorObject::new(
-                    codes::NOT_A_REPOSITORY,
-                    format!("git is not available: the coqo.git service is not registered ({e})"),
-                )
-            })
-    })
-}
 
 /// What stops a worktree from being updated or removed, besides what git
 /// says of its files.
@@ -204,7 +184,8 @@ pub struct PrWorktreeConfig {
     /// The workspaces: worktrees are opened as workspaces.
     pub workspaces: Arc<WorkspaceService>,
     /// The `coqo.git` service.
-    pub git: GitSource,
+    /// `coqo.git`, or why it is off ([`crate::git::resolve_git`]).
+    pub git: Result<Arc<Git>, ErrorObject>,
     /// Agents and unsaved buffers.
     pub guards: Arc<dyn Guards>,
     /// The cleanup grace period, hours.
@@ -223,7 +204,7 @@ impl std::fmt::Debug for PrWorktreeConfig {
 pub struct PrWorktrees {
     inbox: Arc<InboxService>,
     workspaces: Arc<WorkspaceService>,
-    git: GitSource,
+    git: Result<Arc<Git>, ErrorObject>,
     guards: Arc<dyn Guards>,
     grace_h: GraceSource,
     dir: PathBuf,
@@ -448,7 +429,7 @@ impl PrWorktrees {
     }
 
     fn git(&self) -> Result<Arc<Git>, ErrorObject> {
-        (self.git)()
+        self.git.clone()
     }
 
     /// Run `f` on a blocking thread.
@@ -460,24 +441,6 @@ impl PrWorktrees {
         tokio::task::spawn_blocking(f)
             .await
             .map_err(|e| ErrorObject::internal(format!("git task failed: {e}")))?
-    }
-
-    /// The workspaces open on the folder `dir` (the first root in it).
-    async fn workspaces_in(&self, dir: &Path) -> Result<Vec<WorkspaceId>, ErrorObject> {
-        let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-        Ok(self
-            .workspaces
-            .list()
-            .await?
-            .workspaces
-            .into_iter()
-            .filter(|w| {
-                w.roots
-                    .first()
-                    .is_some_and(|r| Path::new(&r.path).starts_with(&dir))
-            })
-            .map(|w| w.id)
-            .collect())
     }
 
     async fn open_workspace(&self, path: &str, label: &str) -> Result<WorkspaceId, ErrorObject> {
@@ -792,7 +755,7 @@ impl PrWorktrees {
             })
             .await?
         };
-        let workspaces = self.workspaces_in(&path).await?;
+        let workspaces = self.workspaces.workspaces_in(&path).await?;
         let busy = pm::WorktreeBusy {
             dirty,
             agent_running: self.guards.agent_running(&workspaces, &path),
@@ -975,7 +938,11 @@ impl PrWorktrees {
         let Ok(git) = self.git() else {
             return false;
         };
-        let workspaces = self.workspaces_in(&path).await.unwrap_or_default();
+        let workspaces = self
+            .workspaces
+            .workspaces_in(&path)
+            .await
+            .unwrap_or_default();
         if self.guards.agent_running(&workspaces, &path) || self.guards.unsaved(&workspaces) {
             return false;
         }
@@ -1095,7 +1062,7 @@ pub fn open(
     let svc = PrWorktrees::new(PrWorktreeConfig {
         inbox,
         workspaces,
-        git: git_from(&ctx.registries),
+        git: crate::git::resolve_git(&ctx.registries),
         guards,
         grace_h: Arc::new(move || {
             settings

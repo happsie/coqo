@@ -237,8 +237,8 @@ pub struct KnownWorkspaces {
     list: Vec<WorkspaceInfo>,
     loaded: bool,
     first_window: Option<FirstWindow>,
-    #[cfg_attr(not(test), allow(dead_code))]
-    feed: Entity<Resumable<ListResult, WorkspaceEvent>>,
+    /// The feed, kept alive here: its subscription does not own it.
+    _feed_entity: Entity<Resumable<ListResult, WorkspaceEvent>>,
     _feed: Subscription,
 }
 
@@ -317,7 +317,7 @@ impl KnownWorkspaces {
             list: Vec::new(),
             loaded: false,
             first_window: Some(first_window),
-            feed,
+            _feed_entity: feed,
             _feed: subscription,
         }
     }
@@ -358,9 +358,9 @@ impl KnownWorkspaces {
     }
 
     /// The feed behind the list, for its `seq` and snapshot count.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn feed(&self) -> &Entity<Resumable<ListResult, WorkspaceEvent>> {
-        &self.feed
+        &self._feed_entity
     }
 
     fn update(&mut self, update: &Update<ListResult, WorkspaceEvent>, cx: &mut Context<Self>) {
@@ -964,7 +964,7 @@ impl Workspaces {
 
     /// Whether the window follows its workspace's file changes (the daemon
     /// watches it).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn is_watching(&self) -> bool {
         self._changes.is_some()
     }

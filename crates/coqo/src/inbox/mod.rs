@@ -264,7 +264,7 @@ impl Inbox {
     }
 
     /// Whether `inbox/focus` last said the inbox is on screen.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn is_focused(&self) -> bool {
         self.focused
     }

@@ -759,7 +759,7 @@ impl BlameCard {
     }
 
     /// Whether the details came.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn is_loaded(&self) -> bool {
         matches!(self.details, Some(Ok(_)))
     }

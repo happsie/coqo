@@ -184,17 +184,17 @@ impl TerminalView {
     }
 
     /// The font size in effect.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn font_size(&self) -> Pixels {
         self.font_size
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn state(&self) -> &ViewState {
         &self.state
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn screen(&self) -> &Screen {
         &self.screen
     }

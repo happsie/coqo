@@ -337,3 +337,53 @@ fn language_servers_screenshots() {
         println!("wrote {}", path.display());
     }
 }
+
+#[test]
+fn the_page_follows_the_windows_workspace() {
+    struct KeepAlive(#[allow(dead_code)] Entity<crate::workspace::Workspaces>);
+    impl coqo_ui::gpui::Global for KeepAlive {}
+    use crate::workspace::{Workspaces, WorkspacesEvent};
+    use coqo_protocol::methods::workspace::{RootId, WorkspaceInfo, WorkspaceRoot};
+    let info = |id: &str| WorkspaceInfo {
+        id: WorkspaceId(id.into()),
+        name: id.into(),
+        roots: vec![WorkspaceRoot {
+            id: RootId(0),
+            name: id.into(),
+            path: format!("/tmp/{id}"),
+        }],
+        created_at: 0,
+        last_opened_at: 0,
+        open: true,
+        project: None,
+        rail_position: None,
+    };
+    let cx = TestAppContext::single();
+    let (window, page) = cx.update(|cx| {
+        coqo_ui::init(Appearance::Dark, cx);
+        coqo_ui::open_window(WindowOptions::default(), cx, |window, cx| {
+            let workspaces = cx.new(|cx| Workspaces::new(window, cx));
+            // The window's registry holds it only weakly: keep it alive.
+            cx.set_global(KeepAlive(workspaces));
+            cx.new(|cx| LanguageServersPage::new(window, cx))
+        })
+        .unwrap()
+    });
+    let workspaces = cx.update(|cx| {
+        cx.update_window(window, |_, window, cx| Workspaces::for_window(window, cx))
+            .unwrap()
+            .expect("the window's workspaces")
+    });
+    let switch = |id: &str| {
+        cx.update(|cx| {
+            workspaces.update(cx, |w, cx| {
+                w.set_current_for_tests(info(id), cx);
+                cx.emit(WorkspacesEvent::CurrentChanged);
+            });
+        });
+        cx.update(|cx| page.read(cx).workspace().cloned())
+    };
+    assert_eq!(cx.update(|cx| page.read(cx).workspace().cloned()), None);
+    assert_eq!(switch("w1"), Some(WorkspaceId("w1".into())));
+    assert_eq!(switch("w2"), Some(WorkspaceId("w2".into())));
+}

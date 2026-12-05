@@ -429,7 +429,7 @@ impl DiffView {
         self.viewer.visible_lines(cx)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn status(&self) -> &Status {
         &self.status
     }
@@ -461,18 +461,18 @@ impl DiffView {
     }
 
     /// The selected lines of the shown file.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn selection(&self) -> Option<&LineRange> {
         self.selection.as_ref()
     }
 
     /// A failed stage.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn mode(&self, cx: &App) -> DiffMode {
         self.viewer.mode(cx)
     }
@@ -532,7 +532,7 @@ impl DiffView {
         }));
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn loaded(
         &mut self,
         files: Vec<SourceFile>,
@@ -728,13 +728,13 @@ impl DiffView {
     }
 
     /// Whether the big diff has only some files loaded.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn is_big(&self) -> bool {
         self.big
     }
 
     /// How many files' diffs are loaded.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn loaded_count(&self) -> usize {
         self.loaded.len()
     }
@@ -929,7 +929,7 @@ impl DiffView {
     }
 
     /// Select lines of the shown file (or clear the selection).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn select_lines(&mut self, range: Option<&LineRange>, cx: &mut Context<Self>) {
         self.viewer.set_selection(range, cx);
         self.selection = self.viewer.selection(cx);
@@ -1141,13 +1141,13 @@ impl DiffView {
     }
 
     /// Whether a stage is in flight.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn is_staging(&self) -> bool {
         self.staging
     }
 
     /// The discard waiting for a yes, if any.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn pending_discard(&self) -> Option<&PendingDiscard> {
         self.pending_discard.as_ref()
     }
@@ -1165,7 +1165,7 @@ impl DiffView {
     }
 
     /// Ask before discarding hunk `ix` of the shown file.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn request_discard_hunk(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(path) = self.selected.clone() else {
             return;

@@ -42,6 +42,7 @@ pub(crate) mod ignores;
 mod index;
 mod ops;
 mod paths;
+pub(crate) use self::paths::real;
 mod project;
 mod restore;
 mod store;
@@ -615,6 +616,27 @@ impl WorkspaceService {
         // `fs/find` should have the files by the time the user asks.
         self.start_index(&info);
         Ok(info)
+    }
+
+    /// The workspaces whose first root is in the folder `dir`.
+    pub async fn workspaces_in(
+        self: &Arc<Self>,
+        dir: &Path,
+    ) -> Result<Vec<WorkspaceId>, ErrorObject> {
+        // The folder may be gone already; compare as git named it.
+        let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        Ok(self
+            .list()
+            .await?
+            .workspaces
+            .into_iter()
+            .filter(|w| {
+                w.roots
+                    .first()
+                    .is_some_and(|r| Path::new(&r.path).starts_with(&dir))
+            })
+            .map(|w| w.id)
+            .collect())
     }
 
     /// `workspace/list`.

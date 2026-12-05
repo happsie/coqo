@@ -17,7 +17,9 @@
 //! up the same way ([`Away::Asleep`]). Nothing is shown after a quick
 //! reconnect, or when nothing happened. The banner stays until dismissed.
 
-use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
+#[cfg(test)]
+use std::cell::Cell;
+use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use coqo_protocol::methods::{
     agents::{self as agm, AgentState, ChangedSinceParams, ListSessionsParams, SessionInfo},
@@ -112,17 +114,18 @@ fn write_last_seen(path: &std::path::Path, at: i64) {
 
 /// A [`LastSeenStore`] in memory.
 #[derive(Debug, Default)]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub struct MemoryLastSeen(Cell<Option<i64>>);
 
+#[cfg(test)]
 impl MemoryLastSeen {
     /// A store that remembers `at`.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn at(at: Option<i64>) -> Self {
         Self(Cell::new(at))
     }
 }
 
+#[cfg(test)]
 impl LastSeenStore for MemoryLastSeen {
     fn load(&self) -> Option<i64> {
         self.0.get()

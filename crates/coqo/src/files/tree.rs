@@ -551,20 +551,20 @@ impl FileTree {
     }
 
     /// The visible rows, top to bottom.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn rows(&self) -> &[Row] {
         &self.rows
     }
 
     /// Whether a listing is in flight, also behind rows already shown (a
     /// workspace switched back to). For measurements.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn is_listing(&self) -> bool {
         !self.loading.is_empty()
     }
 
     /// The selected row's root and path.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn selected(&self) -> Option<(RootId, &str)> {
         self.selected.as_ref().map(|(r, p)| (*r, p.as_str()))
     }
@@ -581,25 +581,25 @@ impl FileTree {
     }
 
     /// What the open context menu is for.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn menu_target(&self) -> Option<&Target> {
         self.menu.as_ref().map(|m| &m.target)
     }
 
     /// The name field in a row, and what it is for.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn name_field(&self) -> Option<(&EditKind, &Entity<PromptInput>)> {
         self.editing.as_ref().map(|e| (&e.kind, &e.input))
     }
 
     /// The delete waiting for confirmation.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn pending_delete(&self) -> Option<&PendingDelete> {
         self.pending_delete.as_ref()
     }
 
     /// The last operation's error.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn op_error(&self) -> Option<&str> {
         self.op_error.as_deref()
     }
@@ -1626,7 +1626,7 @@ impl FileTree {
     }
 
     /// The file or folder Copy remembered.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn copied(&self) -> Option<&Target> {
         self.copied.as_ref()
     }

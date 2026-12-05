@@ -186,7 +186,10 @@ pub fn revoke_on_close(manager: &SessionManager, auth: Auth, shutdown: Cancellat
                         if info.closed
                             && let Some(workspace) = &info.workspace
                         {
-                            let n = auth.revoke_session(workspace, &info.id.0);
+                            // Only what was issued by the time of the close: a reopen
+                            // since may already have a new token.
+                            let n =
+                                auth.revoke_session_through(workspace, &info.id.0, info.updated_at);
                             tracing::debug!(session = %info.id, tokens = n, "agent session closed; scope revoked");
                         }
                     }

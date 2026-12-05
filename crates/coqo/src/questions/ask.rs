@@ -163,7 +163,7 @@ impl AskPopover {
     }
 
     /// The lines it asks about (0-based, `end` exclusive).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn lines(&self) -> &Range<usize> {
         &self.lines
     }
@@ -177,7 +177,7 @@ impl AskPopover {
     }
 
     /// The chat it will ask.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn target(&self) -> &AskTarget {
         &self.target
     }
@@ -189,7 +189,7 @@ impl AskPopover {
     }
 
     /// The text field.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn input(&self) -> &Entity<PromptInput> {
         &self.input
     }

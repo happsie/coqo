@@ -200,13 +200,13 @@ impl QuestionPopover {
     }
 
     /// The chosen option.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn selected(&self) -> Option<&str> {
         self.selected.as_deref()
     }
 
     /// The reply field, if the kind takes one.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn reply(&self) -> Option<&Entity<PromptInput>> {
         self.reply.as_ref()
     }
@@ -282,7 +282,7 @@ impl QuestionPopover {
     }
 
     /// The thread's scroll position.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn thread_scroll(&self) -> &ScrollHandle {
         &self.thread_scroll
     }
@@ -299,7 +299,7 @@ impl QuestionPopover {
     }
 
     /// The agent's replies, in a thread the user started.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn replies(&self) -> Option<&Entity<ThreadReplies>> {
         self.replies.as_ref()
     }

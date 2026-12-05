@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `git/worktrees`, `git/addWorktree` and `git/removeWorktree` (#92, ADR
-//! 0028): a root's repository's worktrees, through the git mod (which
+//! 0028): a root's repository's worktrees, through `coqo-git` (which
 //! runs the user's `git worktree`).
 //!
 //! Each worktree is its own workspace: adding one opens a workspace on its
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use coqo_git::{Removal, Worktree};
 use coqo_protocol::ErrorObject;
 use coqo_protocol::methods::git::{self as gm, GitChangeKind};
-use coqo_protocol::methods::workspace::{OpenParams, WorkspaceId, WorkspaceParams};
+use coqo_protocol::methods::workspace::{OpenParams, WorkspaceParams};
 
 use super::GitService;
 
@@ -142,7 +142,7 @@ impl GitService {
             });
         }
         // The folder is gone: so are the workspaces on it.
-        let forgotten = self.workspaces_in(&path).await?;
+        let forgotten = self.workspaces.workspaces_in(&path).await?;
         for id in &forgotten {
             self.workspaces
                 .remove(WorkspaceParams { id: id.clone() })
@@ -161,24 +161,5 @@ impl GitService {
             unpushed: 0,
             forgotten,
         })
-    }
-
-    /// The workspaces whose first root is in the folder `dir`.
-    async fn workspaces_in(&self, dir: &Path) -> Result<Vec<WorkspaceId>, ErrorObject> {
-        // The folder may be gone already; compare as git named it.
-        let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-        Ok(self
-            .workspaces
-            .list()
-            .await?
-            .workspaces
-            .into_iter()
-            .filter(|w| {
-                w.roots
-                    .first()
-                    .is_some_and(|r| Path::new(&r.path).starts_with(&dir))
-            })
-            .map(|w| w.id)
-            .collect())
     }
 }

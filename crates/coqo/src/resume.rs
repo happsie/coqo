@@ -166,15 +166,24 @@ impl<S: Send + 'static, E: Send + 'static> Resumable<S, E> {
     }
 
     /// The last `seq` delivered (or the snapshot's), if any.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn last_seq(&self) -> Option<u64> {
         self.last_seq
     }
 
     /// How many snapshots were taken: one, plus one per `RESUME_GAP`.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn snapshots(&self) -> usize {
         self.snapshots
+    }
+
+    /// Take a fresh snapshot and follow from it, as after a gap: for a view
+    /// that changed its copy ahead of the daemon and was refused.
+    pub fn resnapshot(&mut self, cx: &mut Context<Self>) {
+        self.last_seq = None;
+        if self._run.is_some() {
+            self.start(cx);
+        }
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {

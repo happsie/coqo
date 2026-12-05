@@ -119,17 +119,17 @@ impl ResultsTab {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn groups(&self) -> &[Group] {
         &self.groups
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn source(&self) -> &AnsweredBy {
         &self.source
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn previews(&self) -> &[Option<String>] {
         &self.previews
     }

@@ -106,7 +106,7 @@ pub struct Writer {
     /// The session.
     pub session: SessionId,
     /// Its workspace: the change request's worktree.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub workspace: WorkspaceId,
     /// The agent's name: "Claude".
     pub agent: String,
@@ -463,6 +463,7 @@ impl PrWalkthroughPanel {
             let followed = this.update(cx, |this, cx| {
                 this.writer = Some(Writer {
                     session: session.clone(),
+                    #[cfg(test)]
                     workspace: worktree.workspace.clone(),
                     agent: provider.name.clone(),
                     info: Some(info),

@@ -471,7 +471,7 @@ impl Shell {
     }
 
     /// The toast shown now, if any.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn toast(&self) -> Option<&Alert> {
         self.toast.as_ref()
     }
@@ -986,19 +986,19 @@ impl Shell {
     }
 
     /// The window's workspace rail.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn rail(&self) -> &Entity<Rail> {
         &self.rail
     }
 
     /// The window's worktree switcher.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn switcher(&self) -> &Entity<WorktreeSwitcher> {
         &self.switcher
     }
 
     /// The key the layout is saved under now.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn layout_key(&self) -> &SharedString {
         &self.layout_key
     }

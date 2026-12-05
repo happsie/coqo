@@ -518,7 +518,7 @@ impl GitModel {
 
     /// Whether a `git/status` is in flight, also behind one already shown
     /// (a workspace switched back to). For measurements.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn is_loading_status(&self) -> bool {
         self.in_flight.iter().any(|(_, part)| *part == Part::Status)
     }
@@ -526,7 +526,7 @@ impl GitModel {
     /// The status letter of `path` (root-relative, `/`-separated) for a
     /// file tree: `M`, `A`, `D`, `T`, `?` or `U` (see
     /// [`StatusEntry::letter`]). `None` when unchanged or unknown.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn letter(&self, root: RootId, path: &str) -> Option<char> {
         let status = self.root(root)?.status.as_ref()?;
         let git_path = if status.repo.prefix.is_empty() {

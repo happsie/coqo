@@ -243,13 +243,12 @@ impl StepPopover {
     }
 
     /// What it shows.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn data(&self) -> Option<&StepData> {
         self.data.as_ref()
     }
 
     /// The question field, while asking.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn question(&self) -> Option<&Entity<PromptInput>> {
         self.question.as_ref()
     }

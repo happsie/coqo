@@ -247,7 +247,7 @@ impl BlameCache {
     }
 
     /// `git/blame` requests sent so far (tests).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn requests(cx: &App) -> usize {
         cx.try_global::<BlameCache>().map_or(0, |c| c.requests)
     }

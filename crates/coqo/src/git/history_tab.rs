@@ -8,7 +8,7 @@
 use std::ops::Range;
 
 use coqo_protocol::methods::{
-    git::{self as gm, LineRange, LogCommit},
+    git::{self as gm, GitChangeKind, LineRange, LogCommit},
     workspace::{RootId, WorkspaceId},
 };
 use coqo_ui::{
@@ -17,8 +17,8 @@ use coqo_ui::{
     gpui::{
         AnyElement, App, AppContext as _, Context, FocusHandle, FontWeight,
         InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-        StatefulInteractiveElement as _, Styled as _, Task, UniformListScrollHandle, Window, div,
-        px, uniform_list,
+        StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
+        Window, div, px, uniform_list,
     },
     serde_json::{Value, json},
     widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon},
@@ -27,6 +27,8 @@ use coqo_ui::{
 use super::{
     blame::{age_short, now, short},
     history::{HistoryScope, OpenCommit},
+    log_tab::moved_notice,
+    model::{GitModel, GitModelEvent},
 };
 use crate::daemon::{Daemon, DaemonError};
 
@@ -98,9 +100,13 @@ pub struct HistoryTab {
     error: Option<String>,
     /// Pages asked for (tests).
     pages: usize,
+    /// `HEAD` or a branch moved since the first page was read.
+    moved: bool,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     _load: Option<Task<()>>,
+    _check: Option<Task<()>>,
+    _git: Option<Subscription>,
 }
 
 impl std::fmt::Debug for HistoryTab {
@@ -119,9 +125,10 @@ impl HistoryTab {
         path: String,
         rev: Option<String>,
         scope: HistoryScope,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let git = GitModel::for_window(window, cx);
         let mut this = Self {
             workspace,
             root,
@@ -133,12 +140,44 @@ impl HistoryTab {
             loading: false,
             error: None,
             pages: 0,
+            moved: false,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             _load: None,
+            _check: None,
+            // A history that starts at a fixed commit does not follow `HEAD`.
+            _git: None,
         };
+        if this.rev.is_none() {
+            this._git = Some(cx.subscribe(&git, |this, _, event, cx| {
+                if let GitModelEvent::Changed { root, kinds } = event
+                    && *root == this.root
+                    && this.scope != HistoryScope::NotCommitted
+                    && (kinds.contains(&GitChangeKind::Head)
+                        || kinds.contains(&GitChangeKind::Refs))
+                {
+                    this.check_moved(cx);
+                }
+            }));
+        }
         this.load_more(cx);
         this
+    }
+
+    /// Read the history again from `HEAD`, from the first page.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.moved = false;
+        self._check = None;
+        self.commits.clear();
+        self.more = self.scope != HistoryScope::NotCommitted;
+        self.loading = false;
+        self.error = None;
+        self.pages = 0;
+        self._load = None;
+        self.scroll
+            .scroll_to_item(0, coqo_ui::gpui::ScrollStrategy::Top);
+        self.load_more(cx);
+        cx.notify();
     }
 
     /// A tab showing `commits`, all there is (screenshots).
@@ -162,10 +201,49 @@ impl HistoryTab {
             loading: false,
             error: None,
             pages: 1,
+            moved: false,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             _load: None,
+            _check: None,
+            _git: None,
         }
+    }
+
+    /// A branch or `HEAD` changed: ask for the newest commit of this
+    /// history and compare it with the one the first page started at.
+    fn check_moved(&mut self, cx: &mut Context<Self>) {
+        let (Some(first), Some(daemon)) = (self.commits.first(), Daemon::global(cx)) else {
+            return;
+        };
+        let first = first.oid.clone();
+        let lines = match self.scope {
+            HistoryScope::Lines { start, end } => Some(LineRange { start, end }),
+            _ => None,
+        };
+        let call = daemon.read(cx).request::<gm::Log>(gm::LogParams {
+            workspace: self.workspace.clone(),
+            root: self.root,
+            revs: Vec::new(),
+            hide: Vec::new(),
+            skip: 0,
+            limit: Some(1),
+            path: Some(self.path.clone()),
+            lines,
+            search: None,
+        });
+        self._check = Some(cx.spawn(async move |this, cx| {
+            let Ok(page) = call.await else { return };
+            this.update(cx, |this, cx| {
+                if page.commits.first().is_some_and(|c| c.oid != first)
+                    && this.commits.first().is_some_and(|c| c.oid == first)
+                {
+                    this.moved = true;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
     }
 
     /// Ask for the next page, unless one is on its way or there is none.
@@ -219,6 +297,12 @@ impl HistoryTab {
             })
             .ok();
         }));
+    }
+
+    /// Whether the history was read before `HEAD` or a branch moved.
+    #[cfg(test)]
+    pub fn is_stale(&self) -> bool {
+        self.moved
     }
 
     #[cfg(test)]
@@ -555,6 +639,14 @@ impl Render for HistoryTab {
             .flex()
             .flex_col()
             .child(header)
+            .when(self.moved, |el| {
+                el.child(moved_notice(
+                    "history",
+                    "HEAD moved since the history was loaded.",
+                    cx,
+                    |this, cx| this.refresh(cx),
+                ))
+            })
             .when_some(message, |el, m| el.child(note(m)))
             .child(list)
     }
