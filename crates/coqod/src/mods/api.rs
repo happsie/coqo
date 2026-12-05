@@ -475,6 +475,18 @@ impl Api {
             modapi::SecretGet::NAME => {
                 let p: SecretNameParams = parse(name, params)?;
                 let key = secret_key(id, &p.name)?;
+                // Code an agent started reads no secret (#1019).
+                if session.conn.launch().by_agent {
+                    return Err(ErrorObject::new(
+                        codes::MOD_FORBIDDEN,
+                        "An agent started this process (mod_restart), so the mod's secrets are \
+                         withheld until the user restarts it in Settings → Mods",
+                    )
+                    .with_data(ModForbidden {
+                        method: name.to_owned(),
+                        permission: Some(Permission::Keychain.id().to_owned()),
+                    }));
+                }
                 let value = self.secrets.get(&key).await.map_err(secret_error)?;
                 to_value(SecretGetResult { value })
             }

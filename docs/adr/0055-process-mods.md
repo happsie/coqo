@@ -725,7 +725,7 @@ An agent in Coqo that builds a mod iterates on it the way it runs tests on code,
 
 - **`mod_check { path, tree? }`** (read-only): reads and checks `coqo-mod.toml` in a folder of the session's workspace with `coqo-mods`. It answers every problem (severity, field, message), the consent hash and its inputs (`api`, `run`, `permissions`, `tools`), and the contributions. With `tree`, it checks a view tree as coqod (its limits) and the UI (`modview::parse_tree`) would, and lists the parts that would be skipped, with where and why.
 - **`mod_log { id, lines? }`** (read-only): the last lines of the mod's log (default 200, at most the 2,000 kept), with its state.
-- **`mod_restart { id }`**: `mods/restart` (the manifest read again), then waits until the mod is no longer `starting`, at most 15 s, and answers its state, message, problems and the log lines since the restart.
+- **`mod_restart { id }`**: `mods/restart` (the manifest read again), then waits until the mod is no longer `starting`, at most 15 s, and answers its state, message, problems and the log lines since the restart. **The process it starts gets no secrets** (#1019): the agent can edit the mod's code, so code it started must not read what the user typed for the mod.
 - **The line they never cross:** `mod_log` and `mod_restart` take only a **local** mod whose folder, symlinks resolved, is inside one of the calling session's workspace roots; `mod_check` only a folder there. Anything else is a tool error that says why. `mod_restart` doesn't start a mod that is off or `needs_consent`: it answers, as an error, that the user turns it on in Settings → Mods. A restart that finds `run`, `permissions` or `tools` changed leaves the mod in `needs_consent`, as for any mod, and says so.
 
 Details settled while building them (#960):
@@ -739,6 +739,13 @@ Details settled while building the `coqo-mods` skill (#961):
 
 - **Where it is.** `integrations/claude-code/coqo-plugin/skills/coqo-mods/` in Coqo's own Claude Code plugin: `SKILL.md` (how to work: the loop with these tools, the shape, manifest and view pitfalls, permissions, settings and secrets, publishing, the Claude policy), `references/starter.js` (the JSON-RPC plumbing with early events kept and rejections caught) and `references/ticket-mod.md` (the worked example). It points at `docs/mods/README.md` and `protocol/ts/coqo-mod.ts` on GitHub for the reference, because neither ships with the plugin.
 - **A drift test** in `coqo-agent-claude` (`plugin::mods_skill`) checks every fenced block of the skill: `toml` is a whole manifest `coqo-mods` finds no problem in, `toml fragment` one under a minimal manifest's required fields, `json` a view tree `modview::parse_tree` skips nothing of; any other kind of `toml` or `json` block, or a block without a language, fails.
+
+Details settled while fixing the security review's findings (#1019, decided by the maintainer on 2026-12-05: withhold secrets from processes an agent started):
+
+- **What an agent-started process doesn't get.** `ModLaunch.by_agent` marks a process `mod_restart` started. Its `initialize` and every `settings/changed` leave out each secret setting, listing every one in `missing`; non-secret settings are sent as usual. The host strips them per process (`ModLaunch::visible_settings`), so a settings change never reaches it whole. `mod/secretGet` on its own keychain entries is `MOD_FORBIDDEN` ("An agent started this process …"); `mod/secretSet` and `mod/secretDelete` stay, since they read nothing. The supervisor's restarts after a crash keep the mark.
+- **Until the user starts it.** The mark stays until the user's **Restart** (`mods/restart`), turning the mod off (and on), removing it, or a daemon restart (it is kept in memory only). A `settings/changed` isn't enough: the user's start is a fresh process. Turning on a mod that an agent-started process still runs leaves that process as it is.
+- **Said where it matters.** `ModInfo.secretsWithheld` is true while such a process runs and the mod has secrets (a secret setting or `keychain`); the card shows the quiet line "Started by an agent: secrets withheld. Restart to use them." `mod_restart`'s answer says "Started by an agent: secrets withheld …" and asks the agent to have the user restart it in Settings → Mods, with `secretsWithheld` in its structured result. The mod's log gets a Coqo line "Started by an agent: its secrets are withheld until the user restarts it".
+- `mod_restart` stays a non-read-only tool, so the harness asks for permission by its own rules.
 
 ### The sample mod
 

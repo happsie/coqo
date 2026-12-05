@@ -206,6 +206,10 @@ struct Inner {
     /// The mods the runtime was told to start, with the consent hash they
     /// were started with.
     started: HashMap<String, String>,
+    /// The mods an agent started last (`mod_restart`): they run without
+    /// their secrets until the user starts them (#1019). Not kept across
+    /// daemon restarts.
+    by_agent: std::collections::HashSet<String>,
 }
 
 /// A locked mod's manifest, as last read.
@@ -499,6 +503,7 @@ impl Mods {
                 lock: Ok(Lock::default()),
                 loaded: HashMap::new(),
                 started: HashMap::new(),
+                by_agent: std::collections::HashSet::new(),
             }),
             store: Arc::new(Store::new(data, coqo_git::GitOptions::default())),
             repository_ids,
@@ -637,6 +642,7 @@ impl Mods {
             data_dir: self.data.join(MOD_DATA_DIR).join(id),
             granted: manifest.permissions.coqo.clone(),
             consent_sha256: loaded.consent_sha256.clone()?,
+            by_agent: inner.by_agent.contains(id),
             manifest,
         })
     }
@@ -748,6 +754,9 @@ impl Mods {
                     ..contributions(m)
                 })
                 .unwrap_or_default(),
+            secrets_withheld: inner.by_agent.contains(id)
+                && inner.started.contains_key(id)
+                && m.is_some_and(has_secrets),
         })
     }
 
@@ -1083,6 +1092,11 @@ impl Mods {
         if result.is_ok() {
             self.save(&mut inner, next)?;
         }
+        // Turned on by the user: a mod an agent started that is still
+        // running stays as it was; one that starts now is the user's.
+        if !inner.started.contains_key(&id) {
+            inner.by_agent.remove(&id);
+        }
         // A changed manifest may stop a running mod, even when refused.
         self.reconcile(&mut inner, &id).await;
         self.changes.notify();
@@ -1101,6 +1115,7 @@ impl Mods {
             entry.enabled = false;
             self.save(&mut inner, next)?;
             self.reconcile(&mut inner, &id).await;
+            inner.by_agent.remove(&id);
             if let Some(lifecycle) = self.lifecycle.get() {
                 lifecycle.turned_off(&id).await;
             }
@@ -1156,6 +1171,7 @@ impl Mods {
         inner.loaded.remove(&id);
         self.sync_settings(&inner);
         self.reconcile(&mut inner, &id).await;
+        inner.by_agent.remove(&id);
         if let Some(lifecycle) = self.lifecycle.get() {
             lifecycle.removed(&id).await;
         }
@@ -1190,6 +1206,16 @@ impl Mods {
     /// `mods/restart`: read the manifest again, stop the mod, and start it
     /// when it may run. Clears `crashed` and `failed`.
     pub async fn restart(&self, IdParams { id }: IdParams) -> Result<ModInfo, ErrorObject> {
+        self.restart_as(id, false).await
+    }
+
+    /// `mod_restart`: as [`Self::restart`], but the process an agent starts
+    /// gets no secrets until the user starts the mod (#1019).
+    pub async fn restart_by_agent(&self, id: &str) -> Result<ModInfo, ErrorObject> {
+        self.restart_as(id.to_owned(), true).await
+    }
+
+    async fn restart_as(&self, id: String, by_agent: bool) -> Result<ModInfo, ErrorObject> {
         let mut inner = self.inner.lock().await;
         self.usable(&mut inner).await?;
         let entry = Self::current_lock(&inner)
@@ -1203,9 +1229,14 @@ impl Mods {
         if inner.started.remove(&id).is_some() {
             self.runtime.stop(&id).await;
         }
+        if by_agent {
+            inner.by_agent.insert(id.clone());
+        } else {
+            inner.by_agent.remove(&id);
+        }
         self.start_if_allowed(&mut inner, &id);
         self.changes.notify();
-        tracing::info!(target: "mod", id = %id, "mod restarted");
+        tracing::info!(target: "mod", id = %id, by_agent, "mod restarted");
         self.info_or_unknown(&inner, &id)
     }
 
@@ -1335,6 +1366,15 @@ impl Mods {
             tracing::warn!(target: "mod", id = %id, error = %e.message, "can't update the lock");
         }
     }
+}
+
+/// Whether `m` has secrets a process could be given: a secret setting, or
+/// the `keychain` permission.
+fn has_secrets(m: &Manifest) -> bool {
+    m.settings.iter().any(|s| s.is_secret())
+        || m.permissions
+            .coqo
+            .contains(&coqo_mods::Permission::Keychain)
 }
 
 /// The keys of `m`'s secret settings.

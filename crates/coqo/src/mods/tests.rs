@@ -1378,6 +1378,7 @@ fn mod_screenshots() {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     let info = |id: &str, name: &str, state: ModState, tab: (&str, &str)| ModInfo {
+        secrets_withheld: false,
         id: id.into(),
         name: name.into(),
         version: "0.2.0".into(),
