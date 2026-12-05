@@ -55,9 +55,17 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     code_hosts::keep_git_hosts(&ctx.code_hosts, ctx.git_hosts.clone(), ctx.shutdown.clone());
     let router = code_hosts::register(router, ctx.code_hosts.clone(), ctx.shutdown.clone());
     // Mods (ADR 0055): the lock and the installed mods' manifests (#924),
-    // run by the mod host (#926). The daemon stops them as it exits.
+    // run by the mod host (#926). The daemon stops them as it exits. Their
+    // views, events and commands go through the view router (#927); the
+    // handler is in place before the first mod starts.
+    let views = mods::ViewRouter::new(&ctx.mod_host);
     let mods = mods::Mods::open(ctx.data.root(), |changes| {
         let host = mods::Host::new(changes, ctx.mod_host.clone());
+        host.set_handler(Arc::new(mods::ModDispatch::new(
+            Arc::clone(&views),
+            // The mod API (#928) fills this slot.
+            Arc::new(mods::NoHandler),
+        )));
         let stopping = Arc::clone(&host);
         ctx.exit_work.on_exit(
             ctx.shutdown.clone(),
@@ -65,7 +73,9 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         );
         host
     });
+    views.attach(&mods, ctx.shutdown.clone());
     let router = mods::register(router, mods);
+    let router = mods::views::register(router, views);
     let mcp_tool_service = McpToolService::new();
     let router = mcp_tools::register(router, Arc::clone(&mcp_tool_service));
     // Services, one line each.

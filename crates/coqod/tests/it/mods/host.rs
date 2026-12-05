@@ -23,21 +23,21 @@ use super::{Daemon, Env, MANIFEST, TIMEOUT, code, hash_of, test_host, test_path}
 const ID: &str = "me.scratchpad";
 
 /// Install the mod in `dir` and turn it on.
-async fn turn_on(d: &Daemon, dir: &Path) -> mm::ModInfo {
+pub(super) async fn turn_on(d: &Daemon, dir: &Path) -> mm::ModInfo {
     let info = d.install(dir, false, None).await.unwrap();
     let id = info.id.clone();
     d.enable(&id, &hash_of(&info)).await.unwrap()
 }
 
 /// A mod folder `name` (id `me.<name>`) whose fake mod runs `script`.
-fn scripted(env: &Env, name: &str, script: &Value) -> std::path::PathBuf {
+pub(super) fn scripted(env: &Env, name: &str, script: &Value) -> std::path::PathBuf {
     let dir = env.mod_folder(name, &MANIFEST.replace(ID, &format!("me.{name}")));
     std::fs::write(dir.join("script.json"), script.to_string()).unwrap();
     dir
 }
 
 /// The host with a restart backoff of 1 ms doubling to 4 ms.
-fn fast_restarts() -> coqod::mods::HostConfig {
+pub(super) fn fast_restarts() -> coqod::mods::HostConfig {
     let mut config = test_host();
     config.restart.backoff = Backoff {
         initial: Duration::from_millis(1),
@@ -49,7 +49,11 @@ fn fast_restarts() -> coqod::mods::HostConfig {
 
 /// `mods/log` of `id` from its first line, until `done` holds for the
 /// lines so far.
-async fn log_until(d: &Daemon, id: &str, done: impl Fn(&[ModLogLine]) -> bool) -> Vec<ModLogLine> {
+pub(super) async fn log_until(
+    d: &Daemon,
+    id: &str,
+    done: impl Fn(&[ModLogLine]) -> bool,
+) -> Vec<ModLogLine> {
     let mut log = d
         .client
         .subscribe::<mm::Log>(IdParams { id: id.into() }, None)
@@ -111,7 +115,7 @@ async fn a_mod_runs_after_its_handshake_and_a_wrong_api_fails() {
             "mod": { "id": "me.good", "dir": good, "dataDir": data_dir },
             "granted": ["workspace.read"],
             "methods": [],
-            "primitives": [],
+            "primitives": coqod::mods::views::primitives(),
         })
     );
     assert!(data_dir.is_dir(), "the host creates the mod's data folder");

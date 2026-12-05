@@ -7,6 +7,7 @@
 //! run `coqod-fake-mod`; what the host does with them is in [`host`].
 
 mod host;
+mod views;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -688,6 +689,14 @@ async fn session_tokens_are_forbidden() {
         (mm::Disable::NAME, id.clone()),
         (mm::Restart::NAME, id.clone()),
         (mm::Remove::NAME, id),
+        (
+            mm::Event::NAME,
+            json!({ "instance": 1, "id": "go", "kind": "click" }),
+        ),
+        (
+            mm::RunCommand::NAME,
+            json!({ "mod": "me.scratchpad", "command": "open" }),
+        ),
     ] {
         let e = agent.request_raw(name, Some(params)).await.unwrap_err();
         assert_eq!(
@@ -720,6 +729,25 @@ async fn session_tokens_are_forbidden() {
         Some(coqo_protocol::codes::FORBIDDEN),
         "{}: {e}",
         mm::Log::NAME
+    );
+    let e = agent
+        .subscribe::<mm::View>(
+            mm::ViewParams {
+                mod_id: "me.scratchpad".into(),
+                view: "recent".into(),
+                kind: coqo_protocol::modwire::ViewKind::Pane,
+                workspace: "ws-a".into(),
+                params: Value::Null,
+            },
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.rpc().map(|e| e.code),
+        Some(coqo_protocol::codes::FORBIDDEN),
+        "{}: {e}",
+        mm::View::NAME
     );
     // Nothing changed.
     assert_eq!(d.only().await.state, ModState::Off);

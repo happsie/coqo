@@ -1125,6 +1125,20 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             g,
             "A mod's log lines: the last 2,000 kept first, then each new one.",
         ),
+        topic::<mods::View>(
+            g,
+            "A mod's tab or pane for a workspace: its state and tree, the current one first, at most one update per 50 ms.",
+        ),
+        request::<mods::Event>(
+            g,
+            "client→server",
+            "A click, submit or change in a mod's view, for the mod; the answer may carry an action for the window.",
+        ),
+        request::<mods::RunCommand>(
+            g,
+            "client→server",
+            "Run a mod's palette command; the answer may carry an action for the window.",
+        ),
         request::<settings::Get>(
             g,
             "client→server",
@@ -1608,11 +1622,13 @@ fn schema_files_are_up_to_date() {
 
 /// The schema of what a mod sends and receives: the view tree, its actions
 /// and `view/event`'s payload, and the stdio messages (`initialize`,
-/// `shutdown`, `log`; ADR 0055). #927 adds the view messages.
+/// `shutdown`, `log`, `view/*` and `command/run`; ADR 0055).
 fn mod_schema() -> (Value, Map<String, Value>) {
     use crate::modview::{ViewAction, ViewEvent, ViewNode};
     use crate::modwire::{
-        InitializeParams, InitializeResult, LogParams, ShutdownParams, ShutdownResult,
+        ActionResult, CommandRunParams, InitializeParams, InitializeResult, LogParams,
+        ShutdownParams, ShutdownResult, ViewCloseParams, ViewEventParams, ViewOpenParams,
+        ViewRenderParams,
     };
     let mut g = SchemaSettings::draft2020_12().into_generator();
     g.subschema_for::<ViewNode>();
@@ -1623,6 +1639,12 @@ fn mod_schema() -> (Value, Map<String, Value>) {
     g.subschema_for::<ShutdownParams>();
     g.subschema_for::<ShutdownResult>();
     g.subschema_for::<LogParams>();
+    g.subschema_for::<ViewOpenParams>();
+    g.subschema_for::<ViewCloseParams>();
+    g.subschema_for::<ViewRenderParams>();
+    g.subschema_for::<ViewEventParams>();
+    g.subschema_for::<CommandRunParams>();
+    g.subschema_for::<ActionResult>();
     let defs = canonical(Value::Object(g.take_definitions(true)));
     let defs = defs.as_object().unwrap().clone();
     let doc = json!({
@@ -1638,8 +1660,8 @@ fn mod_typescript(defs: &Map<String, Value>) -> String {
     let mut out = String::from(
         "// SPDX-License-Identifier: Apache-2.0\n\
          // Generated from crates/protocol by `COQO_BLESS=1 cargo test -p coqo-protocol schema`.\n\
-         // Do not edit. Types for mods: the view tree, its actions, `view/event`\n\
-         // and the stdio messages (`initialize`, `shutdown`, `log`).\n\n",
+         // Do not edit. Types for mods: the view tree, its actions, and the stdio\n\
+         // messages (`initialize`, `shutdown`, `log`, `view/*`, `command/run`).\n\n",
     );
     for (name, schema) in defs {
         if let Some(d) = schema.get("description").and_then(Value::as_str) {
@@ -1901,6 +1923,8 @@ fn schema_covers_the_application_methods() {
         mods::Disable::NAME,
         mods::Remove::NAME,
         mods::Restart::NAME,
+        mods::Event::NAME,
+        mods::RunCommand::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "request", "{name}");
     }
@@ -1911,6 +1935,7 @@ fn schema_covers_the_application_methods() {
         pr_worktree::Progress::NAME,
         mods::Changes::NAME,
         mods::Log::NAME,
+        mods::View::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "topic", "{name}");
         assert!(methods[name].get("event").is_some(), "{name} has no event");

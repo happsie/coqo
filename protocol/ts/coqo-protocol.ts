@@ -138,6 +138,12 @@ export type AccountState = {
   message: string;
 };
 
+/** Result of `view/event` and `command/run` (and of `mods/event` and `mods/runCommand`): at most one action, which the window the gesture came from performs. coqod passes it on as it is. */
+export type ActionResult = {
+  /** The action, if any. */
+  action?: ViewAction | null;
+};
+
 /** Params of `codehosts/add`. */
 export type AddParams = {
   /** What the user typed: `ghe.example.com`, or a URL on it. */
@@ -5221,6 +5227,16 @@ export type RunActionParams = {
   workspace?: string | null;
 };
 
+/** Params of `mods/runCommand`. */
+export type RunCommandParams = {
+  /** The command's id in its manifest. */
+  command: string;
+  /** The mod's id. */
+  mod: string;
+  /** The workspace of the window it runs in, if it has one. */
+  workspace?: string | null;
+};
+
 /** Params of [`Run`]. */
 export type RunParams = {
   /** Stop after this many matches (default [`DEFAULT_MAX_MATCHES`], at most [`MAX_MATCHES`]); [`SearchSummary::limit_hit`] then says there are more. */
@@ -7196,6 +7212,86 @@ export type Usage = {
   usedTokens?: number | null;
 };
 
+/** What a click does. The host performs it, in the window the click came from; a mod can't act on its own. */
+export type ViewAction = {
+  id: string;
+  type: "event";
+} | {
+  column?: number | null;
+  line?: number | null;
+  path: string;
+  type: "open_file";
+} | {
+  commit?: string | null;
+  path?: string | null;
+  root?: string | null;
+  type: "open_diff";
+} | {
+  type: "open_url";
+  url: string;
+} | {
+  params?: unknown;
+  tab: string;
+  type: "open_tab";
+} | {
+  proposal: string;
+  type: "open_proposal";
+} | {
+  id: string;
+  type: "command";
+};
+
+/** What kind of gesture an event reports. */
+export type ViewEventKind = "click" | "submit" | "change";
+
+/** Params of `view/event`, and of `mods/event` (the UI → coqod). */
+export type ViewEventParams = {
+  /** The button's, row's, input's or select's id; at most 256 bytes. */
+  id: string;
+  /** The instance the event happened in. */
+  instance: number;
+  /** What happened. */
+  kind: ViewEventKind;
+  /** The input's or select's value, for `submit` and `change`. */
+  value?: string | null;
+  /** The current value of every `input` and `select` in the view, by id, from the window that sent the event. */
+  values?: Record<string, unknown>;
+};
+
+/** Where a view is shown: one of the manifest's `tabs` or `panes`. */
+export type ViewKind = "tab" | "pane";
+
+/** Params of `mods/view`. */
+export type ViewParams = {
+  /** Whether it is a tab or a pane. */
+  kind: ViewKind;
+  /** The mod's id. */
+  mod: string;
+  /** A tab's params (`open_tab`'s); `null` if none. Part of what makes an instance: the same tab with other params is another instance. */
+  params?: unknown;
+  /** The tab's or pane's id in its manifest. */
+  view: string;
+  /** The workspace it shows. */
+  workspace: string;
+};
+
+/** A view's state, in `mods/view`. */
+export type ViewState = "loading" | "ready" | "off" | "stopped" | "crashed" | "failed" | "needs_consent" | "missing";
+
+/** An event of `mods/view`: the instance's whole current state. */
+export type ViewUpdate = {
+  /** The instance, for `mods/event`. */
+  instance: number;
+  /** Why, for `crashed`, `failed` and `needs_consent`. */
+  message?: string | null;
+  /** How the view is. */
+  state: ViewState;
+  /** The title the mod last rendered (a tab's); the manifest's until then. */
+  title?: string | null;
+  /** The view tree, when `ready` (ADR 0055, "The view tree"). Parse it with `coqo_protocol::modview::parse_tree`. */
+  tree?: unknown;
+};
+
 /** Params of [`VirtualDocument`]. */
 export type VirtualDocumentParams = {
   /** The server that produced it ([`Location::server`]). */
@@ -8092,6 +8188,10 @@ export interface Requests {
   "mods/remove": { params: RemoveParams; result: null };
   /** Stop a mod and start it again, reading its manifest again; clears crashed. (client→server) */
   "mods/restart": { params: IdParams; result: ModInfo };
+  /** A click, submit or change in a mod's view, for the mod; the answer may carry an action for the window. (client→server) */
+  "mods/event": { params: ViewEventParams; result: ActionResult };
+  /** Run a mod's palette command; the answer may carry an action for the window. (client→server) */
+  "mods/runCommand": { params: RunCommandParams; result: ActionResult };
   /** The settings schema (sections and fields), the user's file and workspaces' files. (client→server) */
   "settings/get": { params: GetParams; result: GetResult };
   /** Write one setting to the user's or a workspace's settings.toml, keeping comments. (client→server) */
@@ -8180,6 +8280,8 @@ export interface Topics {
   "mods/changes": { params: ListParams8; event: ModsChanged };
   /** A mod's log lines: the last 2,000 kept first, then each new one. */
   "mods/log": { params: IdParams; event: ModLogLine };
+  /** A mod's tab or pane for a workspace: its state and tree, the current one first, at most one update per 50 ms. */
+  "mods/view": { params: ViewParams; event: ViewUpdate };
   /** The settings changed (a file, a write, the schema); get them again (live only). */
   "settings/changes": { params: ChangesParams9; event: SettingsChanged };
   /** An agent waits for its proposal: the revision now, then each change until it ends. */

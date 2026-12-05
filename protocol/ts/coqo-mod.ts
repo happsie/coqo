@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Generated from crates/protocol by `COQO_BLESS=1 cargo test -p coqo-protocol schema`.
-// Do not edit. Types for mods: the view tree, its actions, `view/event`
-// and the stdio messages (`initialize`, `shutdown`, `log`).
+// Do not edit. Types for mods: the view tree, its actions, and the stdio
+// messages (`initialize`, `shutdown`, `log`, `view/*`, `command/run`).
+
+/** Result of `view/event` and `command/run` (and of `mods/event` and `mods/runCommand`): at most one action, which the window the gesture came from performs. coqod passes it on as it is. */
+export type ActionResult = {
+  /** The action, if any. */
+  action?: ViewAction | null;
+};
 
 /** A table column's alignment. */
 export type Align = "start" | "center" | "end";
@@ -23,6 +29,14 @@ export type Column = {
   align?: Align;
   id: string;
   title?: string | null;
+};
+
+/** Params of `command/run`. */
+export type CommandRunParams = {
+  /** The command's id in the manifest. */
+  command: string;
+  /** The workspace of the window it was run in, if it has one. */
+  workspace?: string | null;
 };
 
 /** `initialize`'s `coqo`. */
@@ -134,6 +148,12 @@ export type ViewAction = {
   type: "command";
 };
 
+/** Params of `view/close`. */
+export type ViewCloseParams = {
+  /** The instance that closed. */
+  instance: number;
+};
+
 /** `view/event`'s payload: what the user did in a view. */
 export type ViewEvent = {
   id: string;
@@ -146,6 +166,23 @@ export type ViewEvent = {
 
 /** What kind of gesture an event reports. */
 export type ViewEventKind = "click" | "submit" | "change";
+
+/** Params of `view/event`, and of `mods/event` (the UI → coqod). */
+export type ViewEventParams = {
+  /** The button's, row's, input's or select's id; at most 256 bytes. */
+  id: string;
+  /** The instance the event happened in. */
+  instance: number;
+  /** What happened. */
+  kind: ViewEventKind;
+  /** The input's or select's value, for `submit` and `change`. */
+  value?: string | null;
+  /** The current value of every `input` and `select` in the view, by id, from the window that sent the event. */
+  values?: Record<string, unknown>;
+};
+
+/** Where a view is shown: one of the manifest's `tabs` or `panes`. */
+export type ViewKind = "tab" | "pane";
 
 /** One node of a view tree. */
 export type ViewNode = {
@@ -237,5 +274,29 @@ export type ViewNode = {
   options?: Array<SelectOption>;
   type: "select";
   value?: string | null;
+};
+
+/** Params of `view/open`. */
+export type ViewOpenParams = {
+  /** The instance: what `view/render`, `view/event` and `view/close` name. One per view, workspace and params, shared by every window showing it. */
+  instance: number;
+  /** Whether it is a tab or a pane. */
+  kind: ViewKind;
+  /** What the tab was opened with (`open_tab`'s `params`); `null` if none. */
+  params?: unknown;
+  /** The tab's or pane's id in the manifest. */
+  view: string;
+  /** The workspace it shows. */
+  workspace: string;
+};
+
+/** Params of `view/render`. */
+export type ViewRenderParams = {
+  /** The instance `view/open` named. */
+  instance: number;
+  /** A tab's title; the manifest's until a render sets one. */
+  title?: string | null;
+  /** The whole tree. At most 1 MiB of JSON, 5,000 nodes and 32 levels; a bigger one is dropped and the view says it is too large. */
+  tree: ViewNode;
 };
 
