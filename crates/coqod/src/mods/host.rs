@@ -514,7 +514,7 @@ impl ModRuntime for Host {
                         events: self.config.events_queued_bytes,
                     },
                 };
-                Some(tokio::spawn(driver.run(child, stop.clone())))
+                Some((driver, child))
             }
             Err(why) => {
                 log.coqo(LogLevel::Error, &format!("Can't start: {why}"));
@@ -522,7 +522,13 @@ impl ModRuntime for Host {
                 None
             }
         };
-        self.started().insert(
+        // Listed before its driver runs: the driver does the handshake and
+        // tells the handler `connected`, and by then `Host::connection`
+        // must find the process (#1030). The lock is held only while the
+        // driver is spawned, not while it runs.
+        let mut started = self.started();
+        let driver = driver.map(|(driver, child)| tokio::spawn(driver.run(child, stop.clone())));
+        started.insert(
             id,
             Started {
                 shared,
@@ -530,6 +536,7 @@ impl ModRuntime for Host {
                 driver,
             },
         );
+        drop(started);
         self.changes.notify();
     }
 
