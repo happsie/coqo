@@ -13,6 +13,7 @@ mod api;
 mod devtools;
 mod host;
 mod proposals;
+mod sample;
 mod search;
 mod settings;
 mod status;

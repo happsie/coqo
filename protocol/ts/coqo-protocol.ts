@@ -3237,7 +3237,9 @@ export type LspEvent = {
   /** The text. */
   text: string;
   type: "message";
-} | FileDiagnostics;
+} | FileDiagnostics & {
+  type: "diagnostics";
+};
 
 /** One server of the Language servers page. */
 export type ManagedServer = {
@@ -5691,7 +5693,9 @@ export type SearchEvent = {
   /** Each with its matches. */
   files: Array<FileMatches>;
   kind: "files";
-} | SearchSummary;
+} | SearchSummary & {
+  kind: "done";
+};
 
 /** One match. */
 export type SearchMatch = {
@@ -5715,7 +5719,7 @@ export type SearchParams = {
   kinds?: Array<SymbolKind> | null;
   /** How many to return, best first. Default [`DEFAULT_SEARCH_LIMIT`], at most [`MAX_SEARCH_LIMIT`]. */
   limit?: number | null;
-  /** Only files whose root-relative path matches this glob (`src/**/*.ts`); a pattern without `/` matches anywhere in the path (`*.kt`, `checkout`). Default: every file. */
+  /** Only files whose root-relative path matches this glob (`src/**\/*.ts`); a pattern without `/` matches anywhere in the path (`*.kt`, `checkout`). Default: every file. */
   path?: string | null;
   /** A fuzzy pattern over the name (`plcOrd`, `CheckoutService`), ignoring case; a matched character in the same case ranks a little higher. With a separator (`.`, `::`, `#`, `->`) the part before it matches the container: `Checkout.place`. Whitespace is ignored. */
   query: string;
@@ -6152,7 +6156,11 @@ export type SessionUpdate = {
   /** The chunk. */
   content: ContentBlock;
   update: "agent_thought_chunk";
-} | ToolCall | ToolCallUpdate | {
+} | ToolCall & {
+  update: "tool_call";
+} | ToolCallUpdate & {
+  update: "tool_call_update";
+} | {
   /** Every entry. */
   entries: Array<PlanEntry>;
   update: "plan";
@@ -6160,7 +6168,9 @@ export type SessionUpdate = {
   /** Every command. */
   commands: Array<AvailableCommand>;
   update: "available_commands";
-} | SessionModes | {
+} | SessionModes & {
+  update: "modes";
+} | {
   /** The new mode's id. */
   modeId: string;
   update: "current_mode";
@@ -6168,7 +6178,13 @@ export type SessionUpdate = {
   /** Every option, in the agent's order. */
   configOptions: Array<SessionConfigOption>;
   update: "config_options";
-} | Usage | AuthStatus | PermissionRequest | {
+} | Usage & {
+  update: "usage";
+} | AuthStatus & {
+  update: "auth_status";
+} | PermissionRequest & {
+  update: "permission_requested";
+} | {
   /** The workspace rule that answered it without asking. It follows its `permission_requested` at once; the state stays `working`. */
   byRule?: PermissionRule | null;
   /** The answer. */
@@ -6196,7 +6212,13 @@ export type SessionUpdate = {
   /** Turn number. */
   turn: number;
   update: "turn_ended";
-} | Question | WalkthroughSummary | SkeletonSummary | {
+} | Question & {
+  update: "question";
+} | WalkthroughSummary & {
+  update: "walkthrough";
+} | SkeletonSummary & {
+  update: "skeleton";
+} | {
   update: "closed";
 } | {
   update: "reopened";
@@ -6204,7 +6226,9 @@ export type SessionUpdate = {
   /** Why, from the agent. */
   reason: string;
   update: "ended";
-} | SessionOrigin;
+} | SessionOrigin & {
+  update: "started_from";
+};
 
 /** Params of `sessions/setConfigOption`. */
 export type SetConfigOptionParams = {
@@ -7069,7 +7093,9 @@ export type TermSize = {
 };
 
 /** An event of [`Output`]. */
-export type TerminalEvent = Frame | {
+export type TerminalEvent = Frame & {
+  type: "frame";
+} | {
   title: string;
   type: "title";
 } | {

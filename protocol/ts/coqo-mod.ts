@@ -1243,7 +1243,9 @@ export type SearchEvent = {
   /** Each with its matches. */
   files: Array<FileMatches>;
   kind: "files";
-} | SearchSummary;
+} | SearchSummary & {
+  kind: "done";
+};
 
 /** One match. */
 export type SearchMatch = {
@@ -1267,7 +1269,7 @@ export type SearchParams = {
   kinds?: Array<SymbolKind> | null;
   /** How many to return, best first. Default [`DEFAULT_SEARCH_LIMIT`], at most [`MAX_SEARCH_LIMIT`]. */
   limit?: number | null;
-  /** Only files whose root-relative path matches this glob (`src/**/*.ts`); a pattern without `/` matches anywhere in the path (`*.kt`, `checkout`). Default: every file. */
+  /** Only files whose root-relative path matches this glob (`src/**\/*.ts`); a pattern without `/` matches anywhere in the path (`*.kt`, `checkout`). Default: every file. */
   path?: string | null;
   /** A fuzzy pattern over the name (`plcOrd`, `CheckoutService`), ignoring case; a matched character in the same case ranks a little higher. With a separator (`.`, `::`, `#`, `->`) the part before it matches the container: `Checkout.place`. Whitespace is ignored. */
   query: string;

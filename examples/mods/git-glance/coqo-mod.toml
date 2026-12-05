@@ -1,0 +1,49 @@
+# The sample mod: recent commits, changed files and search, for Coqo's
+# authoring guide (docs/mods/README.md). One dependency-free main.js.
+api = 1
+id = "example.git-glance"
+name = "Git glance"
+version = "0.1.0"
+description = "Recent commits, changed files with Stage, and search, at a glance."
+authors = ["The Coqo authors"]
+homepage = "https://github.com/happsie/coqo/tree/main/examples/mods/git-glance"
+run = ["node", "main.js"]
+
+[permissions]
+coqo = ["workspace.read", "git.read", "git.write"]
+
+[[panes]]
+id = "recent"
+title = "Recent"
+icon = "history"
+order = 50
+
+[[tabs]]
+id = "glance"
+title = "Glance"
+icon = "git-branch"
+
+[[commands]]
+id = "open"
+title = "Git glance: Open"
+tab = "glance"
+
+[[status_items]]
+id = "changed"
+side = "start"
+order = 50
+
+[[tools]]
+name = "recent_commits"
+description = "List the latest commits of this workspace's repository: id, subject, author, time and refs, newest first."
+input_schema = { type = "object", properties = { limit = { type = "integer", minimum = 1, maximum = 200, description = "How many commits; default: the user's \"Commits to show\" setting." } }, additionalProperties = false }
+
+[[settings]]
+key = "commits"
+title = "Commits to show"
+description = "How many commits the Recent pane lists."
+type = "number"
+default = 20
+min = 1
+max = 200
+integer = true

@@ -1456,6 +1456,12 @@ fn canonical(v: Value) -> Value {
 
 // ---- TypeScript ------------------------------------------------------------
 
+/// `text` as the body of a one-line `/** … */` comment: on one line, and
+/// with no `*/` (a glob like `src/**/*.ts`) to end the comment early.
+fn ts_doc(text: &str) -> String {
+    text.replace('\n', " ").replace("*/", "*\\/")
+}
+
 fn ts_type(schema: &Value) -> String {
     let Some(obj) = schema.as_object() else {
         return if schema == &Value::Bool(false) {
@@ -1465,7 +1471,13 @@ fn ts_type(schema: &Value) -> String {
         };
     };
     if let Some(r) = obj.get("$ref").and_then(Value::as_str) {
-        return r.rsplit('/').next().unwrap_or("unknown").to_owned();
+        let name = r.rsplit('/').next().unwrap_or("unknown").to_owned();
+        // A reference with fields of its own: an internally tagged enum's
+        // newtype variant (`{ kind: "done" }` beside the struct's fields).
+        if obj.contains_key("properties") {
+            return format!("{name} & {}", ts_object(obj));
+        }
+        return name;
     }
     if let Some(c) = obj.get("const") {
         return c.to_string();
@@ -1531,7 +1543,7 @@ fn ts_object(obj: &Map<String, Value>) -> String {
     let mut out = String::from("{\n");
     for (name, prop) in props {
         if let Some(d) = prop.get("description").and_then(Value::as_str) {
-            let _ = writeln!(out, "  /** {} */", d.replace('\n', " "));
+            let _ = writeln!(out, "  /** {} */", ts_doc(d));
         }
         let opt = if required.contains(&name.as_str()) {
             ""
@@ -1578,7 +1590,7 @@ fn typescript(doc: &Value, entries: &[Entry]) -> String {
     let defs = doc["$defs"].as_object().unwrap();
     for (name, schema) in defs {
         if let Some(d) = schema.get("description").and_then(Value::as_str) {
-            let _ = writeln!(out, "/** {} */", d.replace('\n', " "));
+            let _ = writeln!(out, "/** {} */", ts_doc(d));
         }
         let _ = writeln!(out, "export type {name} = {};\n", ts_type(schema));
     }
@@ -1590,7 +1602,7 @@ fn typescript(doc: &Value, entries: &[Entry]) -> String {
         let _ = writeln!(
             out,
             "  /** {} ({}) */\n  \"{}\": {{ params: {}; result: {} }};",
-            e.doc,
+            ts_doc(&e.doc),
             e.direction,
             e.name,
             ts_type(&e.params),
@@ -1604,7 +1616,7 @@ fn typescript(doc: &Value, entries: &[Entry]) -> String {
         let _ = writeln!(
             out,
             "  /** {} ({}) */\n  \"{}\": {{ params: {} }};",
-            e.doc,
+            ts_doc(&e.doc),
             e.direction,
             e.name,
             ts_type(&e.params)
@@ -1617,7 +1629,7 @@ fn typescript(doc: &Value, entries: &[Entry]) -> String {
         let _ = writeln!(
             out,
             "  /** {} */\n  \"{}\": {{ params: {}; event: {} }};",
-            e.doc,
+            ts_doc(&e.doc),
             e.name,
             ts_type(&e.params),
             ts_type(e.result.as_ref().unwrap())
@@ -1644,6 +1656,20 @@ fn repo_root() -> PathBuf {
 }
 
 fn check_or_bless(rel: &str, contents: &str) {
+    if rel.ends_with(".ts") {
+        // A doc comment ends where its line does: a `*/` inside one (a glob
+        // like `src/**/*.ts`) made the file invalid TypeScript.
+        for (n, line) in contents.lines().enumerate() {
+            if let Some(start) = line.find("/**") {
+                let body = &line[start + 3..];
+                assert!(
+                    body.find("*/") == Some(body.len() - 2),
+                    "{rel}:{}: a doc comment must end with its line: {line}",
+                    n + 1
+                );
+            }
+        }
+    }
     let path = repo_root().join(rel);
     if std::env::var_os("COQO_BLESS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1881,7 +1907,7 @@ fn mod_typescript(defs: &Map<String, Value>, api: &[ModApiEntry]) -> String {
     );
     for (name, schema) in defs {
         if let Some(d) = schema.get("description").and_then(Value::as_str) {
-            let _ = writeln!(out, "/** {} */", d.replace('\n', " "));
+            let _ = writeln!(out, "/** {} */", ts_doc(d));
         }
         let _ = writeln!(out, "export type {name} = {};\n", ts_type(schema));
     }
@@ -1894,7 +1920,7 @@ fn mod_typescript(defs: &Map<String, Value>, api: &[ModApiEntry]) -> String {
         let _ = writeln!(
             out,
             "  /** {} */\n  \"{}\": {{ permission: \"{}\"; params: {}; result: {} }};",
-            e.doc,
+            ts_doc(&e.doc),
             e.name,
             a.permission,
             ts_type(&e.params),
@@ -1910,7 +1936,7 @@ fn mod_typescript(defs: &Map<String, Value>, api: &[ModApiEntry]) -> String {
         let _ = writeln!(
             out,
             "  /** {} */\n  \"{}\": {{ permission: \"{}\"; params: {}; event: {} }};",
-            e.doc,
+            ts_doc(&e.doc),
             e.name,
             a.permission,
             ts_type(&e.params),
