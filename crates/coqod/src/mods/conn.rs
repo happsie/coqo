@@ -83,7 +83,8 @@ pub trait ModHandler: Send + Sync + fmt::Debug {
     }
 }
 
-/// The handler until #927 and #928: every request is `METHOD_NOT_FOUND`.
+/// Handles nothing: every request is `METHOD_NOT_FOUND`. The API's slot of
+/// [`ModDispatch`](super::ModDispatch) until #928 fills it.
 #[derive(Debug, Default)]
 pub struct NoHandler;
 
@@ -149,6 +150,8 @@ type Pending = Option<HashMap<i64, oneshot::Sender<Result<Value, ErrorObject>>>>
 pub struct ModConn {
     launch: Arc<ModLaunch>,
     instance: u32,
+    /// The mod's log, for what Coqo says about this process.
+    log: Arc<ModLog>,
     out: mpsc::UnboundedSender<String>,
     pending: Mutex<Pending>,
     next_id: AtomicI64,
@@ -183,6 +186,7 @@ impl ModConn {
         let conn = Arc::new(Self {
             launch,
             instance: io.instance,
+            log: Arc::clone(&wiring.log),
             out,
             pending: Mutex::new(Some(HashMap::new())),
             next_id: AtomicI64::new(1),
@@ -209,6 +213,12 @@ impl ModConn {
     /// per restart.
     pub fn instance(&self) -> u32 {
         self.instance
+    }
+
+    /// Add a line to the mod's log (`mods/log`) as Coqo's own: something
+    /// coqod did with what the mod sent, for the mod's author.
+    pub fn log(&self, level: LogLevel, text: &str) {
+        self.log.coqo(level, text);
     }
 
     /// Whether the process is gone (its stdout ended).

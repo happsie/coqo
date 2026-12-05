@@ -21,6 +21,12 @@
 //! - [`Restart`] (`mods/restart`): stop it and start it again, reading its
 //!   manifest again; clears `crashed`.
 //! - [`Log`] (`mods/log`): a mod's log lines, the last 2,000 first.
+//! - [`View`] (`mods/view`): one of a mod's tabs or panes for a workspace:
+//!   its state and tree, the current one first.
+//! - [`Event`] (`mods/event`): a click, submit or change in a view, for
+//!   the mod; the answer may carry an action.
+//! - [`RunCommand`] (`mods/runCommand`): run a mod's palette command; the
+//!   answer may carry an action.
 //!
 //! Errors: [`MOD_UNKNOWN`](super::codes::MOD_UNKNOWN),
 //! [`MOD_INVALID`](super::codes::MOD_INVALID) (with [`ModProblems`] as
@@ -32,7 +38,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::method::{Method, Topic};
-use crate::modwire::LogLevel;
+use crate::modwire::{ActionResult, LogLevel, ViewEventParams, ViewKind};
 
 /// `mods/list`: every installed mod.
 #[derive(Debug)]
@@ -127,6 +133,126 @@ impl Topic for Log {
     const NAME: &'static str = "mods/log";
     type Params = IdParams;
     type Event = ModLogLine;
+}
+
+/// `mods/view`: one of a mod's tabs or panes, shown for a workspace. The
+/// first event is the view's current state; then each change, at most one
+/// per 50 ms. Every subscriber to the same mod, view, kind, workspace and
+/// params shares one instance: the mod hears `view/open` for the first and
+/// `view/close` after the last. A `view` that isn't one of the manifest's
+/// tabs or panes of that `kind` is refused with `INVALID_PARAMS`; a mod
+/// that isn't installed is the state `missing`, not an error.
+#[derive(Debug)]
+pub enum View {}
+impl Topic for View {
+    const NAME: &'static str = "mods/view";
+    type Params = ViewParams;
+    type Event = ViewUpdate;
+}
+
+/// `mods/event`: what the user did in a view instance, for the mod (as
+/// `view/event`, 10 s). The answer's action is the window's to perform.
+/// `MOD_NOT_RUNNING` when the mod isn't running, `MOD_TIMEOUT` when it
+/// doesn't answer, `INVALID_PARAMS` for an instance that is closed or an id
+/// over 256 bytes.
+#[derive(Debug)]
+pub enum Event {}
+impl Method for Event {
+    const NAME: &'static str = "mods/event";
+    type Params = ViewEventParams;
+    type Result = ActionResult;
+}
+
+/// `mods/runCommand`: run one of a mod's palette commands (as
+/// `command/run`, 30 s). The answer's action is the window's to perform.
+/// `MOD_UNKNOWN` for a mod that isn't installed, `INVALID_PARAMS` for a
+/// command its manifest doesn't have, `MOD_NOT_RUNNING`, `MOD_TIMEOUT`.
+#[derive(Debug)]
+pub enum RunCommand {}
+impl Method for RunCommand {
+    const NAME: &'static str = "mods/runCommand";
+    type Params = RunCommandParams;
+    type Result = ActionResult;
+}
+
+/// Params of `mods/view`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ViewParams {
+    /// The mod's id.
+    #[serde(rename = "mod")]
+    pub mod_id: String,
+    /// The tab's or pane's id in its manifest.
+    pub view: String,
+    /// Whether it is a tab or a pane.
+    pub kind: ViewKind,
+    /// The workspace it shows.
+    pub workspace: String,
+    /// A tab's params (`open_tab`'s); `null` if none. Part of what makes an
+    /// instance: the same tab with other params is another instance.
+    #[serde(default)]
+    pub params: Value,
+}
+
+/// A view's state, in `mods/view`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ViewState {
+    /// The mod is starting, or hasn't drawn the view yet.
+    Loading,
+    /// Drawn: `tree` is the view.
+    Ready,
+    /// The mod is turned off.
+    Off,
+    /// The mod exited without being asked to.
+    Stopped,
+    /// The mod crashed too often; `message` has its last stderr lines.
+    Crashed,
+    /// The mod can't start (`message` says why), or the view's tree was too
+    /// large to show.
+    Failed,
+    /// The mod needs the user's consent again.
+    NeedsConsent,
+    /// No mod with this id is installed.
+    Missing,
+}
+
+/// An event of `mods/view`: the instance's whole current state.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ViewUpdate {
+    /// The instance, for `mods/event`.
+    pub instance: u64,
+    /// How the view is.
+    pub state: ViewState,
+    /// The view tree, when `ready` (ADR 0055, "The view tree"). Parse it
+    /// with `coqo_protocol::modview::parse_tree`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree: Option<Value>,
+    /// The title the mod last rendered (a tab's); the manifest's until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Why, for `crashed`, `failed` and `needs_consent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// Params of `mods/runCommand`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RunCommandParams {
+    /// The mod's id.
+    #[serde(rename = "mod")]
+    pub mod_id: String,
+    /// The command's id in its manifest.
+    pub command: String,
+    /// The workspace of the window it runs in, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
 }
 
 /// One line of a mod's log (`mods/log`).

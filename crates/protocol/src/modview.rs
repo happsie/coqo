@@ -207,8 +207,9 @@ pub enum ViewAction {
     Command { id: String },
 }
 
-/// The action types [`ViewAction`] knows, for a clear reason when one isn't.
-const ACTION_TYPES: [&str; 7] = [
+/// The action types [`ViewAction`] knows, for a clear reason when one isn't,
+/// and for `initialize`'s `primitives`.
+pub const ACTION_TYPES: [&str; 7] = [
     "event",
     "open_file",
     "open_diff",
@@ -216,6 +217,13 @@ const ACTION_TYPES: [&str; 7] = [
     "open_tab",
     "open_proposal",
     "command",
+];
+
+/// The node types [`ViewNode`] has, as a mod writes them: with
+/// [`ACTION_TYPES`], what `initialize`'s `primitives` lists.
+pub const NODE_TYPES: [&str; 15] = [
+    "stack", "section", "heading", "text", "markdown", "code", "badge", "progress", "list", "row",
+    "table", "empty", "button", "input", "select",
 ];
 
 /// One node of a view tree.
@@ -687,6 +695,35 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// The `type`s of an internally tagged enum, from its schema.
+    fn tags<T: schemars::JsonSchema>() -> Vec<String> {
+        let schema = serde_json::to_value(schemars::schema_for!(T)).unwrap();
+        let mut tags: Vec<String> = schema["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| {
+                v["properties"]["type"]["const"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        tags.sort();
+        tags
+    }
+
+    #[test]
+    fn the_type_lists_are_the_enums() {
+        let sorted = |list: &[&str]| {
+            let mut list: Vec<String> = list.iter().map(|s| (*s).to_owned()).collect();
+            list.sort();
+            list
+        };
+        assert_eq!(sorted(&NODE_TYPES), tags::<ViewNode>());
+        assert_eq!(sorted(&ACTION_TYPES), tags::<ViewAction>());
+    }
 
     #[test]
     fn every_primitive_and_action_round_trips() {

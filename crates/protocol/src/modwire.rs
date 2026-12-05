@@ -9,12 +9,26 @@
 //!
 //! These types are what mod authors build against: the schema test writes
 //! them into `protocol/schema/coqo-mod.schema.json` and
-//! `protocol/ts/coqo-mod.ts`. The view messages (`view/*`, `command/run`,
-//! `status/set`) come with #927, the allowlisted methods with #928.
+//! `protocol/ts/coqo-mod.ts`. The allowlisted methods come with #928,
+//! `status/set` with the status items.
+//!
+//! **Views** (#927): coqod opens a view instance with [`ViewOpen`] when the
+//! first window shows it and closes it with [`ViewClose`] when the last
+//! one goes; the mod draws it with [`ViewRender`]. A click goes to the mod
+//! as [`ViewEventCall`] (`view/event`), a palette command as [`CommandRun`];
+//! either may answer with one action, which the window performs. A tree
+//! and an action travel as JSON: coqod checks a tree's size
+//! ([`MAX_TREE_BYTES`](crate::modview::MAX_TREE_BYTES),
+//! [`MAX_NODES`](crate::modview::MAX_NODES),
+//! [`MAX_DEPTH`](crate::modview::MAX_DEPTH)) and never parses it.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::method::{Method, NotificationMethod};
+use crate::modview::ViewEventKind;
 
 /// Longest line either side may write, in bytes, without its `\n`. A longer
 /// line from a mod is a protocol violation: coqod restarts it as a crash.
@@ -47,6 +61,158 @@ pub enum Log {}
 impl NotificationMethod for Log {
     const NAME: &'static str = "log";
     type Params = LogParams;
+}
+
+/// Longest event id a view may send (`view/event`'s `id`), in bytes.
+pub const MAX_EVENT_ID_BYTES: usize = 256;
+
+/// `view/open`, coqod → mod: a window shows view `view` of this mod for
+/// `workspace`. The mod answers with [`ViewRender`] for `instance`, now and
+/// whenever the view should change, until [`ViewClose`]. Sent again after
+/// a restart for every instance still shown.
+#[derive(Debug)]
+pub enum ViewOpen {}
+impl NotificationMethod for ViewOpen {
+    const NAME: &'static str = "view/open";
+    type Params = ViewOpenParams;
+}
+
+/// `view/close`, coqod → mod: no window shows the instance any more.
+#[derive(Debug)]
+pub enum ViewClose {}
+impl NotificationMethod for ViewClose {
+    const NAME: &'static str = "view/close";
+    type Params = ViewCloseParams;
+}
+
+/// `view/render`, mod → coqod: the instance's whole tree (and a tab's
+/// title). The latest wins: coqod passes on at most one tree per 50 ms per
+/// instance.
+#[derive(Debug)]
+pub enum ViewRender {}
+impl NotificationMethod for ViewRender {
+    const NAME: &'static str = "view/render";
+    type Params = ViewRenderParams;
+}
+
+/// `view/event`, coqod → mod: the user clicked, submitted or changed
+/// something in an instance. Answered within 10 s, with an action or none.
+#[derive(Debug)]
+pub enum ViewEventCall {}
+impl Method for ViewEventCall {
+    const NAME: &'static str = "view/event";
+    type Params = ViewEventParams;
+    type Result = ActionResult;
+}
+
+/// `command/run`, coqod → mod: the user ran one of the mod's palette
+/// commands. Answered within 30 s, with an action or none.
+#[derive(Debug)]
+pub enum CommandRun {}
+impl Method for CommandRun {
+    const NAME: &'static str = "command/run";
+    type Params = CommandRunParams;
+    type Result = ActionResult;
+}
+
+/// Where a view is shown: one of the manifest's `tabs` or `panes`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ViewKind {
+    /// A tab of the dock.
+    Tab,
+    /// A pane of the side menu.
+    Pane,
+}
+
+/// Params of `view/open`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ViewOpenParams {
+    /// The instance: what `view/render`, `view/event` and `view/close` name.
+    /// One per view, workspace and params, shared by every window showing it.
+    pub instance: u64,
+    /// The tab's or pane's id in the manifest.
+    pub view: String,
+    /// Whether it is a tab or a pane.
+    pub kind: ViewKind,
+    /// The workspace it shows.
+    pub workspace: String,
+    /// What the tab was opened with (`open_tab`'s `params`); `null` if none.
+    #[serde(default)]
+    pub params: Value,
+}
+
+/// Params of `view/close`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ViewCloseParams {
+    /// The instance that closed.
+    pub instance: u64,
+}
+
+/// Params of `view/render`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ViewRenderParams {
+    /// The instance `view/open` named.
+    pub instance: u64,
+    /// The whole tree. At most 1 MiB of JSON, 5,000 nodes and 32 levels;
+    /// a bigger one is dropped and the view says it is too large.
+    #[cfg_attr(test, schemars(with = "crate::modview::ViewNode"))]
+    pub tree: Value,
+    /// A tab's title; the manifest's until a render sets one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// Params of `view/event`, and of `mods/event` (the UI → coqod).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ViewEventParams {
+    /// The instance the event happened in.
+    pub instance: u64,
+    /// The button's, row's, input's or select's id; at most 256 bytes.
+    pub id: String,
+    /// What happened.
+    pub kind: ViewEventKind,
+    /// The input's or select's value, for `submit` and `change`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// The current value of every `input` and `select` in the view, by id,
+    /// from the window that sent the event.
+    #[serde(default)]
+    pub values: BTreeMap<String, String>,
+}
+
+/// Params of `command/run`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CommandRunParams {
+    /// The command's id in the manifest.
+    pub command: String,
+    /// The workspace of the window it was run in, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+}
+
+/// Result of `view/event` and `command/run` (and of `mods/event` and
+/// `mods/runCommand`): at most one action, which the window the gesture
+/// came from performs. coqod passes it on as it is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ActionResult {
+    /// The action, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(with = "Option<crate::modview::ViewAction>"))]
+    pub action: Option<Value>,
 }
 
 /// Params of `initialize`.
@@ -172,5 +338,43 @@ mod tests {
         let log: LogParams =
             serde_json::from_value(json!({ "level": "warn", "message": "hi" })).unwrap();
         assert_eq!(log.level, LogLevel::Warn);
+    }
+
+    #[test]
+    fn view_messages_on_the_wire() {
+        let open = ViewOpenParams {
+            instance: 7,
+            view: "recent".into(),
+            kind: ViewKind::Pane,
+            workspace: "ws-1".into(),
+            params: Value::Null,
+        };
+        assert_eq!(
+            serde_json::to_value(&open).unwrap(),
+            json!({ "instance": 7, "view": "recent", "kind": "pane", "workspace": "ws-1", "params": null })
+        );
+        // A render without a title, and an event without `values`.
+        let render: ViewRenderParams = serde_json::from_value(
+            json!({ "instance": 7, "tree": { "type": "text", "text": "hi" } }),
+        )
+        .unwrap();
+        assert_eq!(render.title, None);
+        let event: ViewEventParams =
+            serde_json::from_value(json!({ "instance": 7, "id": "retry", "kind": "click" }))
+                .unwrap();
+        assert!(event.values.is_empty());
+        // No action is `{}`.
+        assert_eq!(
+            serde_json::to_value(ActionResult::default()).unwrap(),
+            json!({})
+        );
+        let run = CommandRunParams {
+            command: "refresh".into(),
+            workspace: None,
+        };
+        assert_eq!(
+            serde_json::to_value(run).unwrap(),
+            json!({ "command": "refresh" })
+        );
     }
 }

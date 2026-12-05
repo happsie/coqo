@@ -3,6 +3,23 @@
   "$comment": "Generated from crates/protocol by `COQO_BLESS=1 cargo test -p coqo-protocol schema`. Do not edit.",
   "title": "Coqo mod protocol",
   "$defs": {
+    "ActionResult": {
+      "description": "Result of `view/event` and `command/run` (and of `mods/event` and\n`mods/runCommand`): at most one action, which the window the gesture\ncame from performs. coqod passes it on as it is.",
+      "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ViewAction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The action, if any."
+        }
+      },
+      "type": "object"
+    },
     "Align": {
       "description": "A table column's alignment.",
       "enum": [
@@ -65,6 +82,26 @@
       },
       "required": [
         "id"
+      ],
+      "type": "object"
+    },
+    "CommandRunParams": {
+      "description": "Params of `command/run`.",
+      "properties": {
+        "command": {
+          "description": "The command's id in the manifest.",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "The workspace of the window it was run in, if it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command"
       ],
       "type": "object"
     },
@@ -461,6 +498,21 @@
         }
       ]
     },
+    "ViewCloseParams": {
+      "description": "Params of `view/close`.",
+      "properties": {
+        "instance": {
+          "description": "The instance that closed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "instance"
+      ],
+      "type": "object"
+    },
     "ViewEvent": {
       "description": "`view/event`'s payload: what the user did in a view.",
       "properties": {
@@ -509,6 +561,61 @@
         {
           "const": "change",
           "description": "A select's value changed.",
+          "type": "string"
+        }
+      ]
+    },
+    "ViewEventParams": {
+      "description": "Params of `view/event`, and of `mods/event` (the UI → coqod).",
+      "properties": {
+        "id": {
+          "description": "The button's, row's, input's or select's id; at most 256 bytes.",
+          "type": "string"
+        },
+        "instance": {
+          "description": "The instance the event happened in.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/ViewEventKind",
+          "description": "What happened."
+        },
+        "value": {
+          "description": "The input's or select's value, for `submit` and `change`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "values": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "The current value of every `input` and `select` in the view, by id,\nfrom the window that sent the event.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "instance",
+        "id",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ViewKind": {
+      "description": "Where a view is shown: one of the manifest's `tabs` or `panes`.",
+      "oneOf": [
+        {
+          "const": "tab",
+          "description": "A tab of the dock.",
+          "type": "string"
+        },
+        {
+          "const": "pane",
+          "description": "A pane of the side menu.",
           "type": "string"
         }
       ]
@@ -1001,6 +1108,67 @@
           "type": "object"
         }
       ]
+    },
+    "ViewOpenParams": {
+      "description": "Params of `view/open`.",
+      "properties": {
+        "instance": {
+          "description": "The instance: what `view/render`, `view/event` and `view/close` name.\nOne per view, workspace and params, shared by every window showing it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/ViewKind",
+          "description": "Whether it is a tab or a pane."
+        },
+        "params": {
+          "default": null,
+          "description": "What the tab was opened with (`open_tab`'s `params`); `null` if none."
+        },
+        "view": {
+          "description": "The tab's or pane's id in the manifest.",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "The workspace it shows.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "instance",
+        "view",
+        "kind",
+        "workspace"
+      ],
+      "type": "object"
+    },
+    "ViewRenderParams": {
+      "description": "Params of `view/render`.",
+      "properties": {
+        "instance": {
+          "description": "The instance `view/open` named.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "description": "A tab's title; the manifest's until a render sets one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tree": {
+          "$ref": "#/$defs/ViewNode",
+          "description": "The whole tree. At most 1 MiB of JSON, 5,000 nodes and 32 levels;\na bigger one is dropped and the view says it is too large."
+        }
+      },
+      "required": [
+        "instance",
+        "tree"
+      ],
+      "type": "object"
     }
   }
 }

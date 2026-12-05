@@ -101,6 +101,10 @@ pub struct HostConfig {
     pub shutdown_timeout: Duration,
     /// How long the group has after `SIGTERM` before `SIGKILL`.
     pub stop_timeout: Duration,
+    /// How long a mod may take to answer `view/event`.
+    pub view_event_timeout: Duration,
+    /// How long a mod may take to answer `command/run`.
+    pub command_timeout: Duration,
     /// Where `run[0]` without a `/` is looked up, and the mod's `PATH`.
     /// `None`: the daemon's `PATH`, the user's login-shell one (#505).
     pub path: Option<OsString>,
@@ -127,6 +131,8 @@ impl Default for HostConfig {
             initialize_timeout: Duration::from_secs(10),
             shutdown_timeout: Duration::from_secs(2),
             stop_timeout: Duration::from_secs(3),
+            view_event_timeout: Duration::from_secs(10),
+            command_timeout: Duration::from_secs(30),
             path: None,
             environment: None,
             managed: None,
@@ -142,6 +148,8 @@ impl fmt::Debug for HostConfig {
             .field("initialize_timeout", &self.initialize_timeout)
             .field("shutdown_timeout", &self.shutdown_timeout)
             .field("stop_timeout", &self.stop_timeout)
+            .field("view_event_timeout", &self.view_event_timeout)
+            .field("command_timeout", &self.command_timeout)
             .field("path", &self.path)
             .field("environment", &self.environment.as_ref().map(Vec::len))
             .field("managed", &self.managed.is_some())
@@ -748,6 +756,8 @@ mod tests {
         assert_eq!(config.initialize_timeout, Duration::from_secs(10));
         assert_eq!(config.shutdown_timeout, Duration::from_secs(2));
         assert_eq!(config.stop_timeout, Duration::from_secs(3));
+        assert_eq!(config.view_event_timeout, Duration::from_secs(10));
+        assert_eq!(config.command_timeout, Duration::from_secs(30));
     }
 
     #[test]

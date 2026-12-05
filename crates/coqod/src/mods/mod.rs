@@ -23,12 +23,18 @@
 //! commit by `inspect`, which reads the manifest there and extracts
 //! nothing; `install` exports that commit read-only into the store and
 //! pins it in the lock ([`git`]).
+//!
+//! Views, events and commands (`mods/view`, `mods/event`,
+//! `mods/runCommand`) are the [`ViewRouter`]'s ([`views`]); the host hands
+//! it what mods send through [`ModDispatch`].
 
 mod conn;
+mod dispatch;
 mod git;
 mod host;
 mod modlog;
 mod runtime;
+pub mod views;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -50,10 +56,12 @@ use coqo_protocol::{Access, ErrorObject, EventFeed, Router, SeqLog};
 use tokio::sync::Mutex;
 
 pub use conn::{CallError, ModConn, ModHandler, NoHandler};
+pub use dispatch::ModDispatch;
 pub use git::{GitHubIds, RepositoryIds};
 pub use host::{ENV_ALLOWLIST, Host, HostConfig, ManagedRuntimes, env_allowed, resolve_program};
 pub use modlog::MAX_LOG_LINE_BYTES;
 pub use runtime::{LOG_LINES, ModLaunch, ModRuntime, RuntimeState, StubRuntime};
+pub use views::ViewRouter;
 
 /// Change events kept for late subscribers (live only, so few).
 const CHANGE_LOG: usize = 16;
