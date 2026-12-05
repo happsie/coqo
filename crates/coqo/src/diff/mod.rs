@@ -54,10 +54,11 @@ use coqo_ui::{
         LineTint, Patch, Slot,
     },
     gpui::{
-        AnyElement, App, AppContext as _, Context, DragMoveEvent, ElementId, EventEmitter,
+        AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, ElementId, EventEmitter,
         FocusHandle, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-        Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-        Subscription, Task, UniformListScrollHandle, WeakEntity, Window, div, px, uniform_list,
+        Render, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _,
+        Styled as _, Subscription, Task, UniformListScrollHandle, WeakEntity, Window,
+        base::ObservedElement, div, px, uniform_list,
     },
     widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, raised, section_label},
 };
@@ -336,6 +337,36 @@ impl std::fmt::Debug for DiffView {
 }
 
 impl EventEmitter<DiffViewEvent> for DiffView {}
+
+/// A button of a discard confirmation: raised (Cancel), or tinted with
+/// `fill` (the discard itself).
+pub fn confirm_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    fill: Option<coqo_ui::Rgb>,
+    text_size: Pixels,
+    cx: &App,
+) -> ObservedElement<Stateful<Div>> {
+    let t = cx.tokens();
+    let el = div()
+        .px(px(12.))
+        .py(px(5.))
+        .rounded(t.metrics.radius_control)
+        .text_size(text_size)
+        .font_weight(FontWeight::SEMIBOLD);
+    let el = match fill {
+        Some(fill) => el
+            .bg(fill.alpha(0.18))
+            .border_1()
+            .border_color(fill.alpha(0.45))
+            .text_color(fill.hsla()),
+        None => raised(el, cx).text_color(t.palette.text.hsla()),
+    };
+    el.id(id)
+        .test_support()
+        .cursor_pointer()
+        .child(label.into())
+}
 
 impl DiffView {
     /// A view over `source`, showing `select` (or the first file) once
@@ -1246,21 +1277,7 @@ impl DiffView {
             _ => format!("{added} added lines go and {removed} removed lines come back"),
         };
         let button = |id: &'static str, label: String, fill: Option<coqo_ui::Rgb>, cx: &App| {
-            let el = div()
-                .px(px(12.))
-                .py(px(5.))
-                .rounded(m.radius_control)
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD);
-            let el = match fill {
-                Some(fill) => el
-                    .bg(fill.alpha(0.18))
-                    .border_1()
-                    .border_color(fill.alpha(0.45))
-                    .text_color(fill.hsla()),
-                None => raised(el, cx).text_color(p.text.hsla()),
-            };
-            el.id(id).test_support().cursor_pointer().child(label)
+            confirm_button(id, label, fill, px(12.), cx)
         };
         div()
             .id("diff-discard-confirm")

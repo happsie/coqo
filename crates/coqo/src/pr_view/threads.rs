@@ -48,22 +48,26 @@ use coqo_ui::{
     ActiveTokens as _,
     diff::{GutterMarker, LineRange, LineRef, LineTint, Side, Slot, SlotTarget},
     gpui::{
-        AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter,
-        Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-        SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-        WeakEntity, Window, div, px,
+        AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter, Focusable as _,
+        FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+        StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div,
+        px,
     },
     input::{PromptInput, PromptInputEvent},
-    text::markdown,
-    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, primary, tooltip},
+    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon},
 };
 
 use super::backend::{Backend, PrResult};
 use super::{author_letter, provider_name};
 use crate::alerts::{age, now_ms};
 use crate::diff::{DiffOverlay, DiffView};
+use crate::threads::body::{
+    self, Badge, CardBackend, CardLook, CommentView, Controls, FooterLook, Frame, Part, Reply,
+    Resolve, ThreadView,
+};
 use crate::threads::card;
-pub(super) use crate::threads::card::{first_line, flat, lines_label, raised_button};
+use crate::threads::card::{FieldLook, field_box, lines_label};
+pub(super) use crate::threads::card::{flat, go_button, raised_button};
 
 /// Where a write's error shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1067,11 +1071,12 @@ pub fn place(ix: usize, t: &Thread, diff: &FileDiff) -> Placed {
 }
 
 /// The element id of thread `id`'s card.
+#[cfg(test)]
 pub fn thread_element(id: ThreadId) -> ElementId {
-    ElementId::Name(format!("pr-thread-{id}").into())
+    <PrThreadsState as CardBackend>::element(Part::Thread, id.0)
 }
 
-pub(super) fn named(id: String) -> ElementId {
+fn named(id: String) -> ElementId {
     ElementId::Name(id.into())
 }
 
@@ -1094,15 +1099,6 @@ impl PrThreadsOverlay {
 /// The composer's slot id.
 const COMPOSER_SLOT: &str = "pr-composer-slot";
 
-/// Who wrote `c`, as the card names them.
-fn author_name(c: &Comment) -> String {
-    match &c.author {
-        Author::User => "You".to_owned(),
-        Author::Host { login, .. } => login.clone(),
-        Author::Agent { .. } => "Agent".to_owned(),
-    }
-}
-
 /// The last lines of a diff hunk, for an outdated thread.
 fn hunk_tail(hunk: &str) -> String {
     let lines: Vec<&str> = hunk.lines().filter(|l| !l.starts_with("@@")).collect();
@@ -1110,260 +1106,177 @@ fn hunk_tail(hunk: &str) -> String {
     lines[from..].join("\n")
 }
 
-/// The primary ("go") button, small.
-pub(super) fn go_button(
-    id: ElementId,
-    label: impl Into<SharedString>,
-    enabled: bool,
-    cx: &App,
-) -> Stateful<Div> {
-    primary(
-        div()
-            .flex_none()
-            .px(px(14.))
-            .py(px(6.))
-            .rounded(px(9.))
-            .text_size(px(12.)),
-        cx,
-    )
-    .when(!enabled, |d| d.opacity(0.5))
-    .when(enabled, |d| d.cursor_pointer())
-    .id(id)
-    .child(label.into())
-}
-
-pub(super) fn error_line(id: ElementId, text: &str, cx: &App) -> AnyElement {
-    let p = &cx.tokens().palette;
-    div()
-        .id(id)
-        .test_support()
-        .px(px(14.))
-        .pb(px(8.))
-        .text_size(px(12.))
-        .text_color(p.rose.hsla())
-        .child(text.to_owned())
-        .into_any_element()
-}
-
-/// A field in a card.
-fn field_box(input: &Entity<PromptInput>, mono: bool, cx: &App) -> Div {
-    let t = cx.tokens();
-    let (p, m) = (&t.palette, &t.metrics);
-    div()
-        .w_full()
-        .px(px(10.))
-        .py(px(7.))
-        .rounded(px(10.))
-        .border_1()
-        .border_color(p.border_strong.hsla())
-        .bg(p.panel.hsla())
-        .text_size(px(12.5))
-        .when(mono, |d| d.font_family(m.font_mono.clone()))
-        .child(input.clone())
-}
-
-fn render_comment(
-    c: &Comment,
-    first: bool,
-    t: &Thread,
-    state: &PrThreadsState,
-    weak: &WeakEntity<PrThreadsState>,
-    cx: &App,
-) -> AnyElement {
-    let tk = cx.tokens();
-    let (p, m) = (&tk.palette, &tk.metrics);
-    let name = author_name(c);
-    let mine = c.author == Author::User;
-    let meta = format!("on {} · {}", state.provider, age(c.created_at, now_ms()));
-    let editing = state
-        .edit
-        .as_ref()
-        .filter(|f| f.comment == Some(c.id))
-        .map(|f| f.input.clone());
-    let (thread, comment) = (t.id, c.id);
-    let sending = state.send_state(c.id);
-    let failed = sending.flatten().map(str::to_owned);
-    let own_pending = mine && c.pending && state.can_write() && sending.is_none();
-    let retry = failed.is_some().then(|| {
-        let (again, drop) = (weak.clone(), weak.clone());
-        div()
-            .flex()
-            .gap(px(6.))
-            .child(
-                flat(named(format!("pr-comment-retry-{comment}")), "Retry", cx)
-                    .test_support()
-                    .on_click(move |_, _, cx| {
-                        again.update(cx, |s, cx| s.retry_send(comment, cx)).ok();
-                    }),
-            )
-            .child(
-                flat(
-                    named(format!("pr-comment-discard-{comment}")),
-                    "Discard",
-                    cx,
-                )
-                .test_support()
-                .on_click(move |_, _, cx| {
-                    drop.update(cx, |s, cx| s.discard_send(comment, cx)).ok();
-                }),
-            )
-    });
-    let controls = (own_pending && editing.is_none()).then(|| {
-        let (edit, delete) = (weak.clone(), weak.clone());
-        div()
-            .flex()
-            .gap(px(6.))
-            .when(state.caps.edit_comments, |d| {
-                d.child(
-                    flat(named(format!("pr-comment-edit-{comment}")), "Edit", cx)
-                        .test_support()
-                        .on_click(move |_, window, cx| {
-                            edit.update(cx, |s, cx| s.start_edit(thread, comment, window, cx))
-                                .ok();
-                        }),
-                )
-            })
-            .when(state.caps.delete_comments, |d| {
-                d.child(
-                    flat(named(format!("pr-comment-delete-{comment}")), "Delete", cx)
-                        .test_support()
-                        .on_click(move |_, window, cx| {
-                            delete
-                                .update(cx, |s, cx| s.delete_comment(thread, comment, window, cx))
-                                .ok();
-                        }),
-                )
-            })
-    });
-    let body = match editing {
-        Some(input) => {
-            let (save, cancel) = (weak.clone(), weak.clone());
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(field_box(&input, false, cx))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .child(
-                            go_button(
-                                named(format!("pr-comment-save-{comment}")),
-                                "Save",
-                                true,
-                                cx,
-                            )
-                            .test_support()
-                            .on_click(move |_, window, cx| {
-                                save.update(cx, |s, cx| s.save_edit(window, cx)).ok();
-                            }),
-                        )
-                        .child(
-                            flat(named(format!("pr-comment-cancel-{comment}")), "Cancel", cx)
-                                .test_support()
-                                .on_click(move |_, _, cx| {
-                                    cancel.update(cx, |s, cx| s.cancel_edit(cx)).ok();
-                                }),
-                        ),
-                )
-                .into_any_element()
-        }
-        None => div()
-            .text_size(px(12.5))
-            .line_height(px(19.))
-            .text_color(p.text.hsla())
-            .child(markdown(
-                named(format!("pr-comment-body-{}", c.id)),
-                c.body.clone(),
-            ))
-            .into_any_element(),
+/// A pull request's thread cards: the host's review threads, written into
+/// the user's pending review.
+impl CardBackend for PrThreadsState {
+    const LOOK: CardLook = CardLook {
+        radius: 14.,
+        max_width: Some(760.),
+        ui_font: true,
+        gap: 8.,
+        line_height: Some(19.),
+        dots: true,
+        field: FieldLook::Strong,
+        primary_save: true,
+        controls: Controls::Buttons,
+        footer: FooterLook::Plain,
     };
-    div()
-        .id(named(format!("pr-comment-{}", c.id)))
-        .test_support()
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .px(px(14.))
-        .py(px(12.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .text_size(px(12.))
-                .child(
-                    div()
-                        .size(px(22.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(8.))
-                        .bg(if mine {
-                            p.sage.alpha(0.18)
-                        } else {
-                            p.blue.alpha(0.18)
-                        })
-                        .text_color(if mine { p.sage.hsla() } else { p.blue.hsla() })
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::BOLD)
-                        .child(author_letter(&name)),
-                )
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text.hsla())
-                        .child(name),
-                )
-                .when(!c.pending, |d| {
-                    d.child(div().text_color(p.text_subtle.hsla()).child(meta))
-                })
-                .when(first, |d| {
-                    d.child(
-                        div()
-                            .text_color(p.text_subtle.hsla())
-                            .child(format!("· {}", lines_label(t.anchor.lines))),
-                    )
-                })
-                .when(c.edited_at.is_some(), |d| {
-                    d.child(div().text_color(p.text_subtle.hsla()).child("· edited"))
-                })
-                .child(div().flex_1())
-                .when(c.pending, |d| {
-                    let (label, bg) = match sending {
-                        None => ("PENDING", p.sand.hsla()),
-                        Some(None) => ("SAVING", p.text_subtle.hsla()),
-                        Some(Some(_)) => ("NOT SAVED", p.rose.hsla()),
-                    };
-                    d.child(
-                        div()
-                            .id(named(format!("pr-comment-state-{comment}")))
-                            .test_support()
-                            .px(px(8.))
-                            .py(px(2.))
-                            .rounded(px(7.))
-                            .bg(bg)
-                            .text_color(p.ground.hsla())
-                            .text_size(m.text_label)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(label),
-                    )
-                }),
-        )
-        .child(body)
-        .children(failed.map(|e| {
-            div()
-                .id(named(format!("pr-comment-error-{comment}")))
-                .test_support()
-                .text_size(px(12.))
-                .text_color(p.rose.hsla())
-                .child(e)
-        }))
-        .children(retry)
-        .children(controls)
-        .into_any_element()
+
+    fn element(part: Part, n: u64) -> ElementId {
+        let what = match part {
+            Part::Thread => "thread",
+            Part::Comment => "comment",
+            Part::CommentBody => "comment-body",
+            Part::Badge => "comment-state",
+            Part::Edit => "comment-edit",
+            Part::Delete => "comment-delete",
+            Part::Save => "comment-save",
+            Part::CancelEdit => "comment-cancel",
+            Part::Retry => "comment-retry",
+            Part::DiscardSend => "comment-discard",
+            Part::SendError => "comment-error",
+            Part::Reply => "thread-reply",
+            Part::SendReply => "thread-send",
+            Part::CancelReply => "thread-cancel",
+            Part::Resolve => "thread-resolve",
+            Part::DiscardPending => "thread-discard",
+            Part::Show => "thread-show",
+            Part::Hide => "thread-hide",
+            Part::Error => "thread-error",
+            Part::Stale => "thread-outdated",
+        };
+        named(format!("pr-{what}-{n}"))
+    }
+
+    fn thread_view(&self, t: &Thread, _: Option<ThreadLines>, cx: &App) -> ThreadView {
+        let p = &cx.tokens().palette;
+        let id = t.id;
+        let reply = match self.reply.as_ref().filter(|f| f.thread == id) {
+            Some(f) => Reply::Open(f.input.clone()),
+            None => Reply::Closed {
+                enabled: self.can_write() && can_reply(t),
+            },
+        };
+        let resolve =
+            (self.loaded && self.caps.resolvable_threads && can_resolve(t)).then(|| Resolve {
+                label: if resolved(t) { "Unresolve" } else { "Resolve" },
+                tip: Some(resolve_tip(&self.provider, resolved(t))),
+            });
+        ThreadView {
+            folded: (resolved(t) && !self.is_expanded(id))
+                .then(|| format!("Resolved · \"{}\"", body::folded_first(t))),
+            stale: outdated(t).then(|| {
+                let code = t
+                    .host
+                    .as_ref()
+                    .and_then(|h| h.diff_hunk.as_deref())
+                    .map(hunk_tail)
+                    .filter(|s| !s.is_empty());
+                ("OUTDATED · the code it was on changed since", code)
+            }),
+            border: if outdated(t) {
+                p.sand.alpha(0.35)
+            } else {
+                p.border.hsla()
+            },
+            note: t
+                .host
+                .as_ref()
+                .is_some_and(|h| h.comments_truncated)
+                .then_some("More replies on the host"),
+            error: self.error_at(Place::Thread(id)).map(str::to_owned),
+            reply,
+            resolve,
+            discard: false,
+            hide: resolved(t),
+        }
+    }
+
+    fn comment_view(&self, _: &Thread, c: &Comment, _: &App) -> CommentView {
+        let name = match &c.author {
+            Author::User => "You".to_owned(),
+            Author::Host { login, .. } => login.clone(),
+            Author::Agent { .. } => "Agent".to_owned(),
+        };
+        let sending = self.send_state(c.id);
+        let own_pending =
+            c.author == Author::User && c.pending && self.can_write() && sending.is_none();
+        CommentView {
+            letter: author_letter(&name),
+            meta: (!c.pending)
+                .then(|| format!("on {} · {}", self.provider, age(c.created_at, now_ms()))),
+            name,
+            badge: c.pending.then_some(match sending {
+                None => Badge::Pending,
+                Some(None) => Badge::Saving,
+                Some(Some(_)) => Badge::NotSaved,
+            }),
+            failed: sending.flatten().map(str::to_owned),
+            editing: self
+                .edit
+                .as_ref()
+                .filter(|f| f.comment == Some(c.id))
+                .map(|f| f.input.clone()),
+            can_edit: own_pending && self.caps.edit_comments,
+            can_delete: own_pending && self.caps.delete_comments,
+        }
+    }
+
+    fn toggle_expanded(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
+        PrThreadsState::toggle_expanded(self, thread, cx);
+    }
+
+    fn open_reply(&mut self, thread: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_reply(thread, window, cx);
+    }
+
+    fn send_reply(&mut self, _: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        PrThreadsState::send_reply(self, window, cx);
+    }
+
+    fn cancel_reply(&mut self, cx: &mut Context<Self>) {
+        PrThreadsState::cancel_reply(self, cx);
+    }
+
+    fn toggle_resolved(&mut self, thread: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        PrThreadsState::toggle_resolved(self, thread, window, cx);
+    }
+
+    fn start_edit(
+        &mut self,
+        thread: ThreadId,
+        comment: CommentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        PrThreadsState::start_edit(self, thread, comment, window, cx);
+    }
+
+    fn save_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        PrThreadsState::save_edit(self, window, cx);
+    }
+
+    fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        PrThreadsState::cancel_edit(self, cx);
+    }
+
+    fn delete_comment(
+        &mut self,
+        thread: ThreadId,
+        comment: CommentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        PrThreadsState::delete_comment(self, thread, comment, window, cx);
+    }
+
+    fn retry_send(&mut self, comment: CommentId, cx: &mut Context<Self>) {
+        PrThreadsState::retry_send(self, comment, cx);
+    }
+
+    fn discard_send(&mut self, comment: CommentId, cx: &mut Context<Self>) {
+        PrThreadsState::discard_send(self, comment, cx);
+    }
 }
 
 /// One thread's card (or its folded line).
@@ -1373,187 +1286,7 @@ pub fn render_thread(
     weak: WeakEntity<PrThreadsState>,
     cx: &App,
 ) -> AnyElement {
-    let tk = cx.tokens();
-    let (p, m) = (&tk.palette, &tk.metrics);
-    let id = t.id;
-    if resolved(t) && !state.is_expanded(t.id) {
-        let first = t
-            .comments
-            .first()
-            .map(|c| first_line(&c.body))
-            .unwrap_or_default();
-        let show = flat(named(format!("pr-thread-show-{id}")), "Show", cx)
-            .test_support()
-            .on_click(move |_, _, cx| {
-                weak.update(cx, |s, cx| s.toggle_expanded(id, cx)).ok();
-            });
-        return card::resolved_row(
-            thread_element(t.id),
-            format!("Resolved · \"{first}\""),
-            show,
-            cx,
-        )
-        .max_w(px(760.))
-        .test_support()
-        .into_any_element();
-    }
-    let outdated_line = outdated(t).then(|| {
-        let snippet = t
-            .host
-            .as_ref()
-            .and_then(|h| h.diff_hunk.as_deref())
-            .map(hunk_tail)
-            .filter(|s| !s.is_empty());
-        let label = card::stale_label("OUTDATED · the code it was on changed since", cx)
-            .id(named(format!("pr-thread-outdated-{}", t.id)))
-            .test_support();
-        card::stale_code(label, snippet, cx)
-    });
-    let comments: Vec<AnyElement> = t
-        .comments
-        .iter()
-        .enumerate()
-        .map(|(i, c)| render_comment(c, i == 0, t, state, &weak, cx))
-        .collect();
-    let replying = state
-        .reply
-        .as_ref()
-        .filter(|f| f.thread == id)
-        .map(|f| f.input.clone());
-    let writable = state.can_write() && can_reply(t);
-    let reply: AnyElement = match replying {
-        Some(input) => {
-            let (send, cancel) = (weak.clone(), weak.clone());
-            div()
-                .flex_1()
-                .min_w(px(200.))
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(field_box(&input, false, cx))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .child(
-                            go_button(
-                                named(format!("pr-thread-send-{id}")),
-                                "Add to my review",
-                                true,
-                                cx,
-                            )
-                            .test_support()
-                            .on_click(move |_, window, cx| {
-                                send.update(cx, |s, cx| s.send_reply(window, cx)).ok();
-                            }),
-                        )
-                        .child(
-                            flat(named(format!("pr-thread-cancel-{id}")), "Cancel", cx)
-                                .test_support()
-                                .on_click(move |_, _, cx| {
-                                    cancel.update(cx, |s, cx| s.cancel_reply(cx)).ok();
-                                }),
-                        ),
-                )
-                .into_any_element()
-        }
-        None => {
-            let open = weak.clone();
-            div()
-                .id(named(format!("pr-thread-reply-{id}")))
-                .test_support()
-                .flex_1()
-                .min_w(px(200.))
-                .px(px(10.))
-                .py(px(7.))
-                .rounded(px(10.))
-                .border_1()
-                .border_color(p.border.hsla())
-                .bg(p.panel.hsla())
-                .text_size(px(12.5))
-                .text_color(p.text_subtle.hsla())
-                .when(!writable, |d| d.opacity(0.6))
-                .when(writable, |d| {
-                    d.cursor_text()
-                        .hover(|d| d.border_color(p.border_strong.hsla()))
-                        .on_click(move |_, window, cx| {
-                            open.update(cx, |s, cx| s.start_reply(id, window, cx)).ok();
-                        })
-                })
-                .child("Reply")
-                .into_any_element()
-        }
-    };
-    let resolve = (state.loaded && state.caps.resolvable_threads && can_resolve(t)).then(|| {
-        let (toggle, tip) = (weak.clone(), resolve_tip(&state.provider, resolved(t)));
-        flat(
-            named(format!("pr-thread-resolve-{id}")),
-            if resolved(t) { "Unresolve" } else { "Resolve" },
-            cx,
-        )
-        .test_support()
-        .tooltip(move |_, cx| tooltip(tip.clone(), cx))
-        .on_click(move |_, window, cx| {
-            toggle
-                .update(cx, |s, cx| s.toggle_resolved(id, window, cx))
-                .ok();
-        })
-    });
-    let footer = div()
-        .flex()
-        .flex_wrap()
-        .items_start()
-        .gap(px(8.))
-        .px(px(14.))
-        .pb(px(12.))
-        .child(reply)
-        .children(resolve)
-        .when(resolved(t), |d| {
-            d.child(
-                flat(named(format!("pr-thread-hide-{id}")), "Hide", cx)
-                    .test_support()
-                    .on_click(move |_, _, cx| {
-                        weak.update(cx, |s, cx| s.toggle_expanded(id, cx)).ok();
-                    }),
-            )
-        });
-    div()
-        .id(thread_element(t.id))
-        .test_support()
-        .mx(px(14.))
-        .my(px(8.))
-        .max_w(px(760.))
-        .flex()
-        .flex_col()
-        .rounded(px(14.))
-        .bg(p.surface.hsla())
-        .border_1()
-        .border_color(if outdated(t) {
-            p.sand.alpha(0.35)
-        } else {
-            p.border.hsla()
-        })
-        .font_family(m.font_ui.clone())
-        .overflow_hidden()
-        .children(outdated_line)
-        .children(comments)
-        .when(t.host.as_ref().is_some_and(|h| h.comments_truncated), |d| {
-            d.child(
-                div()
-                    .px(px(14.))
-                    .pb(px(8.))
-                    .text_size(px(12.))
-                    .text_color(p.text_subtle.hsla())
-                    .child("More replies on the host"),
-            )
-        })
-        .children(
-            state
-                .error_at(Place::Thread(id))
-                .map(|e| error_line(named(format!("pr-thread-error-{id}")), e, cx)),
-        )
-        .child(footer)
-        .into_any_element()
+    body::render_thread(t, None, Frame::Inline, state, weak, None, cx)
 }
 
 /// The composer's card.
@@ -1588,7 +1321,7 @@ fn render_composer(
                 .text_color(p.text_subtle.hsla())
                 .child(format!("New comment · {}", lines_label(c.lines))),
         )
-        .child(field_box(&c.input, false, cx))
+        .child(field_box(&c.input, FieldLook::Strong, cx))
         .children(c.suggestion.as_ref().map(|s| {
             div()
                 .flex()
@@ -1602,10 +1335,9 @@ fn render_composer(
                         .child("SUGGESTED CHANGE"),
                 )
                 .child(
-                    div()
-                        .id("pr-composer-suggestion")
-                        .test_support()
-                        .child(field_box(s, true, cx)),
+                    div().id("pr-composer-suggestion").test_support().child(
+                        field_box(s, FieldLook::Strong, cx).font_family(m.font_mono.clone()),
+                    ),
                 )
         }))
         .child(

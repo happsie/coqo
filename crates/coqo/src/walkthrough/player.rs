@@ -353,10 +353,7 @@ impl WalkthroughPlayer {
             this.update_in(cx, |this, window, cx| match result {
                 Ok(w) => this.loaded(w, window, cx),
                 Err(e) => {
-                    this.error = Some(match e {
-                        DaemonError::NotConnected => "Not connected to coqod".to_owned(),
-                        e => e.to_string(),
-                    });
+                    this.error = Some(crate::diff::source::message(e));
                     cx.notify();
                 }
             })
