@@ -10458,6 +10458,137 @@
       ],
       "type": "object"
     },
+    "ModSearchHit": {
+      "description": "One repository of `mods/search`.",
+      "properties": {
+        "archived": {
+          "description": "Whether it is archived.",
+          "type": "boolean"
+        },
+        "defaultBranch": {
+          "description": "Its default branch.",
+          "type": "string"
+        },
+        "description": {
+          "description": "Its description.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fullName": {
+          "description": "`owner/name`.",
+          "type": "string"
+        },
+        "htmlUrl": {
+          "description": "Its page on GitHub.",
+          "type": "string"
+        },
+        "installed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModSearchInstalled"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The installed mod that comes from this repository, when one does."
+        },
+        "pushedAt": {
+          "description": "When it was last pushed to (RFC 3339).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stars": {
+          "description": "Its stars.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "fullName",
+        "stars",
+        "htmlUrl",
+        "defaultBranch",
+        "archived"
+      ],
+      "type": "object"
+    },
+    "ModSearchInstalled": {
+      "description": "An installed mod a search result is the source of.",
+      "properties": {
+        "commit": {
+          "description": "The commit it is pinned to.",
+          "type": "string"
+        },
+        "id": {
+          "description": "The mod's id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "commit"
+      ],
+      "type": "object"
+    },
+    "ModSearchRateLimited": {
+      "description": "When GitHub's search limit lifts.",
+      "properties": {
+        "resetAt": {
+          "description": "Milliseconds since the Unix epoch.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "resetAt"
+      ],
+      "type": "object"
+    },
+    "ModSearchResults": {
+      "description": "Result of `mods/search`. Rate limits are an answer, not an error.",
+      "properties": {
+        "authenticated": {
+          "description": "Whether the search used a signed-in GitHub account (else it was\nanonymous, with a smaller limit).",
+          "type": "boolean"
+        },
+        "rateLimited": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModSearchRateLimited"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "GitHub's search limit was reached."
+        },
+        "results": {
+          "description": "The page's repositories, most stars first. Empty when rate limited.",
+          "items": {
+            "$ref": "#/$defs/ModSearchHit"
+          },
+          "type": "array"
+        },
+        "total": {
+          "description": "How many repositories match in all (GitHub lists the first 1,000).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "results",
+        "total",
+        "authenticated"
+      ],
+      "type": "object"
+    },
     "ModSource": {
       "description": "Where a mod comes from: `{ \"git\": { url, ref?, subdir? } }` or\n`{ \"local\": { path } }`.",
       "oneOf": [
@@ -16074,6 +16205,28 @@
         "workspace",
         "query"
       ],
+      "type": "object"
+    },
+    "SearchParams2": {
+      "description": "Params of `mods/search`.",
+      "properties": {
+        "page": {
+          "description": "The page, from 1 (30 results a page). Default 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "What the user typed; cut at 100 characters. GitHub qualifiers\n(`user:acme`) are the user's to write.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "SearchQuery": {
@@ -25507,6 +25660,17 @@
       },
       "result": {
         "$ref": "#/$defs/ActionResult"
+      }
+    },
+    "mods/search": {
+      "description": "GitHub repositories with the topic coqo-mods matching a text, with the installed mod each is the source of. Discovery only (daemon token only).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/SearchParams2"
+      },
+      "result": {
+        "$ref": "#/$defs/ModSearchResults"
       }
     },
     "mods/view": {
