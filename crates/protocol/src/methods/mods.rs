@@ -43,6 +43,10 @@
 //!   `mods."<id>".<key>`.
 //! - [`StatusItems`] (`mods/statusItems`): what every running mod's status
 //!   items show now, then each change.
+//! - [`Proposals`] (`mods/proposals`), [`Proposal`] (`mods/proposal`),
+//!   [`ResolveProposal`] (`mods/resolveProposal`): the edits mods proposed
+//!   (`edits.propose`, #939), each file's current and proposed text, and
+//!   the user's Accept or Reject.
 //!
 //! Errors: [`MOD_UNKNOWN`](super::codes::MOD_UNKNOWN),
 //! [`MOD_INVALID`](super::codes::MOD_INVALID) (with [`ModProblems`] as
@@ -55,6 +59,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::method::{Method, Topic};
+use crate::methods::workspace::{RootId, WorkspaceId};
 use crate::modview::Tone;
 use crate::modwire::{ActionResult, LogLevel, ViewEventParams, ViewKind};
 use crate::secret::Secret;
@@ -1337,6 +1342,179 @@ pub struct RemoveParams {
     pub keep_data: bool,
 }
 
+/// `mods/proposals`: the edits mods proposed that wait for the user
+/// (`edits.propose`), oldest first. The first event is the current list;
+/// then the whole list again after each change. A proposal leaves it when
+/// it is accepted, rejected, found stale or withdrawn: `mods/proposal`
+/// then says which.
+#[derive(Debug)]
+pub enum Proposals {}
+impl Topic for Proposals {
+    const NAME: &'static str = "mods/proposals";
+    type Params = ListParams;
+    type Event = ModProposals;
+}
+
+/// `mods/proposal`: one proposal, with each file's text as it is now (an
+/// open buffer's, unsaved edits included) and as proposed, while it is
+/// open. A resolved one comes without the texts, with its outcome; one
+/// Coqo doesn't know (the daemon restarted since) is `NOT_FOUND`.
+#[derive(Debug)]
+pub enum Proposal {}
+impl Method for Proposal {
+    const NAME: &'static str = "mods/proposal";
+    type Params = ProposalParams;
+    type Result = ProposalDetail;
+}
+
+/// `mods/resolveProposal`: the user's Accept or Reject. Accept writes every
+/// file as the mod's change (an open buffer gets it as a revertible change
+/// and is saved; a deleted file goes to the trash), or nothing at all: a
+/// file that changed since the proposal, or has unsaved edits in an
+/// editor, makes the whole proposal `stale`, and the answer marks those
+/// files. Reject writes nothing. Either way the mod hears `edit/resolved`.
+/// A proposal resolved already is answered as it is.
+#[derive(Debug)]
+pub enum ResolveProposal {}
+impl Method for ResolveProposal {
+    const NAME: &'static str = "mods/resolveProposal";
+    type Params = ResolveProposalParams;
+    type Result = ProposalDetail;
+}
+
+/// A proposal's id: `p-` and 16 hex digits, unique across daemon restarts.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(transparent)]
+pub struct ProposalId(pub String);
+
+impl std::fmt::Display for ProposalId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Where a proposal is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalStatus {
+    /// Waiting for the user.
+    Open,
+    /// The user accepted it: every file was written.
+    Accepted,
+    /// The user rejected it: nothing was written.
+    Rejected,
+    /// A file changed since the proposal (or had unsaved edits) when the
+    /// user accepted it: nothing was written.
+    Stale,
+    /// The mod withdrew it, or was turned off or removed.
+    Withdrawn,
+}
+
+/// Params of `mods/proposals`' event.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModProposals {
+    /// The open proposals, oldest first.
+    pub proposals: Vec<ModProposal>,
+}
+
+/// A proposed edit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModProposal {
+    /// Its id.
+    pub id: ProposalId,
+    /// The proposing mod's id.
+    #[serde(rename = "mod")]
+    pub mod_id: String,
+    /// The mod's name, as the daemon knows it (its id otherwise).
+    pub mod_name: String,
+    /// The workspace of its files.
+    pub workspace: WorkspaceId,
+    /// What it does, one line, in the mod's words.
+    pub title: String,
+    /// Where it is.
+    pub status: ProposalStatus,
+    /// Its files, in the mod's order.
+    pub files: Vec<ProposalFile>,
+}
+
+/// A file of a proposal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalFile {
+    /// Its root.
+    pub root: RootId,
+    /// `/`-separated, relative to the root.
+    pub path: String,
+    /// The proposal deletes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delete: bool,
+    /// The file doesn't exist yet: the proposal creates it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub create: bool,
+    /// It changed since the proposal (or has unsaved edits in an editor):
+    /// why a stale proposal wasn't written, or, in `mods/proposal`'s
+    /// answer for an open one, why accepting it now would be refused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed: bool,
+}
+
+/// Params of `mods/proposal`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalParams {
+    /// The proposal.
+    pub proposal: ProposalId,
+}
+
+/// Params of `mods/resolveProposal`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveProposalParams {
+    /// The proposal.
+    pub proposal: ProposalId,
+    /// Accept (write it) or reject (drop it).
+    pub accept: bool,
+}
+
+/// Result of `mods/proposal` and `mods/resolveProposal`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalDetail {
+    /// The proposal, its status and files.
+    pub proposal: ModProposal,
+    /// Each file's texts, in the order of `proposal.files`, while it is
+    /// open; empty once it is resolved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub texts: Vec<ProposalTexts>,
+}
+
+/// A proposed file's text now and as proposed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalTexts {
+    /// The text now (an open buffer's, unsaved edits included); absent
+    /// for a file that doesn't exist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+    /// The proposed text; absent when the file is deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed: Option<String>,
+    /// Why the text now couldn't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1356,6 +1534,25 @@ mod tests {
         let local: ModSource =
             serde_json::from_value(json!({ "local": { "path": "/x" } })).unwrap();
         assert_eq!(local, ModSource::Local(LocalSource { path: "/x".into() }));
+    }
+
+    #[test]
+    fn proposal_files_leave_out_false_flags() {
+        let file = ProposalFile {
+            root: RootId(0),
+            path: "src/a.rs".into(),
+            delete: false,
+            create: true,
+            changed: false,
+        };
+        assert_eq!(
+            serde_json::to_value(&file).unwrap(),
+            json!({ "root": 0, "path": "src/a.rs", "create": true })
+        );
+        assert_eq!(
+            serde_json::to_value(ProposalStatus::Withdrawn).unwrap(),
+            json!("withdrawn")
+        );
     }
 
     #[test]

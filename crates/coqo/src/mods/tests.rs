@@ -94,9 +94,14 @@ order = 5
 /// - `status`: the `status/set` params it sends after `initialize`;
 /// - `commandStatus`: by command id, a list of batches of `status/set`
 ///   params: the command's nth run sends the nth batch (the last one once
-///   past the end) before it answers.
+///   past the end) before it answers;
+/// - `propose`: `mod/proposeEdit`'s params, proposed once it is running
+///   (not for a click);
+/// - `propose_on`: by event id, the params it proposes on that event,
+///   then answers with `open_proposal` of what it got.
 ///
-/// It logs `got <method> <id>` for every message after `initialize`.
+/// It logs `got <method> <id>` for every message after `initialize`, and
+/// `proposed <answer>` for every proposal.
 #[test]
 fn fake_mod() {
     if !std::env::args().any(|a| a == MARKER) {
@@ -123,10 +128,27 @@ fn fake_mod() {
         send(json!({ "jsonrpc": "2.0", "method": "status/set", "params": params }));
     };
     let mut runs: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let propose = |params: &Value| {
+        send(
+            json!({ "jsonrpc": "2.0", "id": "propose", "method": "mod/proposeEdit",
+            "params": params }),
+        )
+    };
+    // The click a proposal answers, once coqod has answered it.
+    let mut waiting: Option<Value> = None;
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let message: Value = serde_json::from_str(&line).unwrap_or_default();
         let Some(method) = message["method"].as_str() else {
+            if message["id"] == "propose" {
+                log(format!("proposed {message}"));
+                if let Some(id) = waiting.take() {
+                    let action = json!({ "type": "open_proposal",
+                        "proposal": message["result"]["proposal"] });
+                    send(json!({ "jsonrpc": "2.0", "id": id,
+                        "result": { "action": action } }));
+                }
+            }
             continue;
         };
         let params = &message["params"];
@@ -146,6 +168,9 @@ fn fake_mod() {
                 for params in script["status"].as_array().into_iter().flatten() {
                     set_status(params);
                 }
+                if script["propose"].is_object() {
+                    propose(&script["propose"]);
+                }
             }
             "view/open" => {
                 let view = params["view"].as_str().unwrap_or_default();
@@ -162,6 +187,11 @@ fn fake_mod() {
             }
             "view/event" => {
                 let id = params["id"].as_str().unwrap_or("");
+                if script["propose_on"][id].is_object() {
+                    waiting = Some(message["id"].clone());
+                    propose(&script["propose_on"][id]);
+                    continue;
+                }
                 match script["fail"][id].as_str() {
                     Some(why) => send(json!({ "jsonrpc": "2.0", "id": message["id"],
                         "error": { "code": -32000, "message": why } })),
@@ -1255,6 +1285,8 @@ fn restart_in_the_settings_card_clears_crashed() {
 }
 
 // ---- screenshots ---------------------------------------------------------------
+
+mod proposals;
 
 /// A mod's pane in the sidebar beside its tab, its status items, and a
 /// crashed mod's tab, in both themes. Needs a GPU: `COQO_SHOT_DIR=… cargo

@@ -205,6 +205,47 @@ pub struct QuestionAnsweredParams {
     pub answer: Option<crate::methods::questions::QuestionAnswer>,
 }
 
+/// `edit/resolved`, coqod → mod, with `edits.propose`: one of the mod's
+/// proposals (`mod/proposeEdit`) is no longer open. Sent to the running
+/// process only; a mod that isn't running then doesn't hear it.
+#[derive(Debug)]
+pub enum EditResolved {}
+impl NotificationMethod for EditResolved {
+    const NAME: &'static str = "edit/resolved";
+    type Params = EditResolvedParams;
+}
+
+/// Params of `edit/resolved`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct EditResolvedParams {
+    /// The proposal.
+    pub proposal: crate::methods::mods::ProposalId,
+    /// What became of it.
+    pub outcome: ProposalOutcome,
+    /// For `stale`: the files (root-relative paths) that changed since the
+    /// proposal or had unsaved edits, so nothing was written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<String>,
+}
+
+/// What became of a proposal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalOutcome {
+    /// The user accepted it: every file was written.
+    Accepted,
+    /// The user rejected it: nothing was written.
+    Rejected,
+    /// A file changed since (or had unsaved edits) when the user accepted
+    /// it: nothing was written.
+    Stale,
+    /// The mod withdrew it, or was turned off or removed.
+    Withdrawn,
+}
+
 /// Where a view is shown: one of the manifest's `tabs` or `panes`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]

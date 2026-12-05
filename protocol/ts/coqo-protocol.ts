@@ -363,6 +363,12 @@ export type AlertTarget = {
   params?: unknown;
   /** The tab's id in the mod's manifest. */
   tab: string;
+} | {
+  kind: "mod_proposal";
+  /** The proposing mod's id. */
+  mod: string;
+  /** The proposal. */
+  proposal: ProposalId;
 };
 
 /** Result of [`MarkRead`], [`Dismiss`] and [`DismissAll`]. */
@@ -3554,6 +3560,30 @@ export type ModProblems = {
   problems: Array<ModProblem>;
 };
 
+/** A proposed edit. */
+export type ModProposal = {
+  /** Its files, in the mod's order. */
+  files: Array<ProposalFile>;
+  /** Its id. */
+  id: ProposalId;
+  /** The proposing mod's id. */
+  mod: string;
+  /** The mod's name, as the daemon knows it (its id otherwise). */
+  modName: string;
+  /** Where it is. */
+  status: ProposalStatus;
+  /** What it does, one line, in the mod's words. */
+  title: string;
+  /** The workspace of its files. */
+  workspace: WorkspaceId;
+};
+
+/** Params of `mods/proposals`' event. */
+export type ModProposals = {
+  /** The open proposals, oldest first. */
+  proposals: Array<ModProposal>;
+};
+
 /** The command a mod runs, before and after. */
 export type ModRunChange = {
   /** What it runs now. */
@@ -4635,6 +4665,50 @@ export type PromptResult = {
 /** Where a prompt came from, when the user didn't type it in the chat. */
 export type PromptSource = "settings";
 
+/** Result of `mods/proposal` and `mods/resolveProposal`. */
+export type ProposalDetail = {
+  /** The proposal, its status and files. */
+  proposal: ModProposal;
+  /** Each file's texts, in the order of `proposal.files`, while it is open; empty once it is resolved. */
+  texts?: Array<ProposalTexts>;
+};
+
+/** A file of a proposal. */
+export type ProposalFile = {
+  /** It changed since the proposal (or has unsaved edits in an editor): why a stale proposal wasn't written, or, in `mods/proposal`'s answer for an open one, why accepting it now would be refused. */
+  changed?: boolean;
+  /** The file doesn't exist yet: the proposal creates it. */
+  create?: boolean;
+  /** The proposal deletes it. */
+  delete?: boolean;
+  /** `/`-separated, relative to the root. */
+  path: string;
+  /** Its root. */
+  root: RootId;
+};
+
+/** A proposal's id: `p-` and 16 hex digits, unique across daemon restarts. */
+export type ProposalId = string;
+
+/** Params of `mods/proposal`. */
+export type ProposalParams = {
+  /** The proposal. */
+  proposal: ProposalId;
+};
+
+/** Where a proposal is. */
+export type ProposalStatus = "open" | "accepted" | "rejected" | "stale" | "withdrawn";
+
+/** A proposed file's text now and as proposed. */
+export type ProposalTexts = {
+  /** The text now (an open buffer's, unsaved edits included); absent for a file that doesn't exist. */
+  current?: string | null;
+  /** Why the text now couldn't be read. */
+  error?: string | null;
+  /** The proposed text; absent when the file is deleted. */
+  proposed?: string | null;
+};
+
 /** A protocol version: `major.minor`. */
 export type ProtocolVersion = {
   /** Incremented for breaking changes. */
@@ -5272,6 +5346,14 @@ export type ResolveParams = {
   handle: string;
   /** The workspace. */
   workspace: WorkspaceId;
+};
+
+/** Params of `mods/resolveProposal`. */
+export type ResolveProposalParams = {
+  /** Accept (write it) or reject (drop it). */
+  accept: boolean;
+  /** The proposal. */
+  proposal: ProposalId;
 };
 
 /** Params of `sessions/respondPermission`. */
@@ -8515,6 +8597,10 @@ export interface Requests {
   "mods/setSecretSetting": { params: SecretSettingParams; result: SecretSettingResult };
   /** Remove a mod's secret setting from the OS keychain (daemon token only). (client→server) */
   "mods/clearSecretSetting": { params: SettingKeyParams; result: SecretSettingResult };
+  /** One proposed edit: each file's text now and as proposed while it is open, or its outcome. (client→server) */
+  "mods/proposal": { params: ProposalParams; result: ProposalDetail };
+  /** Accept (write every file, or nothing when one changed since) or reject a proposed edit; the mod hears the outcome. (client→server) */
+  "mods/resolveProposal": { params: ResolveProposalParams; result: ProposalDetail };
   /** The settings schema (sections and fields), the user's file and workspaces' files. (client→server) */
   "settings/get": { params: GetParams; result: GetResult };
   /** Write one setting to the user's or a workspace's settings.toml, keeping comments. (client→server) */
@@ -8607,6 +8693,8 @@ export interface Topics {
   "mods/view": { params: ViewParams; event: ViewUpdate };
   /** What the running mods' status items show: the current set first, then each change, at most one per 50 ms. */
   "mods/statusItems": { params: ListParams8; event: ModStatusItems };
+  /** The edits mods proposed that wait for the user, the current list first, then the whole list after each change. */
+  "mods/proposals": { params: ListParams8; event: ModProposals };
   /** The settings changed (a file, a write, the schema); get them again (live only). */
   "settings/changes": { params: ChangesParams9; event: SettingsChanged };
   /** An agent waits for its proposal: the revision now, then each change until it ends. */

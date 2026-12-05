@@ -153,6 +153,14 @@ pub enum AlertTarget {
         #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
         params: serde_json::Value,
     },
+    /// An edit a mod proposed (ADR 0055, `edits.propose`): its review.
+    ModProposal {
+        /// The proposing mod's id.
+        #[serde(rename = "mod")]
+        mod_id: String,
+        /// The proposal.
+        proposal: crate::methods::mods::ProposalId,
+    },
 }
 
 impl AlertTarget {
@@ -162,7 +170,10 @@ impl AlertTarget {
             Self::Session { session }
             | Self::Question { session, .. }
             | Self::Skeleton { session, .. } => Some(session),
-            Self::File { .. } | Self::ChangeRequest { .. } | Self::ModTab { .. } => None,
+            Self::File { .. }
+            | Self::ChangeRequest { .. }
+            | Self::ModTab { .. }
+            | Self::ModProposal { .. } => None,
         }
     }
 }
