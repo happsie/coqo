@@ -304,7 +304,7 @@ fn viewed_keys_are_short_and_per_identity() {
 pub(crate) mod view {
     use std::{cell::RefCell, rc::Rc, time::Instant};
 
-    use coqo_protocol::methods::git::{FileChange, FileDiff};
+    use coqo_protocol::methods::git::{FileChange, FileDiff, LineSelection};
     use coqo_ui::{
         Appearance,
         diff::{DiffMode, GutterMarker, LineRange, LineRef, LineTint, Side, Slot, SlotTarget},
@@ -1210,5 +1210,125 @@ class DiscountService(
             image.save(&path).expect("save png");
             println!("wrote {}", path.display());
         }
+    }
+
+    /// A source that can stage and discard, and records what it was asked.
+    struct Recording {
+        file: Rc<RefCell<FileDiff>>,
+        staged: Rc<RefCell<Vec<Option<LineSelection>>>>,
+        discarded: Rc<RefCell<Vec<LineSelection>>>,
+    }
+
+    impl DiffSource for Recording {
+        fn identity(&self) -> String {
+            "recording".into()
+        }
+
+        fn base_label(&self) -> SharedString {
+            "index".into()
+        }
+
+        fn head_label(&self) -> SharedString {
+            "work tree".into()
+        }
+
+        fn files(&self, cx: &mut App) -> BoxFuture<'static, Result<Vec<SourceFile>, SourceError>> {
+            Editable {
+                file: self.file.clone(),
+            }
+            .files(cx)
+        }
+
+        fn file(
+            &self,
+            f: &SourceFile,
+            cx: &mut App,
+        ) -> BoxFuture<'static, Result<FileDiff, SourceError>> {
+            Editable {
+                file: self.file.clone(),
+            }
+            .file(f, cx)
+        }
+
+        fn staging(&self) -> Option<crate::diff::source::Staging> {
+            Some(crate::diff::source::Staging::Stage)
+        }
+
+        fn stage(
+            &self,
+            _: &str,
+            lines: Option<LineSelection>,
+            _: &mut App,
+        ) -> BoxFuture<'static, Result<(), SourceError>> {
+            self.staged.borrow_mut().push(lines);
+            Box::pin(async { Ok(()) })
+        }
+
+        fn can_discard(&self) -> bool {
+            true
+        }
+
+        fn discard(
+            &self,
+            _: &str,
+            lines: LineSelection,
+            _: &mut App,
+        ) -> BoxFuture<'static, Result<(), SourceError>> {
+            self.discarded.borrow_mut().push(lines);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    /// Review 2026-12-04: a text file's only hunk is staged as lines (so the
+    /// daemon's stale check applies), and a refresh that changes the diff
+    /// drops a pending discard instead of sending stale line numbers.
+    #[test]
+    fn a_lone_hunk_stages_as_lines_and_a_refresh_cancels_a_pending_discard() {
+        let before = text((1..=20).map(|i| format!("line {i}")));
+        let after = text((1..=20).map(|i| match i {
+            10 => "line 10 changed".to_owned(),
+            _ => format!("line {i}"),
+        }));
+        let file = Rc::new(RefCell::new(from_texts(
+            "a.rs",
+            Some(&before),
+            Some(&after),
+        )));
+        let staged = Rc::new(RefCell::new(Vec::new()));
+        let discarded = Rc::new(RefCell::new(Vec::new()));
+        let source = Recording {
+            file: file.clone(),
+            staged: staged.clone(),
+            discarded: discarded.clone(),
+        };
+        let mut h = open_source(Rc::new(source), (1440., 900.));
+        h.view.update(&mut h.cx, |v, cx| v.stage_hunk(0, cx));
+        h.settle();
+        assert_eq!(staged.borrow().len(), 1);
+        assert!(
+            staged.borrow()[0].is_some(),
+            "the only hunk of a text file must go as lines, not the whole file"
+        );
+        // Ask to discard, then the file changes under the question.
+        h.view
+            .update(&mut h.cx, |v, cx| v.request_discard_hunk(0, cx));
+        assert!(h.cx.read(|cx| h.view.read(cx).pending_discard().is_some()));
+        let edited = text((1..=20).flat_map(|i| {
+            let mut out = vec![match i {
+                10 => "line 10 changed".to_owned(),
+                _ => format!("line {i}"),
+            }];
+            if i == 2 {
+                out.push("inserted".into());
+            }
+            out
+        }));
+        *file.borrow_mut() = from_texts("a.rs", Some(&before), Some(&edited));
+        h.view.update(&mut h.cx, |v, cx| v.refresh(cx));
+        h.settle();
+        assert!(h.cx.read(|cx| h.view.read(cx).pending_discard().is_none()));
+        h.view.update(&mut h.cx, |v, cx| v.confirm_discard(cx));
+        h.settle();
+        assert!(discarded.borrow().is_empty());
     }
 }

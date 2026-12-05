@@ -534,6 +534,13 @@ impl PrService {
     /// `prs/file`.
     pub async fn file(&self, p: &PrFileParams) -> Result<PrFileContent, ErrorObject> {
         let (change, host) = self.host(&p.id)?;
+        if let Some(commit) = &p.commit {
+            let bytes = host
+                .file_at(&change.repo, &p.path, commit)
+                .await
+                .map_err(host_error)?;
+            return Ok(content(bytes));
+        }
         let revs = match self.remembered(&change) {
             Some(revs) => revs,
             None => {

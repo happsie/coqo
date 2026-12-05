@@ -34,6 +34,8 @@ pub struct ChangeRequestDiffSource {
     /// The head commit the files are of: part of each file's fingerprint,
     /// so "viewed" clears when a push changes the file.
     head_sha: String,
+    /// The commit the base side is read at.
+    merge_base: String,
     files: Rc<RefCell<Vec<PrFile>>>,
     backend: Backend,
 }
@@ -54,6 +56,7 @@ impl ChangeRequestDiffSource {
         base_ref: &str,
         head_ref: &str,
         head_sha: &str,
+        merge_base: &str,
         files: Vec<PrFile>,
         backend: Backend,
     ) -> Self {
@@ -62,6 +65,7 @@ impl ChangeRequestDiffSource {
             base: base_ref.to_owned().into(),
             head: head_ref.to_owned().into(),
             head_sha: head_sha.to_owned(),
+            merge_base: merge_base.to_owned(),
             files: Rc::new(RefCell::new(files)),
             backend,
         }
@@ -210,11 +214,17 @@ impl DiffSource for ChangeRequestDiffSource {
             return Box::pin(async move { Ok(binary_diff(&file)) });
         }
         let read = |path: &str, side: PrSide, cx: &mut App| {
+            // Pinned to the commits the file list is of.
+            let commit = match side {
+                PrSide::Base => &self.merge_base,
+                PrSide::Head => &self.head_sha,
+            };
             self.backend.file(
                 &PrFileParams {
                     id: self.id.clone(),
                     path: path.to_owned(),
                     side,
+                    commit: Some(commit.clone()),
                 },
                 cx,
             )
@@ -224,6 +234,7 @@ impl DiffSource for ChangeRequestDiffSource {
             read(path, PrSide::Base, cx)
         });
         let head = (file.change != FileChange::Deleted).then(|| read(&file.path, PrSide::Head, cx));
+        let executor = cx.background_executor().clone();
         Box::pin(async move {
             let base = match base {
                 Some(f) => f.await.map_err(|e| e.message())?,
@@ -234,7 +245,11 @@ impl DiffSource for ChangeRequestDiffSource {
                 None => PrFileContent::Missing,
             };
             match (side_text(base), side_text(head)) {
-                (Ok(old), Ok(new)) => Ok(build_diff(&file, old.as_deref(), new.as_deref())),
+                // The line diff of two big files is seconds of work: off
+                // the main thread.
+                (Ok(old), Ok(new)) => Ok(executor
+                    .spawn(async move { build_diff(&file, old.as_deref(), new.as_deref()) })
+                    .await),
                 (Err(Side::TooLarge(n)), _) | (_, Err(Side::TooLarge(n))) => Err(format!(
                     "{} is too large to show here ({} MiB)",
                     file.path,

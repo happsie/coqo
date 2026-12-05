@@ -797,6 +797,7 @@ impl DiffView {
             if self.shown.take().is_some() {
                 self.viewer.set_patches(&[], cx).ok();
             }
+            self.pending_discard = None;
             return;
         };
         if self.shown.as_ref() == Some(&(path.clone(), hash.clone())) {
@@ -825,6 +826,8 @@ impl DiffView {
         self.shown_lines = lines;
         self.shown = Some((path, hash));
         self.selection = None;
+        // The diff changed under the question: its line numbers are stale.
+        self.pending_discard = None;
         if let Some(ix) = self.reveal_hunk.take() {
             let hunks = self.hunks();
             if let Some(h) = hunks.get(ix.min(hunks.len().saturating_sub(1))) {
@@ -1005,10 +1008,12 @@ impl DiffView {
         let Some(hunk) = hunks.get(ix) else {
             return;
         };
-        // A file's only hunk, a binary file, or a file one side lacks goes
-        // whole: `git add` / `git restore --staged` handle what a patch of
-        // lines cannot (an added or deleted file).
-        let whole = hunks.len() == 1 || diff.binary || diff.old.is_none() || diff.new.is_none();
+        // A binary file, or a file one side lacks, goes whole: `git add` /
+        // `git restore --staged` handle what a patch of lines cannot (an
+        // added or deleted file). A text file's only hunk still goes as
+        // lines, so the daemon's stale check refuses edits the reader hasn't
+        // seen instead of staging the whole work-tree file.
+        let whole = diff.binary || diff.old.is_none() || diff.new.is_none();
         let lines = (!whole).then(|| hunk.lines.clone());
         self.reveal_hunk = Some(ix);
         self.run_stage(path, lines, cx);

@@ -356,6 +356,12 @@ pub struct PrFileParams {
     pub path: String,
     /// Which version.
     pub side: PrSide,
+    /// Read at this commit instead of the one the daemon last remembered
+    /// for the change request. A view that listed the files at one head
+    /// passes it, so a later `prs/get` of a newer head can't change what a
+    /// lazily loaded file shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 /// Result of [`File`]: a file's contents at one side.
