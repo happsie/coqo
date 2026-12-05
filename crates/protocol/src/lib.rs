@@ -66,6 +66,7 @@ pub mod handshake;
 pub mod message;
 pub mod method;
 pub mod methods;
+pub mod modapi;
 pub mod modview;
 pub mod modwire;
 pub mod secret;
@@ -81,7 +82,7 @@ mod schema;
 mod tests;
 
 pub use auth::{Access, AccessKind, Admission, Authenticator, Revoked, Scope, Unauthorized};
-pub use client::{Client, ClientConfig, Notifications, Subscription};
+pub use client::{AnyTopic, Client, ClientConfig, Notifications, Subscription};
 pub use encoding::{DecodeError, DecodeErrorKind, EncodeError, Encoding};
 pub use error::ProtocolError;
 pub use frame::{FrameCodec, FrameError};

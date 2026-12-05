@@ -2,7 +2,362 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$comment": "Generated from crates/protocol by `COQO_BLESS=1 cargo test -p coqo-protocol schema`. Do not edit.",
   "title": "Coqo mod protocol",
+  "x-methods": {
+    "editor/getContext": {
+      "description": "What the windows showing a workspace have open, focused window first.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/GetContextParams"
+      },
+      "permission": "editor.read",
+      "result": {
+        "$ref": "#/$defs/EditorContext"
+      }
+    },
+    "fs/changes": {
+      "description": "Debounced file-system changes in an open workspace (live only).",
+      "direction": "server→client",
+      "event": {
+        "$ref": "#/$defs/FsChanges"
+      },
+      "kind": "topic",
+      "params": {
+        "$ref": "#/$defs/ChangesParams"
+      },
+      "permission": "workspace.read"
+    },
+    "fs/find": {
+      "description": "Fuzzy-find files in an open workspace from the daemon's file index (daemon token only).",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/FindParams"
+      },
+      "permission": "workspace.read",
+      "result": {
+        "$ref": "#/$defs/FindResult"
+      }
+    },
+    "fs/list": {
+      "description": "List a directory in a workspace root.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/PathParams"
+      },
+      "permission": "workspace.read",
+      "result": {
+        "$ref": "#/$defs/ListDirResult"
+      }
+    },
+    "fs/read": {
+      "description": "Read a file in a workspace root, up to a size limit.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ReadParams"
+      },
+      "permission": "workspace.read",
+      "result": {
+        "$ref": "#/$defs/ReadResult"
+      }
+    },
+    "fs/stat": {
+      "description": "Metadata of one path in a workspace root.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/PathParams"
+      },
+      "permission": "workspace.read",
+      "result": {
+        "$ref": "#/$defs/FileStat"
+      }
+    },
+    "git/blame": {
+      "description": "Which commit last changed each line of a file.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/BlameParams"
+      },
+      "permission": "git.read",
+      "result": {
+        "$ref": "#/$defs/BlameResult"
+      }
+    },
+    "git/branches": {
+      "description": "Local and remote branches.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/RepoParams"
+      },
+      "permission": "git.read",
+      "result": {
+        "$ref": "#/$defs/BranchesResult"
+      }
+    },
+    "git/changes": {
+      "description": "A root's repository may have changed: work tree, index, HEAD, refs or stash (live only).",
+      "direction": "server→client",
+      "event": {
+        "$ref": "#/$defs/GitChanges"
+      },
+      "kind": "topic",
+      "params": {
+        "$ref": "#/$defs/ChangesParams5"
+      },
+      "permission": "git.read"
+    },
+    "git/commitDetails": {
+      "description": "One commit in full: message, author, committer, parents, refs.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/CommitDetailsParams"
+      },
+      "permission": "git.read",
+      "result": {
+        "$ref": "#/$defs/CommitDetailsResult"
+      }
+    },
+    "git/diff": {
+      "description": "One file's hunks between two sides (work tree, index, a revision).",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/DiffParams"
+      },
+      "permission": "git.read",
+      "result": {
+        "$ref": "#/$defs/FileDiff"
+      }
+    },
+    "git/diffFiles": {
+      "description": "The files that differ between two sides, with line counts.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/DiffFilesParams"
+      },
+      "permission": "git.read",
+      "result": {
+        "$ref": "#/$defs/DiffFilesResult"
+      }
+    },
+    "git/log": {
+      "description": "Commits newest first, a page at a time, with graph lanes.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/LogParams"
+      },
+      "permission": "git.read",
+      "result": {
+        "$ref": "#/$defs/LogResult"
+      }
+    },
+    "git/status": {
+      "description": "A root's repository: branch and changed paths.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/StatusParams"
+      },
+      "permission": "git.read",
+      "result": {
+        "$ref": "#/$defs/StatusResult"
+      }
+    },
+    "git/untracked": {
+      "description": "The files of one untracked folder, listed on demand.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/FolderParams"
+      },
+      "permission": "git.read",
+      "result": {
+        "$ref": "#/$defs/UntrackedFiles"
+      }
+    },
+    "git/worktrees": {
+      "description": "Every worktree of a root's repository, with its branch and change count.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/WorktreesParams"
+      },
+      "permission": "git.read",
+      "result": {
+        "$ref": "#/$defs/WorktreesResult"
+      }
+    },
+    "mod/secretDelete": {
+      "description": "Delete the value stored under `name` in the keychain.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/SecretNameParams"
+      },
+      "permission": "keychain",
+      "result": {
+        "$ref": "#/$defs/SecretDeleteResult"
+      }
+    },
+    "mod/secretGet": {
+      "description": "The value the mod stored under `name` in the keychain, or null.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/SecretNameParams"
+      },
+      "permission": "keychain",
+      "result": {
+        "$ref": "#/$defs/SecretGetResult"
+      }
+    },
+    "mod/secretSet": {
+      "description": "Store a value under `name` in the keychain, replacing what was there.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/SecretSetParams"
+      },
+      "permission": "keychain",
+      "result": {
+        "$ref": "#/$defs/SecretSetResult"
+      }
+    },
+    "search/run": {
+      "description": "Search a workspace: batches of files with matches as they are searched, then a summary; unsubscribe to cancel.",
+      "direction": "server→client",
+      "event": {
+        "$ref": "#/$defs/SearchEvent"
+      },
+      "kind": "topic",
+      "params": {
+        "$ref": "#/$defs/RunParams"
+      },
+      "permission": "workspace.read"
+    },
+    "sessions/changes": {
+      "description": "The latest info of each session whose state, title or mode changed (resumable).",
+      "direction": "server→client",
+      "event": {
+        "$ref": "#/$defs/SessionInfo"
+      },
+      "kind": "topic",
+      "params": {
+        "$ref": "#/$defs/ChangesParams2"
+      },
+      "permission": "agents.read"
+    },
+    "sessions/get": {
+      "description": "One session's folded state and the seq of its last update.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/SessionParams"
+      },
+      "permission": "agents.read",
+      "result": {
+        "$ref": "#/$defs/SessionSnapshot"
+      }
+    },
+    "sessions/list": {
+      "description": "Agent sessions, with the sessions/changes seq the list reflects.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ListSessionsParams"
+      },
+      "permission": "agents.read",
+      "result": {
+        "$ref": "#/$defs/SessionList"
+      }
+    },
+    "symbols/search": {
+      "description": "Definitions across a workspace by fuzzy name (the tree-sitter symbol index), with kind and path filters.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/SearchParams"
+      },
+      "permission": "workspace.read",
+      "result": {
+        "$ref": "#/$defs/SearchResult"
+      }
+    },
+    "workspace/get": {
+      "description": "One workspace.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/WorkspaceParams"
+      },
+      "permission": "workspace.read",
+      "result": {
+        "$ref": "#/$defs/WorkspaceInfo"
+      }
+    },
+    "workspace/list": {
+      "description": "Every known workspace, with the event-log seq the snapshot reflects.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "type": "null"
+      },
+      "permission": "workspace.read",
+      "result": {
+        "$ref": "#/$defs/ListResult"
+      }
+    }
+  },
   "$defs": {
+    "AcceptanceCriterion": {
+      "description": "One acceptance criterion of a session's task.",
+      "properties": {
+        "changedBy": {
+          "$ref": "#/$defs/CriterionAuthor",
+          "description": "Who changed it last."
+        },
+        "evidence": {
+          "description": "Why it has that status.",
+          "items": {
+            "$ref": "#/$defs/CriterionEvidence"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "Stable id within the session (`AC1`, or the agent's own), which\nwalkthroughs and trace scenarios refer to.",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/CriterionStatus",
+          "description": "Whether it holds."
+        },
+        "text": {
+          "description": "What must hold, one sentence.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "description": "When it last changed, Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "status",
+        "changedBy",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
     "ActionResult": {
       "description": "Result of `view/event` and `command/run` (and of `mods/event` and\n`mods/runCommand`): at most one action, which the window the gesture\ncame from performs. coqod passes it on as it is.",
       "properties": {
@@ -20,6 +375,177 @@
       },
       "type": "object"
     },
+    "AgentQuestion": {
+      "description": "A question an agent asks with its own tooling, provider-neutral: the\nchat shows it as a question card and the answer goes back through the\nrequest that asked it, in the shape the agent expects.",
+      "properties": {
+        "anchor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuestionAnchorHint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where in the code it is about, if the agent said."
+        },
+        "header": {
+          "description": "A short label, such as `Auth method`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Identifies the question within its request; [`QuestionAnswer::id`].",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/AgentQuestionKind",
+          "default": "single",
+          "description": "How it is answered."
+        },
+        "options": {
+          "description": "The options, for `single` and `multi`.",
+          "items": {
+            "$ref": "#/$defs/QuestionChoice"
+          },
+          "type": "array"
+        },
+        "other": {
+          "description": "Whether a typed answer (\"Other\") is taken besides the options.",
+          "type": "boolean"
+        },
+        "question": {
+          "description": "The question.",
+          "type": "string"
+        },
+        "required": {
+          "description": "Whether it must be answered for the answers to be taken.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "question"
+      ],
+      "type": "object"
+    },
+    "AgentQuestionKind": {
+      "description": "How an [`AgentQuestion`] is answered.",
+      "oneOf": [
+        {
+          "const": "single",
+          "description": "Pick one option (or, with `other`, type an answer instead).",
+          "type": "string"
+        },
+        {
+          "const": "multi",
+          "description": "Pick any number of options (and, with `other`, add a typed one).",
+          "type": "string"
+        },
+        {
+          "const": "text",
+          "description": "Type an answer.",
+          "type": "string"
+        },
+        {
+          "const": "number",
+          "description": "Type a number.",
+          "type": "string"
+        }
+      ]
+    },
+    "AgentState": {
+      "description": "What an agent session is doing.",
+      "oneOf": [
+        {
+          "const": "idle",
+          "description": "Nothing running; ready for a prompt.",
+          "type": "string"
+        },
+        {
+          "const": "working",
+          "description": "A turn is running.",
+          "type": "string"
+        },
+        {
+          "const": "needs_input",
+          "description": "The agent waits for the user's answer to a question.",
+          "type": "string"
+        },
+        {
+          "const": "needs_permission",
+          "description": "A permission request waits for the user.",
+          "type": "string"
+        },
+        {
+          "const": "blocked",
+          "description": "The agent reports it cannot continue without help.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "The last turn or the provider failed.",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "The last turn ended normally.",
+          "type": "string"
+        }
+      ]
+    },
+    "AgentStatus": {
+      "description": "What the agent says it is doing (`sessions/setStatus`, the `set_status`\nMCP tool).",
+      "properties": {
+        "progress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StatusProgress"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Progress, if the work is countable."
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StatusState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The state the agent claimed with it, if any."
+        },
+        "text": {
+          "description": "One short line, at most [`MAX_STATUS_CHARS`] characters.",
+          "type": "string"
+        },
+        "turn": {
+          "description": "The turn it was set in (`None` between turns).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "updatedAt": {
+          "description": "When it was set, Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "text",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
     "Align": {
       "description": "A table column's alignment.",
       "enum": [
@@ -28,6 +554,93 @@
         "end"
       ],
       "type": "string"
+    },
+    "AuthKind": {
+      "description": "Where the agent's usage is billed (from ACP `auth/status`).",
+      "oneOf": [
+        {
+          "const": "account",
+          "description": "A claude.ai (or other) plan login, held by the agent's own CLI.",
+          "type": "string"
+        },
+        {
+          "const": "api_key",
+          "description": "An API key (Console billing or plan API credits).",
+          "type": "string"
+        },
+        {
+          "const": "gateway",
+          "description": "An LLM gateway.",
+          "type": "string"
+        },
+        {
+          "const": "external",
+          "description": "A cloud provider (Bedrock, Vertex, Foundry).",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Signed out.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "Not reported.",
+          "type": "string"
+        }
+      ]
+    },
+    "AuthStatus": {
+      "description": "The billing source, for the usage indicator. Carries no identity: Coqo\ndrops account emails and organizations.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AuthKind",
+          "description": "What kind of credential is in use."
+        },
+        "label": {
+          "description": "Display label, such as `Claude Max`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan": {
+          "description": "Plan name, if a plan login.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "AvailableCommand": {
+      "description": "A slash command or skill the agent offers (ACP `available_commands`).",
+      "properties": {
+        "description": {
+          "default": "",
+          "description": "What it does.",
+          "type": "string"
+        },
+        "inputHint": {
+          "description": "Placeholder for its argument, if it takes one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Name without the slash.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
     },
     "BadgeSpec": {
       "description": "A small coloured pill's content: a row's badge or a table cell's badge.",
@@ -41,6 +654,207 @@
       },
       "required": [
         "text"
+      ],
+      "type": "object"
+    },
+    "BlameHunk": {
+      "description": "Consecutive lines last changed by one commit.",
+      "properties": {
+        "lines": {
+          "description": "Lines in the hunk.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "oid": {
+          "description": "The commit (a key of [`BlameResult::commits`]).",
+          "type": "string"
+        },
+        "origPath": {
+          "description": "The file's path in that commit, if it was renamed since.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origStart": {
+          "description": "1-based first line in the file as that commit left it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "previous": {
+          "description": "The commit's parent the lines are blamed past (`previous` in `git\nblame --porcelain`): blame it at `previousPath` to see the lines\nbefore this commit. Absent for lines a root commit added.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "previousPath": {
+          "description": "The file's path in `previous`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start": {
+          "description": "1-based first line in the file.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "lines",
+        "origStart",
+        "oid"
+      ],
+      "type": "object"
+    },
+    "BlameParams": {
+      "description": "Params of [`Blame`].",
+      "properties": {
+        "path": {
+          "description": "The file, repository-relative.",
+          "type": "string"
+        },
+        "rev": {
+          "description": "The revision to blame (default `HEAD`). Uncommitted changes are not\nblamed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root."
+        },
+        "text": {
+          "description": "Return the file's lines at `rev` too ([`BlameResult::text`]).",
+          "type": "boolean"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "path"
+      ],
+      "type": "object"
+    },
+    "BlameResult": {
+      "description": "Result of [`Blame`].",
+      "properties": {
+        "commits": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CommitInfo"
+          },
+          "description": "The commits the hunks name, by id.",
+          "type": "object"
+        },
+        "hunks": {
+          "description": "Hunks in line order, covering every line.",
+          "items": {
+            "$ref": "#/$defs/BlameHunk"
+          },
+          "type": "array"
+        },
+        "ignoredRevs": {
+          "description": "Commits listed in the work tree's `.git-blame-ignore-revs` were\nskipped (as with `git blame --ignore-revs-file`).",
+          "type": "boolean"
+        },
+        "lineCount": {
+          "description": "Lines in the file at that commit.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rev": {
+          "description": "The commit blamed.",
+          "type": "string"
+        },
+        "text": {
+          "description": "With [`BlameParams::text`]: the file's lines at `rev`, without their\nline breaks.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "rev",
+        "lineCount",
+        "hunks",
+        "commits"
+      ],
+      "type": "object"
+    },
+    "Branch": {
+      "description": "A branch, in [`BranchesResult`].",
+      "properties": {
+        "current": {
+          "description": "`HEAD` is on it.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Short name: `main`, or `origin/main` for a remote branch.",
+          "type": "string"
+        },
+        "oid": {
+          "description": "The commit it points at.",
+          "type": "string"
+        },
+        "remote": {
+          "description": "A remote-tracking branch.",
+          "type": "boolean"
+        },
+        "summary": {
+          "description": "The commit's message's first line.",
+          "type": "string"
+        },
+        "time": {
+          "description": "The commit's time, in Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "upstream": {
+          "description": "Its upstream (local branches).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "remote",
+        "current",
+        "oid",
+        "summary",
+        "time"
+      ],
+      "type": "object"
+    },
+    "BranchesResult": {
+      "description": "Result of [`Branches`].",
+      "properties": {
+        "branches": {
+          "description": "Local branches, then remote ones, each by name.",
+          "items": {
+            "$ref": "#/$defs/Branch"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "branches"
       ],
       "type": "object"
     },
@@ -63,6 +877,89 @@
         }
       ],
       "description": "A table cell: plain text, or a badge."
+    },
+    "ChangedFile": {
+      "description": "A file that differs, in [`DiffFilesResult`].",
+      "properties": {
+        "additions": {
+          "description": "Added lines (0 for binary files).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "binary": {
+          "description": "Either side is binary.",
+          "type": "boolean"
+        },
+        "change": {
+          "$ref": "#/$defs/FileChange",
+          "description": "`added`, `modified`, `deleted`, `typeChanged` or `renamed`."
+        },
+        "deletions": {
+          "description": "Removed lines (0 for binary files).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "origPath": {
+          "description": "Where a `renamed` file was on the old side.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Repository-relative (the new side's path).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "change",
+        "additions",
+        "deletions",
+        "binary"
+      ],
+      "type": "object"
+    },
+    "ChangesParams": {
+      "description": "Params of the [`Changes`] topic.",
+      "properties": {
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace to watch. It must be open."
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "type": "object"
+    },
+    "ChangesParams2": {
+      "description": "Params of `sessions/changes`.",
+      "properties": {
+        "workspace": {
+          "description": "Only this workspace's sessions.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ChangesParams5": {
+      "description": "Params of the [`Changes`] topic.",
+      "properties": {
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace to watch. It must be open."
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "type": "object"
     },
     "Column": {
       "description": "One column of a `table`.",
@@ -105,6 +1002,323 @@
       ],
       "type": "object"
     },
+    "CommitDetailsParams": {
+      "description": "Params of [`CommitDetails`].",
+      "properties": {
+        "rev": {
+          "description": "The commit: an id, a branch, `HEAD~2`, …",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "rev"
+      ],
+      "type": "object"
+    },
+    "CommitDetailsResult": {
+      "description": "Result of [`CommitDetails`]: one commit in full (`git show -s`).",
+      "properties": {
+        "author": {
+          "description": "The author's name.",
+          "type": "string"
+        },
+        "commitTime": {
+          "description": "The commit time, in Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "committer": {
+          "description": "The committer's name.",
+          "type": "string"
+        },
+        "committerEmail": {
+          "description": "The committer's email.",
+          "type": "string"
+        },
+        "email": {
+          "description": "The author's email.",
+          "type": "string"
+        },
+        "message": {
+          "description": "The whole message, without trailing blank lines.",
+          "type": "string"
+        },
+        "oid": {
+          "description": "Its id.",
+          "type": "string"
+        },
+        "parents": {
+          "description": "Its parents, first parent first; empty for a root commit.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "refs": {
+          "description": "Branches and tags at it (short names), and `HEAD`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "time": {
+          "description": "The author time, in Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "oid",
+        "parents",
+        "author",
+        "email",
+        "time",
+        "committer",
+        "committerEmail",
+        "commitTime",
+        "message",
+        "refs"
+      ],
+      "type": "object"
+    },
+    "CommitInfo": {
+      "description": "A commit blame points at.",
+      "properties": {
+        "author": {
+          "description": "The author's name.",
+          "type": "string"
+        },
+        "email": {
+          "description": "The author's email.",
+          "type": "string"
+        },
+        "oid": {
+          "description": "Its id.",
+          "type": "string"
+        },
+        "summary": {
+          "description": "The message's first line.",
+          "type": "string"
+        },
+        "time": {
+          "description": "The author time, in Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "oid",
+        "author",
+        "email",
+        "time",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "ConfigOptionValue": {
+      "description": "One entry of a select [`SessionConfigOption`].",
+      "properties": {
+        "description": {
+          "description": "Description.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "group": {
+          "description": "The name of the group it is listed under, if the agent groups its\nentries. Entries of one group are adjacent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Display name.",
+          "type": "string"
+        },
+        "value": {
+          "description": "Value id, passed to `sessions/setConfigOption`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "name"
+      ],
+      "type": "object"
+    },
+    "Conflict": {
+      "description": "An unmerged path.",
+      "oneOf": [
+        {
+          "const": "bothDeleted",
+          "description": "`DD`.",
+          "type": "string"
+        },
+        {
+          "const": "addedByUs",
+          "description": "`AU`.",
+          "type": "string"
+        },
+        {
+          "const": "deletedByThem",
+          "description": "`UD`.",
+          "type": "string"
+        },
+        {
+          "const": "addedByThem",
+          "description": "`UA`.",
+          "type": "string"
+        },
+        {
+          "const": "deletedByUs",
+          "description": "`DU`.",
+          "type": "string"
+        },
+        {
+          "const": "bothAdded",
+          "description": "`AA`.",
+          "type": "string"
+        },
+        {
+          "const": "bothModified",
+          "description": "`UU`.",
+          "type": "string"
+        }
+      ]
+    },
+    "ContentBlock": {
+      "description": "A piece of message content (ACP `ContentBlock`).",
+      "oneOf": [
+        {
+          "description": "Text (Markdown in agent messages).",
+          "properties": {
+            "text": {
+              "description": "The text.",
+              "type": "string"
+            },
+            "type": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An image, base64-encoded.",
+          "properties": {
+            "data": {
+              "description": "Base64 data.",
+              "type": "string"
+            },
+            "mimeType": {
+              "description": "MIME type, such as `image/png`.",
+              "type": "string"
+            },
+            "type": {
+              "const": "image",
+              "type": "string"
+            },
+            "uri": {
+              "description": "Where it came from, if anywhere.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "mimeType",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A link to a resource the agent can read itself (an `@`-mentioned\nfile, say).",
+          "properties": {
+            "mimeType": {
+              "description": "MIME type.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "description": "Display name.",
+              "type": "string"
+            },
+            "size": {
+              "description": "Size in bytes.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "resource_link",
+              "type": "string"
+            },
+            "uri": {
+              "description": "The resource's URI, such as `file:///src/app/main.rs`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "uri",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A resource with its contents embedded (a selection, say).",
+          "properties": {
+            "mimeType": {
+              "description": "MIME type.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text": {
+              "description": "Its text.",
+              "type": "string"
+            },
+            "type": {
+              "const": "resource",
+              "type": "string"
+            },
+            "uri": {
+              "description": "The resource's URI.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "uri",
+            "text"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "CoqoInfo": {
       "description": "`initialize`'s `coqo`.",
       "properties": {
@@ -118,6 +1332,299 @@
       ],
       "type": "object"
     },
+    "Cost": {
+      "description": "A cost figure.",
+      "properties": {
+        "amount": {
+          "description": "Amount.",
+          "format": "double",
+          "type": "number"
+        },
+        "currency": {
+          "description": "ISO currency code, such as `USD`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "amount",
+        "currency"
+      ],
+      "type": "object"
+    },
+    "CriterionAuthor": {
+      "description": "Who last changed a criterion.",
+      "oneOf": [
+        {
+          "const": "agent",
+          "description": "The session's agent (a session token: the MCP tool).",
+          "type": "string"
+        },
+        {
+          "const": "user",
+          "description": "The user (the daemon token: the UI or the CLI).",
+          "type": "string"
+        }
+      ]
+    },
+    "CriterionEvidence": {
+      "description": "Why a criterion has its status: a test, a command, a place in the code.",
+      "properties": {
+        "line": {
+          "description": "Line in `path`, **1-based**.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "A file that shows it: absolute (a relative path is taken from the\nsession's `cwd`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "What shows it, in a few words (\"test `volume_discount_caps` passes\").",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "CriterionStatus": {
+      "description": "Whether an acceptance criterion holds.",
+      "oneOf": [
+        {
+          "const": "pending",
+          "description": "Not checked yet.",
+          "type": "string"
+        },
+        {
+          "const": "met",
+          "description": "Verified to hold; the evidence says how.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Checked and does not hold.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "Cannot be checked here (needs the user, an environment, …).",
+          "type": "string"
+        }
+      ]
+    },
+    "DiffFilesParams": {
+      "description": "Params of [`DiffFiles`].",
+      "properties": {
+        "base": {
+          "$ref": "#/$defs/DiffSide",
+          "description": "The old side."
+        },
+        "head": {
+          "$ref": "#/$defs/DiffSide",
+          "description": "The new side."
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "base",
+        "head"
+      ],
+      "type": "object"
+    },
+    "DiffFilesResult": {
+      "description": "Result of [`DiffFiles`].",
+      "properties": {
+        "files": {
+          "description": "The files, sorted by path (`git diff --numstat`). Untracked files\nare not on the `worktree` side.",
+          "items": {
+            "$ref": "#/$defs/ChangedFile"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "files"
+      ],
+      "type": "object"
+    },
+    "DiffLine": {
+      "description": "One line of a [`Hunk`].",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/LineKind",
+          "description": "What it is."
+        },
+        "newLine": {
+          "description": "1-based line on the new side (context and added lines).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "newline": {
+          "description": "`false` for a last line without a line break (\"\\ No newline at end\nof file\").",
+          "type": "boolean"
+        },
+        "oldLine": {
+          "description": "1-based line on the old side (context and removed lines).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "The text, without its line break.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text",
+        "newline"
+      ],
+      "type": "object"
+    },
+    "DiffParams": {
+      "description": "Params of [`Diff`].",
+      "properties": {
+        "base": {
+          "$ref": "#/$defs/DiffSide",
+          "description": "The old side. Unstaged changes: `index` → `worktree`; staged ones:\n`{\"rev\": \"HEAD\"}` → `index`."
+        },
+        "context": {
+          "description": "Lines of context around changes (default 3, at most 10 000).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "head": {
+          "$ref": "#/$defs/DiffSide",
+          "description": "The new side."
+        },
+        "origPath": {
+          "description": "Its path on the old side, for a rename ([`ChangedFile::orig_path`],\n[`StatusEntry::orig_path`]). Default: `path`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The file, repository-relative: its path on the new side.",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "path",
+        "base",
+        "head"
+      ],
+      "type": "object"
+    },
+    "DiffSide": {
+      "description": "One side of a diff.",
+      "oneOf": [
+        {
+          "const": "worktree",
+          "description": "The files on disk: `\"worktree\"`.",
+          "type": "string"
+        },
+        {
+          "const": "index",
+          "description": "The index (what the next commit gets): `\"index\"`.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A revision: `{\"rev\": \"HEAD\"}`, a branch, a commit id, `main~2`, …",
+          "properties": {
+            "rev": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "rev"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DirEntry": {
+      "description": "One entry of a directory listing.",
+      "properties": {
+        "ignored": {
+          "description": "Whether ignore rules exclude it.",
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/EntryKind",
+          "description": "What it is. For a symlink, the kind of its target."
+        },
+        "mtime": {
+          "description": "Last modification, in Unix milliseconds, if known.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "File name (the last path component).",
+          "type": "string"
+        },
+        "size": {
+          "description": "Size in bytes (of the target, for a symlink; 0 for directories).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "symlink": {
+          "description": "Whether the entry itself is a symlink.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "symlink",
+        "size",
+        "ignored"
+      ],
+      "type": "object"
+    },
     "Direction": {
       "description": "Which way a `stack` lays its children.",
       "enum": [
@@ -125,6 +1632,470 @@
         "horizontal"
       ],
       "type": "string"
+    },
+    "EdgeKind": {
+      "description": "How a graph line meets a row.",
+      "oneOf": [
+        {
+          "const": "through",
+          "description": "From lane `from` at the row's top to lane `to` at its bottom,\npassing the commit by.",
+          "type": "string"
+        },
+        {
+          "const": "in",
+          "description": "From lane `from` at the row's top into the commit (in lane `to`).",
+          "type": "string"
+        },
+        {
+          "const": "out",
+          "description": "From the commit (in lane `from`) to lane `to` at the row's bottom,\ntowards a parent.",
+          "type": "string"
+        }
+      ]
+    },
+    "EditorContext": {
+      "description": "Result of [`GetContext`].",
+      "properties": {
+        "windows": {
+          "description": "The windows that show it: the focused one first, then the most\nrecently updated. Empty when no UI shows the workspace.",
+          "items": {
+            "$ref": "#/$defs/WindowState"
+          },
+          "type": "array"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "windows"
+      ],
+      "type": "object"
+    },
+    "EditorTab": {
+      "description": "A file tab open in a window.",
+      "properties": {
+        "active": {
+          "description": "Whether this is the tab the user works in: the active tab of the\nfocused pane. At most one per window.",
+          "type": "boolean"
+        },
+        "dirty": {
+          "description": "Whether it has unsaved edits.",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "`/`-separated path relative to the root.",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root the path is relative to."
+        },
+        "selections": {
+          "description": "Its selections and cursors, the primary one first. Empty if the tab\nshows no editor (not loaded yet, or a binary file).",
+          "items": {
+            "$ref": "#/$defs/Selection"
+          },
+          "type": "array"
+        },
+        "visible": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LineRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The lines on screen, if the tab is visible."
+        }
+      },
+      "required": [
+        "root",
+        "path"
+      ],
+      "type": "object"
+    },
+    "EditorTools": {
+      "description": "Whether a session's `coqo-editor` tools reach the daemon\n([`SessionInfo::editor_tools`], #201).",
+      "oneOf": [
+        {
+          "const": "connected",
+          "description": "The agent's `coqod mcp` bridge is attached to the daemon.",
+          "type": "string"
+        },
+        {
+          "const": "disconnected",
+          "description": "The agent was given the server, but no bridge is attached: it has not\nconnected yet, or it exited (the session closed, the agent stopped or\nrestarted the server).",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "The agent reported that the server failed to start\n([`SessionInfo::editor_tools_reason`] says why).",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "The daemon gives agents no editor tools (`COQO_EDITOR_MCP=0`).",
+          "type": "string"
+        }
+      ]
+    },
+    "EntryKind": {
+      "description": "What a path points at.",
+      "oneOf": [
+        {
+          "const": "file",
+          "description": "A regular file.",
+          "type": "string"
+        },
+        {
+          "const": "dir",
+          "description": "A directory.",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "Anything else: sockets, devices, and symlinks that are broken or point\noutside the workspace.",
+          "type": "string"
+        }
+      ]
+    },
+    "FileChange": {
+      "description": "How a path changed on one side.",
+      "oneOf": [
+        {
+          "const": "added",
+          "description": "New (staged), or added with `--intent-to-add` (unstaged).",
+          "type": "string"
+        },
+        {
+          "const": "modified",
+          "description": "Contents or the executable bit changed.",
+          "type": "string"
+        },
+        {
+          "const": "deleted",
+          "description": "Gone.",
+          "type": "string"
+        },
+        {
+          "const": "typeChanged",
+          "description": "It became another kind of entry (a file became a symlink).",
+          "type": "string"
+        },
+        {
+          "const": "untracked",
+          "description": "Not tracked (unstaged only).",
+          "type": "string"
+        },
+        {
+          "const": "renamed",
+          "description": "Moved from another path (`origPath`), with contents at least 50%\nthe same: `git status` and `git diff -M` with git's default\nsettings. Staged: deleted from `HEAD` and added to the index;\nunstaged: deleted from the work tree and added with\n`--intent-to-add`.",
+          "type": "string"
+        }
+      ]
+    },
+    "FileDiff": {
+      "description": "Result of [`Diff`].",
+      "properties": {
+        "additions": {
+          "description": "Added lines.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "binary": {
+          "description": "Either side is binary (then there are no hunks).",
+          "type": "boolean"
+        },
+        "deletions": {
+          "description": "Removed lines.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hunks": {
+          "description": "The changes; empty when the contents are equal.",
+          "items": {
+            "$ref": "#/$defs/Hunk"
+          },
+          "type": "array"
+        },
+        "new": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileSide"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The new side's file; absent for a deleted file."
+        },
+        "old": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileSide"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The old side's file; absent for an added file."
+        },
+        "origPath": {
+          "description": "The old side's path, when it differs (a rename).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The file, repository-relative (the new side's path).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "binary",
+        "hunks",
+        "additions",
+        "deletions"
+      ],
+      "type": "object"
+    },
+    "FileMatches": {
+      "description": "The matches of one file.",
+      "properties": {
+        "matches": {
+          "description": "In order.",
+          "items": {
+            "$ref": "#/$defs/SearchMatch"
+          },
+          "type": "array"
+        },
+        "path": {
+          "description": "`/`-separated path relative to the root.",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The file's root."
+        }
+      },
+      "required": [
+        "root",
+        "path",
+        "matches"
+      ],
+      "type": "object"
+    },
+    "FileSide": {
+      "description": "A file as one diff side has it.",
+      "properties": {
+        "mode": {
+          "description": "Git's mode: `33188` (`0o100644`), `33261` (`0o100755`), `40960`\n(`0o120000`, a symlink) or `57344` (`0o160000`, a submodule).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "oid": {
+          "description": "The blob id; absent for a work-tree file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "type": "object"
+    },
+    "FileStat": {
+      "description": "Result of [`Stat`].",
+      "properties": {
+        "ignored": {
+          "description": "Whether ignore rules exclude it.",
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/EntryKind",
+          "description": "What it is. For a symlink, the kind of its target."
+        },
+        "mtime": {
+          "description": "Last modification, in Unix milliseconds, if known.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "size": {
+          "description": "Size in bytes (0 for directories).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "symlink": {
+          "description": "Whether the path itself is a symlink.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "symlink",
+        "size",
+        "ignored"
+      ],
+      "type": "object"
+    },
+    "FindMatch": {
+      "description": "One file [`Find`] matched.",
+      "properties": {
+        "path": {
+          "description": "`/`-separated path relative to the root.",
+          "type": "string"
+        },
+        "positions": {
+          "description": "Byte offsets in `path` of the characters the query matched.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root the path is relative to."
+        },
+        "score": {
+          "description": "How well it matched: higher is better. Only comparable within one\nresult.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "root",
+        "path",
+        "score",
+        "positions"
+      ],
+      "type": "object"
+    },
+    "FindParams": {
+      "description": "Params of [`Find`].",
+      "properties": {
+        "limit": {
+          "description": "How many matches to return, best first. Default\n[`DEFAULT_FIND_LIMIT`], at most [`MAX_FIND_LIMIT`].",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "query": {
+          "default": "",
+          "description": "What to look for: a fuzzy pattern over the root-relative path, such\nas `srcmain` or `tree.rs`. Whitespace is ignored. Smart case: an\nupper-case letter makes the match case-sensitive. Empty lists the\nfiles nearest the roots first.",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace. It must be open."
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "type": "object"
+    },
+    "FindResult": {
+      "description": "Result of [`Find`].",
+      "properties": {
+        "files": {
+          "description": "How many files the index holds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "indexing": {
+          "description": "The index is still being built: ask again for complete results.",
+          "type": "boolean"
+        },
+        "matches": {
+          "description": "The best matches, best first (ties: shorter paths, then by path).",
+          "items": {
+            "$ref": "#/$defs/FindMatch"
+          },
+          "type": "array"
+        },
+        "total": {
+          "description": "How many indexed files matched in all.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "matches",
+        "total",
+        "files"
+      ],
+      "type": "object"
+    },
+    "FolderParams": {
+      "description": "Params of [`Untracked`] and [`Ignore`].",
+      "properties": {
+        "path": {
+          "description": "Repository-relative path of the untracked folder (a trailing `/` is\nfine).",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "path"
+      ],
+      "type": "object"
+    },
+    "FsChanges": {
+      "description": "One event of the [`Changes`] topic: paths under one root that changed\nduring a debounce window (about 100 ms).\n\nPaths are reported, not operations: the client re-lists or re-stats them\n(a path that no longer exists was removed). Changes deep inside ignored\ndirectories (such as `target/` or `node_modules/`) and inside `.git` are\nnot reported, but an ignored entry appearing or disappearing directly in\na non-ignored directory is.",
+      "properties": {
+        "paths": {
+          "description": "Changed paths, sorted and without duplicates. Empty when `rescan`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "rescan": {
+          "description": "Too much changed to report individually (or the watcher lost events):\nre-list everything under this root that the client shows.",
+          "type": "boolean"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root the paths are relative to."
+        }
+      },
+      "required": [
+        "root",
+        "paths",
+        "rescan"
+      ],
+      "type": "object"
     },
     "Gap": {
       "description": "The space between a `stack`'s children.",
@@ -134,6 +2105,219 @@
         "normal"
       ],
       "type": "string"
+    },
+    "GetContextParams": {
+      "description": "Params of [`GetContext`].",
+      "properties": {
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "type": "object"
+    },
+    "GitChangeKind": {
+      "description": "What may have changed, in a [`GitChanges`] event.",
+      "oneOf": [
+        {
+          "const": "worktree",
+          "description": "Files in the work tree: unstaged changes and untracked files.",
+          "type": "string"
+        },
+        {
+          "const": "index",
+          "description": "The index: staged changes.",
+          "type": "string"
+        },
+        {
+          "const": "head",
+          "description": "`HEAD`: a commit, a branch switch.",
+          "type": "string"
+        },
+        {
+          "const": "refs",
+          "description": "Branches and tags.",
+          "type": "string"
+        },
+        {
+          "const": "stash",
+          "description": "The stash.",
+          "type": "string"
+        },
+        {
+          "const": "worktrees",
+          "description": "The repository's worktrees: one was added, removed or pruned, by\nCoqo or outside it (`git worktree add`, an agent, another tool).\n`git/worktrees` lists them again.",
+          "type": "string"
+        }
+      ]
+    },
+    "GitChanges": {
+      "description": "One event of [`Changes`]: a root's repository may have changed.",
+      "properties": {
+        "kinds": {
+          "description": "What may have changed, sorted. Status depends on `worktree`,\n`index` and `head`; branches on `head` and `refs`; the log on\n`head` and `refs`; the stash list on `stash`; the worktree list on\n`worktrees`.",
+          "items": {
+            "$ref": "#/$defs/GitChangeKind"
+          },
+          "type": "array"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root whose repository changed."
+        }
+      },
+      "required": [
+        "root",
+        "kinds"
+      ],
+      "type": "object"
+    },
+    "GraphEdge": {
+      "description": "A graph line within one row.",
+      "properties": {
+        "from": {
+          "description": "The lane it starts in.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/EdgeKind",
+          "description": "How it meets the row."
+        },
+        "to": {
+          "description": "The lane it ends in.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "GraphRow": {
+      "description": "The graph at one commit's row. Rows are the same whatever the page.",
+      "properties": {
+        "column": {
+          "description": "The commit's lane (0 is leftmost).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "edges": {
+          "description": "The lines crossing the row.",
+          "items": {
+            "$ref": "#/$defs/GraphEdge"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "column",
+        "edges"
+      ],
+      "type": "object"
+    },
+    "Head": {
+      "description": "Where `HEAD` is.",
+      "properties": {
+        "ahead": {
+          "description": "Commits the upstream lacks.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "behind": {
+          "description": "Commits on the upstream the branch lacks.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "branch": {
+          "description": "The branch's short name; absent when `HEAD` is detached.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "oid": {
+          "description": "The commit; absent on a branch with no commits yet.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "upstream": {
+          "description": "The branch's upstream, such as `origin/main`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ahead",
+        "behind"
+      ],
+      "type": "object"
+    },
+    "Hunk": {
+      "description": "A run of changes with context, as `git diff` groups them.",
+      "properties": {
+        "lines": {
+          "description": "The lines.",
+          "items": {
+            "$ref": "#/$defs/DiffLine"
+          },
+          "type": "array"
+        },
+        "newLines": {
+          "description": "New lines in the hunk.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "newStart": {
+          "description": "First new line (the one before, when `new_lines` is 0).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "oldLines": {
+          "description": "Old lines in the hunk.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "oldStart": {
+          "description": "First old line (the one before, when `old_lines` is 0).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "section": {
+          "description": "The heading after `@@` (the enclosing function, roughly).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "oldStart",
+        "oldLines",
+        "newStart",
+        "newLines",
+        "lines"
+      ],
+      "type": "object"
     },
     "InitializeParams": {
       "description": "Params of `initialize`.",
@@ -199,6 +2383,187 @@
       ],
       "type": "object"
     },
+    "LineKind": {
+      "description": "What a diff line is.",
+      "oneOf": [
+        {
+          "const": "context",
+          "description": "On both sides.",
+          "type": "string"
+        },
+        {
+          "const": "added",
+          "description": "Only on the new side.",
+          "type": "string"
+        },
+        {
+          "const": "removed",
+          "description": "Only on the old side.",
+          "type": "string"
+        }
+      ]
+    },
+    "LineRange": {
+      "description": "Lines shown in a tab's viewport: 0-based, `end` inclusive.",
+      "properties": {
+        "end": {
+          "description": "Last visible line.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "description": "First visible line.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "LineRange2": {
+      "description": "1-based lines, `start` to `end` inclusive.",
+      "properties": {
+        "end": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "ListDirResult": {
+      "description": "Result of [`ListDir`].",
+      "properties": {
+        "entries": {
+          "description": "Entries: directories first, then files, each sorted by name.",
+          "items": {
+            "$ref": "#/$defs/DirEntry"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "entries"
+      ],
+      "type": "object"
+    },
+    "ListResult": {
+      "description": "Result of [`List`]: a snapshot of every known workspace.",
+      "properties": {
+        "seq": {
+          "description": "The event-log `seq` this snapshot reflects. Subscribe to [`Events`]\nwith `since` set to it to get every later change.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "workspaces": {
+          "description": "Every known workspace, most recently opened first.",
+          "items": {
+            "$ref": "#/$defs/WorkspaceInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "workspaces",
+        "seq"
+      ],
+      "type": "object"
+    },
+    "ListSessionsParams": {
+      "description": "Params of `sessions/list`.",
+      "properties": {
+        "includeClosed": {
+          "default": false,
+          "description": "Include closed sessions.",
+          "type": "boolean"
+        },
+        "workspace": {
+          "description": "Only this workspace's sessions.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "LogCommit": {
+      "description": "One commit of [`LogResult`].",
+      "properties": {
+        "author": {
+          "description": "The author's name.",
+          "type": "string"
+        },
+        "email": {
+          "description": "The author's email.",
+          "type": "string"
+        },
+        "graph": {
+          "$ref": "#/$defs/GraphRow",
+          "description": "Its row of the graph."
+        },
+        "oid": {
+          "description": "Its id.",
+          "type": "string"
+        },
+        "parents": {
+          "description": "Its parents, first parent first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "path": {
+          "description": "In a file's or lines' history ([`LogParams::path`]): the file's\npath in this commit, which differs before a rename.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "refs": {
+          "description": "Branches and tags at it (short names), and `HEAD`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "description": "The message's first line.",
+          "type": "string"
+        },
+        "time": {
+          "description": "The author time, in Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "oid",
+        "parents",
+        "author",
+        "email",
+        "time",
+        "summary",
+        "refs",
+        "graph"
+      ],
+      "type": "object"
+    },
     "LogLevel": {
       "description": "A log line's level.",
       "oneOf": [
@@ -225,6 +2590,160 @@
       ]
     },
     "LogParams": {
+      "description": "Params of [`Log`].",
+      "properties": {
+        "hide": {
+          "description": "Leave out these revisions and their history (`git log revs ^hide`):\na branch's own commits are `hide: [\"<merge base>\"]`. Not with `path`\nor `search`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "limit": {
+          "description": "Commits to return (default 100, at most 1000).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lines": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LineRange2"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "With `path`: only the commits that changed these lines of it (`git\nlog -L`), as the file is at the starting revision."
+        },
+        "path": {
+          "description": "Only the commits that changed this file, following renames (`git\nlog --follow`), from the first of `revs` (or `HEAD`). Each commit\nthen says the file's [`LogCommit::path`] in it, and rows have no\ngraph.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revs": {
+          "description": "Start from these revisions (`git log a b`); empty for `HEAD`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root."
+        },
+        "search": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LogSearch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only the commits matching this, from the first of `revs` (or\n`HEAD`), through the user's `git`. Rows then have no graph. Not\nwith `path`."
+        },
+        "skip": {
+          "default": 0,
+          "description": "Commits to skip (paging).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root"
+      ],
+      "type": "object"
+    },
+    "LogResult": {
+      "description": "Result of [`Log`].",
+      "properties": {
+        "commits": {
+          "description": "Newest first (by committer time, as `git log`).",
+          "items": {
+            "$ref": "#/$defs/LogCommit"
+          },
+          "type": "array"
+        },
+        "more": {
+          "description": "More commits follow: ask again with `skip` past these.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "commits",
+        "more"
+      ],
+      "type": "object"
+    },
+    "LogSearch": {
+      "description": "A search of [`Log`]: `text` in one field, ignoring case, as is (not a\npattern).",
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/LogSearchField"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "field",
+        "text"
+      ],
+      "type": "object"
+    },
+    "LogSearchField": {
+      "description": "Where a [`LogSearch`] looks.",
+      "oneOf": [
+        {
+          "const": "message",
+          "description": "The whole message.",
+          "type": "string"
+        },
+        {
+          "const": "author",
+          "description": "The author's name or email.",
+          "type": "string"
+        },
+        {
+          "const": "path",
+          "description": "The paths the commit changed (any part of one).",
+          "type": "string"
+        }
+      ]
+    },
+    "ModForbidden": {
+      "description": "The `data` of a [`MOD_FORBIDDEN`](crate::methods::codes::MOD_FORBIDDEN)\nanswer to a mod.",
+      "properties": {
+        "method": {
+          "description": "The method or topic it asked for.",
+          "type": "string"
+        },
+        "permission": {
+          "description": "The permission it needs, when it is in the mod API; absent when a\nmod may not call it at all.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "method"
+      ],
+      "type": "object"
+    },
+    "ModLogParams": {
       "description": "Params of `log`.",
       "properties": {
         "level": {
@@ -265,6 +2784,456 @@
       ],
       "type": "object"
     },
+    "PathParams": {
+      "description": "Params naming a path in a workspace.",
+      "properties": {
+        "path": {
+          "default": "",
+          "description": "`/`-separated path relative to the root; `\"\"` for the root itself.",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root the path is relative to."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root"
+      ],
+      "type": "object"
+    },
+    "PermissionOption": {
+      "description": "One answer to a permission request.",
+      "properties": {
+        "id": {
+          "description": "Option id, passed back in the outcome.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/PermissionOptionKind",
+          "description": "What it means."
+        },
+        "name": {
+          "description": "Label.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "PermissionOptionKind": {
+      "description": "What choosing a permission option means (ACP `PermissionOptionKind`).\nAuto-approve rules select options by kind, never by label.",
+      "oneOf": [
+        {
+          "const": "allow_once",
+          "description": "Allow this once.",
+          "type": "string"
+        },
+        {
+          "const": "allow_always",
+          "description": "Allow and remember.",
+          "type": "string"
+        },
+        {
+          "const": "reject_once",
+          "description": "Reject this once.",
+          "type": "string"
+        },
+        {
+          "const": "reject_always",
+          "description": "Reject and remember.",
+          "type": "string"
+        }
+      ]
+    },
+    "PermissionRequest": {
+      "description": "The agent asks the user to allow something, usually a tool call.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/PermissionRequestId",
+          "description": "Id within the session, for `sessions/respondPermission`."
+        },
+        "options": {
+          "description": "The possible answers.",
+          "items": {
+            "$ref": "#/$defs/PermissionOption"
+          },
+          "type": "array"
+        },
+        "questions": {
+          "description": "Questions the agent asks with its own tooling (ACP form\nelicitation, such as Claude Code's `AskUserQuestion`). A request\nwith questions is a question, not a permission: the session is\n`needs_input`, `options` is empty, and it is answered with\n[`PermissionOutcome::Answered`] or [`PermissionOutcome::Declined`].\nRules never answer it.",
+          "items": {
+            "$ref": "#/$defs/AgentQuestion"
+          },
+          "type": "array"
+        },
+        "suggestedRule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionRuleSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The workspace rule that answering with `remember: true` creates.\nOnly offered for requests a rule may answer (a simple command, or\nfiles inside the workspace's roots), and only in a workspace."
+        },
+        "title": {
+          "description": "What is asked, such as `Write pong.txt`.",
+          "type": "string"
+        },
+        "toolCall": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolCallUpdate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The tool call it is about, with its diff if it edits a file."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "options"
+      ],
+      "type": "object"
+    },
+    "PermissionRequestId": {
+      "description": "Identifies a permission request within a session.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "PermissionRuleSpec": {
+      "description": "What a permission rule matches.\n\n- `execute`: `pattern` is a command prefix, word by word (`cargo test`\n  matches `cargo test -p shop` but not `cargo testing`). Only simple\n  commands match: no shell operators, redirections, substitutions,\n  globs or `~`, no `..`, every absolute path inside the workspace, and\n  never programs such as `rm`, `sudo`, `curl` or a shell.\n- `edit` and `read`: `pattern` is a glob over paths relative to a\n  workspace root (`src/**`, `docs/*.md`); every file the request touches\n  must be inside the workspace's roots and match.",
+      "properties": {
+        "pattern": {
+          "description": "The command prefix or path glob.",
+          "type": "string"
+        },
+        "tool": {
+          "$ref": "#/$defs/ToolKind",
+          "description": "The tool kind: `execute`, `edit` or `read`."
+        }
+      },
+      "required": [
+        "tool",
+        "pattern"
+      ],
+      "type": "object"
+    },
+    "PlanEntry": {
+      "description": "One entry of the agent's plan (todo list).",
+      "properties": {
+        "content": {
+          "description": "What the step is.",
+          "type": "string"
+        },
+        "priority": {
+          "$ref": "#/$defs/PlanPriority",
+          "default": "medium",
+          "description": "Priority."
+        },
+        "status": {
+          "$ref": "#/$defs/PlanEntryStatus",
+          "default": "pending",
+          "description": "Status."
+        }
+      },
+      "required": [
+        "content"
+      ],
+      "type": "object"
+    },
+    "PlanEntryStatus": {
+      "description": "Status of a plan entry.",
+      "oneOf": [
+        {
+          "const": "pending",
+          "description": "Not started.",
+          "type": "string"
+        },
+        {
+          "const": "in_progress",
+          "description": "Being worked on.",
+          "type": "string"
+        },
+        {
+          "const": "completed",
+          "description": "Done.",
+          "type": "string"
+        }
+      ]
+    },
+    "PlanPriority": {
+      "description": "Priority of a plan entry.",
+      "oneOf": [
+        {
+          "const": "high",
+          "description": "High.",
+          "type": "string"
+        },
+        {
+          "const": "medium",
+          "description": "Medium.",
+          "type": "string"
+        },
+        {
+          "const": "low",
+          "description": "Low.",
+          "type": "string"
+        }
+      ]
+    },
+    "Position": {
+      "description": "A place in a text: 0-based line and character (Unicode scalar values).",
+      "properties": {
+        "character": {
+          "description": "0-based character within the line.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "line": {
+          "description": "0-based line.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "line",
+        "character"
+      ],
+      "type": "object"
+    },
+    "ProjectInfo": {
+      "description": "The repository a workspace's first root is in, shared by all of its\nworktrees (ADR 0028).",
+      "properties": {
+        "id": {
+          "description": "The repository's git common directory, absolute and canonical (what\n`git rev-parse --git-common-dir` names): the project's identity.",
+          "type": "string"
+        },
+        "mainWorktree": {
+          "description": "The main worktree's folder, absolute and canonical; absent for a\nbare repository.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Display name: the main worktree's folder name (`coqo` for\n`~/code/coqo/.git`), or a bare repository's minus `.git`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "QuestionAnchorHint": {
+      "description": "Where in the code a question is about, when the agent says so. No\nprovider fills it yet; spike #340 explores pinning these questions to\ncode like `ask_question` does.",
+      "properties": {
+        "endLine": {
+          "description": "The last line, 1-based, inclusive.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "The first line, 1-based.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The file, absolute or relative to the session's cwd.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "QuestionChoice": {
+      "description": "One option of an [`AgentQuestion`].",
+      "properties": {
+        "description": {
+          "description": "A line under the label.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "description": "What it says.",
+          "type": "string"
+        },
+        "preview": {
+          "description": "Shown while the option is focused, such as a mockup or a code\nsnippet (Claude's `preview`). Plain text, often several lines.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {
+          "description": "What is sent back when it is picked.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "label"
+      ],
+      "type": "object"
+    },
+    "Range": {
+      "description": "A range of a text. `start` is not after `end`; equal is an empty range.",
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/Position",
+          "description": "Where it ends (exclusive)."
+        },
+        "start": {
+          "$ref": "#/$defs/Position",
+          "description": "Where it starts."
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "ReadParams": {
+      "description": "Params of [`ReadFile`].",
+      "properties": {
+        "maxBytes": {
+          "description": "Fail with [`FILE_TOO_LARGE`](super::codes::FILE_TOO_LARGE) if the\nfile is larger. Default [`DEFAULT_READ_LIMIT`], at most\n[`MAX_READ_LIMIT`].",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "`/`-separated path relative to the root.",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root the path is relative to."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "path"
+      ],
+      "type": "object"
+    },
+    "ReadResult": {
+      "description": "Result of [`ReadFile`].",
+      "properties": {
+        "binary": {
+          "description": "Whether the file is not valid UTF-8 (then `text` is absent).",
+          "type": "boolean"
+        },
+        "mtime": {
+          "description": "Last modification, in Unix milliseconds, if known.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "size": {
+          "description": "Size in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "description": "The contents, if they are valid UTF-8.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "binary",
+        "size"
+      ],
+      "type": "object"
+    },
+    "RepoInfo": {
+      "description": "Where a root's repository is.",
+      "properties": {
+        "prefix": {
+          "description": "The root's path within the work tree (`\"\"` when the root is the\ntop). A git path `p` is the root-relative path `p` minus\n`prefix + \"/\"`.",
+          "type": "string"
+        },
+        "workdir": {
+          "description": "The work tree's top folder, absolute.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workdir",
+        "prefix"
+      ],
+      "type": "object"
+    },
+    "RepoParams": {
+      "description": "Params naming a workspace root, whose repository the method acts on.",
+      "properties": {
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root; its repository is the one whose work tree contains it."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root"
+      ],
+      "type": "object"
+    },
+    "RootId": {
+      "description": "Identifies a root within its workspace. Stable for the root's lifetime and\nnever reused within the workspace.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
     "RowStatus": {
       "description": "A row's status, drawn as a dot (`running` is a spinner).",
       "enum": [
@@ -275,6 +3244,371 @@
         "running"
       ],
       "type": "string"
+    },
+    "RunParams": {
+      "description": "Params of [`Run`].",
+      "properties": {
+        "max_matches": {
+          "description": "Stop after this many matches (default [`DEFAULT_MAX_MATCHES`], at most\n[`MAX_MATCHES`]); [`SearchSummary::limit_hit`] then says there are\nmore.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "query": {
+          "$ref": "#/$defs/SearchQuery",
+          "description": "What to search for."
+        },
+        "roots": {
+          "description": "Only these roots; omitted: every root.",
+          "items": {
+            "$ref": "#/$defs/RootId"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace to search."
+        }
+      },
+      "required": [
+        "workspace",
+        "query"
+      ],
+      "type": "object"
+    },
+    "SearchEvent": {
+      "description": "An event of [`Run`].",
+      "oneOf": [
+        {
+          "description": "Files with matches, as they were searched.",
+          "properties": {
+            "files": {
+              "description": "Each with its matches.",
+              "items": {
+                "$ref": "#/$defs/FileMatches"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "files",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "files"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SearchSummary",
+          "description": "The search is over; the subscription ends after this.",
+          "properties": {
+            "kind": {
+              "const": "done",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SearchMatch": {
+      "description": "One match.",
+      "properties": {
+        "end": {
+          "description": "0-based character where it ends (exclusive), on the same line.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "line": {
+          "description": "0-based line.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "preview": {
+          "description": "The line without its line ending and leading whitespace; a window\naround the match, with `…` where cut, if the line is long.",
+          "type": "string"
+        },
+        "preview_end": {
+          "description": "Where it ends in `preview` (bytes, exclusive).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "preview_start": {
+          "description": "Where the match starts in `preview` (bytes).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "description": "0-based character where it starts on the line.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "line",
+        "start",
+        "end",
+        "preview",
+        "preview_start",
+        "preview_end"
+      ],
+      "type": "object"
+    },
+    "SearchParams": {
+      "description": "Params of [`Search`].",
+      "properties": {
+        "kinds": {
+          "description": "Only these kinds. Default: every kind.",
+          "items": {
+            "$ref": "#/$defs/SymbolKind"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "limit": {
+          "description": "How many to return, best first. Default [`DEFAULT_SEARCH_LIMIT`], at\nmost [`MAX_SEARCH_LIMIT`].",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Only files whose root-relative path matches this glob\n(`src/**/*.ts`); a pattern without `/` matches anywhere in the path\n(`*.kt`, `checkout`). Default: every file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query": {
+          "description": "A fuzzy pattern over the name (`plcOrd`, `CheckoutService`),\nignoring case; a matched character in the same case ranks a little\nhigher. With a separator (`.`, `::`, `#`, `->`) the part before it\nmatches the container: `Checkout.place`. Whitespace is ignored.",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace. It must be open."
+        }
+      },
+      "required": [
+        "workspace",
+        "query"
+      ],
+      "type": "object"
+    },
+    "SearchQuery": {
+      "description": "What to search for.",
+      "properties": {
+        "case_sensitive": {
+          "default": false,
+          "description": "Match case; otherwise case is ignored.",
+          "type": "boolean"
+        },
+        "exclude": {
+          "description": "Never files or folders matching these globs (`target`, `*.min.js`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include": {
+          "description": "Only files matching one of these globs (gitignore syntax, relative to\nthe root: `*.rs`, `src/**`; a plain name such as `src` also covers\nwhat is under it). Empty: every file.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "pattern": {
+          "description": "The text, or a regular expression if `regex`. Must not be empty.",
+          "type": "string"
+        },
+        "regex": {
+          "default": false,
+          "description": "`pattern` is a regular expression (Rust `regex` syntax, as ripgrep);\notherwise it is matched literally.",
+          "type": "boolean"
+        },
+        "whole_word": {
+          "default": false,
+          "description": "Only matches with a word boundary at both ends.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "type": "object"
+    },
+    "SearchResult": {
+      "description": "Result of [`Search`].",
+      "properties": {
+        "files": {
+          "description": "How many files and definitions the index holds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "indexed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "indexing": {
+          "description": "The index is still being built (or brought up to date after a\nrestart): ask again for complete results. The daemon waits up to\n2 s for the index before it answers so, and answers as soon as the\nindex has caught up, so asking again right away is paced.",
+          "type": "boolean"
+        },
+        "symbols": {
+          "description": "The best matches, best first.",
+          "items": {
+            "$ref": "#/$defs/SymbolMatch"
+          },
+          "type": "array"
+        },
+        "total": {
+          "description": "How many definitions matched in all.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "truncated": {
+          "description": "More matched than were returned (`total` > the limit).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "symbols",
+        "total",
+        "files",
+        "indexed"
+      ],
+      "type": "object"
+    },
+    "SearchSummary": {
+      "description": "How a search went: the last event of [`Run`].",
+      "properties": {
+        "elapsed_ms": {
+          "description": "How long it took, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files": {
+          "description": "Files with matches.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "limit_hit": {
+          "description": "It stopped at `max_matches`: there are more.",
+          "type": "boolean"
+        },
+        "matches": {
+          "description": "Matches.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "searched": {
+          "description": "Files searched.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "files",
+        "matches",
+        "searched",
+        "limit_hit",
+        "elapsed_ms"
+      ],
+      "type": "object"
+    },
+    "Secret": {
+      "description": "A secret value (a token, an API key). The daemon keeps it in the OS keychain and never logs or returns it.",
+      "type": "string"
+    },
+    "SecretDeleteResult": {
+      "description": "Result of `mod/secretDelete`.",
+      "properties": {
+        "deleted": {
+          "description": "Whether there was a value to delete.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "deleted"
+      ],
+      "type": "object"
+    },
+    "SecretGetResult": {
+      "description": "Result of `mod/secretGet`.",
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The value, or `null` when nothing is stored under the name."
+        }
+      },
+      "type": "object"
+    },
+    "SecretNameParams": {
+      "description": "Params of `mod/secretGet` and `mod/secretDelete`.",
+      "properties": {
+        "name": {
+          "description": "The mod's own name for it: `^[a-z0-9_.-]{1,64}$`, without `..`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "SecretSetParams": {
+      "description": "Params of `mod/secretSet`.",
+      "properties": {
+        "name": {
+          "description": "The mod's own name for it: `^[a-z0-9_.-]{1,64}$`, without `..`.",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/Secret",
+          "description": "The value. Must not be empty: delete the name instead."
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
+    },
+    "SecretSetResult": {
+      "description": "Result of `mod/secretSet`: `{}`.",
+      "type": "object"
     },
     "SelectOption": {
       "description": "One choice of a `select`.",
@@ -294,6 +3628,432 @@
       ],
       "type": "object"
     },
+    "Selection": {
+      "description": "A selection or cursor in a tab.",
+      "properties": {
+        "range": {
+          "$ref": "#/$defs/Range",
+          "description": "The selected range; empty for a cursor."
+        },
+        "text": {
+          "description": "The selected text, for a non-empty selection, at most\n[`MAX_SELECTION_TEXT`] bytes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "truncated": {
+          "description": "Whether `text` was cut short.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "range"
+      ],
+      "type": "object"
+    },
+    "SessionConfigOption": {
+      "description": "A setting the agent offers for the session (ACP session config\noptions): the model, the reasoning effort, a fast-mode toggle, the mode,\nan agent persona, …. The agent decides which there are and their order;\nthey can change at any time (a new model may offer other efforts), and\nevery [`SessionUpdate::ConfigOptions`] replaces the whole list.",
+      "oneOf": [
+        {
+          "description": "One value of a list (a dropdown).",
+          "properties": {
+            "currentValue": {
+              "description": "The chosen entry's `value`.",
+              "type": "string"
+            },
+            "options": {
+              "description": "The entries, in the agent's order.",
+              "items": {
+                "$ref": "#/$defs/ConfigOptionValue"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "select",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "currentValue",
+            "options"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "On or off (a toggle).",
+          "properties": {
+            "currentValue": {
+              "description": "Whether it is on.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "boolean",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "currentValue"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "category": {
+          "description": "What the option is about, for placement and icons only: ACP's\n[`config_category`] names (`mode`, `model`, `model_config`,\n`thought_level`, `speed`) or any other string. Never needed to use\nthe option.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "description": "Description.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Option id, passed to `sessions/setConfigOption`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Display name, such as `Model` or `Effort`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "SessionId": {
+      "description": "Identifies an agent session. Generated by the daemon; stable forever.",
+      "type": "string"
+    },
+    "SessionInfo": {
+      "description": "A session, as listed.",
+      "properties": {
+        "closed": {
+          "description": "Whether it was closed.",
+          "type": "boolean"
+        },
+        "createdAt": {
+          "description": "Created, Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "criteria": {
+          "description": "The task's acceptance criteria, in order (`sessions/setCriteria`).",
+          "items": {
+            "$ref": "#/$defs/AcceptanceCriterion"
+          },
+          "type": "array"
+        },
+        "cwd": {
+          "description": "The agent's working directory (the workspace root).",
+          "type": "string"
+        },
+        "editorTools": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EditorTools"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether its `coqo-editor` tools are connected, once its agent was\nstarted. Absent before that, and for sessions without a workspace.\nNot stored: a restarted daemon starts with none."
+        },
+        "editorToolsReason": {
+          "description": "Why, for `failed`: what the agent said.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Id."
+        },
+        "mode": {
+          "description": "Current mode id, if the provider has modes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "description": "Provider id.",
+          "type": "string"
+        },
+        "skeletonMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkeletonMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session's own skeleton mode (`sessions/setSkeletonMode`); absent\nmeans the `skeleton.mode` setting applies."
+        },
+        "state": {
+          "$ref": "#/$defs/AgentState",
+          "description": "What it is doing."
+        },
+        "stateReason": {
+          "description": "Why, for `error`, `blocked` and `needs_input`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stateSince": {
+          "description": "When `state` last changed, Unix milliseconds (how long it has\nwaited, for alerts and the agents overview).",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the agent says it is doing, if it said so this turn (or its\n`blocked` or `done` outcome)."
+        },
+        "title": {
+          "description": "Title for tabs and the sidebar: the user's (`sessions/create`,\n`sessions/rename`), else the agent's own, else one derived from the\nfirst prompt. `None` until the first prompt.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "toolUse": {
+          "description": "The tools the agent called this session and how often, in order of\nfirst use, counted from its tool calls (live ones, not replays).",
+          "items": {
+            "$ref": "#/$defs/ToolUse"
+          },
+          "type": "array"
+        },
+        "updatedAt": {
+          "description": "Last change to this info, Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "workspace": {
+          "description": "The workspace it belongs to, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "worktrees": {
+          "description": "Other worktrees of its project its tool calls touched lately, the\none it went to last first. Each goes when the turn ends or after a quiet\nspell there. Not stored: a restarted daemon starts with none.",
+          "items": {
+            "$ref": "#/$defs/WorktreeActivity"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "provider",
+        "cwd",
+        "state",
+        "closed",
+        "createdAt",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "SessionList": {
+      "description": "Result of `sessions/list`.",
+      "properties": {
+        "seq": {
+          "description": "The `sessions/changes` seq this list reflects; subscribe with\n`since: seq` to keep it current.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessions": {
+          "description": "Most recently updated first.",
+          "items": {
+            "$ref": "#/$defs/SessionInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessions",
+        "seq"
+      ],
+      "type": "object"
+    },
+    "SessionMode": {
+      "description": "A session mode, such as Claude Code's `default` (\"Manual\"),\n`acceptEdits` or `plan`.",
+      "properties": {
+        "description": {
+          "description": "Description.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Mode id, passed to `sessions/setMode`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Display name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "SessionModes": {
+      "description": "The session's modes. Whether a permission prompt appears depends on the\nmode, so the UI always shows it.",
+      "properties": {
+        "availableModes": {
+          "description": "Every mode.",
+          "items": {
+            "$ref": "#/$defs/SessionMode"
+          },
+          "type": "array"
+        },
+        "currentModeId": {
+          "description": "The current mode's id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "currentModeId",
+        "availableModes"
+      ],
+      "type": "object"
+    },
+    "SessionParams": {
+      "description": "Params naming one session.",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session."
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "type": "object"
+    },
+    "SessionSnapshot": {
+      "description": "One session's folded state: what a chat tab shows before replaying the\ntranscript.",
+      "properties": {
+        "auth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AuthStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The billing source."
+        },
+        "availableCommands": {
+          "description": "The latest slash commands.",
+          "items": {
+            "$ref": "#/$defs/AvailableCommand"
+          },
+          "type": "array"
+        },
+        "configOptions": {
+          "description": "The session's config options (model, effort, …), in the agent's\norder. Empty if the provider has none.",
+          "items": {
+            "$ref": "#/$defs/SessionConfigOption"
+          },
+          "type": "array"
+        },
+        "head": {
+          "description": "Seq of its last update (0 if none). Subscribe to `sessions/updates`\nwith `since: head` to continue from here.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "info": {
+          "$ref": "#/$defs/SessionInfo",
+          "description": "The session."
+        },
+        "modes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionModes"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session's modes."
+        },
+        "pendingPermissions": {
+          "description": "Permission requests waiting for an answer.",
+          "items": {
+            "$ref": "#/$defs/PermissionRequest"
+          },
+          "type": "array"
+        },
+        "plan": {
+          "description": "The latest plan.",
+          "items": {
+            "$ref": "#/$defs/PlanEntry"
+          },
+          "type": "array"
+        },
+        "running": {
+          "description": "Whether a turn is running.",
+          "type": "boolean"
+        },
+        "turns": {
+          "description": "Number of turns started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The latest usage."
+        }
+      },
+      "required": [
+        "info",
+        "head",
+        "turns",
+        "running",
+        "pendingPermissions",
+        "plan",
+        "availableCommands"
+      ],
+      "type": "object"
+    },
     "ShutdownParams": {
       "description": "Params of `shutdown`: none.",
       "type": "object"
@@ -301,6 +4061,386 @@
     "ShutdownResult": {
       "description": "Result of `shutdown`: `{}`.",
       "type": "object"
+    },
+    "SkeletonMode": {
+      "description": "The `skeleton.mode` setting and a session's own choice: when the agent\nproposes a skeleton (PLAN §7.11).",
+      "oneOf": [
+        {
+          "const": "always",
+          "description": "Every change starts with a skeleton. ACP sessions start in the\nagent's plan mode, and file edits are refused until one is approved.",
+          "type": "string"
+        },
+        {
+          "const": "auto",
+          "description": "The agent decides, by the size of the change.",
+          "type": "string"
+        },
+        {
+          "const": "never",
+          "description": "No skeletons: `propose_skeleton` is not offered.",
+          "type": "string"
+        }
+      ]
+    },
+    "StatusEntry": {
+      "description": "One changed path of [`Status`].",
+      "properties": {
+        "conflict": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Conflict"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set for an unmerged path (then `staged` and `unstaged` are absent)."
+        },
+        "files": {
+          "description": "For an untracked folder ([`StatusParams::collapse_untracked`]): how\nmany files are in it, counted on disk (capped at\n[`UNTRACKED_COUNT_CAP`]). Absent for a nested repository.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "origPath": {
+          "description": "Where a `renamed` path came from: its path in `HEAD` (staged) or in\nthe index (unstaged). The old path has no entry of its own.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Repository-relative. An untracked folder git does not look into (a\nnested repository) ends in `/`.",
+          "type": "string"
+        },
+        "staged": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileChange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`HEAD` → index."
+        },
+        "unstaged": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileChange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Index → work tree."
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "StatusParams": {
+      "description": "Params of [`Status`].",
+      "properties": {
+        "collapseUntracked": {
+          "description": "List an untracked folder as one entry ending in `/` with its file\ncount, as `git status` does by default, instead of every file in it\n(#457). Expand one with [`Untracked`].",
+          "type": "boolean"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root; its repository is the one whose work tree contains it."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root"
+      ],
+      "type": "object"
+    },
+    "StatusProgress": {
+      "description": "Countable progress: `current` of `total` steps done.",
+      "properties": {
+        "current": {
+          "description": "Steps done (at most `total`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "All steps (at least 1).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "current",
+        "total"
+      ],
+      "type": "object"
+    },
+    "StatusResult": {
+      "description": "Result of [`Status`].",
+      "properties": {
+        "entries": {
+          "description": "Changed paths, sorted. Untracked files are listed one by one;\nignored files are not listed; renames show as a deletion and an\naddition.",
+          "items": {
+            "$ref": "#/$defs/StatusEntry"
+          },
+          "type": "array"
+        },
+        "head": {
+          "$ref": "#/$defs/Head",
+          "description": "Where `HEAD` is."
+        },
+        "repo": {
+          "$ref": "#/$defs/RepoInfo",
+          "description": "Where the repository is."
+        }
+      },
+      "required": [
+        "repo",
+        "head",
+        "entries"
+      ],
+      "type": "object"
+    },
+    "StatusState": {
+      "description": "The state an agent claims with its status (`set_status`).",
+      "oneOf": [
+        {
+          "const": "working",
+          "description": "Still working (clears an earlier `blocked`).",
+          "type": "string"
+        },
+        {
+          "const": "blocked",
+          "description": "Cannot continue without the user; the status says why.",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "The task is finished; the status is the outcome.",
+          "type": "string"
+        }
+      ]
+    },
+    "SymbolKind": {
+      "description": "What a symbol is.",
+      "oneOf": [
+        {
+          "const": "module",
+          "description": "A module, namespace or package.",
+          "type": "string"
+        },
+        {
+          "const": "class",
+          "description": "A class (also a Kotlin `object` or a Java record).",
+          "type": "string"
+        },
+        {
+          "const": "interface",
+          "description": "An interface or a Java annotation type.",
+          "type": "string"
+        },
+        {
+          "const": "trait",
+          "description": "A trait.",
+          "type": "string"
+        },
+        {
+          "const": "struct",
+          "description": "A struct or union.",
+          "type": "string"
+        },
+        {
+          "const": "enum",
+          "description": "An enum.",
+          "type": "string"
+        },
+        {
+          "const": "enumMember",
+          "description": "An enum member or variant.",
+          "type": "string"
+        },
+        {
+          "const": "typeAlias",
+          "description": "A type alias.",
+          "type": "string"
+        },
+        {
+          "const": "impl",
+          "description": "An `impl` block; its name is the implementing type.",
+          "type": "string"
+        },
+        {
+          "const": "function",
+          "description": "A free function.",
+          "type": "string"
+        },
+        {
+          "const": "method",
+          "description": "A function inside a class, struct, trait, interface, impl or object.",
+          "type": "string"
+        },
+        {
+          "const": "constructor",
+          "description": "A constructor.",
+          "type": "string"
+        },
+        {
+          "const": "field",
+          "description": "A field or property.",
+          "type": "string"
+        },
+        {
+          "const": "constant",
+          "description": "A constant or static.",
+          "type": "string"
+        },
+        {
+          "const": "variable",
+          "description": "A top-level variable.",
+          "type": "string"
+        },
+        {
+          "const": "macro",
+          "description": "A macro.",
+          "type": "string"
+        },
+        {
+          "const": "heading",
+          "description": "A Markdown heading (its section).",
+          "type": "string"
+        },
+        {
+          "const": "key",
+          "description": "A key in a data file (JSON, YAML, TOML).",
+          "type": "string"
+        },
+        {
+          "const": "table",
+          "description": "A TOML table.",
+          "type": "string"
+        },
+        {
+          "const": "element",
+          "description": "An HTML or XML element.",
+          "type": "string"
+        },
+        {
+          "const": "rule",
+          "description": "A CSS rule, at-rule or keyframe.",
+          "type": "string"
+        }
+      ]
+    },
+    "SymbolMatch": {
+      "description": "One definition found by [`Search`].",
+      "properties": {
+        "container": {
+          "description": "The names of the symbols containing it, outermost first\n(`[\"CheckoutService\"]` for a method of it).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "endLine": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/SymbolKind",
+          "description": "What it is."
+        },
+        "language": {
+          "description": "The file's language id.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The name.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Its file, relative to the root.",
+          "type": "string"
+        },
+        "positions": {
+          "description": "Byte offsets in `name` of the characters the query matched.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "range": {
+          "$ref": "#/$defs/Range",
+          "description": "The name's range."
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root its file is in."
+        },
+        "score": {
+          "description": "How well it matched: higher is better. Only comparable within one\nresult.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/SymbolSource",
+          "description": "Where it came from."
+        },
+        "startLine": {
+          "description": "The definition's first and last line (0-based, inclusive).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "root",
+        "path",
+        "language",
+        "range",
+        "startLine",
+        "endLine",
+        "score",
+        "source"
+      ],
+      "type": "object"
+    },
+    "SymbolSource": {
+      "description": "Where a symbol came from.",
+      "oneOf": [
+        {
+          "const": "index",
+          "description": "The index of the files on disk.",
+          "type": "string"
+        },
+        {
+          "const": "buffer",
+          "description": "An open buffer's text, unsaved edits included.",
+          "type": "string"
+        },
+        {
+          "const": "lsp",
+          "description": "A language server's workspace symbols (⚡ bolt on).",
+          "type": "string"
+        }
+      ]
     },
     "TableRow": {
       "description": "One row of a `table`. `cells` maps a column's `id` to its cell.",
@@ -342,6 +4482,435 @@
         "info"
       ],
       "type": "string"
+    },
+    "ToolCallContent": {
+      "description": "What a tool call produced or proposes.",
+      "oneOf": [
+        {
+          "description": "Regular content.",
+          "properties": {
+            "content": {
+              "$ref": "#/$defs/ContentBlock",
+              "description": "The content."
+            },
+            "type": {
+              "const": "content",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "content"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A file edit. For ACP agents it arrives *before* the write (and before\nthe permission request), which is what inline accept/reject uses.",
+          "properties": {
+            "newText": {
+              "description": "The text after.",
+              "type": "string"
+            },
+            "oldText": {
+              "description": "The text before; `null` for a new file.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "Absolute path of the file.",
+              "type": "string"
+            },
+            "type": {
+              "const": "diff",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "path",
+            "newText"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A daemon terminal the tool runs in.",
+          "properties": {
+            "terminalId": {
+              "description": "The terminal's id.",
+              "type": "string"
+            },
+            "type": {
+              "const": "terminal",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "terminalId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ToolCallId": {
+      "description": "Identifies a tool call within a session.",
+      "type": "string"
+    },
+    "ToolCallLocation": {
+      "description": "A file location a tool call touches, for follow-along.",
+      "properties": {
+        "line": {
+          "description": "1-based line, if known.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Absolute path.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "ToolCallStatus": {
+      "description": "Where a tool call is in its lifecycle.",
+      "oneOf": [
+        {
+          "const": "pending",
+          "description": "Not started (input still streaming, or waiting for permission).",
+          "type": "string"
+        },
+        {
+          "const": "in_progress",
+          "description": "Running.",
+          "type": "string"
+        },
+        {
+          "const": "completed",
+          "description": "Finished successfully.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Failed.",
+          "type": "string"
+        }
+      ]
+    },
+    "ToolCallUpdate": {
+      "description": "A change to a tool call. Fields left out are unchanged; `content` and\n`locations` replace the earlier lists when present.",
+      "properties": {
+        "at": {
+          "description": "When the daemon recorded this report (see [`ToolCall::at`]).",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "content": {
+          "description": "New content (replaces).",
+          "items": {
+            "$ref": "#/$defs/ToolCallContent"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/ToolCallId",
+          "description": "The call to update."
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "New kind."
+        },
+        "locations": {
+          "description": "New locations (replace).",
+          "items": {
+            "$ref": "#/$defs/ToolCallLocation"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "output": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolOutputUpdate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A change to the command's output (see [`ToolCall::output`])."
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolCallId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The tool call this one runs under (see [`ToolCall::parent`])."
+        },
+        "rawInput": {
+          "description": "Raw input."
+        },
+        "rawOutput": {
+          "description": "Raw output."
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolCallStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "New status."
+        },
+        "title": {
+          "description": "New title.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "ToolExit": {
+      "description": "How a command ended.",
+      "properties": {
+        "code": {
+          "description": "Its exit code, when the agent knows it.",
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ToolGroup": {
+      "description": "Which kind of tool a call used, for tool-use stats.",
+      "oneOf": [
+        {
+          "const": "coqo",
+          "description": "A core tool of Coqo's `coqo-editor` MCP server (`editor_context`,\n`ask_question`, ...; [`super::mcp::CORE_TOOLS`]).",
+          "type": "string"
+        },
+        {
+          "const": "mod",
+          "description": "Another `coqo-editor` tool, one the daemon runs (`lsp_*`, ...). The\nwire name `mod` is kept for compatibility.",
+          "type": "string"
+        },
+        {
+          "const": "mcp",
+          "description": "A tool of another MCP server (the user's own).",
+          "type": "string"
+        },
+        {
+          "const": "agent",
+          "description": "The agent's own tool (Claude Code's `Read`, `Edit`, `Bash`, ...).",
+          "type": "string"
+        }
+      ]
+    },
+    "ToolKind": {
+      "description": "What kind of tool a call is, for icons and grouping (ACP `ToolKind`).",
+      "oneOf": [
+        {
+          "const": "read",
+          "description": "Reads files or data.",
+          "type": "string"
+        },
+        {
+          "const": "edit",
+          "description": "Edits files.",
+          "type": "string"
+        },
+        {
+          "const": "delete",
+          "description": "Deletes files.",
+          "type": "string"
+        },
+        {
+          "const": "move",
+          "description": "Moves or renames files.",
+          "type": "string"
+        },
+        {
+          "const": "search",
+          "description": "Searches.",
+          "type": "string"
+        },
+        {
+          "const": "execute",
+          "description": "Runs a command.",
+          "type": "string"
+        },
+        {
+          "const": "think",
+          "description": "Internal reasoning or planning.",
+          "type": "string"
+        },
+        {
+          "const": "fetch",
+          "description": "Fetches from the network.",
+          "type": "string"
+        },
+        {
+          "const": "switch_mode",
+          "description": "Switches the session mode.",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "Anything else.",
+          "type": "string"
+        }
+      ]
+    },
+    "ToolOutputUpdate": {
+      "description": "A change to a tool call's [`ToolOutput`].",
+      "properties": {
+        "exit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The command ended."
+        },
+        "replace": {
+          "description": "`text` replaces the output so far.",
+          "type": "boolean"
+        },
+        "text": {
+          "description": "Text to add to the output, or the whole output when `replace`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ToolUse": {
+      "description": "How often a session called one tool.",
+      "properties": {
+        "count": {
+          "description": "Tool calls so far.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "group": {
+          "$ref": "#/$defs/ToolGroup",
+          "description": "Which kind of tool it is."
+        },
+        "name": {
+          "description": "The tool: its own name for `coqo-editor` tools (`ask_question`),\nelse the name the agent calls it by (`Read`,\n`mcp__github__get_issue`). Tool calls whose agent gives no name\ncount by their kind (`edit`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "group",
+        "count"
+      ],
+      "type": "object"
+    },
+    "UntrackedFiles": {
+      "description": "Result of [`Untracked`].",
+      "properties": {
+        "files": {
+          "description": "The files in the folder, repository-relative, sorted.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "There were more than [`UNTRACKED_LIST_CAP`].",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "files"
+      ],
+      "type": "object"
+    },
+    "Usage": {
+      "description": "Context and cost usage (ACP `usage_update`).",
+      "properties": {
+        "contextSize": {
+          "description": "The model's context size in tokens.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Cost"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Cost reported by the agent. On a subscription plan this is the SDK's\nnotional figure, **not** a charge; show it only with\n[`AuthStatus::kind`] `api_key` / `external`."
+        },
+        "meta": {
+          "description": "Provider-specific extras (rate-limit windows, …)."
+        },
+        "model": {
+          "description": "Model in use.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "usedTokens": {
+          "description": "Tokens of context in use.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "ViewAction": {
       "description": "What a click does. The host performs it, in the window the click came\nfrom; a mod can't act on its own.",
@@ -1167,6 +5736,264 @@
       "required": [
         "instance",
         "tree"
+      ],
+      "type": "object"
+    },
+    "WindowState": {
+      "description": "A window's context as the daemon keeps it.",
+      "properties": {
+        "focused": {
+          "description": "Whether the window has the keyboard focus.",
+          "type": "boolean"
+        },
+        "tabs": {
+          "description": "Its file tabs, in tab order.",
+          "items": {
+            "$ref": "#/$defs/EditorTab"
+          },
+          "type": "array"
+        },
+        "updatedAtMs": {
+          "description": "When it last published, in milliseconds since the Unix epoch.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "window": {
+          "description": "The window, as its UI named it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "window",
+        "updatedAtMs",
+        "tabs"
+      ],
+      "type": "object"
+    },
+    "WorkspaceId": {
+      "description": "Stable identifier of a workspace, e.g. `ws-3f2a9c1d0b7e4a65`.",
+      "type": "string"
+    },
+    "WorkspaceInfo": {
+      "description": "A workspace as the daemon knows it.",
+      "properties": {
+        "createdAt": {
+          "description": "When the workspace was created, in Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "id": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "Stable id."
+        },
+        "lastOpenedAt": {
+          "description": "When the workspace was last opened, in Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "name": {
+          "description": "Display name.",
+          "type": "string"
+        },
+        "open": {
+          "description": "Whether the workspace is open (watched, shown in the rail).",
+          "type": "boolean"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The project (repository) its first root belongs to; absent when the\nfirst root is in no git repository. Every worktree of a repository\nhas the same project, so the rail shows them as one (ADR 0028)."
+        },
+        "railPosition": {
+          "description": "Where the user dragged it on the rail ([`Reorder`]): lower is\nhigher up. Absent until then; the rail puts those below, in the\norder they were created.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "roots": {
+          "description": "Folder roots, in display order. Never empty.",
+          "items": {
+            "$ref": "#/$defs/WorkspaceRoot"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "roots",
+        "createdAt",
+        "lastOpenedAt",
+        "open"
+      ],
+      "type": "object"
+    },
+    "WorkspaceParams": {
+      "description": "Params naming one workspace.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "WorkspaceRoot": {
+      "description": "One folder root of a workspace.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root's id within the workspace."
+        },
+        "name": {
+          "description": "Display name (the folder name by default).",
+          "type": "string"
+        },
+        "path": {
+          "description": "Absolute, canonical path of the folder.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "name"
+      ],
+      "type": "object"
+    },
+    "Worktree": {
+      "description": "One worktree of a root's repository ([`Worktrees`]).",
+      "properties": {
+        "branch": {
+          "description": "The branch checked out (short name); absent when `HEAD` is detached.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "changes": {
+          "description": "Changed files, staged or not, untracked included; absent when its\nstatus could not be read (its folder is gone) or was not asked for\n([`WorktreesParams::changes`]).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "head": {
+          "description": "The commit checked out; absent on a branch with no commits yet.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lock_pid_alive": {
+          "description": "The lock reason names a process (`pid N`) that is alive on this\nmachine: an agent is using the worktree right now (best effort).",
+          "type": "boolean"
+        },
+        "lock_reason": {
+          "description": "Why it is locked, as `git worktree lock --reason` or the tool that\nlocked it wrote it (Claude Code: `claude agent agent-… (pid 6034 …)`).\nAbsent when unlocked or locked without a reason.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "locked": {
+          "description": "Locked (`git worktree lock`): git refuses to remove it.",
+          "type": "boolean"
+        },
+        "main": {
+          "description": "The main worktree, which is never removed.",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "Its top folder, absolute (canonical when it exists). A workspace\nwhose first root is this folder shows it.",
+          "type": "string"
+        },
+        "prunable": {
+          "description": "Its folder is gone; removing it only forgets it.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "main",
+        "locked",
+        "prunable"
+      ],
+      "type": "object"
+    },
+    "WorktreeActivity": {
+      "description": "Another worktree of a session's project that its tool calls are\nworking in: a subagent of its own in `.claude/worktrees/…`, say\n(ADR 0028, #359). The work stays the session's; no session is made for\nit.",
+      "properties": {
+        "path": {
+          "description": "The worktree's folder, as `git/worktrees` lists it.",
+          "type": "string"
+        },
+        "since": {
+          "description": "When the session started working there, Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "since"
+      ],
+      "type": "object"
+    },
+    "WorktreesParams": {
+      "description": "Params of [`Worktrees`].",
+      "properties": {
+        "changes": {
+          "description": "Count each worktree's changed files (default `true`). Counting reads\nthe status of every worktree, which takes long on a large\nrepository; without it the list is `git worktree list` alone and\nevery [`Worktree::changes`] is absent. The switcher asks without,\nshows the list, then asks with.",
+          "type": "boolean"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root; its repository is the one whose work tree contains it."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root"
+      ],
+      "type": "object"
+    },
+    "WorktreesResult": {
+      "description": "Result of [`Worktrees`].",
+      "properties": {
+        "worktrees": {
+          "description": "Every worktree, the main one first (as `git worktree list`; a bare\nrepository's own entry is left out).",
+          "items": {
+            "$ref": "#/$defs/Worktree"
+          },
+          "type": "array"
+        },
+        "worktreesDir": {
+          "description": "Where [`AddWorktree`] puts new ones: `<parent>/<repo>-worktrees`\nbeside the main worktree.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "worktrees",
+        "worktreesDir"
       ],
       "type": "object"
     }

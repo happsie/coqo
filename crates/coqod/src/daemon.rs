@@ -119,6 +119,9 @@ pub struct DaemonContext {
     /// Work the daemon waits for as it exits (stopping mods), started when
     /// [`Self::shutdown`] is cancelled.
     pub exit_work: crate::lifecycle::ExitWork,
+    /// The server that answers mods' calls (ADR 0055): set by the daemon
+    /// once it built it from the router, cleared when it stops serving.
+    pub mod_api: crate::mods::ApiServer,
 }
 
 /// Why the daemon could not start.
@@ -318,6 +321,17 @@ impl Drop for UnlinkAgentHandles {
     }
 }
 
+/// Clears the mods' [`ApiServer`](crate::mods::ApiServer) when serving
+/// ends: the server holds the router, which holds the mod host, which
+/// holds the API.
+struct UnsetModApi(crate::mods::ApiServer);
+
+impl Drop for UnsetModApi {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// Serve until idle exit, `daemon/shutdown`, SIGTERM or SIGINT. Takes the
 /// lock and the bound listener from [`acquire`] and [`bind`].
 pub async fn serve(
@@ -454,6 +468,7 @@ async fn serve_inner(
         secrets,
         mod_host,
         exit_work: crate::lifecycle::ExitWork::default(),
+        mod_api: crate::mods::ApiServer::default(),
     };
     let exit_work = ctx.exit_work.clone();
     let router = routes::router(&ctx)?;
@@ -461,6 +476,10 @@ async fn serve_inner(
     let mut config = ServerConfig::new("coqod", BUILD);
     config.authenticator = Some(Arc::new(auth));
     let server = Server::new(router, config);
+    // Mods call the router through it; cleared however serving ends, so
+    // the services it holds can go (#859).
+    ctx.mod_api.set(server.clone());
+    let _unset = UnsetModApi(ctx.mod_api.clone());
     let uid = current_uid();
 
     let mut sigterm = signal(SignalKind::terminate()).context("cannot handle SIGTERM")?;

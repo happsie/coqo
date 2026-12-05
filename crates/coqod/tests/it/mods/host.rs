@@ -114,7 +114,19 @@ async fn a_mod_runs_after_its_handshake_and_a_wrong_api_fails() {
             "coqo": { "version": coqod::daemon::VERSION },
             "mod": { "id": "me.good", "dir": good, "dataDir": data_dir },
             "granted": ["workspace.read"],
-            "methods": [],
+            "methods": [
+                "workspace/list",
+                "workspace/get",
+                "fs/list",
+                "fs/stat",
+                "fs/read",
+                "fs/find",
+                "fs/changes",
+                "search/run",
+                "symbols/search",
+                "coqo/subscribe",
+                "coqo/unsubscribe",
+            ],
             "primitives": coqod::mods::views::primitives(),
         })
     );

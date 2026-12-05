@@ -26,8 +26,11 @@
 //!
 //! Views, events and commands (`mods/view`, `mods/event`,
 //! `mods/runCommand`) are the [`ViewRouter`]'s ([`views`]); the host hands
-//! it what mods send through [`ModDispatch`].
+//! it what mods send through [`ModDispatch`]. What a running mod may ask
+//! Coqo for is the [`ModApi`]'s (#928): the allowlisted methods its grant
+//! opens.
 
+pub mod api;
 mod conn;
 mod dispatch;
 mod git;
@@ -55,6 +58,7 @@ use coqo_protocol::methods::mods::{
 use coqo_protocol::{Access, ErrorObject, EventFeed, Router, SeqLog};
 use tokio::sync::Mutex;
 
+pub use api::{ApiServer, MAX_IN_FLIGHT, MAX_SUBSCRIPTIONS, ModApi};
 pub use conn::{CallError, ModConn, ModHandler, NoHandler};
 pub use dispatch::ModDispatch;
 pub use git::{GitHubIds, RepositoryIds};

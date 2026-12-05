@@ -63,8 +63,13 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         let host = mods::Host::new(changes, ctx.mod_host.clone());
         host.set_handler(Arc::new(mods::ModDispatch::new(
             Arc::clone(&views),
-            // The mod API (#928) fills this slot.
-            Arc::new(mods::NoHandler),
+            // What mods may ask for (#928): answered by this router, once
+            // the daemon serves it.
+            Arc::new(mods::ModApi::new(
+                ctx.mod_api.clone(),
+                ctx.auth.daemon_token(),
+                ctx.secrets.clone(),
+            )),
         )));
         let stopping = Arc::clone(&host);
         ctx.exit_work.on_exit(
