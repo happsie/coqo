@@ -50,7 +50,7 @@ One function decides it for every tool (`orchestrator::Scope::of`, #989). A proj
 | `list_projects` | Projects in scope, each with its worktrees: path, branch, change count, and sessions with state. |
 | `create_worktree {project?, branch, base?}` | `git/addWorktree` with #92's rules. Opens the workspace **in the background**, so it neither steals a window nor moves the project's rail button to the new worktree (no `last_opened_at` bump). Returns `{path, workspace}`. |
 | `remove_worktree {project?, branch \| path}` | #92's rules, always with `confirm: false` and `unlock: false`. It never forces and never removes the main worktree. It refuses while any session in that worktree is working, and returns the reason when work is at risk. Only the user can remove it anyway, in the UI. |
-| `start_agent {worktree, prompt, title?, mode?}` | Asks the user first (below), creates the child with `parent`, sends the prompt, and returns `{session}`. |
+| `start_agent {worktree, prompt, title?, mode?, provider?}` | Asks the user first (below), creates the child with `parent`, sends the prompt, and returns `{session}`. |
 | `list_agents {mine?}` / `agent_status {session}` | State, `state_reason`, the last `set_status`, criteria with evidence, worktree and branch, changed files, and the skeleton stage. Any session in scope can be read. |
 | `send_to_agent {session, message, queue?}` | A follow-up prompt, **only to the caller's own children**. Refused while a turn runs, unless `queue: true`. |
 | `await_agent {sessions, until, timeout_s}` | Blocks until `done`, `needs_input` or `any` holds, or the timeout passes (default 600 s, max 3600). A bridge tool loops over short daemon waits and reports progress, because `mcp/call` carries none. It is for agents that can't be woken, such as terminal mode. |
@@ -65,7 +65,7 @@ How it is built (#991):
 - **Its body** is a protocol field, `PermissionRequest.detail` (`PermissionDetail { subject, text, body }`): the worktree in mono, the child's title, and the prompt collapsed to four lines with "Show all". The request's `title` stays the whole sentence in plain text, for alerts and lists.
 - **"Allow for this chat"** is kept in the daemon's memory, by parent session. A daemon restart forgets it, so the next start asks again.
 - **The worktree** is a path or `{project, branch}` (`project` is the id or the name from `list_projects`; no `branch` means the main worktree). It must be in scope and have a workspace open in Coqo; a worktree with none is refused with a pointer to `create_worktree`.
-- **The provider** is Claude Code when it is set up, else the first available one, as the UI's preferred provider, until `agents.default` (#642) lands.
+- **The provider** (#1058) is the optional `provider` argument: an id from `providers: [{id, name, available}]`, which `list_projects` returns, so a parent of any agent can start children on any set-up agent. An unknown or not-set-up id is refused with the ids and names that can be used. Without it, the default is Claude Code when it is set up, else the first available one, as the UI's preferred provider, until `agents.default` (#642) lands. The card names the agent when it isn't the default ("Start a Codex agent in alpha · feature"), from `ProviderInfo.name`. The tool's description says the child's questions and reviews go to the user and are never answered for them.
 - **`send_to_agent` with `queue: true`** keeps the messages per child and sends them as one prompt when the child's `sessions/updates` reports `turn_ended`, not by polling. If another prompt wins that race, they wait for the next turn's end; if the child ends, they are dropped.
 
 To avoid two cards, Coqo's permission rules answer the harness's own permission request for the orchestrator's read-only tools and for `start_agent` and `send_to_agent` with *allow* (`crates/agents/src/rules.rs`). The answer leaves no card and no trace in the transcript, because there was nothing to ask (`rules::ALWAYS_ALLOWED`, matched by the full name `mcp__coqo-editor__<tool>`; #989 lists the read-only tools, #991 added its two, and #992 the read-only `await_agent`). The daemon asks the real question itself, and it also asks when the harness's mode skips permission requests. `create_worktree` and `remove_worktree` keep the harness's normal permission request.
@@ -118,6 +118,8 @@ Rules, written into the skill:
 - reporting progress to the user in a few lines.
 
 The guide stays within its word budget and doesn't name the tools; the skill does.
+
+As built (#994): the skill is `skills/coqo-orchestrate/SKILL.md` in plugin 0.6.0, and also says to call `list_projects` first, to give each child its goal, scope, acceptance criteria and delivery (its own pull request), to use `await_agent` only where no wake note can come (a terminal-mode chat) or when the user asks to wait, and to remove a child's worktree only once its work is merged. Guide v11 points to it in one sentence ("For parallel tasks in other worktrees, use the coqo-orchestrate skill."). The `orchestrate-*` scenarios of `coqo-evals` ([docs/evals.md](../evals.md)) check it with a real Claude, and `home_real_claude` in coqod's `it` tests runs the whole loop, a child started, its file written, the parent woken ([docs/testing.md](../testing.md)).
 
 ## Consequences
 

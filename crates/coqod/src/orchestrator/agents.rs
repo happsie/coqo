@@ -7,7 +7,7 @@
 //!   own chat ([`SessionManager::ask`]): **Allow once**, **Allow for this
 //!   chat** (kept here per caller, in memory, never as a workspace rule)
 //!   or **Deny**. Then it creates the child with `parent` in the
-//!   worktree's workspace, with the default provider, and sends it the
+//!   worktree's workspace, with the provider asked for (default: the usual one), and sends it the
 //!   prompt. A caller may have at most `agents.max_children` children that
 //!   are neither done nor ended; over that it fails before any card.
 //! - **`send_to_agent`** sends a follow-up to one of the caller's own
@@ -260,6 +260,38 @@ fn default_provider(providers: &[ProviderInfo]) -> Option<&ProviderInfo> {
         .or_else(|| providers.iter().find(|p| p.available))
 }
 
+/// The provider a start uses: the one `wanted` names, which must be set up,
+/// else the default. The error lists the ones that can be used.
+fn pick_provider<'a>(
+    providers: &'a [ProviderInfo],
+    wanted: Option<&str>,
+) -> Result<&'a ProviderInfo, String> {
+    let default = default_provider(providers);
+    let Some(id) = wanted else {
+        return default.ok_or_else(|| {
+            "no agent is set up in Coqo; the user can set one up in Settings".to_owned()
+        });
+    };
+    if let Some(p) = providers.iter().find(|p| p.id == id && p.available) {
+        return Ok(p);
+    }
+    let usable: Vec<String> = providers
+        .iter()
+        .filter(|p| p.available)
+        .map(|p| format!("`{}` ({})", p.id, p.name))
+        .collect();
+    let why = if providers.iter().any(|p| p.id == id) {
+        "isn't set up"
+    } else {
+        "is not a provider"
+    };
+    Err(if usable.is_empty() {
+        format!("`{id}` {why}, and no agent is set up in Coqo; the user can set one up in Settings")
+    } else {
+        format!("`{id}` {why}; use one of: {}", usable.join(", "))
+    })
+}
+
 /// The caller's children that are neither done nor ended.
 fn live_children(sessions: &SessionManager, parent: &SessionId) -> Result<usize, String> {
     let list = sessions
@@ -286,14 +318,32 @@ fn max_children(cx: &Orchestrator) -> usize {
 
 /// The card: "Start an agent in `coqo · parser-split`", the child's title
 /// and the prompt (design/home.md, "Asking to start an agent").
-fn card(place: &Place, title: Option<&str>, prompt: &str) -> (PermissionAsk, PermissionDetail) {
+///
+/// `agent` is the provider's name when it isn't the default one: "Start a
+/// Codex agent in `coqo · parser-split`".
+fn card(
+    place: &Place,
+    agent: Option<&str>,
+    title: Option<&str>,
+    prompt: &str,
+) -> (PermissionAsk, PermissionDetail) {
     let option = |id: &str, name: &str, kind| PermissionOption {
         id: id.to_owned(),
         name: name.to_owned(),
         kind,
     };
     let ask = PermissionAsk {
-        title: format!("Start an agent in {}", place.label),
+        title: match agent {
+            Some(name) => {
+                let article = if name.starts_with(|c: char| "AEIOUaeiou".contains(c)) {
+                    "an"
+                } else {
+                    "a"
+                };
+                format!("Start {article} {name} agent in {}", place.label)
+            }
+            None => format!("Start an agent in {}", place.label),
+        },
         tool_call: None,
         options: vec![
             option(ALLOW_ONCE, "Allow once", PermissionOptionKind::AllowOnce),
@@ -323,9 +373,13 @@ impl OrchestratorTool for StartAgent {
              doesn't see this chat. It works in its own worktree, and its questions go to the \
              user there, not to you. `worktree` is a worktree's path, or `{project, branch}` \
              (`project` is the id or name from `list_projects`; without `branch`, the main \
-             worktree). Returns the new session's id for `agent_status` and `send_to_agent`. \
-             Fails when the user denies it, or when this chat already has as many agents \
-             working as the user allows.",
+             worktree). `provider` picks which agent runs it, from `providers` in \
+             `list_projects` (default: the user's usual agent); any agent can start any other. \
+             The agent's questions and reviews go to the user and are never answered for them: \
+             don't answer them with `send_to_agent`. Returns the new session's id for \
+             `agent_status` and `send_to_agent`. Fails when the user denies it, when `provider` \
+             isn't set up (the error lists those that are), or when this chat already has as \
+             many agents working as the user allows.",
             json!({
                 "type": "object",
                 "required": ["worktree", "prompt"],
@@ -358,6 +412,11 @@ impl OrchestratorTool for StartAgent {
                     "mode": {
                         "type": "string",
                         "description": "The agent's mode to start in, such as `plan` (default: a new chat's)."
+                    },
+                    "provider": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Which agent runs it: a provider `id` from `providers` in `list_projects` (default: the user's usual agent)."
                     }
                 }
             }),
@@ -379,12 +438,15 @@ impl OrchestratorTool for StartAgent {
             let parent = scope.session.clone();
             let live = live_children(&cx.sessions, &parent)?;
             let slot = cx.children.reserve(&parent, live, max_children(cx))?;
-            let provider = default_provider(&cx.sessions.providers())
-                .map(|p| p.id.clone())
-                .ok_or("no agent is set up in Coqo; the user can set one up in Settings")?;
+            let providers = cx.sessions.providers();
+            let chosen = pick_provider(&providers, text_arg(&args, "provider").as_deref())?;
+            let provider = chosen.id.clone();
+            let named = default_provider(&providers)
+                .is_none_or(|d| d.id != chosen.id)
+                .then(|| chosen.name.clone());
 
             if !cx.children.allowed(&parent) {
-                let (ask, detail) = card(&place, title.as_deref(), &prompt);
+                let (ask, detail) = card(&place, named.as_deref(), title.as_deref(), &prompt);
                 let outcome = cx
                     .sessions
                     .ask(&parent, ask, Some(detail))
@@ -416,7 +478,7 @@ impl OrchestratorTool for StartAgent {
             let child = cx
                 .sessions
                 .create(CreateSessionParams {
-                    provider,
+                    provider: provider.clone(),
                     cwd: root.path.clone(),
                     workspace: Some(place.workspace.id.0.clone()),
                     title: title.clone(),
@@ -426,6 +488,7 @@ impl OrchestratorTool for StartAgent {
                 })
                 .await
                 .map_err(|e| format!("couldn't start the agent: {e}"))?;
+            let provider_id = provider;
             // It counts as a live child from here.
             drop(slot);
             cx.sessions
@@ -453,6 +516,7 @@ impl OrchestratorTool for StartAgent {
                     "session": child.id.0,
                     "workspace": place.workspace.id.0,
                     "worktree": place.label,
+                    "provider": provider_id,
                 })),
             ))
         })

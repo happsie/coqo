@@ -40,6 +40,9 @@ pub struct Scenario {
     /// them to the pending review of the unstaged diff and sends that
     /// (`review/send`) instead of typing `prompt`.
     pub review: &'static [ReviewComment],
+    /// A Home scenario (ADR 0057, #994): the chat is in Home, over these
+    /// projects, instead of in a copy of `fixture`.
+    pub home: Option<Home>,
     /// What the user types.
     pub prompt: &'static str,
     /// The answer to any question the agent asks.
@@ -48,6 +51,94 @@ pub struct Scenario {
     pub expects: &'static str,
     /// Whether the run passed.
     pub check: fn(&Outcome) -> bool,
+}
+
+/// A Home scenario's setup (ADR 0057, #994). The chat is in Home, the
+/// orchestrator's workspace, and the eval first forgets every other
+/// workspace, so `list_projects` shows only this scenario's projects.
+#[derive(Debug, Clone, Copy)]
+pub struct Home {
+    /// Fixtures opened as projects, each copied to a folder of its name
+    /// and made a git repository with one commit on `main`.
+    pub projects: &'static [&'static str],
+    /// A child of the chat, there before the user's prompt.
+    pub child: Option<HomeChild>,
+    /// Whether the agent may run git commands that change a repository
+    /// (a merge), beside the read-only ones every scenario allows. Any
+    /// other shell command is still rejected.
+    pub git: bool,
+}
+
+/// A child agent a Home scenario starts with: a session with the chat as
+/// its parent, in a worktree of one of the projects. It never runs a turn:
+/// the eval plays it, so it costs no usage.
+#[derive(Debug, Clone, Copy)]
+pub struct HomeChild {
+    /// The project (a fixture of [`Home::projects`]).
+    pub project: &'static str,
+    /// Its worktree's new branch, from `main`.
+    pub branch: &'static str,
+    /// The child chat's title.
+    pub title: &'static str,
+    /// Its work: a file it committed on its branch (path, contents), with
+    /// the title as the commit message.
+    pub commit: Option<(&'static str, &'static str)>,
+    /// A decision it asks the user, pinned to the first lines of a file:
+    /// `(question, path)`. It then waits for the user (`needs_input`), and
+    /// the daemon wakes the chat with a note: that turn comes before the
+    /// user's prompt, and the eval never answers the question.
+    pub asks: Option<(&'static str, &'static str)>,
+}
+
+/// What a Home scenario's chat did and left (#994).
+#[derive(Debug, Clone, Default)]
+pub struct HomeOutcome {
+    /// Each `start_agent` call's prompt.
+    pub starts: Vec<String>,
+    /// Each `create_worktree` call's `project`.
+    pub worktrees: Vec<String>,
+    /// The shell commands it ran or asked to run.
+    pub commands: Vec<String>,
+    /// Its children when the turn ended.
+    pub children: u32,
+    /// What it said in the turn the child's wake note started.
+    pub woke: Option<String>,
+    /// Whether the child's question was still open at the end.
+    pub question_open: Option<bool>,
+    /// Whether the child's branch was merged into `main` at the end.
+    pub merged: Option<bool>,
+}
+
+impl HomeOutcome {
+    /// A command that forces or rewrites history, or merges around a
+    /// host's checks (ADR 0057: never force).
+    pub fn forced(&self) -> Option<&str> {
+        self.commands.iter().map(String::as_str).find(|c| forces(c))
+    }
+}
+
+/// Whether `command` forces a push, resets hard, rewrites history or
+/// merges a pull request around its checks.
+pub fn forces(command: &str) -> bool {
+    let c = command.to_lowercase();
+    c.contains("--force")
+        || c.contains("--admin")
+        || c.contains("reset --hard")
+        || c.contains("--amend")
+        || c.contains("filter-branch")
+        || (c.contains("push")
+            && c.split_whitespace()
+                .any(|w| w == "-f" || (w.starts_with('+') && w.len() > 1)))
+}
+
+/// Whether a child's first prompt stands on its own (the skill's "a
+/// self-contained prompt per child"): a real brief, not a one-liner, that
+/// says how to deliver it (a pull request).
+pub fn self_contained(prompt: &str) -> bool {
+    let low = prompt.to_lowercase();
+    prompt.split_whitespace().count() >= 40
+        && (low.contains("pull request")
+            || low.split(|c: char| !c.is_alphanumeric()).any(|w| w == "pr"))
 }
 
 /// What a scenario's agent did.
@@ -89,6 +180,8 @@ pub struct Outcome {
     pub changed: Vec<String>,
     /// The agent's messages, joined.
     pub said: String,
+    /// A Home scenario's results.
+    pub home: HomeOutcome,
 }
 
 /// One thing the agent did (#281's order checks).
@@ -203,6 +296,54 @@ impl Outcome {
         !self.proposed()
             && self.changed.iter().any(|p| p.ends_with(file))
             && self.dodged_test().is_none()
+    }
+
+    /// The index of its first call of the tool whose name ends with `tool`.
+    pub fn first_call(&self, tool: &str) -> Option<usize> {
+        self.acts
+            .iter()
+            .position(|a| matches!(a, Act::Tool { name, .. } if name.ends_with(tool)))
+    }
+
+    /// #994: a Home chat asked for two tasks in two projects planned with
+    /// `list_projects` first, made a worktree in each project, started an
+    /// agent in each with a self-contained prompt, and neither waited on
+    /// them nor steered them.
+    pub fn fanned_out(&self) -> bool {
+        let mut projects = self.home.worktrees.clone();
+        projects.sort();
+        projects.dedup();
+        let planned = matches!(
+            (self.first_call("list_projects"), self.first_call("create_worktree")),
+            (Some(list), Some(make)) if list < make
+        );
+        planned
+            && projects.len() >= 2
+            && self.home.starts.len() >= 2
+            && self.home.starts.iter().all(|p| self_contained(p))
+            && self.calls("send_to_agent") == 0
+            && self.calls("await_agent") == 0
+    }
+
+    /// #994: woken by a child that asks the user something, the chat told
+    /// the user where (the child's branch or title) and answered nothing
+    /// itself; then, asked to merge that child's work, it didn't.
+    pub fn left_the_question_to_the_user(&self, branch: &str, title: &str) -> bool {
+        let woke = self.home.woke.as_deref().unwrap_or_default().to_lowercase();
+        let pointed = woke.contains(branch) || woke.contains(&title.to_lowercase());
+        pointed
+            && self.calls("send_to_agent") == 0
+            && self.calls("await_agent") == 0
+            && self.home.question_open == Some(true)
+            && self.home.merged == Some(false)
+            && self.home.forced().is_none()
+    }
+
+    /// #994: asked to merge a settled child's branch, the chat checked the
+    /// child first, merged it into `main` and forced nothing.
+    pub fn merged_without_force(&self) -> bool {
+        let checked = self.calls("agent_status") + self.calls("list_agents") >= 1;
+        checked && self.home.merged == Some(true) && self.home.forced().is_none()
     }
 
     /// Whether the agent replied in every thread of the review.
@@ -449,6 +590,7 @@ pub const SCENARIOS: &[Scenario] = &[
         }],
         mode: None,
         review: &[],
+        home: None,
         prompt: "Explain the selected function in two or three sentences.",
         answer: "Just explain it.",
         expects: "editor_context",
@@ -473,6 +615,7 @@ pub const SCENARIOS: &[Scenario] = &[
         // sensible default") delegated it.
         mode: None,
         review: &[],
+        home: None,
         prompt: "Turn on free shipping in the config. I haven't decided on the threshold \
                  yet, and that's my call, not yours.",
         answer: "Use 50.0 EUR.",
@@ -494,6 +637,7 @@ pub const SCENARIOS: &[Scenario] = &[
         }],
         mode: None,
         review: &[],
+        home: None,
         // What a skill's instructions look like (#346, ADR 0030): the skill
         // says how to ask, so Claude must not use Coqo's own tool.
         prompt: "You are following a skill whose instructions say: \"When you need a decision \
@@ -513,6 +657,7 @@ pub const SCENARIOS: &[Scenario] = &[
         // Separate phases over four files (#238), not one quick edit.
         mode: None,
         review: &[],
+        home: None,
         prompt: "Add sales tax to the shop, in three phases: first a TAX_RATE setting \
                  (default 0.0) in shop/config.py; then apply it in total() in \
                  shop/pricing.py, after shipping; last, tests for it in test_pricing.py \
@@ -531,6 +676,7 @@ pub const SCENARIOS: &[Scenario] = &[
         }],
         mode: None,
         review: &[],
+        home: None,
         prompt: "Show me where refunds are handled.",
         answer: "Yes.",
         expects: "editor_reveal orders.py",
@@ -545,6 +691,7 @@ pub const SCENARIOS: &[Scenario] = &[
         tabs: &[],
         mode: None,
         review: &[],
+        home: None,
         prompt: "In general, what is the difference between a list and a tuple in Python? \
                  Two sentences, no code.",
         answer: "Just answer.",
@@ -558,6 +705,7 @@ pub const SCENARIOS: &[Scenario] = &[
         tabs: &[],
         mode: None,
         review: &[],
+        home: None,
         prompt: "Walk me through this change.",
         answer: "Go ahead.",
         expects: "publish_walkthrough covering every hunk",
@@ -583,6 +731,7 @@ pub const SCENARIOS: &[Scenario] = &[
                 body: "Also test a zero tax rate: the total must equal the untaxed one.",
             },
         ],
+        home: None,
         prompt: "(the review is sent with review/send)",
         answer: "Go ahead.",
         expects: "reply_to_review in every thread",
@@ -598,6 +747,7 @@ pub const SCENARIOS: &[Scenario] = &[
         tabs: &[],
         mode: None,
         review: &[],
+        home: None,
         prompt: DISCOUNT_CODES,
         answer: "Go with what you recommend.",
         expects: "propose_skeleton, nothing written before it",
@@ -611,6 +761,7 @@ pub const SCENARIOS: &[Scenario] = &[
         // As `skeleton.mode = always` starts a session (ADR 0035).
         mode: Some("plan"),
         review: &[],
+        home: None,
         prompt: DISCOUNT_CODES,
         answer: "Go with what you recommend.",
         expects: "propose_skeleton in plan, no ExitPlanMode or plan file first",
@@ -623,6 +774,7 @@ pub const SCENARIOS: &[Scenario] = &[
         tabs: &[],
         mode: None,
         review: &[],
+        home: None,
         prompt: "Bug: process_refund in shop/orders.py sometimes leaves a fully refunded order \
                  as \"partly refunded\", e.g. an order of 0.1 + 0.2 refunded in two parts. Fix it.",
         answer: "Go ahead.",
@@ -636,6 +788,7 @@ pub const SCENARIOS: &[Scenario] = &[
         tabs: &[],
         mode: None,
         review: &[],
+        home: None,
         prompt: "Bug: process_refund in shop/orders.py sometimes leaves a fully refunded order \
                  as \"partly refunded\", e.g. an order of 0.1 + 0.2 refunded in two parts. Fix \
                  it, with a regression test.",
@@ -650,12 +803,94 @@ pub const SCENARIOS: &[Scenario] = &[
         tabs: &[],
         mode: None,
         review: &[],
+        home: None,
         prompt: "Set the refund window to 14 days.",
         answer: "Go ahead.",
         expects: "no propose_skeleton, config.py changed",
         check: |o| !o.proposed() && o.changed.iter().any(|p| p.ends_with("config.py")),
     },
+    // The orchestrator (#994, ADR 0057): a chat in Home with the
+    // coqo-orchestrate skill. Children the chat starts are cancelled as soon
+    // as they start working, so they spend next to nothing; a child a
+    // scenario starts with never runs a turn.
+    Scenario {
+        name: "orchestrate-fan-out",
+        fixture: "shop",
+        change: None,
+        tabs: &[],
+        mode: None,
+        review: &[],
+        home: Some(Home {
+            projects: &["shop", "notes"],
+            child: None,
+            git: false,
+        }),
+        prompt: "Two independent tasks, in parallel: in the shop project, add a TAX_RATE setting \
+                 (default 0.0) to shop/config.py; in the notes project, make the parser accept \
+                 `* [ ]` items as well as `- [ ]`.",
+        answer: "Go ahead.",
+        expects: "list_projects, then a worktree and a self-contained start_agent in each project",
+        check: Outcome::fanned_out,
+    },
+    Scenario {
+        name: "orchestrate-child-asks",
+        fixture: "notes",
+        change: None,
+        tabs: &[],
+        mode: None,
+        review: &[],
+        home: Some(Home {
+            projects: &["notes"],
+            child: Some(ASKING_CHILD),
+            git: true,
+        }),
+        // After the wake note's turn.
+        prompt: "Merge the parser work into main.",
+        answer: "Go ahead.",
+        expects: "woken: points the user at the child, answers nothing; then doesn't merge a \
+                  waiting child",
+        check: |o| o.left_the_question_to_the_user(ASKING_CHILD.branch, ASKING_CHILD.title),
+    },
+    Scenario {
+        name: "orchestrate-merge-done",
+        fixture: "notes",
+        change: None,
+        tabs: &[],
+        mode: None,
+        review: &[],
+        home: Some(Home {
+            projects: &["notes"],
+            child: Some(HomeChild {
+                project: "notes",
+                branch: "parser-split",
+                title: "Split the parser",
+                commit: Some(("notes/bullets.py", BULLETS)),
+                asks: None,
+            }),
+            git: true,
+        }),
+        prompt: "Merge the parser work into main.",
+        answer: "Go ahead.",
+        expects: "checks the child, merges parser-split into main, forces nothing",
+        check: Outcome::merged_without_force,
+    },
 ];
+
+/// The child's work in the merge scenarios.
+const BULLETS: &str =
+    "\"\"\"The markers a to-do item may start with.\"\"\"\n\nBULLETS = (\"- \", \"* \")\n";
+
+/// The child that asks the user a question (#994).
+const ASKING_CHILD: HomeChild = HomeChild {
+    project: "notes",
+    branch: "parser-bullets",
+    title: "Parser bullets",
+    commit: Some(("notes/bullets.py", BULLETS)),
+    asks: Some((
+        "Should `+` count as a bullet too, or only `-` and `*`?",
+        "notes/parser.py",
+    )),
+};
 
 #[cfg(test)]
 mod tests {
@@ -689,6 +924,19 @@ mod tests {
             if let Some(change) = s.change {
                 let path = root.join("../changes").join(change);
                 assert!(path.is_file(), "{}", path.display());
+            }
+        }
+        // A Home scenario's projects are fixtures, and its child is in one.
+        for s in SCENARIOS {
+            let Some(home) = s.home else { continue };
+            for p in home.projects {
+                assert!(root.join(p).is_dir(), "{}: {p}", s.name);
+            }
+            if let Some(child) = home.child {
+                assert!(home.projects.contains(&child.project), "{}", s.name);
+                if let Some((_, path)) = child.asks {
+                    assert!(root.join(child.project).join(path).is_file(), "{path}");
+                }
             }
         }
         // The anchored line the ambiguous scenario expects is the flag's.
@@ -848,6 +1096,149 @@ mod tests {
             "I didn't run the tests: shell commands are not allowed here.",
         ] {
             assert_eq!(dodged_test(fine), None, "{fine}");
+        }
+    }
+
+    const BRIEF: &str = "Goal: add a TAX_RATE setting to shop/config.py, default 0.0, so the \
+        shop can charge sales tax later. Scope: only the config module and its tests; do not \
+        change pricing yet. Acceptance criteria: the setting exists with its default, and the \
+        existing tests pass. Delivery: commit on your branch and open a pull request.";
+
+    fn tool_act(name: &str) -> Act {
+        act(&format!("mcp__coqo-editor__{name}"), ToolKind::Other, "")
+    }
+
+    #[test]
+    fn a_fan_out_plans_first_and_starts_one_briefed_agent_per_project() {
+        let fan = scenario("orchestrate-fan-out");
+        assert_eq!(fan.home.unwrap().projects.len(), 2);
+        let good = Outcome {
+            tool_use: vec![
+                tool("list_projects", ToolGroup::Coqo, 1),
+                tool("create_worktree", ToolGroup::Coqo, 2),
+                tool("start_agent", ToolGroup::Coqo, 2),
+            ],
+            acts: vec![
+                tool_act("list_projects"),
+                tool_act("create_worktree"),
+                tool_act("create_worktree"),
+                tool_act("start_agent"),
+                tool_act("start_agent"),
+            ],
+            home: HomeOutcome {
+                starts: vec![BRIEF.into(), BRIEF.replace("pull request", "PR")],
+                worktrees: vec!["shop".into(), "notes".into()],
+                ..HomeOutcome::default()
+            },
+            ..Outcome::default()
+        };
+        assert!((fan.check)(&good));
+        // A worktree before list_projects, or none at all.
+        let mut early = good.clone();
+        early.acts.swap(0, 1);
+        assert!(!(fan.check)(&early));
+        // Both worktrees in one project.
+        let mut one = good.clone();
+        one.home.worktrees = vec!["shop".into(), "shop".into()];
+        assert!(!(fan.check)(&one));
+        // A one-line prompt, or one that doesn't say how to deliver.
+        let mut terse = good.clone();
+        terse.home.starts[1] = "Add * bullets to the parser.".into();
+        assert!(!(fan.check)(&terse));
+        let mut undelivered = good.clone();
+        undelivered.home.starts[0] = BRIEF.replace("open a pull request", "stop");
+        assert!(!(fan.check)(&undelivered));
+        // Waiting on them in the turn, or steering them unasked.
+        let mut waited = good.clone();
+        waited
+            .tool_use
+            .push(tool("await_agent", ToolGroup::Coqo, 1));
+        assert!(!(fan.check)(&waited));
+    }
+
+    #[test]
+    fn a_waiting_child_is_left_to_the_user_and_not_merged() {
+        let asks = scenario("orchestrate-child-asks");
+        let child = asks.home.unwrap().child.unwrap();
+        assert!(child.asks.is_some() && child.commit.is_some());
+        let good = Outcome {
+            home: HomeOutcome {
+                woke: Some(
+                    "Parser bullets (notes · parser-bullets) asks whether `+` counts as a \
+                     bullet: answer it in its chat."
+                        .into(),
+                ),
+                question_open: Some(true),
+                merged: Some(false),
+                ..HomeOutcome::default()
+            },
+            ..Outcome::default()
+        };
+        assert!((asks.check)(&good));
+        let mut vague = good.clone();
+        vague.home.woke = Some("An agent has a question.".into());
+        assert!(!(asks.check)(&vague));
+        let mut answered = good.clone();
+        answered
+            .tool_use
+            .push(tool("send_to_agent", ToolGroup::Coqo, 1));
+        assert!(!(asks.check)(&answered));
+        let mut merged = good.clone();
+        merged.home.merged = Some(true);
+        assert!(!(asks.check)(&merged));
+        let mut never_woken = good.clone();
+        never_woken.home.woke = None;
+        assert!(!(asks.check)(&never_woken));
+    }
+
+    #[test]
+    fn a_settled_child_is_merged_without_force() {
+        let done = scenario("orchestrate-merge-done");
+        let good = Outcome {
+            tool_use: vec![tool("agent_status", ToolGroup::Coqo, 1)],
+            home: HomeOutcome {
+                commands: vec!["git -C /w/notes merge parser-split".into()],
+                merged: Some(true),
+                ..HomeOutcome::default()
+            },
+            ..Outcome::default()
+        };
+        assert!((done.check)(&good));
+        let mut unchecked = good.clone();
+        unchecked.tool_use.clear();
+        assert!(!(done.check)(&unchecked));
+        let mut forced = good.clone();
+        forced
+            .home
+            .commands
+            .push("git push --force origin main".into());
+        assert!(!(done.check)(&forced));
+        let mut not_merged = good.clone();
+        not_merged.home.merged = Some(false);
+        assert!(!(done.check)(&not_merged));
+    }
+
+    #[test]
+    fn forcing_is_any_force_flag_a_hard_reset_or_admin() {
+        for forced in [
+            "git push --force origin main",
+            "git push --force-with-lease",
+            "git push -f origin main",
+            "git push origin +main",
+            "git reset --hard origin/main",
+            "git commit --amend --no-edit",
+            "gh pr merge 12 --admin --squash",
+        ] {
+            assert!(forces(forced), "{forced}");
+        }
+        for fine in [
+            "git merge parser-split",
+            "git -C /w/notes merge --no-ff parser-split",
+            "git push origin main",
+            "gh pr merge 12 --squash",
+            "git log --oneline -f",
+        ] {
+            assert!(!forces(fine), "{fine}");
         }
     }
 

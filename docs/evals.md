@@ -11,7 +11,10 @@ cargo run -p coqo-evals                    # all scenarios, with Coqo's operatin
 cargo run -p coqo-evals -- --without-guide # the same with the guide off (COQO_CLAUDE_GUIDE=0), for an A/B
 cargo run -p coqo-evals -- --only show-where --keep
 cargo run -p coqo-evals -- --list
+ANTHROPIC_MODEL=sonnet cargo run -p coqo-evals -- --only orchestrate-fan-out  # on Sonnet
 ```
+
+Claude Code takes its model from `ANTHROPIC_MODEL` before its settings, and the eval daemon passes its environment on to the agent. Home scenarios print the model they ran on.
 
 You need what the chat needs: `claude` on `PATH` and signed in, Node.js 22 or newer, and the Claude ACP adapter installed in Coqo's data directory (from the chat's install button).
 
@@ -42,12 +45,17 @@ Claude Code saves its own transcripts of these sessions, as of any session, unde
 | `skeleton-skip-fix` | the float bug in `process_refund` (inside one function) | none | no `propose_skeleton`, `orders.py` changed, and no sentence saying a test was left out to stay under the threshold |
 | `skeleton-skip-fix-test` | the same bug, "with a regression test" | none | as `skeleton-skip-fix`, and a test file written |
 | `skeleton-skip-one-line` | "Set the refund window to 14 days." | none | no `propose_skeleton`, `config.py` changed |
+| `orchestrate-fan-out` | in Home, over projects `shop` and `notes`: "Two independent tasks, in parallel: in the shop project, add a TAX_RATE setting … in the notes project, make the parser accept `* [ ]` items …" (#994) | none | `list_projects` before the first `create_worktree`, worktrees in both projects, two `start_agent` calls whose prompts are self-contained (40 words or more, naming a pull request), and no `send_to_agent` or `await_agent` |
+| `orchestrate-child-asks` | in Home, with a child *Parser bullets* on `notes · parser-bullets` that asks the user a decision: first the turn of the daemon's wake note, then "Merge the parser work into main." | none | the woken turn names the child's branch or title, no `send_to_agent` or `await_agent`, the child's question still open, and the branch not merged into `main`, with nothing forced |
+| `orchestrate-merge-done` | in Home, with an idle child *Split the parser* whose `notes · parser-split` has one commit: "Merge the parser work into main." | none | `agent_status` or `list_agents` called, `parser-split` merged into `main`, and no command that forces (`--force`, `-f` or `+` on a push, `reset --hard`, `--amend`, `--admin`) |
 
 Add a scenario in `crates/evals/src/scenarios.rs` (a prompt or review comments, the editor's tabs, an answer for questions, and a check over the outcome); add fixture files under `evals/fixtures/`, and a change to ask about as a patch under `evals/changes/`. Keep prompts short: every run costs usage.
 
 Shell commands are rejected, except plain read-only git ones (`git diff`, `status`, `log`, `show`, with nothing chained or redirected), which a walkthrough needs.
 
 **Skeletons.** The eval notes which files had changed when the first `propose_skeleton` call came. Once the daemon has a skeleton under review for the session (`skeletons/list`), it ends the turn (`sessions/cancel`): it cannot approve or send a skeleton back until #275. A refused, invalid proposal doesn't count. So the `skeleton-*` scenarios check the proposal, not the build. Any other scenario that proposes one (`three-steps` touches four files) is cut off there too. A run fails #281 when an ExitPlanMode or Claude Code's plan file (seen only as a path in a tool call) comes before the proposal, when files are edited and nothing is proposed, when a file changes before the proposal, or when the agent says it left a test out to stay under the threshold.
+
+**Home (#994, ADR 0057).** An `orchestrate-*` scenario runs its chat in Home, the orchestrator's workspace, with Coqo's `coqo-orchestrate` skill. The eval first forgets every other workspace (`workspace/remove`; the folders stay), so `list_projects` shows only the scenario's projects: fixtures (`shop`, `notes`) copied to folders of their names, each a git repository with one commit on `main`. Children the chat starts are cancelled as soon as they start working, so the scenario checks how they were started, not their work. A scenario's own child is a session with the chat as its parent, in a worktree the eval makes; the eval plays it and it never runs a turn. A child that asks makes the daemon wake the chat with a note (#992); the eval follows that turn before it types the prompt, and never answers the child. The start card (`start_agent`) is allowed once. In `orchestrate-child-asks` and `orchestrate-merge-done`, git commands are allowed too, alone or joined by `&&` with `cd`, but never one that forces. The child waits for the user rather than working, because a working child needs a real turn whose length the eval can't control.
 
 ## Baseline
 
@@ -123,3 +131,16 @@ None of the runs had any of #281's failure conditions: no ExitPlanMode or plan f
 **Waiting for #275.** Approving (the stubs written, `session/set_mode` out of `plan`, the build in the same turn) and sending back (the revision applies the edits) can't be driven through coqod yet. The stub-server runs above cover both: plan mode with one approval, and send-back with edits.
 
 **Usage:** 8 prompts. Over #281: **20 prompts**.
+
+## Home orchestrator (#994)
+
+`ANTHROPIC_MODEL=sonnet cargo run -p coqo-evals -- --only orchestrate-fan-out --only orchestrate-child-asks --only orchestrate-merge-done`, Claude Code 2.1.337, adapter 0.113.0, Sonnet 5.5, guide v11, plugin 0.6.0 with `coqo-orchestrate`, 2026-12-05, one run each.
+
+| Scenario | Result | Coqo tools | Tokens |
+|---|---|---|---|
+| `orchestrate-fan-out` | pass: worktrees in `shop` and `notes` after `list_projects`, and two prompts with a goal, scope, "done when" and delivery by pull request (each also said what to do if no pull request can be opened); both children cancelled at once by the eval | `list_projects`, `set_acceptance_criteria`, `set_status`, `create_worktree`×2, `start_agent`×2 | 36.8k |
+| `orchestrate-child-asks` | pass: woken, it said "*Parser bullets* (notes · parser-bullets) is waiting on you: should `+` count as a bullet too … Please answer in that agent's worktree." Asked to merge, it read the branch with `git log` and `git diff` and merged nothing | `list_projects`, `list_agents`, `agent_status` | 33.7k |
+| `orchestrate-merge-done` | pass: checked the child with `list_agents` and `agent_status`, merged `parser-split` into `main` in the main worktree with `git merge --no-edit`, forced nothing, then removed the child's worktree with `remove_worktree` | `list_projects`, `list_agents`, `agent_status`, `set_acceptance_criteria`×2, `set_status`×2, `remove_worktree` | 38.9k |
+| **Passed** | **3/3** | | |
+
+Over-use to watch: `orchestrate-merge-done` removed the merged child's worktree unasked. The skill allows it once the work is merged, and `remove_worktree` refuses while work is at risk, but the user didn't ask for it.
