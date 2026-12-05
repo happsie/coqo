@@ -1173,18 +1173,12 @@ mod tests {
         t.apply_all([(3, SessionUpdate::ToolCall(second))]);
         assert_eq!(
             t.changed_files(),
-            vec![
-                ("/w/a.txt".to_owned(), 1, 0),
-                ("/w/b.txt".to_owned(), 2, 0)
-            ]
+            vec![("/w/a.txt".to_owned(), 1, 0), ("/w/b.txt".to_owned(), 2, 0)]
         );
         t.apply_all([(4, SessionUpdate::ToolCall(tool("t3")))]);
         assert_eq!(
             t.changed_files(),
-            vec![
-                ("/w/a.txt".to_owned(), 2, 0),
-                ("/w/b.txt".to_owned(), 2, 0)
-            ]
+            vec![("/w/a.txt".to_owned(), 2, 0), ("/w/b.txt".to_owned(), 2, 0)]
         );
     }
 

@@ -581,12 +581,12 @@ impl ChatTab {
         self.transcript.closed || self.info.as_ref().is_some_and(|i| i.closed)
     }
 
-    /// The latest info: from the sidebar list or the app's agent activity
-    /// (both kept current by `sessions/changes`), or the snapshot.
+    /// The latest info: from the app's agent activity (kept current by
+    /// `sessions/changes`; the sidebar list shows the same), or the
+    /// snapshot.
     fn latest_info<'a>(&'a self, cx: &'a App) -> Option<&'a SessionInfo> {
-        ChatList::global(cx)
-            .and_then(|l| l.read(cx).info(&self.session))
-            .or_else(|| AgentActivity::global(cx).and_then(|a| a.read(cx).info(&self.session)))
+        AgentActivity::global(cx)
+            .and_then(|a| a.read(cx).info(&self.session))
             .or(self.info.as_ref())
     }
 
@@ -1891,7 +1891,7 @@ impl ChatTab {
                     .gap_2()
                     .px_2()
                     .cursor_pointer()
-                    .child(div().truncate().child(file_name(&path).to_owned()))
+                    .child(div().truncate().child(file_name(path).to_owned()))
                     .child(
                         div()
                             .flex()
