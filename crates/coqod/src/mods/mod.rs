@@ -29,7 +29,9 @@
 //! it what mods send through [`ModDispatch`]. What a running mod may ask
 //! Coqo for is the [`ModApi`]'s (#928): the allowlisted methods its grant
 //! opens. Its writes (#938) are [`ModWrites`]'s, which also hears when a
-//! mod is turned off or removed ([`ModLifecycle`]).
+//! mod is turned off or removed ([`ModLifecycle`]). Its tools for agents
+//! are [`ModTools`]'s and its status items [`StatusItems`]' (#934), both
+//! for as long as its process runs.
 //!
 //! A mod's own settings (#944) are [`ModSettings`]': non-secret values in
 //! the user's `settings.toml` under `[mods."<id>"]`, secrets in the
@@ -46,6 +48,8 @@ mod modlog;
 mod runtime;
 pub mod search;
 pub mod settings;
+pub mod status;
+pub mod tools;
 mod upstream;
 pub mod views;
 pub mod writes;
@@ -80,6 +84,8 @@ pub use host::{ENV_ALLOWLIST, Host, HostConfig, ManagedRuntimes, env_allowed, re
 pub use modlog::MAX_LOG_LINE_BYTES;
 pub use runtime::{LOG_LINES, ModLaunch, ModRuntime, RuntimeState, StubRuntime};
 pub use settings::{ModSettings, ModSettingsSource};
+pub use status::StatusItems;
+pub use tools::ModTools;
 pub use upstream::{LinkHost, Round, UpstreamConfig, check_for_updates_on, link_hosts};
 pub use views::ViewRouter;
 pub use writes::ModWrites;

@@ -147,6 +147,87 @@ async fn daemon_tools_are_listed_called_and_announced() {
     assert_eq!(list(&svc).len(), 1);
 }
 
+/// A tool of some provider, for [`McpToolService::set_provider`].
+#[derive(Debug)]
+struct Named(&'static str, &'static str);
+
+impl crate::mcp_tools::DaemonTool for Named {
+    fn info(&self) -> mcpm::ToolInfo {
+        mcpm::ToolInfo {
+            name: self.0.into(),
+            title: None,
+            description: "A mod's.".into(),
+            input_schema: args(json!({ "type": "object" })),
+            read_only: false,
+            provider: self.1.into(),
+        }
+    }
+
+    fn call(
+        &self,
+        _: String,
+        _: String,
+        _: Map<String, Value>,
+    ) -> crate::mcp_tools::ToolFuture<'_> {
+        Box::pin(async { Ok((String::new(), None)) })
+    }
+}
+
+#[tokio::test]
+async fn a_providers_tools_are_replaced_at_once_and_removed() {
+    let svc = crate::mcp_tools::McpToolService::new();
+    svc.add_builtin(Arc::new(Builtin));
+    let mut changes = svc.follow().unwrap().events;
+    let names = |svc: &crate::mcp_tools::McpToolService| -> Vec<String> {
+        svc.tools(&ToolsParams {
+            workspace: WorkspaceId("ws-a".into()),
+        })
+        .tools
+        .into_iter()
+        .map(|t| t.name)
+        .collect()
+    };
+    let next = async |changes: &mut coqo_protocol::EventStream<mcpm::ToolsChangedEvent>| {
+        tokio::time::timeout(TIMEOUT, changes.next())
+            .await
+            .expect("a change in time")
+            .unwrap()
+            .unwrap()
+            .event
+            .generation
+    };
+
+    // Two tools of a mod: one change.
+    svc.set_provider(
+        "me.a",
+        vec![
+            Arc::new(Named("me_a__one", "me.a")),
+            Arc::new(Named("me_a__two", "me.a")),
+        ],
+    );
+    let first = next(&mut changes).await;
+    assert_eq!(names(&svc), ["me_a__one", "me_a__two", PROBE_TOOL]);
+    // The same set again changes nothing; a smaller one drops the rest.
+    svc.set_provider(
+        "me.a",
+        vec![
+            Arc::new(Named("me_a__one", "me.a")),
+            Arc::new(Named("me_a__two", "me.a")),
+        ],
+    );
+    svc.set_provider("me.a", vec![Arc::new(Named("me_a__one", "me.a"))]);
+    assert_eq!(next(&mut changes).await, first + 1);
+    assert_eq!(names(&svc), ["me_a__one", PROBE_TOOL]);
+    // Other providers' tools stay.
+    svc.set_provider("me.a", Vec::new());
+    assert_eq!(names(&svc), [PROBE_TOOL]);
+    assert_eq!(next(&mut changes).await, first + 2);
+    assert!(svc.remove(PROBE_TOOL));
+    assert!(!svc.remove(PROBE_TOOL));
+    assert_eq!(next(&mut changes).await, first + 3);
+    assert!(names(&svc).is_empty());
+}
+
 #[tokio::test]
 async fn the_lsp_tools_are_offered_to_agents_and_checked() {
     let h = Harness::start();

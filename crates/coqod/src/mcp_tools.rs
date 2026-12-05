@@ -11,6 +11,10 @@
 //! `mcp/toolsChanged` tells bridges when the set changed, so they refresh
 //! and send `notifications/tools/list_changed`.
 //!
+//! Mods' tools (#934) come and go with their processes: each running mod's
+//! set is replaced at once with [`McpToolService::set_provider`], so a mod
+//! starting or stopping is one change for bridges.
+//!
 //! **Access:** a session token lists tools for its own workspace and calls
 //! them for its own workspace and agent session; the tool is told both.
 
@@ -94,7 +98,35 @@ impl McpToolService {
         self.check_changed();
     }
 
-    fn check_changed(&self) {
+    /// Stop offering the tool `name`. Bridges are told when it was there.
+    pub fn remove(&self, name: &str) -> bool {
+        let removed = {
+            let mut all = self.builtins.lock().unwrap_or_else(PoisonError::into_inner);
+            let before = all.len();
+            all.retain(|t| t.info().name != name);
+            all.len() != before
+        };
+        self.check_changed();
+        removed
+    }
+
+    /// Offer exactly `tools` for `provider`: its other tools go, these
+    /// replace tools of the same name. One change for bridges, if any.
+    pub fn set_provider(&self, provider: &str, tools: Vec<Arc<dyn DaemonTool>>) {
+        {
+            let mut all = self.builtins.lock().unwrap_or_else(PoisonError::into_inner);
+            let names: Vec<String> = tools.iter().map(|t| t.info().name).collect();
+            all.retain(|t| {
+                let info = t.info();
+                info.provider != provider && !names.contains(&info.name)
+            });
+            all.extend(tools);
+        }
+        self.check_changed();
+    }
+
+    /// Tell bridges when the list isn't the one they last heard of.
+    pub fn check_changed(&self) {
         let now = self.infos();
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         if *last != now {

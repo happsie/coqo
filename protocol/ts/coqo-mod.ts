@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Generated from crates/protocol by `COQO_BLESS=1 cargo test -p coqo-protocol schema`.
 // Do not edit. Types for mods: the view tree, its actions, the stdio
-// messages (`initialize`, `shutdown`, `log`, `view/*`, `command/run`)
-// and the mod API.
+// messages (`initialize`, `shutdown`, `log`, `view/*`, `command/run`,
+// `tool/call`, `status/set`) and the mod API.
 
 /** One acceptance criterion of a session's task. */
 export type AcceptanceCriterion = {
@@ -1528,6 +1528,22 @@ export type StatusResult = {
   repo: RepoInfo;
 };
 
+/** Params of `status/set`. */
+export type StatusSetParams = {
+  /** An icon name (coqo-ui's `Icon`, kebab-case); an unknown one draws none. */
+  icon?: string | null;
+  /** The status item's `id` in the manifest. */
+  item: string;
+  /** What a click does, in the window clicked. Not `event`: a status item has no view to send it from; use `command`. */
+  onClick?: ViewAction | null;
+  /** One line, at most 60 characters; `""` hides the item. */
+  text: string;
+  /** Its colour: the theme's sage, sand, rose or blue for `ok`, `warn`, `error` and `info`. */
+  tone?: Tone | null;
+  /** Details shown on hover, at most 1,000 characters. */
+  tooltip?: string | null;
+};
+
 /** The state an agent claims with its status (`set_status`). */
 export type StatusState = "working" | "blocked" | "done";
 
@@ -1602,6 +1618,26 @@ export type ToolCallLocation = {
   line?: number | null;
   /** Absolute path. */
   path: string;
+};
+
+/** Params of `tool/call`. */
+export type ToolCallParams = {
+  /** Its arguments, checked against the tool's `input_schema`. */
+  args?: Record<string, unknown>;
+  /** The tool's `name` in the manifest (`recent_deploys`). */
+  tool: string;
+  /** The workspace of the agent that called it. */
+  workspace: string;
+};
+
+/** Result of `tool/call`: what the agent gets back. */
+export type ToolCallResult = {
+  /** Whether the call failed: the model sees `text` as a tool error. */
+  isError?: boolean;
+  /** The same result as a JSON object, for agents that read structured results. */
+  json?: Record<string, unknown> | null;
+  /** Text for the model: the result, or what went wrong. */
+  text: string;
 };
 
 /** Where a tool call is in its lifecycle. */

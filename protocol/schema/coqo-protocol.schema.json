@@ -10829,6 +10829,65 @@
         }
       ]
     },
+    "ModStatusContent": {
+      "description": "What one status item shows, as its mod last set it.",
+      "properties": {
+        "icon": {
+          "description": "An icon name (coqo-ui's `Icon`, kebab-case).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "item": {
+          "description": "The item's id in its manifest.",
+          "type": "string"
+        },
+        "mod": {
+          "description": "The mod's id.",
+          "type": "string"
+        },
+        "onClick": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ViewAction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What a click does: an action of the view tree's, read by the UI."
+        },
+        "text": {
+          "description": "One line, 1 to 60 characters.",
+          "type": "string"
+        },
+        "tone": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tone"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its colour."
+        },
+        "tooltip": {
+          "description": "Details shown on hover.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mod",
+        "item",
+        "text"
+      ],
+      "type": "object"
+    },
     "ModStatusItem": {
       "description": "A mod's status bar item.",
       "properties": {
@@ -10851,6 +10910,22 @@
         "id",
         "side",
         "order"
+      ],
+      "type": "object"
+    },
+    "ModStatusItems": {
+      "description": "An event of `mods/statusItems`: every status item that shows something.",
+      "properties": {
+        "items": {
+          "description": "By mod, then item.",
+          "items": {
+            "$ref": "#/$defs/ModStatusContent"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
       ],
       "type": "object"
     },
@@ -21530,6 +21605,18 @@
         }
       ]
     },
+    "Tone": {
+      "description": "How a node's text or badge is coloured. The theme decides what each means:\n`ok` is sage, `warn` sand, `error` rose and `info` blue.",
+      "enum": [
+        "default",
+        "muted",
+        "ok",
+        "warn",
+        "error",
+        "info"
+      ],
+      "type": "string"
+    },
     "ToolCall": {
       "description": "A tool call, as first reported.",
       "properties": {
@@ -26011,6 +26098,17 @@
       },
       "result": {
         "$ref": "#/$defs/SecretSettingResult"
+      }
+    },
+    "mods/statusItems": {
+      "description": "What the running mods' status items show: the current set first, then each change, at most one per 50 ms.",
+      "direction": "server→client",
+      "event": {
+        "$ref": "#/$defs/ModStatusItems"
+      },
+      "kind": "topic",
+      "params": {
+        "$ref": "#/$defs/ListParams8"
       }
     },
     "mods/view": {

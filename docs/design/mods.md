@@ -76,6 +76,13 @@ When the view isn't drawn, the surface shows its state, centred, one line each, 
 
 The log tab (`mod-log`, "Notes log", `file-text`) is the mod's log, mono at `text_sm` on `ground`: 20 px lines, the source (`coqo`, `stderr`, `stdout`, `mod`) in a 48 px `text_subtle` column, errors in `rose`, warnings in `sand`, Coqo's own lines in `text_muted`, debug in `text_subtle`. It keeps the last 2,000 lines and stays at the bottom unless scrolled up. **Show log** and **Restart** are also in the ⋯ menu of the mod's card in Settings → Mods.
 
+### Status items
+
+Issue #934. A mod's status item (`mod:<id>:<item>`, at `100 + order`, after Coqo's own items at its end of the status bar) is drawn like Coqo's own: one line at the status bar's `text_xs`, an optional 12 px icon (the manifest's icon names; an unknown one draws none), the text at most 260 px wide and cut with an ellipsis, the tooltip (or the whole text) on hover. The tone colours the text and the icon: `ok` sage, `warn` sand, `error` rose, `info` blue, `muted` `text_subtle`; `default` keeps the status bar's `text_muted`. An item with an `onClick` has a pointer cursor and turns `text` on hover. An item the mod hasn't set draws nothing.
+
+![A mod's status items at both ends of the status bar, dark](screenshots/mods-status-items-dark.png)
+![The same, light](screenshots/mods-status-items-light.png)
+
 ## The consent dialog
 
 Settings → Mods shows it on install (from a local folder), on the first switch-on and from **Review** (`needs_consent`) (#929; the page itself is in [settings.md](settings.md)). A popup card, 560 px wide, over a 45 % black scrim that swallows the mouse; it scrolls when taller than the window.

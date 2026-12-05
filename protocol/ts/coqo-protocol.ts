@@ -3617,6 +3617,24 @@ export type ModSource = {
 /** A mod's state (ADR 0055, "The mod model in coqod"). */
 export type ModState = "off" | "starting" | "running" | "stopped" | "crashed" | "failed" | "needs_consent";
 
+/** What one status item shows, as its mod last set it. */
+export type ModStatusContent = {
+  /** An icon name (coqo-ui's `Icon`, kebab-case). */
+  icon?: string | null;
+  /** The item's id in its manifest. */
+  item: string;
+  /** The mod's id. */
+  mod: string;
+  /** What a click does: an action of the view tree's, read by the UI. */
+  onClick?: ViewAction | null;
+  /** One line, 1 to 60 characters. */
+  text: string;
+  /** Its colour. */
+  tone?: Tone | null;
+  /** Details shown on hover. */
+  tooltip?: string | null;
+};
+
 /** A mod's status bar item. */
 export type ModStatusItem = {
   /** Its id in the mod. */
@@ -3625,6 +3643,12 @@ export type ModStatusItem = {
   order: number;
   /** Which end of the status bar. */
   side: StatusSide;
+};
+
+/** An event of `mods/statusItems`: every status item that shows something. */
+export type ModStatusItems = {
+  /** By mod, then item. */
+  items: Array<ModStatusContent>;
 };
 
 /** A mod's tab. */
@@ -7035,6 +7059,9 @@ export type ThreadStatus = "open" | "resolved";
 /** Where a host's token comes from. */
 export type TokenOrigin = "keychain" | "gh";
 
+/** How a node's text or badge is coloured. The theme decides what each means: `ok` is sage, `warn` sand, `error` rose and `info` blue. */
+export type Tone = "default" | "muted" | "ok" | "warn" | "error" | "info";
+
 /** A tool call, as first reported. */
 export type ToolCall = {
   /** When the daemon recorded this report, in milliseconds since the Unix epoch (the daemon's clock). Set by Coqo, never by the agent: elapsed times come from it. */
@@ -8443,6 +8470,8 @@ export interface Topics {
   "mods/log": { params: IdParams; event: ModLogLine };
   /** A mod's tab or pane for a workspace: its state and tree, the current one first, at most one update per 50 ms. */
   "mods/view": { params: ViewParams; event: ViewUpdate };
+  /** What the running mods' status items show: the current set first, then each change, at most one per 50 ms. */
+  "mods/statusItems": { params: ListParams8; event: ModStatusItems };
   /** The settings changed (a file, a write, the schema); get them again (live only). */
   "settings/changes": { params: ChangesParams9; event: SettingsChanged };
   /** An agent waits for its proposal: the revision now, then each change until it ends. */
