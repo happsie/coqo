@@ -1433,22 +1433,26 @@ fn folder_failures_show_in_the_pane_and_a_failed_listing_folds() {
     let (pane, model) = (ui.pane(), ui.model());
     let root = ui.cx.read(|cx| pane.read(cx).root(cx).unwrap());
     let error = |ui: &mut Ui| ui.cx.read(|cx| model.read(cx).error().map(str::to_owned));
-    // A folder the daemon refuses to list: the banner says so, and the
+    // A listing the daemon refuses (a root it doesn't know, so no status
+    // change can close the folder first): the banner says so, and the
     // folder doesn't stay open as if it were empty.
+    let unknown = RootId(root.0 + 100);
     pane.update(&mut ui.cx, |p, cx| {
-        p.toggle_folder(root, "../escape/".into(), cx)
+        p.toggle_folder(unknown, "out/".into(), cx)
     });
+    assert!(
+        ui.cx
+            .read(|cx| pane.read(cx).folders.is_expanded(unknown, "out/"))
+    );
     ui.wait_for("the listing's failure", |ui| error(ui).is_some());
     assert!(
-        error(&mut ui)
-            .unwrap()
-            .starts_with("Couldn't list ../escape/: "),
+        error(&mut ui).unwrap().starts_with("Couldn't list out/: "),
         "{error:?}",
         error = error(&mut ui)
     );
     assert!(
         !ui.cx
-            .read(|cx| pane.read(cx).folders.is_expanded(root, "../escape/"))
+            .read(|cx| pane.read(cx).folders.is_expanded(unknown, "out/"))
     );
     // So does an ignore that fails.
     model.update(&mut ui.cx, |m, cx| m.dismiss_error(cx));
