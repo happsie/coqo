@@ -14,6 +14,7 @@ coqo-buffers = { path = "../buffers" }
 coqo-syntax = { path = "../syntax" }
 coqo-client = { path = "../client" }
 coqo-protocol = { path = "../protocol" }
+coqo-mods = { path = "../mods" }
 coqo-ui = { path = "../ui" }
 # The in-app updater: where Coqo is installed, the rollback (ADR 0031).
 coqo-updater = { path = "../updater" }

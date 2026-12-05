@@ -1242,6 +1242,7 @@ dependencies = [
  "coqo-kernel",
  "coqo-lsp-client",
  "coqo-mcp",
+ "coqo-mods",
  "coqo-protocol",
  "coqo-storage",
  "coqo-syntax",
