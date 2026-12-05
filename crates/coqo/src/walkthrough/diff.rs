@@ -112,6 +112,39 @@ impl WalkthroughDiffSource {
     }
 }
 
+impl WalkthroughDiffSource {
+    /// The root's folder within its repository (`""` at the top).
+    fn prefix(&self, cx: &App) -> String {
+        self.model
+            .read(cx)
+            .root(self.root)
+            .and_then(|r| r.status.as_ref())
+            .map(|s| s.repo.prefix.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// The root-relative path of the repository-relative `path`, if it is in
+/// the root: walkthrough anchors are root-relative, so the diff names its
+/// files that way.
+fn root_relative(prefix: &str, path: &str) -> Option<String> {
+    if prefix.is_empty() {
+        return Some(path.to_owned());
+    }
+    path.strip_prefix(prefix)
+        .and_then(|p| p.strip_prefix('/'))
+        .map(str::to_owned)
+}
+
+/// The repository-relative path of the root-relative `path`.
+fn repo_relative(prefix: &str, path: &str) -> String {
+    if prefix.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{prefix}/{path}")
+    }
+}
+
 impl DiffSource for WalkthroughDiffSource {
     fn identity(&self) -> String {
         format!("walkthrough:{}", self.id)
@@ -129,6 +162,7 @@ impl DiffSource for WalkthroughDiffSource {
         let Some(daemon) = Daemon::global(cx) else {
             return Box::pin(async { Err(message(DaemonError::NotConnected)) });
         };
+        let prefix = self.prefix(cx);
         let call = daemon
             .read(cx)
             .request::<gm::DiffFiles>(gm::DiffFilesParams {
@@ -163,17 +197,20 @@ impl DiffSource for WalkthroughDiffSource {
                 .map_err(message)?
                 .files
                 .into_iter()
-                .map(|f| SourceFile {
-                    path: f.path,
-                    change: f.change,
-                    orig_path: f.orig_path,
-                    additions: f.additions,
-                    deletions: f.deletions,
-                    binary: f.binary,
-                    hash: None,
+                .filter_map(|f| {
+                    // Only the root's files, named relative to it.
+                    Some(SourceFile {
+                        path: root_relative(&prefix, &f.path)?,
+                        change: f.change,
+                        orig_path: f.orig_path.and_then(|o| root_relative(&prefix, &o)),
+                        additions: f.additions,
+                        deletions: f.deletions,
+                        binary: f.binary,
+                        hash: None,
+                    })
                 })
                 .collect();
-            for path in untracked {
+            for path in untracked.iter().filter_map(|p| root_relative(&prefix, p)) {
                 if !files.iter().any(|f| f.path == path) {
                     files.push(SourceFile {
                         path,
@@ -199,16 +236,25 @@ impl DiffSource for WalkthroughDiffSource {
         let Some(daemon) = Daemon::global(cx) else {
             return Box::pin(async { Err(message(DaemonError::NotConnected)) });
         };
+        let prefix = self.prefix(cx);
         let call = daemon.read(cx).request::<gm::Diff>(gm::DiffParams {
             workspace: self.workspace.clone(),
             root: self.root,
-            path: file.path.clone(),
-            orig_path: file.orig_path.clone(),
+            path: repo_relative(&prefix, &file.path),
+            orig_path: file.orig_path.as_deref().map(|o| repo_relative(&prefix, o)),
             base: self.base.clone(),
             head: self.head.clone(),
             context: Some(FULL_CONTEXT),
         });
-        Box::pin(async move { call.await.map_err(message) })
+        Box::pin(async move {
+            let mut diff = call.await.map_err(message)?;
+            // Back to the root's names, as `files` lists them.
+            if let Some(path) = root_relative(&prefix, &diff.path) {
+                diff.path = path;
+            }
+            diff.orig_path = diff.orig_path.and_then(|o| root_relative(&prefix, &o));
+            Ok(diff)
+        })
     }
 
     fn watch(
@@ -244,7 +290,7 @@ impl DiffSource for WalkthroughDiffSource {
 pub struct DiffMark {
     /// The step's index.
     pub step: usize,
-    /// Repository-relative, as the diff names it.
+    /// Root-relative, as the diff names its files.
     pub path: String,
     /// 1-based, inclusive, on the new side.
     pub start: u32,
@@ -594,5 +640,27 @@ mod tests {
             second,
             [(Side::New, 3, true, false), (Side::New, 4, false, true)]
         );
+    }
+}
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::{repo_relative, root_relative};
+
+    #[test]
+    fn paths_map_between_the_root_and_the_repository() {
+        assert_eq!(root_relative("", "a/b.rs").as_deref(), Some("a/b.rs"));
+        assert_eq!(
+            root_relative("services/api", "services/api/src/cart.rs").as_deref(),
+            Some("src/cart.rs")
+        );
+        // Outside the root, or a sibling folder sharing the name's start.
+        assert_eq!(root_relative("services/api", "services/web/x.rs"), None);
+        assert_eq!(root_relative("services/api", "services/api2/x.rs"), None);
+        assert_eq!(
+            repo_relative("services/api", "src/cart.rs"),
+            "services/api/src/cart.rs"
+        );
+        assert_eq!(repo_relative("", "src/cart.rs"), "src/cart.rs");
     }
 }

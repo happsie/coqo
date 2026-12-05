@@ -161,7 +161,9 @@ pub struct WalkthroughPlayer {
     /// Whether the step list is folded away (#769).
     nav_fold: SharedCollapse,
     _attaching: Option<Task<()>>,
-    _asking: Option<Task<()>>,
+    /// The questions in flight, by step id: asking on another step must not
+    /// drop one that is still on its way.
+    _asking: HashMap<String, Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -236,7 +238,7 @@ impl WalkthroughPlayer {
             criteria_open: false,
             attaching: false,
             _attaching: None,
-            _asking: None,
+            _asking: HashMap::new(),
             _subscriptions: subscriptions,
         };
         this.follow(window, cx);
@@ -875,26 +877,39 @@ impl WalkthroughPlayer {
             return;
         };
         let asked = questions::ask(&store, params, cx);
-        self._asking = Some(cx.spawn_in(window, async move |this, cx| {
+        let key = step_id.clone();
+        let task = cx.spawn_in(window, async move |this, cx| {
             let result = asked.await;
-            this.update_in(cx, |this, window, cx| match result {
-                Ok(q) => {
-                    this.asked.insert(step_id, q.id);
-                    this.set_state(ix, StepState::Question, cx);
-                    this.popover.update(cx, |p, cx| p.sent(Ok(()), window, cx));
-                }
-                Err(e) => {
-                    let message = match e {
-                        DaemonError::Rpc(e) => e.message,
-                        e => e.to_string(),
-                    };
-                    this.popover.update(cx, |p, cx| {
-                        p.sent(Err(format!("Couldn't ask: {message}")), window, cx)
-                    });
+            this.update_in(cx, |this, window, cx| {
+                // The popover answers only for the step it still shows.
+                let shown = this
+                    .popover
+                    .read(cx)
+                    .data()
+                    .is_some_and(|d| d.step.id == step_id);
+                match result {
+                    Ok(q) => {
+                        this.asked.insert(step_id, q.id);
+                        this.set_state(ix, StepState::Question, cx);
+                        if shown {
+                            this.popover.update(cx, |p, cx| p.sent(Ok(()), window, cx));
+                        }
+                    }
+                    Err(e) if shown => {
+                        let message = match e {
+                            DaemonError::Rpc(e) => e.message,
+                            e => e.to_string(),
+                        };
+                        this.popover.update(cx, |p, cx| {
+                            p.sent(Err(format!("Couldn't ask: {message}")), window, cx)
+                        });
+                    }
+                    Err(_) => {}
                 }
             })
             .ok();
-        }));
+        });
+        self._asking.insert(key, task);
     }
 
     /// Show uncovered hunk `h`: in the diff in diff mode (and for a deleted

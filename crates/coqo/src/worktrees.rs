@@ -131,6 +131,25 @@ pub fn base_choices<'a>(branches: &'a [Branch], filter: &str) -> Vec<&'a str> {
     picked.into_iter().map(|b| b.name.as_str()).collect()
 }
 
+/// The base Enter picks for what was typed in the filter: the branch of
+/// exactly that name, else the text as typed (a tag, a commit: the "Use"
+/// row), else, with nothing typed, the first branch listed. Never a branch
+/// that merely contains the text.
+fn submitted_base(branches: &[Branch], typed: &str) -> String {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return base_choices(branches, "")
+            .first()
+            .map(|b| (*b).to_owned())
+            .unwrap_or_default();
+    }
+    base_choices(branches, typed)
+        .into_iter()
+        .find(|b| *b == typed)
+        .unwrap_or(typed)
+        .to_owned()
+}
+
 /// Why a worktree is locked (`git worktree lock`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LockNote {
@@ -194,6 +213,9 @@ pub struct WorktreeSwitcher {
     form: Option<NewForm>,
     removal: Option<PendingRemoval>,
     _request: Option<Task<()>>,
+    /// An add or a remove in flight. Apart from `_request`: a refresh must
+    /// not drop its continuation (it resets `busy` and switches over).
+    _mutation: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
     /// The list was set by [`Self::set_for_tests`]: the daemon's doesn't
     /// replace it.
@@ -348,6 +370,7 @@ impl WorktreeSwitcher {
             form: None,
             removal: None,
             _request: None,
+            _mutation: None,
             _subscriptions: subscriptions,
             #[cfg(test)]
             fixed_for_tests: false,
@@ -585,10 +608,7 @@ impl WorktreeSwitcher {
                 PromptInputEvent::Submit => {
                     let typed = input.read(cx).text(cx).trim().to_owned();
                     let branches = this.branches(cx);
-                    let base = base_choices(&branches, &typed)
-                        .first()
-                        .map(|b| (*b).to_owned())
-                        .unwrap_or(typed);
+                    let base = submitted_base(&branches, &typed);
                     if !base.is_empty() {
                         this.pick_base(base, window, cx);
                     }
@@ -644,7 +664,7 @@ impl WorktreeSwitcher {
         self.busy = true;
         self.error = None;
         cx.notify();
-        self._request = Some(cx.spawn(async move |this, cx| {
+        self._mutation = Some(cx.spawn(async move |this, cx| {
             let result = added.await;
             this.update(cx, |this, cx| {
                 this.busy = false;
@@ -725,7 +745,7 @@ impl WorktreeSwitcher {
         self.busy = true;
         self.error = None;
         cx.notify();
-        self._request = Some(cx.spawn(async move |this, cx| {
+        self._mutation = Some(cx.spawn(async move |this, cx| {
             let result = removed.await;
             this.update(cx, |this, cx| {
                 this.busy = false;
