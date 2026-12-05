@@ -85,6 +85,7 @@ pub mod lsp;
 pub mod lsp_tools;
 pub mod mcp_tools;
 pub mod methods;
+pub(crate) mod os_watch;
 pub mod path_moves;
 pub mod pr_attach;
 pub mod pr_create;

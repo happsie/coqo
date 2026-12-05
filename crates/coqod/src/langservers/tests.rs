@@ -332,7 +332,7 @@ async fn an_expired_copy_is_skipped_and_said() {
         },
         coqo_lsp_client::DiskHost::new(),
     );
-    svc.attach(Arc::clone(&manager));
+    svc.attach(&manager);
     manager.mark_expired(&old);
     let s = row(&svc, "fakels").await;
     assert_eq!(s.in_use, None);

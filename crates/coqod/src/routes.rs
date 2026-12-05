@@ -60,6 +60,16 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     let workspaces =
         Arc::new(WorkspaceService::open(ctx.data.clone())?.with_trash(ctx.trash.clone()));
     let router = workspace::register(router, Arc::clone(&workspaces));
+    // The daemon stopping frees every workspace's watcher at once (#859).
+    {
+        let (workspaces, shutdown) = (Arc::downgrade(&workspaces), ctx.shutdown.clone());
+        tokio::spawn(async move {
+            shutdown.cancelled().await;
+            if let Some(w) = workspaces.upgrade() {
+                w.stop_watching();
+            }
+        });
+    }
     let settings_service = SettingsService::open(
         &ctx.config_dir,
         Some(ctx.registries.clone()),
@@ -246,7 +256,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         ctx.data.root().join("language-servers"),
         Some(Arc::clone(&settings_service)),
     );
-    langservers_service.attach(Arc::clone(lsp_service.manager()));
+    langservers_service.attach(lsp_service.manager());
     langservers_service.attach_workspaces(Arc::clone(&workspaces));
     // What servers need before they start (#687): JDKs, Maven, a Gradle
     // wrapper checked against gradle.org. Runtimes no server used for a

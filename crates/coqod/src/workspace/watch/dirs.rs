@@ -31,9 +31,10 @@ use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 use coqo_protocol::methods::workspace::RootId;
-use notify::{ErrorKind, RecursiveMode, Watcher};
+use notify::{ErrorKind, RecursiveMode};
 
 use super::{Pending, in_root, relative};
+use crate::os_watch::OsWatcher;
 use crate::workspace::ignores::{IgnoreCache, IgnoreChain};
 
 /// Whether this platform's watcher needs a watch per folder (inotify).
@@ -42,13 +43,14 @@ pub(super) const PER_DIRECTORY: bool = cfg!(any(target_os = "linux", target_os =
 /// Names whose appearance or change can change which folders are watched.
 const RULE_FILES: [&str; 3] = [".gitignore", "CACHEDIR.TAG", ".git"];
 
-/// The OS side of a watch: `notify`'s watcher, or a fake in tests.
+/// The OS side of a watch: `notify`'s watcher (the OS's or polling), or a
+/// fake in tests.
 pub(super) trait OsWatch {
     fn add(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()>;
     fn remove(&mut self, path: &Path);
 }
 
-impl<W: Watcher> OsWatch for W {
+impl OsWatch for OsWatcher {
     fn add(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
         self.watch(path, mode)
     }

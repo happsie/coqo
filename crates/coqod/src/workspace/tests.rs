@@ -939,6 +939,50 @@ async fn watcher_reports_debounced_changes() {
     assert_eq!(err.rpc().unwrap().code, codes::WORKSPACE_CLOSED);
 }
 
+/// With no OS watcher left (the user's inotify instances are used up), the
+/// daemon polls (#859): changes still come, in new folders too, and none
+/// from ignored ones.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_polling_watcher_reports_changes_too() {
+    let data = tempfile::tempdir().unwrap();
+    let config = WatchConfig {
+        debounce: Duration::from_millis(50),
+        poll: Some(Duration::from_millis(50)),
+        ..WatchConfig::default()
+    };
+    let svc = Arc::new(WorkspaceService::open_with(DataDirs::at(data.path()), config).unwrap());
+    let client = connect(&svc).await;
+    let h = Harness { data, svc, client };
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    write(root, ".gitignore", b"target/\n");
+    write(root, "src/main.rs", b"");
+    fs::create_dir_all(root.join("target/debug")).unwrap();
+    let ws = h.open(root).await;
+    let mut sub = h
+        .client
+        .subscribe::<fsm::Changes>(
+            ChangesParams {
+                workspace: ws.id.clone(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    write(root, "target/debug/app.o", b"x");
+    write(root, "src/deep/new.rs", b"fn f() {}");
+    let seen = changes_until(&mut sub, "src/deep/new.rs").await;
+    assert!(seen.iter().all(|b| !b.rescan), "{seen:?}");
+    let all: Vec<&String> = seen.iter().flat_map(|b| &b.paths).collect();
+    assert!(!all.iter().any(|p| p.starts_with("target/")), "{all:?}");
+
+    // In a folder watched from the start. (Not a file written earlier in
+    // the same second: the scan compares whole-second times.)
+    write(root, "src/lib.rs", b"");
+    changes_until(&mut sub, "src/lib.rs").await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn watcher_follows_added_roots() {
     let h = Harness::new().await;
