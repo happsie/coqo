@@ -20,9 +20,11 @@
 //!   one shows a quiet "Finding…" chip. A newer request supersedes an older
 //!   one in the daemon (`LSP_CANCELLED`), and its late answer is dropped.
 //! - **Which source answers** ([`source`], ADR 0049, #620): the file's
-//!   language server when it is enabled and Ready; otherwise (off, missing,
-//!   starting, loading the project, crashed) the symbol index
-//!   ([`fallback`], #301, #574) at once. A request the Ready server fails
+//!   language server when it is enabled and Ready. A server that is
+//!   starting or loading the project is asked first too, and its answer
+//!   wins when it finds something within 3 s (ADR 0056); otherwise, and
+//!   when it is off, missing or crashed, the symbol index ([`fallback`],
+//!   #301, #574). A request the Ready server fails
 //!   falls back to the index, keeping the server's error. Every answer
 //!   shows a chip saying who answered, with the details in its tooltip.
 //!   With nothing found, a notice says why, linking to the ⚡ bolt when

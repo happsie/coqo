@@ -12,7 +12,7 @@
 //! COQO_REAL_SERVERS=1 \
 //! COQO_CLICK_DATA=<a folder that keeps installed servers between runs> \
 //! COQO_CLICK_PROJECT=<a Java, Kotlin or TypeScript project> \
-//! COQO_CLICK_LANG=java|kotlin|typescript \
+//! COQO_CLICK_LANG=java|kotlin|typescript|rust|go|python \
 //! COQO_CLICK_FILE=<a file in it, relative> \
 //! COQO_CLICK_AT='<text to click>@<chars into it>;…' \
 //!   cargo test -p coqo --bin coqo -- --ignored jvm_click_in_the_ui --nocapture
@@ -24,7 +24,11 @@
 //! the click changed nothing the user can see. `COQO_CLICK_SETTLE=1` waits
 //! for the server to load the file's project before clicking, and
 //! `COQO_CLICK_IDLE=<seconds>` prints the bolt's row that long first (a
-//! server that keeps crashing, #825).
+//! server that keeps crashing, #825). `COQO_CLICK_EARLY=1` clicks as soon
+//! as the server is loading the project, the way a user doesn't wait for
+//! Ready (ADR 0056). The test's timers don't run, so a click the server
+//! leaves unanswered while loading shows nothing here, not the index's
+//! answer it gets after 3 s in the app.
 //!
 //! `ts_click_in_the_ui` needs no project: it writes a small TypeScript
 //! monorepo and checks that each kind of import lands on its definition
@@ -142,10 +146,13 @@ impl Ui {
                 eprintln!("[{:6.1}s] ROW ({what}) {now:?}", t0.elapsed().as_secs_f64());
                 last = now;
             }
-            if row
-                .as_ref()
-                .is_some_and(|r| matches!(r.state, LanguageState::Ready | LanguageState::Failed))
-            {
+            // COQO_CLICK_EARLY: the user doesn't wait for Ready; the
+            // server has started and is loading the project.
+            let early = env("COQO_CLICK_EARLY").is_some();
+            if row.as_ref().is_some_and(|r| {
+                matches!(r.state, LanguageState::Ready | LanguageState::Failed)
+                    || (early && r.state == LanguageState::Indexing)
+            }) {
                 return;
             }
             assert!(t0.elapsed() < LOAD, "never Ready: {row:?}");

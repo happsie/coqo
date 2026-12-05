@@ -307,7 +307,12 @@ COQO_CLICK_AT='<text to click>@<chars into it>;…' \
 
 `COQO_CLICK_MOVING=1` moves the pointer with the modifier held instead.
 `COQO_CLICK_SETTLE=1` waits until the server has loaded the file's project
-before clicking. `COQO_CLICK_IDLE=<seconds>` prints the bolt's row for that
+before clicking. `COQO_CLICK_EARLY=1` clicks as soon as the server is loading the project
+instead of waiting for *Ready* (ADR 0056); a test's timers don't run, so
+there a click the loading server leaves unanswered shows nothing rather
+than the index's answer after 3 s. `COQO_CLICK_LANG` takes any bolt
+language (`rust`, `go`, `python` too).
+`COQO_CLICK_IDLE=<seconds>` prints the bolt's row for that
 long first, which shows a server that keeps crashing (#825: on VS Code's own
 `src`, tsserver ran out of a 4 GB heap every 25 s).
 

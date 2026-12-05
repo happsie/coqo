@@ -1341,6 +1341,37 @@ fn a_server_still_loading_says_so_and_the_index_answers() {
     ui.frame(|window, _| assert!(window.try_find("nav-picker-source").is_some()));
 }
 
+/// A server still loading the project that already knows the answer is
+/// believed: rust-analyzer answers while it builds proc macros, and JDT LS
+/// and kotlin-lsp answer about files they have read while the import runs.
+/// The index's guesses are only for when it knows nothing yet.
+#[test]
+fn a_server_still_loading_that_knows_the_answer_wins_over_the_index() {
+    let mut ui = open_ui_with(&[]);
+    // The index would guess another line: it must not be asked to.
+    ui.cx
+        .update(|cx| super::fallback::set_fallback(Rc::new(Fixed(vec![0])), cx));
+    turn_kotlin_on(&mut ui);
+    ui.wait_for("Kotlin indexing", |ui| {
+        ui.kotlin()
+            .is_some_and(|l| l.state == LanguageState::Indexing)
+    });
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    // `total` in `val sum = total`: the server's answer is `fn total`.
+    ui.put_cursor(&cart, rat(CART, "total") + 2);
+    ui.navigate(&cart, NavKind::Definition);
+    ui.wait_for("the jump", |ui| ui.cursor(&cart) == Some(Pos::new(1, 3)));
+    let nav = ui.navigator();
+    let source = ui
+        .cx
+        .read(|cx| nav.read(cx).last_source().map(|(_, s)| s.clone()));
+    assert!(
+        matches!(source, Some(AnsweredBy::Server { .. })),
+        "{source:?}"
+    );
+    assert_eq!(ui.notice(), None);
+}
+
 /// A ready server's empty answer says why when its server said so, and a
 /// server's error is shown, not swallowed (#516).
 #[test]
@@ -1587,18 +1618,22 @@ fn navigation_follows_the_kotlin_servers_state() {
         })
     );
 
-    // On, loading the project: the mock sends no ready signal yet.
+    // On, loading the project: the mock sends no ready signal yet, but it
+    // answers, and what it finds wins over the index's guess.
     turn_kotlin_on(&mut ui);
     ui.wait_for("Kotlin indexing", |ui| {
         ui.kotlin()
             .is_some_and(|l| l.state == LanguageState::Indexing)
     });
     ask(&mut ui);
-    ui.wait_for("LoyaltyClient.java", in_loyalty_client);
+    // `import com.acme.checkout.loyalty.LoyaltyClient`.
+    ui.wait_for("the import", |ui| {
+        ui.at_line() == Some((DISCOUNT_SERVICE.to_owned(), 2))
+    });
     assert_eq!(
         ui.last_source(),
-        Some(AnsweredBy::Index {
-            why: Why::Indexing { language: kotlin() },
+        Some(AnsweredBy::Server {
+            servers: vec!["kotlin-lsp".into()],
             problems: Vec::new(),
         })
     );
