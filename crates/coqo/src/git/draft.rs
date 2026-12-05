@@ -59,13 +59,13 @@ const NOT_ASKING: &str =
 pub(super) const LOOKING: &str = "Looking for an agent…";
 
 /// How much diff text a prompt carries at most.
-pub(super) const MAX_DIFF_CHARS: usize = 40_000;
+const MAX_DIFF_CHARS: usize = 40_000;
 /// How much of one file's diff a prompt carries at most.
-pub(super) const MAX_FILE_CHARS: usize = 8_000;
+const MAX_FILE_CHARS: usize = 8_000;
 /// How many files' diffs are fetched at most; the rest are only listed.
-pub(super) const MAX_DIFF_FILES: usize = 60;
+const MAX_DIFF_FILES: usize = 60;
 /// How many changed files are listed at most.
-pub(super) const MAX_LISTED_FILES: usize = 200;
+const MAX_LISTED_FILES: usize = 200;
 /// How many recent commit subjects show the repository's style.
 const RECENT_COMMITS: u32 = 10;
 
@@ -642,30 +642,7 @@ async fn staged_prompt(request: &DraftRequest, cx: &mut AsyncApp) -> Result<Stri
     if files.is_empty() {
         return Err("Nothing is staged".into());
     }
-    let mut diffs = Vec::new();
-    let mut budget = MAX_DIFF_CHARS;
-    for file in files.iter().take(MAX_DIFF_FILES) {
-        if budget == 0 {
-            break;
-        }
-        let diff = call::<gm::Diff>(
-            gm::DiffParams {
-                workspace: request.workspace.clone(),
-                root: request.root,
-                path: file.path.clone(),
-                orig_path: file.orig_path.clone(),
-                base: head(),
-                head: DiffSide::Index,
-                context: None,
-            },
-            cx,
-        )
-        .await;
-        let Ok(diff) = diff else { continue };
-        let text = capped(&unified(&diff), MAX_FILE_CHARS.min(budget));
-        budget = budget.saturating_sub(text.len());
-        diffs.push(text);
-    }
+    let diffs = collect_diffs(request, &files, head(), DiffSide::Index, cx).await;
     let commits: Vec<String> = call::<gm::Log>(
         gm::LogParams {
             workspace: request.workspace.clone(),
@@ -719,11 +696,62 @@ pub fn prompt(
             out.push_str(&format!("- {subject}\n"));
         }
     }
+    push_changes(&mut out, "Staged files", "The staged diff", files, diffs);
+    out
+}
+
+/// The diffs of `files` from `base` to `head`, as a prompt carries them:
+/// at most [`MAX_DIFF_FILES`] files, each cut at [`MAX_FILE_CHARS`], and
+/// [`MAX_DIFF_CHARS`] in all. A file whose diff can't be read is left out.
+pub(super) async fn collect_diffs(
+    request: &DraftRequest,
+    files: &[ChangedFile],
+    base: DiffSide,
+    head: DiffSide,
+    cx: &mut AsyncApp,
+) -> Vec<String> {
+    let mut diffs = Vec::new();
+    let mut budget = MAX_DIFF_CHARS;
+    for file in files.iter().take(MAX_DIFF_FILES) {
+        if budget == 0 {
+            break;
+        }
+        let diff = call::<gm::Diff>(
+            gm::DiffParams {
+                workspace: request.workspace.clone(),
+                root: request.root,
+                path: file.path.clone(),
+                orig_path: file.orig_path.clone(),
+                base: base.clone(),
+                head: head.clone(),
+                context: None,
+            },
+            cx,
+        )
+        .await;
+        let Ok(diff) = diff else { continue };
+        let text = capped(&unified(&diff), MAX_FILE_CHARS.min(budget));
+        budget = budget.saturating_sub(text.len());
+        diffs.push(text);
+    }
+    diffs
+}
+
+/// The changed files under `files_label` ("Staged files (2, +5 −1):", at
+/// most [`MAX_LISTED_FILES`] of them), then `diffs` in a ```diff block
+/// under `diff_label`, saying when files were left out.
+pub(super) fn push_changes(
+    out: &mut String,
+    files_label: &str,
+    diff_label: &str,
+    files: &[ChangedFile],
+    diffs: &[String],
+) {
     let (adds, dels) = files
         .iter()
         .fold((0, 0), |(a, d), f| (a + f.additions, d + f.deletions));
     out.push_str(&format!(
-        "\nStaged files ({}, +{adds} −{dels}):\n",
+        "\n{files_label} ({}, +{adds} −{dels}):\n",
         files.len()
     ));
     for f in files.iter().take(MAX_LISTED_FILES) {
@@ -744,7 +772,8 @@ pub fn prompt(
             files.len() - MAX_LISTED_FILES
         ));
     }
-    out.push_str("\nThe staged diff");
+    out.push('\n');
+    out.push_str(diff_label);
     if diffs.len() < files.len() {
         out.push_str(&format!(
             " (the first {} files; the rest left out for length)",
@@ -759,10 +788,9 @@ pub fn prompt(
         }
     }
     out.push_str("```\n");
-    out
 }
 
-pub(super) fn change_word(change: gm::FileChange) -> &'static str {
+fn change_word(change: gm::FileChange) -> &'static str {
     match change {
         gm::FileChange::Added => "added",
         gm::FileChange::Modified => "modified",
