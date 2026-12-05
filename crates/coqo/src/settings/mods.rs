@@ -1011,9 +1011,9 @@ impl ModsPage {
             .bg(p.surface.mix(p.blue, 0.16).hsla())
             .text_color(p.blue.hsla())
             .child("PROCESS");
-        // The card's actions live in this one overflow menu: Show log,
-        // Restart and Remove; a mod's own settings (a later task) add a
-        // "Settings" entry that opens that mod's section under its card.
+        // The card's actions live in this one overflow menu: Check now (a
+        // git mod), Show log, Restart and Remove; a mod's own settings (a
+        // later task) add a "Settings" entry that opens its section.
         let more_open = self.more.as_deref() == Some(m.id.as_str());
         let mod_id = m.id.clone();
         let more = div()
