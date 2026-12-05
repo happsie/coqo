@@ -510,6 +510,19 @@ fn alert_screenshots() {
             60,
             true,
         ),
+        {
+            let mut a = alert(
+                5,
+                1,
+                AlertKind::NeedsYou,
+                "3 pull requests wait for your review",
+                "",
+                7,
+                false,
+            );
+            a.source = "mod.me.reviews".into();
+            a
+        },
     ];
     for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
         let image = render_offscreen(appearance, size(1440., 900.), |window, cx| {
@@ -523,7 +536,11 @@ fn alert_screenshots() {
             let known = KnownWorkspaces::global(cx).unwrap();
             known.update(cx, |k, cx| k.set_for_tests(list.clone(), cx));
             let center = AlertCenter::global(cx).unwrap();
-            center.update(cx, |c, cx| c.set_for_tests(alerts.clone(), cx));
+            center.update(cx, |c, cx| {
+                c.sources
+                    .insert("mod.me.reviews".into(), "Review queue".into());
+                c.set_for_tests(alerts.clone(), cx)
+            });
             let store = Rc::new(MemoryLayoutStore::default());
             let toast = alerts[0].clone();
             cx.new(|cx| {
@@ -815,4 +832,25 @@ fn a_change_the_daemon_refuses_is_taken_back() {
     ui.wait_for("the refused dismissal to be taken back", |ui| {
         unread(ui) == Some(true)
     });
+}
+
+#[test]
+fn a_mod_alert_says_which_mod_raised_it() {
+    use super::notify::Notice;
+    let mut cx = TestAppContext::single();
+    let center = cx.new(AlertCenter::new);
+    let mut mine = alert_of(AlertKind::NeedsYou, None);
+    mine.source = "mod.me.notes".into();
+    let core = alert_of(AlertKind::NeedsYou, None);
+    center.update(&mut cx, |c, _| {
+        c.sources.insert("mod.me.notes".into(), "Notes".into());
+        assert_eq!(c.mod_name(&mine).as_deref(), Some("Notes"));
+        assert_eq!(c.mod_name(&core), None, "core sources are unchanged");
+        // Not listed (any more): the id, never nothing.
+        mine.source = "mod.gone".into();
+        assert_eq!(c.mod_name(&mine).as_deref(), Some("gone"));
+    });
+    let notice = Notice::from_source(&mine, Some("Notes"));
+    assert_eq!(notice.title, "Notes: Permission requested: Run cargo test");
+    assert_eq!(Notice::from_source(&core, None), Notice::of(&core));
 }
