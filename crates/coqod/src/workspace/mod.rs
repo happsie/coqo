@@ -638,6 +638,26 @@ impl WorkspaceService {
         self: &Arc<Self>,
         p: OpenParams,
     ) -> Result<WorkspaceInfo, ErrorObject> {
+        self.open_stamped(p, true).await
+    }
+
+    /// Like [`Self::open_workspace`], but in the background: the workspace
+    /// is opened (and created if new) without becoming the most recently
+    /// opened one, so a project's rail button keeps showing the worktree
+    /// the user last opened. A new workspace counts as never opened; an
+    /// existing one keeps its `last_opened_at`.
+    pub async fn open_workspace_background(
+        self: &Arc<Self>,
+        p: OpenParams,
+    ) -> Result<WorkspaceInfo, ErrorObject> {
+        self.open_stamped(p, false).await
+    }
+
+    async fn open_stamped(
+        self: &Arc<Self>,
+        p: OpenParams,
+        bump: bool,
+    ) -> Result<WorkspaceInfo, ErrorObject> {
         let name = p.name.as_deref().map(clean_name).transpose()?;
         let info = match (p.path, p.id) {
             (Some(path), None) => {
@@ -650,7 +670,7 @@ impl WorkspaceService {
                             .map_err(error::storage)?
                         {
                             Some(id) => {
-                                store::set_open(conn, &id.0, true, Some(now))
+                                store::set_open(conn, &id.0, true, bump.then_some(now))
                                     .map_err(error::storage)?;
                                 id
                             }
@@ -661,6 +681,9 @@ impl WorkspaceService {
                                 }
                                 let name = name.unwrap_or_else(|| folder_name(&root));
                                 store::create(conn, &id, &name, now).map_err(error::storage)?;
+                                if !bump {
+                                    store::set_last_opened(conn, &id, 0).map_err(error::storage)?;
+                                }
                                 store::add_root(conn, &id, &root_str, &folder_name(&root))
                                     .map_err(error::storage)?;
                                 WorkspaceId(id)
@@ -680,7 +703,7 @@ impl WorkspaceService {
                 self.blocking(move |s| {
                     s.change(|conn| {
                         Self::load(conn, &id)?;
-                        store::set_open(conn, &id.0, true, Some(now_ms()))
+                        store::set_open(conn, &id.0, true, bump.then(now_ms))
                             .map_err(error::storage)?;
                         if let Some(name) = &name {
                             store::rename(conn, &id.0, name).map_err(error::storage)?;

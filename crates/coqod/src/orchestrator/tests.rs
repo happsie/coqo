@@ -23,7 +23,13 @@ use tempfile::TempDir;
 use crate::daemon::DaemonContext;
 use crate::routes;
 
-const TOOLS: [&str; 3] = ["agent_status", "list_agents", "list_projects"];
+const TOOLS: [&str; 5] = [
+    "agent_status",
+    "create_worktree",
+    "list_agents",
+    "list_projects",
+    "remove_worktree",
+];
 
 struct Harness {
     dir: TempDir,
@@ -34,8 +40,12 @@ struct Harness {
 
 impl Harness {
     async fn start() -> Self {
+        Self::start_with(ScriptedProvider::new()).await
+    }
+
+    async fn start_with(provider: ScriptedProvider) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = routes::tests::context_with(dir.path(), ScriptedProvider::new());
+        let ctx = routes::tests::context_with(dir.path(), provider);
         let mut config = ServerConfig::new("coqod", "test");
         config.authenticator = Some(Arc::new(ctx.auth.clone()));
         let server = Server::new(routes::router(&ctx).unwrap(), config);
@@ -157,6 +167,13 @@ impl Agent {
         let r = self.call(name, arguments).await.unwrap();
         assert!(!r.is_error, "{name}: {}", r.text);
         (r.text, r.structured.unwrap_or_default())
+    }
+
+    /// A call that succeeded but removed nothing: its reason.
+    async fn kept(&self, name: &str, arguments: Value) -> String {
+        let (text, v) = self.ok(name, arguments).await;
+        assert_eq!(v["removed"], false, "{text}");
+        v["reason"].as_str().unwrap().to_owned()
     }
 
     async fn refused(&self, name: &str, arguments: Value) -> String {
@@ -438,4 +455,208 @@ async fn a_folder_chat_reaches_its_folder_only() {
     assert_eq!(names(&v, "projects", "name"), ["alpha", "notes"]);
     let (_, v) = other.ok("list_projects", json!({})).await;
     assert_eq!(names(&v, "projects", "name"), ["alpha"]);
+}
+
+// ---- create_worktree and remove_worktree (#990) ------------------------------
+
+/// When each workspace was last opened, by id.
+async fn opened(h: &Harness) -> std::collections::BTreeMap<String, i64> {
+    h.ui.request::<wsm::List>(())
+        .await
+        .unwrap()
+        .workspaces
+        .into_iter()
+        .map(|w| (w.id.0, w.last_opened_at))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_home_chat_creates_worktrees_in_the_background() {
+    let t = team().await;
+    let before = opened(&t.h).await;
+
+    // A Home chat must say which project.
+    let err = t
+        .home
+        .refused("create_worktree", json!({ "branch": "x" }))
+        .await;
+    assert!(err.contains("name the project"), "{err}");
+    let err = t
+        .home
+        .refused(
+            "create_worktree",
+            json!({ "project": "nope", "branch": "x" }),
+        )
+        .await;
+    assert!(err.contains("no project `nope`"), "{err}");
+
+    // By name in one project, by id in another.
+    let (text, a) = t
+        .home
+        .ok(
+            "create_worktree",
+            json!({ "project": "alpha", "branch": "from-home" }),
+        )
+        .await;
+    let (_, v) = t.home.ok("list_projects", json!({})).await;
+    let beta_id = v["projects"][1]["id"].as_str().unwrap().to_owned();
+    let (_, b) = t
+        .home
+        .ok(
+            "create_worktree",
+            json!({ "project": beta_id, "branch": "beta-work", "base": "main" }),
+        )
+        .await;
+    for (v, branch) in [(&a, "from-home"), (&b, "beta-work")] {
+        let path = v["path"].as_str().unwrap();
+        assert!(Path::new(path).join("README.md").is_file(), "{text}");
+        assert_eq!(v["branch"], branch);
+    }
+
+    // The workspaces exist and count as never opened: every project's most
+    // recently opened workspace is as before.
+    let after = opened(&t.h).await;
+    for (id, at) in &before {
+        assert_eq!(after.get(id), Some(at), "{id} was bumped");
+    }
+    for v in [&a, &b] {
+        let id = v["workspace"].as_str().unwrap();
+        assert_eq!(after.get(id), Some(&0), "{id}");
+    }
+    let (_, v) = t.home.ok("list_projects", json!({})).await;
+    let alpha = v["projects"][0]["worktrees"].as_array().unwrap();
+    assert!(
+        alpha.iter().any(|w| w["branch"] == "from-home"),
+        "{alpha:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_project_chat_creates_worktrees_in_its_own_project_only() {
+    let t = team().await;
+    let (_, v) = t
+        .alpha
+        .ok("create_worktree", json!({ "branch": "mine" }))
+        .await;
+    assert!(v["path"].as_str().unwrap().contains("mine"), "{v}");
+    assert_eq!(v["project"], "alpha");
+    t.alpha
+        .ok(
+            "create_worktree",
+            json!({ "project": "alpha", "branch": "mine-too" }),
+        )
+        .await;
+    let err = t
+        .alpha
+        .refused(
+            "create_worktree",
+            json!({ "project": "beta", "branch": "nope" }),
+        )
+        .await;
+    assert!(err.contains("no project `beta`"), "{err}");
+    let err = t
+        .alpha
+        .refused(
+            "remove_worktree",
+            json!({ "project": "beta", "branch": "main" }),
+        )
+        .await;
+    assert!(err.contains("no project `beta`"), "{err}");
+}
+
+#[tokio::test]
+async fn remove_worktree_never_risks_work() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let h = Harness::start_with(
+        ScriptedProvider::new().turn([coqo_agents::testing::Step::Wait(gate.clone())]),
+    )
+    .await;
+    let alpha = h.path("alpha");
+    repo(&alpha);
+    for (branch, dir) in [
+        ("busy", "../alpha-busy"),
+        ("dirty", "../alpha-dirty"),
+        ("ahead", "../alpha-ahead"),
+        ("locked", "../alpha-locked"),
+        ("clean", "../alpha-clean"),
+    ] {
+        git(&alpha, &["worktree", "add", "-q", "-b", branch, dir]);
+    }
+    git(&alpha, &["worktree", "lock", "../alpha-locked"]);
+    std::fs::write(h.path("alpha-dirty").join("wip.txt"), "wip\n").unwrap();
+    std::fs::write(h.path("alpha-ahead").join("more.txt"), "more\n").unwrap();
+    git(&h.path("alpha-ahead"), &["add", "."]);
+    git(&h.path("alpha-ahead"), &["commit", "-q", "-m", "ahead"]);
+    let alpha_ws = h.open(&alpha).await;
+    let busy_ws = h.open(&h.path("alpha-busy")).await;
+    let home = h.session(&h.home().await, "Home", None).await;
+    let chat = h.session(&alpha_ws, "Alpha chat", None).await;
+    let worker = h.session(&busy_ws, "Busy", Some(&home)).await;
+    h.ui.request::<agm::Prompt>(agm::PromptParams {
+        session: worker.session.clone(),
+        content: vec![agm::ContentBlock::text("go")],
+    })
+    .await
+    .unwrap();
+
+    // A session works in it.
+    let r = home
+        .kept(
+            "remove_worktree",
+            json!({ "project": "alpha", "branch": "busy" }),
+        )
+        .await;
+    assert!(r.contains("agent session"), "{r}");
+    assert!(h.path("alpha-busy").is_dir());
+
+    // Uncommitted changes, unpushed commits: the reason, nothing removed.
+    let r = home
+        .kept(
+            "remove_worktree",
+            json!({ "project": "alpha", "branch": "dirty" }),
+        )
+        .await;
+    assert!(r.contains("uncommitted"), "{r}");
+    assert!(h.path("alpha-dirty").join("wip.txt").is_file());
+    let r = chat
+        .kept("remove_worktree", json!({ "branch": "ahead" }))
+        .await;
+    assert!(r.contains("unpushed"), "{r}");
+    assert!(h.path("alpha-ahead").is_dir());
+
+    // The main worktree, and a locked one.
+    let r = home
+        .kept(
+            "remove_worktree",
+            json!({ "project": "alpha", "branch": "main" }),
+        )
+        .await;
+    assert!(r.contains("main worktree"), "{r}");
+    let locked = h.path("alpha-locked");
+    let err = home
+        .refused(
+            "remove_worktree",
+            json!({ "project": "alpha", "path": locked.to_str().unwrap() }),
+        )
+        .await;
+    assert!(err.contains("locked"), "{err}");
+    assert!(locked.is_dir());
+
+    // A clean one goes, by branch; the branch stays.
+    let (text, v) = home
+        .ok(
+            "remove_worktree",
+            json!({ "project": "alpha", "branch": "clean" }),
+        )
+        .await;
+    assert_eq!(v["removed"], true, "{text}");
+    assert!(!h.path("alpha-clean").exists());
+    let branches = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&alpha)
+        .args(["branch", "--list", "clean"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&branches.stdout).contains("clean"));
+    gate.notify_waiters();
 }

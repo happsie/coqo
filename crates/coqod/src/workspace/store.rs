@@ -166,6 +166,14 @@ pub(crate) fn remove_root(conn: &Connection, id: &str, root: RootId) -> Result<b
     )? > 0)
 }
 
+pub(crate) fn set_last_opened(conn: &Connection, id: &str, at: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE workspaces SET last_opened_at = ?2 WHERE id = ?1",
+        params![id, at],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn set_open(conn: &Connection, id: &str, open: bool, now: Option<i64>) -> Result<()> {
     match now {
         Some(now) => conn.execute(
