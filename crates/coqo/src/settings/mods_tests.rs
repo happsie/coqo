@@ -715,6 +715,18 @@ fn a_mods_own_settings_are_set_under_its_card_and_a_secret_never_shows() {
     ui.wait_until(|ui| assert!(ui.shows("mod-own-settings-me.scratchpad")));
     ui.click("mod-own-settings-close-me.scratchpad");
     ui.wait_until(|ui| assert!(!ui.shows("mod-own-settings-me.scratchpad")));
+    // A mod view's `open_settings` (#930) reveals the card, and opens them.
+    ui.cx
+        .update(|cx| crate::mods::reveal_in_settings("me.scratchpad", cx));
+    ui.wait_until(|ui| {
+        assert!(ui.shows("mod-own-settings-me.scratchpad"));
+        let revealed = ui
+            .cx
+            .read(|cx| ui.page.read(cx).revealed().map(str::to_owned));
+        assert_eq!(revealed.as_deref(), Some("me.scratchpad"));
+    });
+    ui.click("mod-own-settings-close-me.scratchpad");
+    ui.wait_until(|ui| assert!(!ui.shows("mod-own-settings-me.scratchpad")));
     // And the overflow menu's Settings.
     ui.click("mod-more-me.scratchpad");
     ui.wait_until(|ui| assert!(ui.shows("mod-settings-me.scratchpad")));

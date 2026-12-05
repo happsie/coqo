@@ -117,7 +117,8 @@ pub fn missing_titles(m: &ModInfo) -> Vec<&str> {
 
 impl ModsPage {
     /// Open mod `id`'s own settings under its card (its card's Settings
-    /// entry, the Needs setup row, and a mod view's `open_settings`).
+    /// entry, the Needs setup row, and a mod view's `open_settings`, through
+    /// the page's reveal).
     pub fn open_settings(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.more = None;
         if self.own.as_ref().is_some_and(|o| o.id == id) {
