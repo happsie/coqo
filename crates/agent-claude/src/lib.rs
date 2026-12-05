@@ -259,6 +259,24 @@ mod tests {
     }
 
     #[test]
+    fn the_guide_points_at_the_orchestrate_skill_without_its_tools() {
+        // v11 (#994, ADR 0057): a pointer to the skill; the skill names the
+        // orchestrator's tools, the guide doesn't.
+        assert!(guide_version() >= 11, "{GUIDE_SOURCE}");
+        let text = guide();
+        assert!(text.contains(crate::plugin::ORCHESTRATE_SKILL), "{text}");
+        for tool in [
+            "list_projects",
+            "create_worktree",
+            "start_agent",
+            "send_to_agent",
+            "await_agent",
+        ] {
+            assert!(!text.contains(tool), "the guide names {tool}");
+        }
+    }
+
+    #[test]
     fn the_guide_has_the_skeleton_rule_of_plan_7_11() {
         // v6 (#281, ADR 0035): the `auto` threshold, its two S8 sentences
         // and the plan-mode sentence, in the rules before the tool list.

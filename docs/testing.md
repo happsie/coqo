@@ -627,6 +627,16 @@ first in JetBrains' own flow, on the machine that runs the suite:
 
 Paste the scoreboard into #460 (or the PR), and ADR 0047 records it.
 
+## The Home orchestrator with the real Claude Code (#994)
+
+`home_real_claude` in coqod's `it` binary runs ADR 0057's whole loop against the user's own, signed-in Claude Code: a parent chat in Home starts one child in a new worktree of a project, the child writes a file there, the daemon wakes the parent with a note, and the parent reports the file in the turn the note started. The test plays the UI (it allows the start card, the worktree and the file write, and rejects shell commands) and fails if the parent waited with `await_agent` instead of being woken. It spends real usage, so it is `#[ignore]`d:
+
+```sh
+ANTHROPIC_MODEL=sonnet nice -n 19 cargo test -p coqod --test it home_real_claude -- --ignored --nocapture
+```
+
+It needs what the chat needs: `claude` on `PATH`, Node.js 22 or newer, and the Claude ACP adapter in Coqo's data directory (or `COQO_REAL_CLAUDE_ADAPTER`), which it copies to its own data directory. Without the adapter it prints why and passes. It reads nothing of the user's Claude Code configuration. Its deadline is 15 minutes, for two real agents' turns, not for a flake: a run that fails on time prints the daemon's log.
+
 ## How fast a workspace loads (#608)
 
 `measure_workspace_load` in `crates/coqo/src/workspace_load_tests.rs`

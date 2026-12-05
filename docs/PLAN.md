@@ -515,7 +515,7 @@ crates/search/          coqo-search: project search and replace (`search/*`)
 crates/mods/            coqo-mods: mod manifest, lock, consent hash, pinned store and upstream checks (ADR 0055)
 examples/mods/          sample mods (git-glance, the end-to-end fixture)
 skills/                  coqo-review-default, … (native-loop skills, #62)
-integrations/claude-code/coqo-plugin/  Coqo's Claude Code plugin: coqo-walkthrough and coqo-skeleton skills, /coqo:walkthrough, /coqo:skeleton
+integrations/claude-code/coqo-plugin/  Coqo's Claude Code plugin: coqo-walkthrough, coqo-skeleton, coqo-mods and coqo-orchestrate skills, /coqo:walkthrough, /coqo:skeleton
 docs/                    PLAN.md, ADRs, protocol docs
 ```
 

@@ -1,7 +1,7 @@
 {
   "name": "coqo",
-  "version": "0.5.0",
-  "description": "Coqo's skills for Claude Code: change skeletons the user approves before you build them (propose_skeleton), code walkthroughs that Coqo replays step by step (publish_walkthrough), and building Coqo mods that validate, run and look native (mod_check, mod_log, mod_restart).",
+  "version": "0.6.0",
+  "description": "Coqo's skills for Claude Code: change skeletons the user approves before you build them (propose_skeleton), code walkthroughs that Coqo replays step by step (publish_walkthrough), building Coqo mods that validate, run and look native (mod_check, mod_log, mod_restart), and starting and following agents in other worktrees and projects (start_agent).",
   "author": {
     "name": "Coqo"
   },
