@@ -911,6 +911,104 @@ async fn a_home_chat_starts_agents_after_one_card_and_up_to_the_limit() {
 }
 
 #[tokio::test]
+async fn start_agent_picks_the_provider_and_refuses_an_unknown_one_with_the_list() {
+    let t = team().await;
+    let home = &t.home.session;
+    let second = ScriptedProvider::new();
+    let cx =
+        t.h.ctx
+            .registries
+            .registrar("test.second-agent".parse().unwrap());
+    coqo_agents::register_provider(
+        &cx,
+        coqo_kernel::contrib::AgentProviderInfo {
+            id: "second".parse().unwrap(),
+            name: "Second".into(),
+            kind: coqo_kernel::contrib::AgentProviderKind::Native,
+            description: None,
+        },
+        Arc::new(second),
+    )
+    .unwrap();
+
+    // The providers are listed with their names.
+    let (text, v) = t.home.ok("list_projects", json!({})).await;
+    let mut ids = names(&v, "providers", "id");
+    ids.sort();
+    assert_eq!(ids, ["claude-acp", "fake", "second"], "{text}");
+    assert_eq!(v["providers"][0]["available"], false, "{text}");
+    assert!(text.contains("`second` Second"), "{text}");
+
+    // Without `provider`, the default; "Allow for this chat" once.
+    let since = head(&t.h, home).await;
+    let (result, card) = tokio::join!(
+        t.home.call(
+            "start_agent",
+            json!({ "worktree": { "project": "beta" }, "prompt": "Default." }),
+        ),
+        answer(&t.h, home, since, "allow_always"),
+    );
+    let v = result.unwrap().structured.unwrap();
+    let default = v["provider"].as_str().unwrap().to_owned();
+    assert_eq!(card.title, "Start an agent in beta · main");
+    assert_eq!(session_info(&t.h, &started(&v)).await.provider, default);
+
+    // An unknown provider is refused with the ones that can be used.
+    let refused = t
+        .home
+        .refused(
+            "start_agent",
+            json!({ "worktree": { "project": "beta" }, "prompt": "X.", "provider": "nope" }),
+        )
+        .await;
+    assert!(refused.contains("`nope`"), "{refused}");
+    assert!(refused.contains("`fake` (Fake agent)"), "{refused}");
+    assert!(refused.contains("`second` (Second)"), "{refused}");
+
+    // The other provider starts the child on it.
+    let other = if default == "fake" { "second" } else { "fake" };
+    let (_, v) = t
+        .home
+        .ok(
+            "start_agent",
+            json!({ "worktree": { "project": "beta" }, "prompt": "Other.", "provider": other }),
+        )
+        .await;
+    assert_eq!(session_info(&t.h, &started(&v)).await.provider, other);
+}
+
+#[tokio::test]
+async fn the_card_names_a_provider_that_isnt_the_default() {
+    let t = team().await;
+    let home = &t.home.session;
+    let cx =
+        t.h.ctx
+            .registries
+            .registrar("test.second-agent".parse().unwrap());
+    coqo_agents::register_provider(
+        &cx,
+        coqo_kernel::contrib::AgentProviderInfo {
+            id: "zzz".parse().unwrap(),
+            name: "Other".into(),
+            kind: coqo_kernel::contrib::AgentProviderKind::Native,
+            description: None,
+        },
+        Arc::new(ScriptedProvider::new()),
+    )
+    .unwrap();
+    let since = head(&t.h, home).await;
+    let (result, card) = tokio::join!(
+        t.home.call(
+            "start_agent",
+            json!({ "worktree": { "project": "beta" }, "prompt": "Hi.", "provider": "zzz" }),
+        ),
+        answer(&t.h, home, since, "allow_once"),
+    );
+    assert!(!result.unwrap().is_error);
+    assert_eq!(card.title, "Start an Other agent in beta · main");
+}
+
+#[tokio::test]
 async fn denying_the_card_starts_nothing_and_a_project_chat_reaches_its_own_project_only() {
     let t = team().await;
     let alpha = &t.alpha.session;
