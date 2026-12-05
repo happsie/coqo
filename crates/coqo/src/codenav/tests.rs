@@ -455,7 +455,7 @@ fn navigation_still_works_after_a_layout_is_restored() {
     let new = ui.cx.read(|cx| ui.shell.read(cx).dock().clone());
     assert_ne!(old, new);
     let nav = ui.navigator();
-    assert_eq!(ui.cx.read(|cx| nav.read(cx).dock()), Some(new));
+    assert_eq!(ui.cx.read(|cx| nav.read(cx).dock(cx)), Some(new));
     let cart = ui.open("src/main/kotlin/Cart.kt");
     ui.put_cursor(&cart, at(CART, "total") + 1);
     ui.navigate(&cart, NavKind::References);

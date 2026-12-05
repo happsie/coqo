@@ -40,6 +40,7 @@ use super::{
 use crate::{
     daemon::{Daemon, DaemonError},
     files::editor::FileEditor,
+    shell::Shell,
     workspace::Workspaces,
 };
 
@@ -134,7 +135,8 @@ enum Overlay {
 
 /// A window's navigation.
 pub struct Navigator {
-    dock: WeakEntity<Dock>,
+    /// Its window: tabs open in the window's dock ([`Shell::dock_of`]).
+    window: AnyWindowHandle,
     history: NavHistory,
     last_edit: Option<Place>,
     /// Bumped per request; an answer to an older one is dropped.
@@ -249,10 +251,11 @@ fn open_fresh(dock: &Entity<Dock>, tab: AnyTab, window: &mut Window, cx: &mut Ap
 }
 
 impl Navigator {
-    /// Make `window`'s navigator, opening tabs in `dock`. The shell holds it.
-    pub fn attach(dock: &Entity<Dock>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+    /// Make `window`'s navigator, opening tabs in the window's dock. The
+    /// shell holds it.
+    pub fn attach(window: &mut Window, cx: &mut App) -> Entity<Self> {
         let nav = cx.new(|_| Self {
-            dock: dock.downgrade(),
+            window: window.window_handle(),
             history: NavHistory::default(),
             last_edit: None,
             generation: 0,
@@ -289,15 +292,10 @@ impl Navigator {
             .and_then(|(_, n)| n.upgrade())
     }
 
-    /// Open tabs in `dock` from now on: the shell builds a new dock when it
-    /// restores a layout, and the old one is dropped.
-    pub fn set_dock(&mut self, dock: &Entity<Dock>) {
-        self.dock = dock.downgrade();
-    }
-
-    /// The dock this navigator opens tabs in.
-    pub fn dock(&self) -> Option<Entity<Dock>> {
-        self.dock.upgrade()
+    /// The dock this navigator opens tabs in: its window's, which a
+    /// restored layout replaces.
+    pub fn dock(&self, cx: &App) -> Option<Entity<Dock>> {
+        Shell::dock_of(self.window, cx)
     }
 
     #[cfg(test)]
@@ -687,7 +685,7 @@ impl Navigator {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let roots = roots(&origin.workspace, self.dock.upgrade().as_ref(), window, cx);
+        let roots = roots(&origin.workspace, self.dock(cx).as_ref(), window, cx);
         let picker =
             cx.new(|cx| Picker::new(kind, origin, locations, approximate, source, roots, cx));
         let sub = cx.subscribe_in(&picker, window, |this, picker, event, window, cx| {
@@ -717,7 +715,7 @@ impl Navigator {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let roots = roots(&origin.workspace, self.dock.upgrade().as_ref(), window, cx);
+        let roots = roots(&origin.workspace, self.dock(cx).as_ref(), window, cx);
         let card = cx.new(|cx| Peek::new(origin, locations, source, roots, cx));
         let sub = cx.subscribe_in(&card, window, |this, card, event, window, cx| {
             let (workspace, from) = {
@@ -765,10 +763,10 @@ impl Navigator {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(dock) = self.dock.upgrade() else {
+        let Some(dock) = self.dock(cx) else {
             return;
         };
-        let roots = roots(&origin.workspace, self.dock.upgrade().as_ref(), window, cx);
+        let roots = roots(&origin.workspace, self.dock(cx).as_ref(), window, cx);
         let origin = origin.clone();
         let tab = cx
             .new(|cx| results::ResultsTab::new(origin, locations, approximate, source, roots, cx));
@@ -784,7 +782,7 @@ impl Navigator {
         cx: &mut Context<Self>,
     ) {
         self.overlay = None;
-        let Some(dock) = self.dock.upgrade() else {
+        let Some(dock) = self.dock(cx) else {
             return;
         };
         let tab = cx.new(|cx| super::hierarchy::HierarchyTab::new(kind, origin, cx));
@@ -800,7 +798,7 @@ impl Navigator {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(dock) = self.dock.upgrade() else {
+        let Some(dock) = self.dock(cx) else {
             return;
         };
         let tab = cx.new(|cx| {
@@ -820,7 +818,7 @@ impl Navigator {
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let had_picker = matches!(self.overlay, Some(Overlay::Picker(..) | Overlay::Peek(..)));
         self.overlay = None;
-        if had_picker && let Some(dock) = self.dock.upgrade() {
+        if had_picker && let Some(dock) = self.dock(cx) {
             let focus = {
                 let dock = dock.read(cx);
                 dock.active_tab()
@@ -874,7 +872,7 @@ impl Navigator {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(dock) = self.dock.upgrade() else {
+        let Some(dock) = self.dock(cx) else {
             return;
         };
         let range = range.unwrap_or(lspm::TextRange::new(place.at, place.at));
@@ -922,7 +920,7 @@ impl Navigator {
 
     /// Where the user is now: the active tab's cursor.
     pub fn current_place(&self, _: &Window, cx: &App) -> Option<Place> {
-        let dock = self.dock.upgrade()?;
+        let dock = self.dock(cx)?;
         let dock = dock.read(cx);
         let tab = dock.tab(dock.active_tab()?)?;
         if let Some(file) = tab.downcast::<FileEditor>() {

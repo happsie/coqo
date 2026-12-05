@@ -83,8 +83,26 @@ pub const SPLIT_FILES: usize = 8;
 /// The note "Suggest a split" puts in the send-back field.
 pub const SPLIT_NOTE: &str = "This skeleton is too large to review well. Please split it into smaller skeletons, each one reviewable on its own, and propose the first.";
 
+/// The skeleton actions every workbench window handles.
+fn window_actions(
+    el: coqo_ui::gpui::Stateful<coqo_ui::gpui::Div>,
+    cx: &mut coqo_ui::gpui::Context<crate::shell::Shell>,
+) -> coqo_ui::gpui::Stateful<coqo_ui::gpui::Div> {
+    use coqo_ui::gpui::InteractiveElement as _;
+    el.on_action(
+        cx.listener(|shell, action: &OpenSkeletonReview, window, cx| {
+            open_action(shell.dock(), action, window, cx)
+        }),
+    )
+    .on_action(cx.listener(|shell, action: &OpenSkeletonChat, window, cx| {
+        let session = coqo_protocol::methods::agents::SessionId(action.session.clone());
+        crate::chat::open_session(shell.dock().downgrade(), session, window, cx)
+    }))
+}
+
 /// Register the `skeleton` tab kind.
 pub fn init(cx: &mut App) {
+    crate::shell::window_actions::register(cx, "skeleton", window_actions);
     register_tab_kind(cx, review::KIND, |state, window, cx| {
         review::restore(state, window, cx)
     });

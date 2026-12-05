@@ -133,6 +133,8 @@ pub fn init(cx: &mut App) {
     crate::commands::register(cx, [undo.context(UNDO_CONTEXT), redo.context(UNDO_CONTEXT)]);
     ops::FileEvents::init(cx);
     actions::init(cx);
+    crate::shell::window_actions::register(cx, "files.active", actions::on_active_file);
+    crate::shell::window_actions::register(cx, "files.scratch", scratch::window_actions);
     editor::init(cx);
     finder::init(cx);
     scratch::init(cx);

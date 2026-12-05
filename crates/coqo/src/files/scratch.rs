@@ -1049,3 +1049,14 @@ impl Render for ScratchEditor {
             .children(picker)
     }
 }
+
+/// The scratch-file actions every workbench window handles.
+pub fn window_actions(
+    el: coqo_ui::gpui::Stateful<coqo_ui::gpui::Div>,
+    cx: &mut coqo_ui::gpui::Context<crate::shell::Shell>,
+) -> coqo_ui::gpui::Stateful<coqo_ui::gpui::Div> {
+    use coqo_ui::gpui::InteractiveElement as _;
+    el.on_action(cx.listener(|shell, _: &NewScratchFile, window, cx| {
+        new_scratch(shell.dock().downgrade(), window, cx)
+    }))
+}

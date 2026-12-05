@@ -95,8 +95,33 @@ pub struct OpenQuestion {
     pub id: u64,
 }
 
+/// The question actions every workbench window handles.
+fn window_actions(
+    el: coqo_ui::gpui::Stateful<coqo_ui::gpui::Div>,
+    cx: &mut coqo_ui::gpui::Context<crate::shell::Shell>,
+) -> coqo_ui::gpui::Stateful<coqo_ui::gpui::Div> {
+    use coqo_ui::gpui::InteractiveElement as _;
+    el.on_action(cx.listener(|shell, _: &NextQuestion, window, cx| {
+        navigate::step_question(shell.dock(), shell.workspaces(), true, window, cx)
+    }))
+    .on_action(cx.listener(|shell, _: &PreviousQuestion, window, cx| {
+        navigate::step_question(shell.dock(), shell.workspaces(), false, window, cx)
+    }))
+    .on_action(cx.listener(|shell, action: &OpenQuestion, window, cx| {
+        let id = coqo_protocol::methods::questions::QuestionId(action.id);
+        navigate::open_question(shell.dock(), shell.workspaces(), id, window, cx)
+    }))
+    .on_action(
+        cx.listener(|shell, action: &popover::OpenQuestionChat, window, cx| {
+            let id = coqo_protocol::methods::questions::QuestionId(action.id);
+            navigate::open_chat(shell.dock(), shell.workspaces(), id, window, cx)
+        }),
+    )
+}
+
 /// Bind F8 / Shift+F8 and register the Questions pane.
 pub fn init(cx: &mut App) {
+    crate::shell::window_actions::register(cx, "questions", window_actions);
     use crate::commands::Command;
     crate::commands::register(
         cx,

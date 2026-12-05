@@ -171,7 +171,7 @@ impl Render for StatusItem {
 
 /// Open the Problems tab of `workspace` in `window`, or show the open one.
 pub fn open_tab(workspace: &WorkspaceId, window: &mut Window, cx: &mut App) {
-    let Some(dock) = Navigator::for_window(window, cx).and_then(|n| n.read(cx).dock()) else {
+    let Some(dock) = crate::shell::Shell::dock_of(window.window_handle(), cx) else {
         return;
     };
     let key = SharedString::from(workspace.to_string());

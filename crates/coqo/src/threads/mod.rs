@@ -99,8 +99,20 @@ pub fn unstaged_diff(root: RootId) -> String {
     format!("git:{}:index..worktree", root.0)
 }
 
+/// The review-thread actions every workbench window handles.
+fn window_actions(
+    el: coqo_ui::gpui::Stateful<coqo_ui::gpui::Div>,
+    cx: &mut coqo_ui::gpui::Context<crate::shell::Shell>,
+) -> coqo_ui::gpui::Stateful<coqo_ui::gpui::Div> {
+    use coqo_ui::gpui::InteractiveElement as _;
+    el.on_action(cx.listener(|shell, action: &OpenReviewDiff, window, cx| {
+        open_review_diff(shell.dock(), action, window, cx)
+    }))
+}
+
 /// Register the threads' commands and keys.
 pub fn init(cx: &mut App) {
+    crate::shell::window_actions::register(cx, "threads", window_actions);
     overlay::init(cx);
     crate::commands::register(
         cx,

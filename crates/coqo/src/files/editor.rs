@@ -2533,8 +2533,7 @@ pub(super) fn open_preview_link(
     match preview::resolve_link(path, href) {
         LinkTarget::External(url) => cx.open_url(&url),
         LinkTarget::File(target) => {
-            let dock = crate::codenav::Navigator::for_window(window, cx)
-                .and_then(|nav| nav.read(cx).dock());
+            let dock = crate::shell::Shell::dock_of(window.window_handle(), cx);
             if let Some(dock) = dock {
                 crate::questions::navigate::open_file(&dock, workspace, root, &target, window, cx);
             }

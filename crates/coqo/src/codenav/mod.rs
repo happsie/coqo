@@ -162,6 +162,7 @@ mod keys {
 
 /// Register the commands, their keys and the tab kinds.
 pub fn init(cx: &mut App) {
+    crate::shell::window_actions::register(cx, "codenav", on_actions);
     let file = crate::files::editor::KEY_CONTEXT;
     crate::commands::register(
         cx,

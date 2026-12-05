@@ -669,10 +669,10 @@ impl PrWalkthroughPanel {
     /// The session's chat.
     fn open_chat(&self, window: &mut Window, cx: &mut App) {
         let Some(writer) = &self.writer else { return };
-        let Some(shell) = Shell::of_window(window.window_handle(), cx) else {
+        let Some(dock) = Shell::dock_of(window.window_handle(), cx) else {
             return;
         };
-        let dock = shell.read(cx).dock().downgrade();
+        let dock = dock.downgrade();
         chat::open_session(dock, writer.session.clone(), window, cx);
     }
 
