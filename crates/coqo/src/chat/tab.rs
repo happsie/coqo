@@ -25,6 +25,7 @@ mod permission;
 mod question;
 mod queue;
 mod skeletons;
+mod team;
 mod tools;
 mod walkthroughs;
 
@@ -140,6 +141,8 @@ pub struct ChatTab {
     queue: Vec<queue::Queued>,
     /// The workspace's skeletons, for the skeleton cards (#420).
     skeletons: Option<Entity<crate::skeleton_status::WorkspaceSkeletons>>,
+    /// What the team card follows (ADR 0057).
+    team: team::Team,
     /// The wall clock in milliseconds since the Unix epoch, for the elapsed
     /// time of running tool calls (a fixed clock in tests).
     clock: std::rc::Rc<dyn Fn() -> i64>,
@@ -215,6 +218,13 @@ impl ChatTab {
         if let Some(chats) = ChatList::global(cx) {
             subscriptions.push(cx.observe(&chats, |_, _, cx| cx.notify()));
         }
+        // The team card and "Started by" follow the sessions' `parent`.
+        if let Some(activity) = AgentActivity::global(cx) {
+            subscriptions.push(cx.observe(&activity, |this, _, cx| {
+                this.sync_team(cx);
+                cx.notify();
+            }));
+        }
         // The context meter follows the provider's "Auto-compact at" (#602).
         subscriptions.push(cx.observe_global::<crate::settings::Settings>(|_, cx| cx.notify()));
         let mut this = Self {
@@ -247,6 +257,7 @@ impl ChatTab {
             images: images::Images::default(),
             queue: Vec::new(),
             skeletons: None,
+            team: team::Team::default(),
             clock: std::rc::Rc::new(crate::alerts::now_ms),
             ticker: None,
             feed: None,
@@ -1691,6 +1702,7 @@ impl ChatTab {
             .rounded(px(14.))
             .bg(p.panel_raised.hsla())
             .text_size(m.text_sm)
+            .children(self.render_started_by(cx))
             .child(
                 div().flex().child(
                     div()
@@ -1933,6 +1945,7 @@ impl ChatTab {
                     .px(px(16.))
                     .py(px(14.))
                     .child(self.render_status(cx))
+                    .children(self.render_team(cx))
                     .child(plan)
                     .child(self.render_criteria(cx))
                     .child(self.render_walkthroughs(cx))
