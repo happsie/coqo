@@ -103,6 +103,12 @@ the side menu.
   workspace. An agent can never install a mod, turn one on or off, remove
   one, agree to its permissions, or read or set its settings: those stay
   yours, in Settings → Mods.
+
+  Claude in Coqo knows how to use them: Coqo's Claude Code plugin has a
+  `coqo-mods` skill
+  ([`integrations/claude-code/coqo-plugin/skills/coqo-mods`](../../integrations/claude-code/coqo-plugin/skills/coqo-mods/SKILL.md))
+  with the way to work, a starter `main.js`, a worked example and the
+  pitfalls below. It points here for the reference.
 - **Types.** Coqo generates [`protocol/ts/coqo-mod.ts`](../../protocol/ts/coqo-mod.ts)
   (TypeScript types for every message, the view tree, and `ModRequests` /
   `ModTopics`: the methods and topics a mod may use, with the permission

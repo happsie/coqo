@@ -719,6 +719,11 @@ Details settled while building them (#960):
 - **Answers** are text for the model plus a structured twin: `mod_check` → `{ folder, valid, problems, id?, name?, version?, consent?: { consentSha256, api, run, permissions, tools }, contributions?, tree?: { nodes, dropped, skipped: [{ path, reason }] } }`; `mod_log` → `{ id, state, message, total, lines }`; `mod_restart` → `{ id, state, message, problems, lines }`. Log lines are `mods/log`'s `ModLogLine`s; in the text each is `source[/level]: text`.
 - **A test pins the line:** the agent's tool list has exactly these three `mod_*` tools, and no tool's name, nor any `mod_*` tool's arguments, mention installing, enabling, disabling, removing, consent, grants, settings or secrets.
 
+Details settled while building the `coqo-mods` skill (#961):
+
+- **Where it is.** `integrations/claude-code/coqo-plugin/skills/coqo-mods/` in Coqo's own Claude Code plugin: `SKILL.md` (how to work: the loop with these tools, the shape, manifest and view pitfalls, permissions, settings and secrets, publishing, the Claude policy), `references/starter.js` (the JSON-RPC plumbing with early events kept and rejections caught) and `references/ticket-mod.md` (the worked example). It points at `docs/mods/README.md` and `protocol/ts/coqo-mod.ts` on GitHub for the reference, because neither ships with the plugin.
+- **A drift test** in `coqo-agent-claude` (`plugin::mods_skill`) checks every fenced block of the skill: `toml` is a whole manifest `coqo-mods` finds no problem in, `toml fragment` one under a minimal manifest's required fields, `json` a view tree `modview::parse_tree` skips nothing of; any other kind of `toml` or `json` block, or a block without a language, fails.
+
 ### The sample mod
 
 `examples/mods/git-glance/`, id `example.git-glance`, in **JavaScript for Node, one file, no dependencies**.
