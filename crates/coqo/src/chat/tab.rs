@@ -791,42 +791,47 @@ fn format_tokens(n: u64) -> String {
 
 impl ChatTab {
     fn render_entry(&mut self, ix: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(entry) = self.transcript.entries.get(ix).cloned() else {
-            return div().into_any_element();
-        };
-        let body = match entry {
-            Entry::User { content } => match review_link(&content) {
-                Some(link) => self.render_review(ix, &link, &content, cx),
-                None => self.render_user(ix, &content, cx),
-            },
-            Entry::Command { text } => self.render_command(ix, text, cx),
-            Entry::TurnStart { .. } => self.render_turn_start(ix, cx),
-            Entry::Agent { text } => self.render_agent(ix, text, cx),
-            Entry::Thought { text } => self.render_thought(ix, text, cx),
-            Entry::Tool(tool) => self.render_tool(ix, &tool, cx),
-            Entry::Permission {
-                request, outcome, ..
-            } if request.is_question() => {
-                self.render_question_request(ix, &request, outcome.as_ref(), window, cx)
+        // Rendered from a borrow: an entry can be large (a tool call holds
+        // its diffs' texts and output), and every visible row is drawn on
+        // each streamed chunk.
+        let this = &*self;
+        let body = match this.transcript.entries.get(ix) {
+            None => return div().into_any_element(),
+            Some(Entry::Agent { text }) => {
+                let text = text.clone();
+                self.render_agent(ix, text, cx)
             }
-            Entry::Permission {
+            Some(Entry::User { content }) => match review_link(content) {
+                Some(link) => this.render_review(ix, &link, content, cx),
+                None => this.render_user(ix, content, cx),
+            },
+            Some(Entry::Command { text }) => this.render_command(ix, text.clone(), cx),
+            Some(Entry::TurnStart { .. }) => this.render_turn_start(ix, cx),
+            Some(Entry::Thought { text }) => this.render_thought(ix, text.clone(), cx),
+            Some(Entry::Tool(tool)) => this.render_tool(ix, tool, cx),
+            Some(Entry::Permission {
+                request, outcome, ..
+            }) if request.is_question() => {
+                this.render_question_request(ix, request, outcome.as_ref(), window, cx)
+            }
+            Some(Entry::Permission {
                 request,
                 outcome,
                 by_rule,
                 ..
-            } => {
+            }) => {
                 // A request a workspace rule answered leaves no trace in
                 // the chat; the rule itself is listed in the session panel.
                 if by_rule.is_some() {
                     return div().into_any_element();
                 }
-                self.render_permission(ix, &request, outcome.as_ref(), cx)
+                this.render_permission(ix, request, outcome.as_ref(), cx)
             }
-            Entry::Notice { kind, text } => self.render_notice(ix, kind, text, cx),
-            Entry::Question(question) => self.render_question(ix, &question, cx),
-            Entry::Walkthrough(w) => self.render_walkthrough_card(ix, &w, cx),
-            Entry::WalkthroughUpdated(w) => self.render_walkthrough_updated(ix, &w, cx),
-            Entry::Skeleton(s) => self.render_skeleton_card(ix, &s, cx),
+            Some(Entry::Notice { kind, text }) => this.render_notice(ix, *kind, text.clone(), cx),
+            Some(Entry::Question(question)) => this.render_question(ix, question, cx),
+            Some(Entry::Walkthrough(w)) => this.render_walkthrough_card(ix, w, cx),
+            Some(Entry::WalkthroughUpdated(w)) => this.render_walkthrough_updated(ix, w, cx),
+            Some(Entry::Skeleton(s)) => this.render_skeleton_card(ix, s, cx),
         };
         let top = if ix == 0 { px(18.) } else { px(0.) };
         column(body).pt(top).pb(px(14.)).into_any_element()
@@ -1818,7 +1823,8 @@ impl ChatTab {
                     .child("No changes yet"),
             );
         }
-        for (n, (path, added, removed)) in files.into_iter().enumerate() {
+        for (n, (path, added, removed)) in files.iter().enumerate() {
+            let (added, removed) = (*added, *removed);
             let action = OpenLocation {
                 path: path.clone(),
                 line: None,
