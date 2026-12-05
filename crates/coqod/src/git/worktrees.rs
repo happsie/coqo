@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `git/worktrees`, `git/addWorktree` and `git/removeWorktree` (#92, ADR
-//! 0028): a root's repository's worktrees, through the git mod (which
+//! 0028): a root's repository's worktrees, through `coqo-git` (which
 //! runs the user's `git worktree`).
 //!
 //! Each worktree is its own workspace: adding one opens a workspace on its

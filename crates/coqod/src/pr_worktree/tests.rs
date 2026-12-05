@@ -159,7 +159,7 @@ impl Env {
         let svc = PrWorktrees::new(PrWorktreeConfig {
             inbox: Arc::clone(&fx.svc),
             workspaces: Arc::clone(&workspaces),
-            git: Arc::new(|| Ok(Arc::new(Git::new(GitOptions::default())))),
+            git: Ok(Arc::new(Git::new(GitOptions::default()))),
             guards: Arc::clone(&guards) as Arc<dyn Guards>,
             grace_h: Arc::new(move || g.load(Ordering::SeqCst)),
             dir: dir.clone(),
@@ -307,7 +307,7 @@ async fn the_index_survives_a_restart() {
     let again = PrWorktrees::new(PrWorktreeConfig {
         inbox: Arc::clone(&env.fx.svc),
         workspaces: Arc::clone(&env.workspaces),
-        git: Arc::new(|| Ok(Arc::new(Git::new(GitOptions::default())))),
+        git: Ok(Arc::new(Git::new(GitOptions::default()))),
         guards: Arc::clone(&env.guards) as Arc<dyn Guards>,
         grace_h: Arc::new(|| 24),
         dir: env.dir.clone(),

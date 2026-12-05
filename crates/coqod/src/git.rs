@@ -3,11 +3,10 @@
 //! `git/*`: everyday git on a workspace root's repository (PLAN §7.7, issue
 //! #91), served from the `coqo.git` service.
 //!
-//! Every call resolves `coqo.git@1` from the daemon's registries, so
-//! without the service these methods are off (they fail with
-//! `NOT_A_REPOSITORY`), and a later provider of the service replaces the
-//! built-in one. Calls run on
-//! blocking threads: reads use gix, writes the user's `git`.
+//! The service takes `coqo.git@1` from the daemon's registries when it is
+//! made, so without it these methods are off (they fail with
+//! `NOT_A_REPOSITORY`). Calls run on blocking threads: reads use gix,
+//! writes the user's `git`.
 //!
 //! **`git/changes`** merges two sources per workspace: the workspace's
 //! `fs/changes` feed (work-tree edits, already debounced and ignore-aware)
@@ -20,10 +19,10 @@
 //!
 //! **`git/discard`** sends untracked files to the OS trash through the
 //! workspace's `fs/delete` path (#161), so they can be restored; tracked
-//! files go back to their index version through the mod.
+//! files go back to their index version through `coqo-git`.
 //!
-//! **Fetch, pull and push** (ADR 0034) run the user's own `git` through the
-//! mod, with prompts off and URLs' userinfo redacted. They run one at a time
+//! **Fetch, pull and push** (ADR 0034) run the user's own `git` through
+//! `coqo-git`, with prompts off and URLs' userinfo redacted. They run one at a time
 //! per repository (keyed by its common directory, so a repository's
 //! worktrees queue behind each other too).
 //!
@@ -71,7 +70,8 @@ const RETAINED: usize = 256;
 #[derive(Debug)]
 pub struct GitService {
     workspaces: Arc<WorkspaceService>,
-    registries: Registries,
+    /// `coqo.git`, as found when the service was made.
+    git: Result<Arc<Git>, ErrorObject>,
     debounce: Duration,
     watches: Mutex<HashMap<WorkspaceId, Weak<GitWatch>>>,
     /// Held while a watch starts, so two first subscribers share one.
@@ -79,6 +79,19 @@ pub struct GitService {
     /// One fetch, pull or push at a time per repository (its common
     /// directory).
     network: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+/// The `coqo.git` service in `registries`, or why it is off.
+pub fn resolve_git(registries: &Registries) -> Result<Arc<Git>, ErrorObject> {
+    registries
+        .services
+        .consume::<Git>(&Git::service_ref())
+        .map_err(|e| {
+            ErrorObject::new(
+                codes::NOT_A_REPOSITORY,
+                format!("git is not available: the coqo.git service is not registered ({e})"),
+            )
+        })
 }
 
 pub(crate) fn error(e: GitError) -> ErrorObject {
@@ -112,7 +125,7 @@ impl GitService {
     ) -> Arc<Self> {
         Arc::new(Self {
             workspaces,
-            registries,
+            git: resolve_git(&registries),
             debounce,
             watches: Mutex::default(),
             starting: tokio::sync::Mutex::new(()),
@@ -121,15 +134,7 @@ impl GitService {
     }
 
     fn git(&self) -> Result<Arc<Git>, ErrorObject> {
-        self.registries
-            .services
-            .consume::<Git>(&Git::service_ref())
-            .map_err(|e| {
-                ErrorObject::new(
-                    codes::NOT_A_REPOSITORY,
-                    format!("git is not available: the coqo.git service is not registered ({e})"),
-                )
-            })
+        self.git.clone()
     }
 
     async fn root_dir(
@@ -941,9 +946,13 @@ impl GitService {
         let dirs = tokio::task::spawn_blocking(move || git_dirs(git.as_deref(), &roots))
             .await
             .map_err(|e| ErrorObject::internal(format!("git task failed: {e}")))?;
-        let svc = Arc::downgrade(self);
-        let resolve: GitResolver = Arc::new(move || svc.upgrade().and_then(|s| s.git().ok()));
-        let watch = Arc::new(GitWatch::start(fs, events, dirs, resolve, self.debounce));
+        let watch = Arc::new(GitWatch::start(
+            fs,
+            events,
+            dirs,
+            self.git().ok(),
+            self.debounce,
+        ));
         self.watches
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1019,10 +1028,6 @@ fn classify(rel: &Path, in_git_dir: bool) -> Option<GitChangeKind> {
 }
 
 type Pending = Arc<Mutex<BTreeMap<RootId, BTreeSet<GitChangeKind>>>>;
-
-/// Resolves the git service when a root is added later (the mod may have
-/// changed since the watch started).
-type GitResolver = Arc<dyn Fn() -> Option<Arc<Git>> + Send + Sync>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -1123,7 +1128,7 @@ impl GitWatch {
         mut fs: EventFeed<coqo_protocol::methods::fs::FsChanges>,
         mut events: EventFeed<WorkspaceEvent>,
         dirs: Vec<GitDirs>,
-        resolve: GitResolver,
+        git: Option<Arc<Git>>,
         debounce: Duration,
     ) -> Self {
         let log = Arc::new(SeqLog::new(RETAINED));
@@ -1243,7 +1248,7 @@ impl GitWatch {
                     if added.is_empty() {
                         continue;
                     }
-                    let git = resolve();
+                    let git = git.clone();
                     let Ok(found) =
                         tokio::task::spawn_blocking(move || git_dirs(git.as_deref(), &added)).await
                     else {
