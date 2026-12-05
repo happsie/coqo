@@ -35,6 +35,8 @@
 //!   setting into or out of the OS keychain. Nothing reads it back. A
 //!   mod's other settings are written with `settings/set` under the key
 //!   `mods."<id>".<key>`.
+//! - [`StatusItems`] (`mods/statusItems`): what every running mod's status
+//!   items show now, then each change.
 //!
 //! Errors: [`MOD_UNKNOWN`](super::codes::MOD_UNKNOWN),
 //! [`MOD_INVALID`](super::codes::MOD_INVALID) (with [`ModProblems`] as
@@ -46,6 +48,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::method::{Method, Topic};
+use crate::modview::Tone;
 use crate::modwire::{ActionResult, LogLevel, ViewEventParams, ViewKind};
 use crate::secret::Secret;
 
@@ -240,6 +243,54 @@ impl Method for RunCommand {
     const NAME: &'static str = "mods/runCommand";
     type Params = RunCommandParams;
     type Result = ActionResult;
+}
+
+/// `mods/statusItems`: what the running mods' status items show (their
+/// `status/set`), all of them in each event: the current set first, then
+/// each change, at most one per 50 ms. An item a mod hasn't set, or set to
+/// `""`, isn't in the set; a mod's items leave it when its process goes.
+#[derive(Debug)]
+pub enum StatusItems {}
+impl Topic for StatusItems {
+    const NAME: &'static str = "mods/statusItems";
+    type Params = ListParams;
+    type Event = ModStatusItems;
+}
+
+/// An event of `mods/statusItems`: every status item that shows something.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModStatusItems {
+    /// By mod, then item.
+    pub items: Vec<ModStatusContent>,
+}
+
+/// What one status item shows, as its mod last set it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModStatusContent {
+    /// The mod's id.
+    #[serde(rename = "mod")]
+    pub mod_id: String,
+    /// The item's id in its manifest.
+    pub item: String,
+    /// One line, 1 to 60 characters.
+    pub text: String,
+    /// Its colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<Tone>,
+    /// An icon name (coqo-ui's `Icon`, kebab-case).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Details shown on hover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tooltip: Option<String>,
+    /// What a click does: an action of the view tree's, read by the UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(with = "Option<crate::modview::ViewAction>"))]
+    pub on_click: Option<Value>,
 }
 
 /// Params of `mods/view`.

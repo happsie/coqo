@@ -75,6 +75,11 @@ tab = "board"
 [[commands]]
 id = "jump"
 title = "Jump to main"
+
+[[status_items]]
+id = "count"
+side = "start"
+order = 5
 "#;
 
 /// A normal run: nothing. Started with [`MARKER`]: a mod on stdio, as its
@@ -85,7 +90,11 @@ title = "Jump to main"
 ///   it is the workspace), with `title`;
 /// - `events`: by event id, the action `view/event` answers with;
 /// - `commands`: by command id, the action `command/run` answers with;
-/// - `fail`: by event id, the error message `view/event` answers with.
+/// - `fail`: by event id, the error message `view/event` answers with;
+/// - `status`: the `status/set` params it sends after `initialize`;
+/// - `commandStatus`: by command id, a list of batches of `status/set`
+///   params: the command's nth run sends the nth batch (the last one once
+///   past the end) before it answers.
 ///
 /// It logs `got <method> <id>` for every message after `initialize`.
 #[test]
@@ -110,6 +119,10 @@ fn fake_mod() {
         send(json!({ "jsonrpc": "2.0", "method": "log",
             "params": { "level": "info", "message": text } }))
     };
+    let set_status = |params: &Value| {
+        send(json!({ "jsonrpc": "2.0", "method": "status/set", "params": params }));
+    };
+    let mut runs: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let message: Value = serde_json::from_str(&line).unwrap_or_default();
@@ -128,7 +141,12 @@ fn fake_mod() {
             }
         };
         match method {
-            "initialize" => answer(json!({ "api": 1 })),
+            "initialize" => {
+                answer(json!({ "api": 1 }));
+                for params in script["status"].as_array().into_iter().flatten() {
+                    set_status(params);
+                }
+            }
             "view/open" => {
                 let view = params["view"].as_str().unwrap_or_default();
                 let workspace = params["workspace"].as_str().unwrap_or_default();
@@ -150,9 +168,19 @@ fn fake_mod() {
                     None => answer(action(&script["events"][id])),
                 }
             }
-            "command/run" => answer(action(
-                &script["commands"][params["command"].as_str().unwrap_or("")],
-            )),
+            "command/run" => {
+                let command = params["command"].as_str().unwrap_or("");
+                let run = runs.entry(command.to_owned()).or_default();
+                if let Some(batches) = script["commandStatus"][command].as_array()
+                    && let Some(batch) = batches.get(*run).or(batches.last())
+                {
+                    for params in batch.as_array().into_iter().flatten() {
+                        set_status(params);
+                    }
+                }
+                *run += 1;
+                answer(action(&script["commands"][command]));
+            }
             "shutdown" => answer(json!({})),
             _ => {}
         }
@@ -905,6 +933,96 @@ fn mod_commands_are_in_the_palette_under_the_mods_name_and_take_user_keys() {
     });
 }
 
+// ---- status items --------------------------------------------------------------
+
+/// What the status bar's start shows of `ui`'s mod item, if anything: its
+/// label.
+fn status_label(ui: &mut Ui) -> Option<String> {
+    let id = name(&super::status::item_id(ID, "count"));
+    ui.frame(|window, _| {
+        window
+            .try_find(id)
+            .map(|e| e.label().unwrap_or_default().to_owned())
+    })
+}
+
+fn status_slots(ui: &mut Ui) -> Vec<String> {
+    ui.cx.read(|cx| {
+        coqo_ui::slots::Slots::ids(cx, coqo_ui::slots::Slot::StatusBarStart)
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect()
+    })
+}
+
+#[test]
+fn a_status_item_shows_updates_hides_performs_its_click_and_goes_with_its_mod() {
+    let mut ui = Ui::open();
+    let mut script = notes_script();
+    script["status"] = json!([{ "item": "count", "text": "3 changed", "tone": "warn",
+        "icon": "git-branch", "tooltip": "3 files changed in this workspace",
+        "onClick": { "type": "command", "id": "jump" } }]);
+    script["commandStatus"] = json!({ "jump": [
+        [{ "item": "count", "text": "4 changed", "tone": "ok",
+           "onClick": { "type": "command", "id": "jump" } }],
+        [{ "item": "count", "text": "" }],
+    ] });
+    let dir = ui.mod_folder(&script);
+    let item = super::status::item_id(ID, "count");
+    assert!(!status_slots(&mut ui).contains(&item));
+    ui.install(&dir);
+
+    // In the status bar's start, after Coqo's own items, with its text and
+    // tone.
+    ui.wait_until(|ui| {
+        let slots = status_slots(ui);
+        assert_eq!(slots.last(), Some(&item), "after Coqo's own: {slots:?}");
+        assert_eq!(status_label(ui).as_deref(), Some("3 changed"));
+    });
+    let tone = |ui: &mut Ui| {
+        ui.cx.read(|cx| {
+            Mods::global(cx)
+                .unwrap()
+                .read(cx)
+                .status(ID, "count")
+                .and_then(|c| c.tone)
+        })
+    };
+    assert_eq!(tone(&mut ui), Some(coqo_protocol::modview::Tone::Warn));
+
+    // A click performs its action: the command, whose answer opens a file;
+    // the mod updates the item as it runs.
+    ui.click(&item);
+    ui.wait_until(|ui| {
+        let tab = ui.active_tab().expect("a tab");
+        let editor = tab.downcast::<FileEditor>().expect("a file");
+        assert_eq!(
+            ui.cx.read(|cx| editor.read(cx).path().to_owned()),
+            "src/lib.rs"
+        );
+        assert_eq!(status_label(ui).as_deref(), Some("4 changed"));
+    });
+    assert_eq!(tone(&mut ui), Some(coqo_protocol::modview::Tone::Ok));
+
+    // `""` hides it; the slot stays while the mod is on.
+    ui.fixture.daemon.with_client(async |client| {
+        client
+            .request::<mm::RunCommand>(mm::RunCommandParams {
+                mod_id: ID.into(),
+                command: "jump".into(),
+                workspace: None,
+            })
+            .await
+            .unwrap();
+    });
+    ui.wait_until(|ui| assert_eq!(status_label(ui), None));
+    assert!(status_slots(&mut ui).contains(&item));
+
+    // Off: the slot goes.
+    ui.disable();
+    ui.wait_until(|ui| assert!(!status_slots(ui).contains(&item)));
+}
+
 // ---- refusals ----------------------------------------------------------------
 
 #[test]
@@ -1039,14 +1157,15 @@ fn restart_in_the_settings_card_clears_crashed() {
 
 // ---- screenshots ---------------------------------------------------------------
 
-/// A mod's pane in the sidebar beside its tab, and a crashed mod's tab, in
-/// both themes. Needs a GPU: `COQO_SHOT_DIR=… cargo test -p coqo --bin coqo
-/// mods::tests::mod_screenshots -- --ignored`.
+/// A mod's pane in the sidebar beside its tab, its status items, and a
+/// crashed mod's tab, in both themes. Needs a GPU: `COQO_SHOT_DIR=… cargo
+/// test -p coqo --bin coqo mods::tests::mod_screenshots -- --ignored`.
 #[test]
 #[ignore = "needs a GPU"]
 fn mod_screenshots() {
     use coqo_protocol::methods::mods::{
-        ModContributions, ModInfo, ModPane as Pane, ModTab as Tab, ViewUpdate,
+        ModContributions, ModInfo, ModPane as Pane, ModStatusContent, ModStatusItem, ModTab as Tab,
+        StatusSide, ViewUpdate,
     };
     use coqo_ui::test::render_offscreen;
 
@@ -1081,9 +1200,44 @@ fn mod_screenshots() {
                 order: 20,
                 icon: None,
             }],
+            status_items: vec![
+                ModStatusItem {
+                    id: "review".into(),
+                    side: StatusSide::Start,
+                    order: 0,
+                },
+                ModStatusItem {
+                    id: "sprint".into(),
+                    side: StatusSide::End,
+                    order: 0,
+                },
+            ],
             ..ModContributions::default()
         },
     };
+    let status = |item: &str, text: &str, tone, icon: &str| ModStatusContent {
+        mod_id: "acme.tickets".into(),
+        item: item.into(),
+        text: text.into(),
+        tone: Some(tone),
+        icon: Some(icon.into()),
+        tooltip: Some(format!("{text}: open the board")),
+        on_click: Some(json!({ "type": "open_tab", "tab": "board" })),
+    };
+    let statuses = vec![
+        status(
+            "review",
+            "T-412 in review",
+            coqo_protocol::modview::Tone::Info,
+            "git-pull-request",
+        ),
+        status(
+            "sprint",
+            "Sprint 48 · 2 blocked",
+            coqo_protocol::modview::Tone::Warn,
+            "layout-grid",
+        ),
+    ];
     let mut deploys = info(
         "acme.deploys",
         "Deploys",
@@ -1144,10 +1298,14 @@ fn mod_screenshots() {
     for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
         for crashed in [false, true] {
             let (list, pane_tree, tab_tree) = (list.clone(), pane_tree.clone(), tab_tree.clone());
+            let statuses = statuses.clone();
             let image = render_offscreen(appearance, size(1440., 900.), move |window, cx| {
                 crate::shell::init(cx);
                 let mods = Mods::global(cx).unwrap();
-                mods.update(cx, |m, cx| m.set_list(list, cx));
+                mods.update(cx, |m, cx| {
+                    m.set_list(list, cx);
+                    m.set_status(statuses, cx);
+                });
                 let store = Rc::new(MemoryLayoutStore::default());
                 let shell = cx.new(|cx| Shell::new(store, DEFAULT_WORKSPACE, window, cx));
                 let ready = |tree: &Value, title: Option<&str>| ViewUpdate {

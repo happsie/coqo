@@ -1159,6 +1159,10 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "Remove a mod's secret setting from the OS keychain (daemon token only).",
         ),
+        topic::<mods::StatusItems>(
+            g,
+            "What the running mods' status items show: the current set first, then each change, at most one per 50 ms.",
+        ),
         request::<settings::Get>(
             g,
             "client→server",
@@ -1754,14 +1758,16 @@ fn mod_api() -> (Vec<ModApiEntry>, Map<String, Value>) {
 
 /// The schema of what a mod sends and receives: the view tree, its actions
 /// and `view/event`'s payload, the stdio messages (`initialize`,
-/// `shutdown`, `log`, `view/*` and `command/run`; ADR 0055), and the mod
+/// `shutdown`, `log`, `view/*`, `command/run`, `tool/call` and
+/// `status/set`; ADR 0055), and the mod
 /// API (`x-methods`: what a mod may call, with the permission each needs).
 fn mod_schema() -> (Value, Map<String, Value>, Vec<ModApiEntry>) {
     use crate::modview::{ViewAction, ViewEvent, ViewNode};
     use crate::modwire::{
         ActionResult, CommandRunParams, InitializeParams, InitializeResult, LogParams,
         QuestionAnsweredParams, SettingsChangedParams, ShutdownParams, ShutdownResult,
-        ViewCloseParams, ViewEventParams, ViewOpenParams, ViewRenderParams,
+        StatusSetParams, ToolCallParams, ToolCallResult, ViewCloseParams, ViewEventParams,
+        ViewOpenParams, ViewRenderParams,
     };
     let mut g = SchemaSettings::draft2020_12().into_generator();
     g.subschema_for::<ViewNode>();
@@ -1780,6 +1786,9 @@ fn mod_schema() -> (Value, Map<String, Value>, Vec<ModApiEntry>) {
     g.subschema_for::<SettingsChangedParams>();
     g.subschema_for::<ActionResult>();
     g.subschema_for::<QuestionAnsweredParams>();
+    g.subschema_for::<ToolCallParams>();
+    g.subschema_for::<ToolCallResult>();
+    g.subschema_for::<StatusSetParams>();
     g.subschema_for::<crate::modapi::ModForbidden>();
     let mut defs = g.take_definitions(true);
     let (api, api_defs) = mod_api();
@@ -1827,8 +1836,8 @@ fn mod_typescript(defs: &Map<String, Value>, api: &[ModApiEntry]) -> String {
         "// SPDX-License-Identifier: Apache-2.0\n\
          // Generated from crates/protocol by `COQO_BLESS=1 cargo test -p coqo-protocol schema`.\n\
          // Do not edit. Types for mods: the view tree, its actions, the stdio\n\
-         // messages (`initialize`, `shutdown`, `log`, `view/*`, `command/run`)\n\
-         // and the mod API.\n\n",
+         // messages (`initialize`, `shutdown`, `log`, `view/*`, `command/run`,\n\
+         // `tool/call`, `status/set`) and the mod API.\n\n",
     );
     for (name, schema) in defs {
         if let Some(d) = schema.get("description").and_then(Value::as_str) {
@@ -2165,6 +2174,7 @@ fn schema_covers_the_application_methods() {
         mods::Changes::NAME,
         mods::Log::NAME,
         mods::View::NAME,
+        mods::StatusItems::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "topic", "{name}");
         assert!(methods[name].get("event").is_some(), "{name} has no event");

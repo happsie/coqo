@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Mods in the workbench (issue #930, ADR 0055 "UI integration"): a mod's
-//! tabs, side menu panes and palette commands.
+//! tabs, side menu panes, palette commands and status items.
 //!
 //! - [`Mods`]: the installed mods, following `mods/list` and
 //!   `mods/changes`. For each mod that is on (any state but `off`) it
-//!   registers the mod's panes (`mod:<id>:<pane>`, at `100 + order`) and
-//!   commands (`mod.<id>.<command>`, in the mod's name's category), and
-//!   unregisters them when the mod is turned off or removed.
+//!   registers the mod's panes (`mod:<id>:<pane>`, at `100 + order`),
+//!   commands (`mod.<id>.<command>`, in the mod's name's category) and
+//!   status items (`mod:<id>:<item>`, at `100 + order`, #934), and
+//!   unregisters them when the mod is turned off or removed. It also
+//!   follows `mods/statusItems`, what the running mods' items show.
+//! - [`status`]: a status item, drawn from what its mod last set.
 //! - [`surface::ModSurface`]: one view of a mod (a tab or a pane) for the
 //!   window's workspace. It subscribes to `mods/view`, draws the tree with
 //!   [`coqo_ui::modview::ModView`], and shows a clear state with a way out
@@ -23,19 +26,22 @@
 
 pub mod actions;
 pub mod log;
+pub mod status;
 pub mod surface;
 pub mod tab;
 
 use std::collections::{HashMap, HashSet};
 
-use coqo_protocol::methods::mods::{self as mm, ListParams, ModInfo, ModState};
+use coqo_protocol::methods::mods::{
+    self as mm, ListParams, ModInfo, ModState, ModStatusContent, StatusSide,
+};
 use coqo_ui::{
     dock::register_tab_kind,
     gpui::{
         self, App, AppContext as _, Context, Entity, Global, InteractiveElement as _, SharedString,
         Subscription, Task,
     },
-    slots::{SidebarPane, SidebarPanes},
+    slots::{SidebarPane, SidebarPanes, Slots},
 };
 
 use crate::{
@@ -141,6 +147,8 @@ struct Contributed {
     panes: HashMap<String, (String, i32)>,
     /// Command id → (title, category).
     commands: HashMap<String, (String, String)>,
+    /// Status item slot id → (side, order).
+    status_items: HashMap<String, (StatusSide, i32)>,
 }
 
 /// The installed mods, as the daemon lists them, and what the ones that are
@@ -151,8 +159,11 @@ pub struct Mods {
     loaded: bool,
     /// What is registered now, by mod.
     registered: HashMap<String, Contributed>,
+    /// What the running mods' status items show, by (mod, item).
+    status: HashMap<(String, String), ModStatusContent>,
     _fetch: Option<Task<()>>,
     _follow: Option<Task<()>>,
+    _status: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -172,20 +183,29 @@ impl Mods {
             subscriptions.push(cx.subscribe(&daemon, |this, _, event, cx| match event {
                 DaemonEvent::Connected => {
                     this.follow(cx);
+                    this.follow_status(cx);
                     this.fetch(cx);
                 }
-                DaemonEvent::Disconnected => this._follow = None,
+                DaemonEvent::Disconnected => {
+                    this._follow = None;
+                    this._status = None;
+                    // What they showed may be stale by the time it is back.
+                    this.set_status(Vec::new(), cx);
+                }
             }));
         }
         let mut mods = Self {
             list: Vec::new(),
             loaded: false,
             registered: HashMap::new(),
+            status: HashMap::new(),
             _fetch: None,
             _follow: None,
+            _status: None,
             _subscriptions: subscriptions,
         };
         mods.follow(cx);
+        mods.follow_status(cx);
         mods.fetch(cx);
         mods
     }
@@ -224,6 +244,50 @@ impl Mods {
             })
             .ok();
         }));
+    }
+
+    /// What item `item` of mod `mod_id` shows; `None` when nothing.
+    pub fn status(&self, mod_id: &str, item: &str) -> Option<&ModStatusContent> {
+        self.status.get(&(mod_id.to_owned(), item.to_owned()))
+    }
+
+    /// Follow `mods/statusItems`: each event is the whole set.
+    fn follow_status(&mut self, cx: &mut Context<Self>) {
+        let Some(daemon) = daemon_list::connected(cx) else {
+            return;
+        };
+        let subscribe = daemon.read(cx).subscribe::<mm::StatusItems>(ListParams {});
+        self._status = Some(cx.spawn(async move |this, cx| {
+            let mut events = match subscribe.await {
+                Ok(events) => events,
+                Err(e) => {
+                    eprintln!("coqo: couldn't follow the mods' status items: {e}");
+                    return;
+                }
+            };
+            while let Some(Ok(set)) = events.next().await {
+                if this
+                    .update(cx, |this, cx| this.set_status(set.items, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Show `items` in the status items.
+    pub fn set_status(&mut self, items: Vec<ModStatusContent>, cx: &mut Context<Self>) {
+        let status: HashMap<_, _> = items
+            .into_iter()
+            .map(|i| ((i.mod_id.clone(), i.item.clone()), i))
+            .collect();
+        if status == self.status {
+            return;
+        }
+        self.status = status;
+        cx.notify();
+        cx.refresh_windows();
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
@@ -282,6 +346,31 @@ impl Mods {
         for id in gone_panes {
             SidebarPanes::unregister(cx, id);
         }
+        let mut gone_items: HashSet<&String> =
+            old.values().flat_map(|c| c.status_items.keys()).collect();
+        for (mod_id, c) in &wanted {
+            for (id, &(side, order)) in &c.status_items {
+                gone_items.remove(id);
+                if old.get(mod_id).and_then(|b| b.status_items.get(id)) == Some(&(side, order)) {
+                    continue;
+                }
+                let item = id
+                    .strip_prefix(&format!("mod:{mod_id}:"))
+                    .unwrap_or_default()
+                    .to_owned();
+                let mod_id = mod_id.clone();
+                Slots::register(
+                    cx,
+                    status::slot(side),
+                    id.clone(),
+                    order,
+                    move |window, cx| status::render(&mod_id, &item, window, cx),
+                );
+            }
+        }
+        for id in gone_items {
+            Slots::unregister(cx, id);
+        }
         let gone_commands: Vec<String> = gone_commands.into_iter().cloned().collect();
         crate::commands::registry::unregister(cx, gone_commands.iter().map(String::as_str));
         let mut added = Vec::new();
@@ -336,6 +425,16 @@ fn contributed(m: &ModInfo) -> Contributed {
                 (
                     command_id(&m.id, &cmd.id),
                     (cmd.title.clone(), m.name.clone()),
+                )
+            })
+            .collect(),
+        status_items: c
+            .status_items
+            .iter()
+            .map(|s| {
+                (
+                    status::item_id(&m.id, &s.id),
+                    (s.side, 100 + i32::try_from(s.order).unwrap_or(899)),
                 )
             })
             .collect(),

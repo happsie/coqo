@@ -9,8 +9,11 @@
 //!
 //! These types are what mod authors build against: the schema test writes
 //! them into `protocol/schema/coqo-mod.schema.json` and
-//! `protocol/ts/coqo-mod.ts`. What a mod may call is [`crate::modapi`];
-//! `status/set` comes with the status items.
+//! `protocol/ts/coqo-mod.ts`. What a mod may call is [`crate::modapi`].
+//!
+//! **Tools and status items** (#934): an agent's call of one of the
+//! manifest's tools reaches the mod as [`ToolCall`] (`tool/call`); the mod
+//! sets what its status items show with [`StatusSet`] (`status/set`).
 //!
 //! **Views** (#927): coqod opens a view instance with [`ViewOpen`] when the
 //! first window shows it and closes it with [`ViewClose`] when the last
@@ -25,10 +28,10 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::method::{Method, NotificationMethod};
-use crate::modview::ViewEventKind;
+use crate::modview::{Tone, ViewEventKind};
 
 /// Longest line either side may write, in bytes, without its `\n`. A longer
 /// line from a mod is a protocol violation: coqod restarts it as a crash.
@@ -149,6 +152,35 @@ impl Method for CommandRun {
     type Params = CommandRunParams;
     type Result = ActionResult;
 }
+
+/// `tool/call`, coqod → mod: an agent called one of the manifest's
+/// `tools` (offered to agents as `<id with dots as _>__<name>`). `args` are
+/// already checked against the tool's `input_schema`. Answered within
+/// 120 s; no answer in time, or an error, is a tool error for the agent.
+#[derive(Debug)]
+pub enum ToolCall {}
+impl Method for ToolCall {
+    const NAME: &'static str = "tool/call";
+    type Params = ToolCallParams;
+    type Result = ToolCallResult;
+}
+
+/// `status/set`, mod → coqod: what one of the manifest's `status_items`
+/// shows, in every window. `text: ""` hides it. A status item shows
+/// nothing until it is set, and is cleared when the mod's process goes.
+#[derive(Debug)]
+pub enum StatusSet {}
+impl NotificationMethod for StatusSet {
+    const NAME: &'static str = "status/set";
+    type Params = StatusSetParams;
+}
+
+/// Longest `text` of `status/set`, in characters. A longer one is refused.
+pub const MAX_STATUS_TEXT_CHARS: usize = 60;
+
+/// Longest `tooltip` of `status/set`, in characters. A longer one is
+/// refused.
+pub const MAX_STATUS_TOOLTIP_CHARS: usize = 1_000;
 
 /// `question/answered`, coqod → mod, with `questions.write`: the user
 /// answered or dismissed one of the mod's questions (`mod/createQuestion`).
@@ -271,6 +303,63 @@ pub struct ActionResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, schemars(with = "Option<crate::modview::ViewAction>"))]
     pub action: Option<Value>,
+}
+
+/// Params of `tool/call`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCallParams {
+    /// The tool's `name` in the manifest (`recent_deploys`).
+    pub tool: String,
+    /// The workspace of the agent that called it.
+    pub workspace: String,
+    /// Its arguments, checked against the tool's `input_schema`.
+    #[serde(default)]
+    pub args: Map<String, Value>,
+}
+
+/// Result of `tool/call`: what the agent gets back.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCallResult {
+    /// Text for the model: the result, or what went wrong.
+    pub text: String,
+    /// The same result as a JSON object, for agents that read structured
+    /// results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json: Option<Map<String, Value>>,
+    /// Whether the call failed: the model sees `text` as a tool error.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_error: bool,
+}
+
+/// Params of `status/set`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct StatusSetParams {
+    /// The status item's `id` in the manifest.
+    pub item: String,
+    /// One line, at most 60 characters; `""` hides the item.
+    pub text: String,
+    /// Its colour: the theme's sage, sand, rose or blue for `ok`, `warn`,
+    /// `error` and `info`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<Tone>,
+    /// An icon name (coqo-ui's `Icon`, kebab-case); an unknown one draws
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Details shown on hover, at most 1,000 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tooltip: Option<String>,
+    /// What a click does, in the window clicked. Not `event`: a status item
+    /// has no view to send it from; use `command`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(with = "Option<crate::modview::ViewAction>"))]
+    pub on_click: Option<Value>,
 }
 
 /// Params of `initialize`. coqod never logs them: `settings` may hold a
@@ -458,6 +547,49 @@ mod tests {
         assert_eq!(
             serde_json::to_value(run).unwrap(),
             json!({ "command": "refresh" })
+        );
+    }
+
+    #[test]
+    fn tool_calls_and_status_items_on_the_wire() {
+        let call = ToolCallParams {
+            tool: "recent_deploys".into(),
+            workspace: "ws-1".into(),
+            args: serde_json::from_value(json!({ "limit": 3 })).unwrap(),
+        };
+        assert_eq!(
+            serde_json::to_value(&call).unwrap(),
+            json!({ "tool": "recent_deploys", "workspace": "ws-1", "args": { "limit": 3 } })
+        );
+        // Only `text` is needed; `isError` is camelCase.
+        let plain: ToolCallResult = serde_json::from_value(json!({ "text": "ok" })).unwrap();
+        assert_eq!((plain.json, plain.is_error), (None, false));
+        let failed: ToolCallResult =
+            serde_json::from_value(json!({ "text": "no", "isError": true })).unwrap();
+        assert!(failed.is_error);
+        // `json` is an object or nothing.
+        assert!(
+            serde_json::from_value::<ToolCallResult>(json!({ "text": "x", "json": [1] })).is_err()
+        );
+
+        let set: StatusSetParams = serde_json::from_value(json!({
+            "item": "last", "text": "api v1.42", "tone": "ok", "icon": "rocket",
+            "tooltip": "Deployed 2m ago", "onClick": { "type": "command", "id": "refresh" },
+        }))
+        .unwrap();
+        assert_eq!(set.tone, Some(Tone::Ok));
+        assert_eq!(
+            set.on_click,
+            Some(json!({ "type": "command", "id": "refresh" }))
+        );
+        let hide: StatusSetParams =
+            serde_json::from_value(json!({ "item": "last", "text": "" })).unwrap();
+        assert_eq!((hide.tone, hide.on_click), (None, None));
+        assert!(
+            serde_json::from_value::<StatusSetParams>(
+                json!({ "item": "last", "text": "x", "tone": "purple" })
+            )
+            .is_err()
         );
     }
 }

@@ -23,6 +23,8 @@
 //! | `{"views": {…}}` | Until stdin ends (then exit 0): draw views and answer events and commands, below |
 //! | `{"call": {"method", "params"?, "as", "count"?}}` | Send `count` (default 1) requests, then wait for every answer, reporting each |
 //! | `{"settingsTo": "/path.jsonl"}` | Serve as `serve` does, appending each `settings/changed`'s params to the file as a line, then logging `settings/changed <n>`: the file's line count, across processes (never the values) |
+//! | `{"notify": {"method", "params"}}` | Send a notification (`status/set`) |
+//! | `{"tools": {…}}` | Until stdin ends (then exit 0): answer `tool/call`, below |
 //!
 //! `views` logs `got <method> <params>` (a `log` notification) for every
 //! message it reads, before it does anything else with it, so a test waits
@@ -36,6 +38,13 @@
 //!   none); never with `silent: true`; exit with code 1 when the event's
 //!   `id` or the command is `exitOn`;
 //! - `shutdown`: answers `{}`.
+//!
+//! `tools` logs `got <method> <params>` like `views`, then answers
+//! `tool/call` for `tool` with `answers[tool]` as it is (`{ text, json?,
+//! isError? }`), first sending each notification of `notifyOn[tool]`
+//! (`{ method, params }`); with `errors[tool]`, a JSON-RPC error with that
+//! message instead; a tool in `silent` gets no answer. `shutdown` answers
+//! `{}`.
 //!
 //! `call` reports what coqod tells it in `log` notifications at `info`,
 //! which the tests read on `mods/log`: `answer <as> {"result": …}` or
@@ -94,6 +103,25 @@ enum Step {
         #[serde(default = "one")]
         count: usize,
     },
+    Notify {
+        method: String,
+        #[serde(default)]
+        params: Value,
+    },
+    Tools(Box<Tools>),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Tools {
+    #[serde(default)]
+    answers: serde_json::Map<String, Value>,
+    #[serde(default)]
+    errors: serde_json::Map<String, Value>,
+    #[serde(default)]
+    silent: Vec<String>,
+    #[serde(default)]
+    notify_on: serde_json::Map<String, Value>,
 }
 
 fn one() -> usize {
@@ -328,6 +356,18 @@ fn run() -> Result<ExitCode, String> {
                 }
                 return Ok(ExitCode::SUCCESS);
             }
+            Step::Notify { method, params } => send(&json!({
+                "jsonrpc": "2.0",
+                "method": method,
+                "params": params,
+            }))
+            .map_err(io)?,
+            Step::Tools(tools) => {
+                for line in stdin.by_ref() {
+                    serve_tools(&tools, &line.map_err(io)?).map_err(io)?;
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -396,4 +436,44 @@ fn serve_views(views: &Views, line: &str) -> std::io::Result<()> {
         _ => {}
     }
     Ok(())
+}
+
+/// One message read by a `tools` step.
+fn serve_tools(tools: &Tools, line: &str) -> std::io::Result<()> {
+    let message: Value = serde_json::from_str(line).unwrap_or_default();
+    let Some(method) = message["method"].as_str() else {
+        return Ok(());
+    };
+    let params = &message["params"];
+    report(&format!("got {method} {params}"))?;
+    let id = &message["id"];
+    match method {
+        "tool/call" => {
+            let tool = params["tool"].as_str().unwrap_or_default();
+            if let Some(Value::Array(notes)) = tools.notify_on.get(tool) {
+                for note in notes {
+                    send(&json!({
+                        "jsonrpc": "2.0",
+                        "method": note["method"],
+                        "params": note["params"],
+                    }))?;
+                }
+            }
+            if tools.silent.iter().any(|s| s == tool) {
+                return Ok(());
+            }
+            if let Some(why) = tools.errors.get(tool) {
+                return send(&json!({ "jsonrpc": "2.0", "id": id,
+                    "error": { "code": -32000, "message": why } }));
+            }
+            let result = tools
+                .answers
+                .get(tool)
+                .cloned()
+                .unwrap_or_else(|| json!({ "text": format!("no answer for {tool}") }));
+            send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+        }
+        "shutdown" => send(&json!({ "jsonrpc": "2.0", "id": id, "result": {} })),
+        _ => Ok(()),
+    }
 }

@@ -5097,6 +5097,60 @@
       ],
       "type": "object"
     },
+    "StatusSetParams": {
+      "description": "Params of `status/set`.",
+      "properties": {
+        "icon": {
+          "description": "An icon name (coqo-ui's `Icon`, kebab-case); an unknown one draws\nnone.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "item": {
+          "description": "The status item's `id` in the manifest.",
+          "type": "string"
+        },
+        "onClick": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ViewAction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What a click does, in the window clicked. Not `event`: a status item\nhas no view to send it from; use `command`."
+        },
+        "text": {
+          "description": "One line, at most 60 characters; `\"\"` hides the item.",
+          "type": "string"
+        },
+        "tone": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tone"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its colour: the theme's sage, sand, rose or blue for `ok`, `warn`,\n`error` and `info`."
+        },
+        "tooltip": {
+          "description": "Details shown on hover, at most 1,000 characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "item",
+        "text"
+      ],
+      "type": "object"
+    },
     "StatusState": {
       "description": "The state an agent claims with its status (`set_status`).",
       "oneOf": [
@@ -5460,6 +5514,55 @@
       },
       "required": [
         "path"
+      ],
+      "type": "object"
+    },
+    "ToolCallParams": {
+      "description": "Params of `tool/call`.",
+      "properties": {
+        "args": {
+          "additionalProperties": true,
+          "default": {},
+          "description": "Its arguments, checked against the tool's `input_schema`.",
+          "type": "object"
+        },
+        "tool": {
+          "description": "The tool's `name` in the manifest (`recent_deploys`).",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "The workspace of the agent that called it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "workspace"
+      ],
+      "type": "object"
+    },
+    "ToolCallResult": {
+      "description": "Result of `tool/call`: what the agent gets back.",
+      "properties": {
+        "isError": {
+          "description": "Whether the call failed: the model sees `text` as a tool error.",
+          "type": "boolean"
+        },
+        "json": {
+          "additionalProperties": true,
+          "description": "The same result as a JSON object, for agents that read structured\nresults.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "Text for the model: the result, or what went wrong.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
       ],
       "type": "object"
     },

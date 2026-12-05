@@ -78,6 +78,20 @@ pub fn perform_answer(action: Value, origin: &Origin, window: &mut Window, cx: &
     }
 }
 
+/// Perform an action a mod gave as JSON (a status item's `onClick`), read
+/// as a [`ViewAction`].
+pub fn perform_value(action: Value, origin: &Origin, window: &mut Window, cx: &mut App) {
+    match serde_json::from_value::<ViewAction>(action) {
+        Ok(action) => perform(action, origin, window, cx),
+        Err(e) => refuse(
+            origin,
+            &format!("its action isn't one Coqo knows ({e})"),
+            window,
+            cx,
+        ),
+    }
+}
+
 /// Log why `origin`'s action did nothing, and say so over the workbench.
 fn refuse(origin: &Origin, why: &str, window: &mut Window, cx: &mut App) {
     eprintln!("coqo: mod {}: refused an action: {why}", origin.mod_id);

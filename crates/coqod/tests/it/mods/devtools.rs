@@ -18,13 +18,13 @@ use super::host::{log_until, scripted, turn_on};
 use super::*;
 
 /// The agent's end: a connection with a session token of the workspace.
-struct Agent {
-    client: Client,
-    workspace: WorkspaceInfo,
+pub(super) struct Agent {
+    pub(super) client: Client,
+    pub(super) workspace: WorkspaceInfo,
 }
 
 impl Agent {
-    async fn connect(d: &Daemon, workspace: WorkspaceInfo) -> Self {
+    pub(super) async fn connect(d: &Daemon, workspace: WorkspaceInfo) -> Self {
         let token: SessionToken = d
             .auth
             .issue_ticket(workspace.id.0.clone(), "s-1", coqod::auth::TICKET_TTL)
@@ -35,7 +35,7 @@ impl Agent {
         Self { client, workspace }
     }
 
-    async fn call(&self, name: &str, arguments: Value) -> CallResult {
+    pub(super) async fn call(&self, name: &str, arguments: Value) -> CallResult {
         let Value::Object(arguments) = arguments else {
             panic!("arguments are an object")
         };
@@ -51,21 +51,21 @@ impl Agent {
     }
 
     /// A call that answers; its text and structured result.
-    async fn ok(&self, name: &str, arguments: Value) -> (String, Value) {
+    pub(super) async fn ok(&self, name: &str, arguments: Value) -> (String, Value) {
         let r = self.call(name, arguments).await;
         assert!(!r.is_error, "{name}: {}", r.text);
         (r.text, r.structured.unwrap_or_default())
     }
 
     /// A call that is refused; its text.
-    async fn refused(&self, name: &str, arguments: Value) -> String {
+    pub(super) async fn refused(&self, name: &str, arguments: Value) -> String {
         let r = self.call(name, arguments).await;
         assert!(r.is_error, "{name} answered: {}", r.text);
         r.text
     }
 }
 
-async fn open(d: &Daemon, path: &Path) -> WorkspaceInfo {
+pub(super) async fn open(d: &Daemon, path: &Path) -> WorkspaceInfo {
     d.client
         .request::<wsm::Open>(OpenParams {
             path: Some(path.to_str().unwrap().to_owned()),

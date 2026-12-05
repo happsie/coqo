@@ -85,6 +85,11 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     let mod_settings =
         mods::ModSettings::new(Some(Arc::clone(&settings_service)), ctx.secrets.clone());
     let views = mods::ViewRouter::new(&ctx.mod_host);
+    // Their tools for agents and their status items (#934), for as long
+    // as each process runs.
+    let mcp_tool_service = McpToolService::new();
+    let mod_tools = mods::ModTools::new(&mcp_tool_service, ctx.mod_host.tool_timeout);
+    let status_items = mods::StatusItems::new();
     // Mods' writes (#938): served once the services below exist.
     let mod_writes = Arc::new(mods::ModWrites::default());
     let source: Arc<dyn mods::ModSettingsSource> = Arc::new(Arc::clone(&mod_settings));
@@ -93,19 +98,23 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         |changes| {
             let host = mods::Host::new(changes, ctx.mod_host.clone());
             host.set_settings(source);
-            host.set_handler(Arc::new(mods::ModDispatch::new(
-                Arc::clone(&views),
-                // What mods may ask for (#928): answered by this router, once
-                // the daemon serves it.
-                Arc::new(
-                    mods::ModApi::new(
-                        ctx.mod_api.clone(),
-                        ctx.auth.daemon_token(),
-                        ctx.secrets.clone(),
-                    )
-                    .with_writes(Arc::clone(&mod_writes)),
-                ),
-            )));
+            host.set_handler(Arc::new(
+                mods::ModDispatch::new(
+                    Arc::clone(&views),
+                    // What mods may ask for (#928): answered by this router, once
+                    // the daemon serves it.
+                    Arc::new(
+                        mods::ModApi::new(
+                            ctx.mod_api.clone(),
+                            ctx.auth.daemon_token(),
+                            ctx.secrets.clone(),
+                        )
+                        .with_writes(Arc::clone(&mod_writes)),
+                    ),
+                )
+                .with_tools(Arc::clone(&mod_tools))
+                .with_status(Arc::clone(&status_items)),
+            ));
             let stopping = Arc::clone(&host);
             ctx.exit_work.on_exit(
                 ctx.shutdown.clone(),
@@ -130,6 +139,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     }
     let router = mods::register(router, Arc::clone(&mods));
     let router = mods::views::register(router, views);
+    let router = mods::status::register(router, status_items);
     // Browsing mods on GitHub (#936): with the signed-in account's token.
     let router = mods::search::register(
         router,
@@ -137,7 +147,6 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         Arc::new(ctx.code_hosts.clone()),
         ctx.mod_host.github_api.clone(),
     );
-    let mcp_tool_service = McpToolService::new();
     let router = mcp_tools::register(router, Arc::clone(&mcp_tool_service));
     // Tools for agents developing a mod in their workspace (#960).
     mods::devtools::register(
