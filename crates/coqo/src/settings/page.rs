@@ -98,6 +98,7 @@ pub fn init(cx: &mut App) {
     super::about::register(cx);
     super::code_hosts::register(cx);
     super::language_servers::register(cx);
+    super::mods::register(cx);
     crate::themes::page::register(cx);
     super::palette::init(cx);
 }
@@ -649,7 +650,7 @@ pub fn choice_label(value: &str) -> String {
 // ---- rendering ----------------------------------------------------------------
 
 /// A switch: a 42 × 24 track, the knob right and sage when on (board 8).
-fn switch(id: SharedString, on: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn switch(id: SharedString, on: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
     let p = &cx.tokens().palette;
     div()
         .id(id)

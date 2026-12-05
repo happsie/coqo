@@ -48,3 +48,18 @@ Inputs and an open select, dark and light:
 ![Inputs and an open select, light](screenshots/mods-select-light.png)
 
 A node with an unknown `type`, or a field of the wrong type, isn't drawn; its siblings are. The view ends with a muted footer, `text_xs` `text_subtle`: "Coqo skipped 2 parts of this view", with each part's JSON pointer and reason in its tooltip (the first 20) and in the log. A button whose action has an unknown `type` is drawn disabled, with the reason in its tooltip. Limits are checked again: 5,000 nodes and 32 levels (the rest are skipped, with one reason).
+
+## The consent dialog
+
+Settings → Mods shows it on install (from a local folder), on the first switch-on and from **Review** (`needs_consent`) (#929; the page itself is in [settings.md](settings.md)). A popup card, 560 px wide, over a 45 % black scrim that swallows the mouse; it scrolls when taller than the window.
+
+- Title "Turn on <name>?", then the id and version and the source line (`text_xs`, `text_subtle`).
+- **It runs**: the command verbatim in the mono font on `ground` (arguments with spaces quoted), then "in <folder>"; below it the sentence "Runs as you. It can read and change your files and use the network like any program you start. Coqo only limits what it asks Coqo for."
+- **It can change**: the write permissions as sand chips, then one line each ("alerts: Raise alerts in Coqo and in system notifications."). The group is left out when there are none.
+- **It can read**: neutral chips ("Nothing from Coqo." when none).
+- **It says it uses**: network hosts, programs and files, as declared chips.
+- **It adds**: tabs, side menu panes, commands, status items, and each **tool for agents** by name and description.
+- **Cancel** and **Turn on** (primary). Turn on sends the hash the dialog showed (`mods/enable`, or `mods/install` with `enable`). If the manifest changed since (`MOD_CONSENT_MISMATCH`) the dialog loads again and says so in a rose box; any other failure is shown there too.
+
+![The consent dialog, dark](screenshots/mods-settings-consent-dark.png)
+![The consent dialog, light](screenshots/mods-settings-consent-light.png)
