@@ -528,6 +528,25 @@ const TOP_KEYS: &[&str] = &[
 
 /// Checks every field; `None` when a required one is missing or wrong (the
 /// caller drops the result whenever an error was recorded).
+/// Names a mod may not take (ignoring case, spacing and punctuation), so
+/// its alerts and entries can't pass for Coqo's or an agent's.
+const RESERVED_NAMES: &[&str] = &[
+    "coqo",
+    "claude",
+    "claude code",
+    "codex",
+    "codex cli",
+    "gemini",
+    "gemini cli",
+    "copilot",
+    "github copilot",
+    "opencode",
+    "goose",
+    "cursor",
+    "amp",
+    "aider",
+];
+
 fn check(ck: &mut Ck, t: &Table) -> Option<Manifest> {
     let api = check_api(ck, t);
     if api.is_some_and(|api| api > *SUPPORTED_API.end()) {
@@ -541,9 +560,10 @@ fn check(ck: &mut Ck, t: &Table) -> Option<Manifest> {
             ck.error("id", message);
         }
     });
-    let name = ck
-        .string(t, "name", "name", true)
-        .inspect(|name| ck.line(name, "name", 1..=40));
+    let name = ck.string(t, "name", "name", true).inspect(|name| {
+        ck.line(name, "name", 1..=40);
+        ck.reserved_name(name);
+    });
     let version =
         ck.string(t, "version", "version", true)
             .and_then(|v| match semver::Version::parse(&v) {
@@ -1035,6 +1055,14 @@ impl Ck {
         let field = format!("{path}.title");
         let title = self.string(t, "title", &field, true)?;
         self.line(&title, &field, 1..=max);
+        let squeezed: String = title
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .flat_map(char::to_lowercase)
+            .collect();
+        if squeezed.starts_with("coqo:") {
+            self.error(&field, "must not start with `Coqo:`, which is Coqo's own");
+        }
         Some(title)
     }
 
@@ -1065,6 +1093,39 @@ impl Ck {
             self.warn(&field, format!("Coqo has no icon `{icon}`; none is drawn"));
         }
         Some(icon)
+    }
+
+    /// A mod's `name` is shown on its alerts and in the mod list, so it
+    /// mustn't pass for Coqo or an agent: an error for one of
+    /// [`RESERVED_NAMES`] (ignoring case, spacing and punctuation), a
+    /// warning for a name that starts with one.
+    fn reserved_name(&mut self, name: &str) {
+        let words: Vec<String> = name
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect();
+        if words.is_empty() {
+            return;
+        }
+        let joined = words.concat();
+        if let Some(reserved) = RESERVED_NAMES.iter().find(|r| r.replace(' ', "") == joined) {
+            self.error(
+                "name",
+                format!("must not be `{reserved}`, a name of Coqo or an agent"),
+            );
+            return;
+        }
+        let starts = RESERVED_NAMES.iter().find(|r| {
+            let r = r.replace(' ', "");
+            (1..words.len()).any(|n| words[..n].concat() == r)
+        });
+        if let Some(reserved) = starts {
+            self.warn(
+                "name",
+                format!("starts with `{reserved}`, which can look like Coqo or an agent"),
+            );
+        }
     }
 
     /// One line of `len` characters.

@@ -32,7 +32,7 @@ impl Notice {
     }
 
     /// As [`Notice::of`], for an alert raised by the mod `from`: the title
-    /// starts with its name.
+    /// starts with the mod marker and its name.
     pub fn from_source(alert: &Alert, from: Option<&str>) -> Self {
         let summary = alert
             .body
@@ -48,7 +48,7 @@ impl Notice {
             });
         Self {
             title: match from {
-                Some(name) => format!("{name}: {}", alert.title),
+                Some(name) => format!("Mod · {name}: {}", alert.title),
                 None => alert.title.clone(),
             },
             summary,

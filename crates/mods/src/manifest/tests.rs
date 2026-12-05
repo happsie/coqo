@@ -263,6 +263,41 @@ fn name() {
 }
 
 #[test]
+fn a_name_cant_pass_for_coqo_or_an_agent() {
+    for bad in [
+        "Coqo",
+        "coqo",
+        "COQO!",
+        "Claude",
+        "Claude Code",
+        "claude-code",
+        "ClaudeCode",
+        " Codex ",
+        "Gemini",
+        "Gemini CLI",
+        "C.o.q.o",
+    ] {
+        invalid(&with("name", &format!("\"{bad}\"")), "name");
+    }
+    for warned in ["Coqo Tools", "Claude: notes", "Gemini helper"] {
+        let checked = parse(&with("name", &format!("\"{warned}\"")));
+        assert!(!checked.has_errors(), "{warned}: {:?}", checked.problems);
+        assert!(checked.warnings().any(|w| w.field == "name"), "{warned}");
+    }
+    valid(&with("name", "\"Coquette\""));
+    valid(&with("name", "\"Claudette\""));
+}
+
+#[test]
+fn a_title_cant_start_with_coqo() {
+    let tab = |title: &str| tables(&format!("[[tabs]]\nid = \"t\"\ntitle = \"{title}\"\n"));
+    for bad in ["Coqo: Settings", "coqo : x", "COQO:x"] {
+        invalid(&tab(bad), "tabs[0].title");
+    }
+    valid(&tab("Coqo notes"));
+}
+
+#[test]
 fn version() {
     assert_eq!(
         valid(&with("version", "\"1.2.3-beta.1+build.5\"")).version,

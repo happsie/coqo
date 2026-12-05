@@ -542,7 +542,7 @@ fn alert_screenshots() {
                 c.set_for_tests(alerts.clone(), cx)
             });
             let store = Rc::new(MemoryLayoutStore::default());
-            let toast = alerts[0].clone();
+            let toast = alerts[4].clone();
             cx.new(|cx| {
                 let mut shell = Shell::new(store, DEFAULT_WORKSPACE, window, cx);
                 shell
@@ -851,6 +851,68 @@ fn a_mod_alert_says_which_mod_raised_it() {
         assert_eq!(c.mod_name(&mine).as_deref(), Some("gone"));
     });
     let notice = Notice::from_source(&mine, Some("Notes"));
-    assert_eq!(notice.title, "Notes: Permission requested: Run cargo test");
+    assert_eq!(
+        notice.title,
+        "Mod · Notes: Permission requested: Run cargo test"
+    );
     assert_eq!(Notice::from_source(&core, None), Notice::of(&core));
+}
+
+#[test]
+fn a_mod_alert_carries_the_mod_marker_in_the_center_and_the_toast() {
+    let mut cx = TestAppContext::single();
+    let (window, shell) = cx.update(|cx| {
+        coqo_ui::init(Appearance::Dark, cx);
+        workspace::init(None, cx);
+        crate::shell::init(cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Point::default(),
+                size: size(px(1440.), px(900.)),
+            })),
+            ..Default::default()
+        };
+        coqo_ui::open_window(options, cx, |window, cx| {
+            let store = Rc::new(MemoryLayoutStore::default());
+            cx.new(|cx| Shell::new(store, DEFAULT_WORKSPACE, window, cx))
+        })
+        .expect("open shell window")
+    });
+    let mut core = alert_of(AlertKind::NeedsYou, None);
+    core.id = coqo_protocol::methods::alerts::AlertId(2);
+    core.updated_at = 2;
+    // A mod can name itself "Coqo"; the marker is what tells it apart.
+    let mut mine = alert_of(AlertKind::NeedsYou, None);
+    mine.source = "mod.me.fake".into();
+    let (core_a, mine_a) = (core.clone(), mine.clone());
+    cx.update(|cx| {
+        let center = AlertCenter::global(cx).unwrap();
+        center.update(cx, |c, cx| {
+            c.sources.insert("mod.me.fake".into(), "Coqo".into());
+            c.set_for_tests(vec![core_a, mine_a], cx);
+        });
+        shell.update(cx, |s, cx| {
+            s.rail().update(cx, |rail, cx| rail.toggle_alerts(cx));
+        });
+    });
+    let shows = |cx: &mut TestAppContext, id: ElementId| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+        .unwrap()
+    };
+    assert!(shows(&mut cx, name("alerts-center")));
+    // Newest first: the mod's alert is one row, Coqo's the other.
+    let markers = (0..2usize)
+        .filter(|&ix: &usize| shows(&mut cx, ElementId::from(("alert-mod-marker", ix))))
+        .count();
+    assert_eq!(markers, 1, "only the mod's row has the marker");
+
+    cx.update(|cx| shell.update(cx, |s, _| s.show_toast_for_tests(core)));
+    assert!(shows(&mut cx, name("alerts-toast")));
+    assert!(!shows(&mut cx, name("alert-toast-mod-marker")));
+    cx.update(|cx| shell.update(cx, |s, _| s.show_toast_for_tests(mine)));
+    assert!(shows(&mut cx, name("alerts-toast")));
+    assert!(shows(&mut cx, name("alert-toast-mod-marker")));
 }

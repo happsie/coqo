@@ -134,6 +134,25 @@ fn switch(on: bool, toggle: OnClick, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// The marker on every alert a mod raised: Coqo's own alerts never have it,
+/// so a mod can't pass for Coqo whatever its name says.
+fn mod_chip(id: impl Into<coqo_ui::gpui::ElementId>, cx: &App) -> AnyElement {
+    let t = cx.tokens();
+    let (p, m) = (&t.palette, &t.metrics);
+    div()
+        .id(id)
+        .test_support()
+        .flex_none()
+        .px(px(5.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(p.border_strong.hsla())
+        .text_size(m.text_xs)
+        .text_color(p.text_muted.hsla())
+        .child("Mod")
+        .into_any_element()
+}
+
 fn row(
     ix: usize,
     alert: &Alert,
@@ -146,10 +165,6 @@ fn row(
     let (p, m) = (&t.palette, &t.metrics);
     let unread = alert.is_unread();
     let mut meta = age(alert.created_at, now);
-    // A mod's alert says which mod raised it.
-    if let Some(name) = from {
-        meta = format!("{name} · {meta}");
-    }
     if alert.resolved_at.is_some() {
         meta.push_str(" · resolved");
     }
@@ -197,9 +212,20 @@ fn row(
                 }))
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
                         .text_size(m.text_xs)
                         .text_color(p.text_subtle.hsla())
-                        .child(meta),
+                        // A mod's alert carries the mod marker and its name.
+                        .children(
+                            from.as_ref()
+                                .map(|_| mod_chip(("alert-mod-marker", ix), cx)),
+                        )
+                        .child(match from {
+                            Some(name) => format!("{name} · {meta}"),
+                            None => meta,
+                        }),
                 ),
         )
         .child(
@@ -361,6 +387,7 @@ pub fn toast(alert: &Alert, open: OnAlert, later: OnClick, cx: &App) -> AnyEleme
     let app = AlertCenter::global(cx)
         .and_then(|c| c.read(cx).mod_name(alert))
         .unwrap_or_else(|| "Coqo".to_owned());
+    let is_mod = AlertCenter::global(cx).is_some_and(|c| c.read(cx).mod_name(alert).is_some());
     let place = workspace_name(alert.workspace.as_ref(), cx)
         .map_or_else(|| app.clone(), |w| format!("{app} · {w}"));
     let clicked = alert.clone();
@@ -386,6 +413,7 @@ pub fn toast(alert: &Alert, open: OnAlert, later: OnClick, cx: &App) -> AnyEleme
                 .text_size(m.text_xs)
                 .text_color(p.text_muted.hsla())
                 .child(icon(Icon::Bell, px(14.), kind_color(alert.kind, p).hsla()))
+                .children(is_mod.then(|| mod_chip("alert-toast-mod-marker", cx)))
                 .child(div().flex_1().truncate().child(place))
                 .child("now"),
         )
