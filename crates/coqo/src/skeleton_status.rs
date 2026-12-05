@@ -143,6 +143,14 @@ impl WorkspaceSkeletons {
         self.revisions.get(&(id.clone(), revision))
     }
 
+    /// The newest skeleton revision `session` proposed, whatever its state.
+    pub fn latest_of(&self, session: &SessionId) -> Option<&SkeletonSummary> {
+        self.revisions
+            .values()
+            .filter(|s| &s.session == session)
+            .max_by_key(|s| s.created_at)
+    }
+
     /// The skeleton `session` proposed that waits for the user's review.
     pub fn waiting_for(&self, session: &SessionId) -> Option<&SkeletonSummary> {
         self.revisions
