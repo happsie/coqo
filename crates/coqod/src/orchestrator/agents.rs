@@ -478,7 +478,9 @@ impl OrchestratorTool for SendToAgent {
             "send_to_agent",
             "Send a follow-up prompt to an agent this chat started (`start_agent`). While the \
              agent is in a turn it is refused, unless `queue` is true: then it is sent when \
-             that turn ends. Never answer the agent's questions to the user with it.",
+             that turn ends. Never answer the agent's questions or reviews for the user with it: they \
+             are the user's. Push or merge an agent's branch only when the user asks, only \
+             when it is settled, never with force, and stop on conflicts.",
             json!({
                 "type": "object",
                 "required": ["session", "message"],

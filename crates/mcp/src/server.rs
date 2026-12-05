@@ -46,7 +46,9 @@ pub(crate) const INSTRUCTIONS: &str = "Coqo is the desktop editor the user works
      name, without types). Paths are absolute or relative to a \
      workspace root; \
      lines and columns are 1-based. Other tools here come from Coqo mods and say when to use \
-     them.";
+     them. With list_projects and start_agent you orchestrate agents in other worktrees: never \
+     answer their questions or reviews, the user does; their notes arrive as prompts, so do not \
+     poll; push or merge their branches only when the user asks, never with force.";
 
 /// Serves the registry's tools to one agent.
 #[derive(Clone)]

@@ -155,7 +155,7 @@ impl OrchestratorTool for CreateWorktree {
                 worktree opens in Coqo in the background, so it doesn't take over the user's \
                 window. `project` is a project id or name from `list_projects`; it is \
                 required from a Home chat and defaults to your own project elsewhere. Returns \
-                the worktree's path and workspace."
+                the worktree's path and workspace. One worktree per independent task."
                 .to_owned(),
             input_schema: schema(json!({
                 "type": "object",
@@ -276,8 +276,8 @@ impl OrchestratorTool for RemoveWorktree {
                 `path`. It never forces: the main worktree and a locked one are refused, and \
                 so is one a session is working in, or waiting on the user in, or one with \
                 uncommitted changes or unpushed commits. Then nothing is removed and the \
-                reason is returned; only the user can remove it anyway, in Coqo. The branch \
-                stays. `project` is a project id or name from `list_projects`; it is required \
+                reason is returned; only the user can remove it anyway, in Coqo. Remove a \
+                worktree only after its work is merged. The branch stays. `project` is a project id or name from `list_projects`; it is required \
                 from a Home chat and defaults to your own project elsewhere."
                 .to_owned(),
             input_schema: schema(json!({
