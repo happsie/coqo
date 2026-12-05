@@ -13,10 +13,12 @@
 //!
 //! - [`read`]: `list_projects`, `list_agents`, `agent_status` (#989).
 //! - [`worktrees`]: `create_worktree`, `remove_worktree` (#990).
+//! - [`agents`]: `start_agent`, `send_to_agent` (#991).
 //!
 //! [`team`] gathers the projects, worktrees and sessions in a scope, for
 //! every tool that needs them.
 
+pub mod agents;
 pub mod read;
 pub mod scope;
 pub mod team;
@@ -35,6 +37,7 @@ use serde_json::{Map, Value};
 
 use crate::git::GitService;
 use crate::mcp_tools::{DaemonTool, McpToolService, ToolFuture};
+use crate::settings::SettingsService;
 use crate::skeletons::SkeletonService;
 use crate::workspace::WorkspaceService;
 pub use scope::{ProjectKey, Reach, Scope};
@@ -53,6 +56,11 @@ pub struct Orchestrator {
     pub git: Arc<GitService>,
     /// Skeletons, for each session's stage.
     pub skeletons: Arc<SkeletonService>,
+    /// Settings, such as `agents.max_children`.
+    pub settings: Arc<SettingsService>,
+    /// What `start_agent` and `send_to_agent` keep: who may start agents
+    /// without asking, and follow-ups waiting for a turn to end.
+    pub children: agents::Children,
 }
 
 impl Orchestrator {
@@ -62,12 +70,15 @@ impl Orchestrator {
         sessions: SessionManager,
         git: Arc<GitService>,
         skeletons: Arc<SkeletonService>,
+        settings: Arc<SettingsService>,
     ) -> Arc<Self> {
         Arc::new(Self {
             workspaces,
             sessions,
             git,
             skeletons,
+            settings,
+            children: agents::Children::default(),
         })
     }
 
@@ -156,4 +167,5 @@ pub fn add(mcp: &McpToolService, cx: &Arc<Orchestrator>, tool: impl Orchestrator
 pub fn register(mcp: &McpToolService, cx: &Arc<Orchestrator>) {
     read::register(mcp, cx);
     worktrees::register(mcp, cx);
+    agents::register(mcp, cx);
 }

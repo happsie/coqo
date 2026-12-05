@@ -63,6 +63,9 @@ pub const UPDATES_CHANNEL: &str = "updates.channel";
 /// `home.folder`: the folder Home chats run in; empty for `<data
 /// dir>/home` (ADR 0057).
 pub const HOME_FOLDER: &str = crate::home::FOLDER;
+/// `agents.max_children`: how many children one chat may have that are
+/// not done or ended (ADR 0057).
+pub const AGENTS_MAX_CHILDREN: &str = crate::orchestrator::agents::MAX_CHILDREN;
 /// `mods.check_for_updates`: the daemon checks installed git mods' upstream
 /// for new commits, at start and daily (ADR 0055). It never updates a mod.
 pub const MODS_CHECK_FOR_UPDATES: &str = "mods.check_for_updates";
@@ -179,11 +182,23 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
     // Its fields come with the providers: `coqo_agents::register_provider`
     // adds each one's `agents.<id>.auto_compact_at` (#602). Ordered with
     // the agents' own sections ("Claude Code").
+    // `agents.max_children` is read by `start_agent` at every start
+    // (ADR 0057).
     cx.register_settings(
         SettingsSection::new("agents".parse()?, "Agents")
             .with_description("Settings every agent has, by agent. The chat reads them live.")
             .with_order(30),
-        std::iter::empty(),
+        [Setting::integer(
+            AGENTS_MAX_CHILDREN.parse()?,
+            "Agents one chat may start",
+            crate::orchestrator::agents::DEFAULT_MAX_CHILDREN,
+        )
+        .with_bounds(Some(1.0), Some(20.0))
+        .with_description(
+            "How many agents one chat may have started that are still working or waiting. \
+             Each one runs its own agent process.",
+        )
+        .user_only()],
     )?;
     // Read by the inbox's poller before every poll (#104).
     cx.register_settings(

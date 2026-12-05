@@ -20,7 +20,8 @@
 //!
 //! Anything else (deletes, moves, fetches, MCP tools, …) is always asked,
 //! except the `coqo-editor` tools in [`ALWAYS_ALLOWED`]: the orchestrator's
-//! read-only tools (ADR 0057), which Coqo allows without asking.
+//! read-only tools and the two that ask the user themselves (ADR 0057),
+//! which Coqo allows without asking.
 //! A reject rule wins over an allow rule. A rule answers with the matching
 //! option by kind (`allow_once`, else `allow_always`; `reject_once`, else
 //! `reject_always`), never by position, and asks if there is none.
@@ -36,10 +37,19 @@ use serde_json::Value;
 
 /// `coqo-editor` tools whose permission requests Coqo answers with *allow*
 /// itself, by the harness's full tool name (`mcp__coqo-editor__<tool>`).
-/// The orchestrator's read-only tools (ADR 0057): they read what the user
-/// sees in Coqo anyway, and are limited to the caller's scope by the daemon.
+/// The orchestrator's tools (ADR 0057): the read-only ones read what the
+/// user sees in Coqo anyway, and are limited to the caller's scope by the
+/// daemon. `start_agent` asks the user with a card of its own, so the
+/// harness's request would be a second card for the same start, and
+/// `send_to_agent` only reaches the caller's own children.
 /// Mods' tools can't take these names (theirs have a `__`).
-pub(crate) const ALWAYS_ALLOWED: &[&str] = &["list_projects", "list_agents", "agent_status"];
+pub(crate) const ALWAYS_ALLOWED: &[&str] = &[
+    "list_projects",
+    "list_agents",
+    "agent_status",
+    "start_agent",
+    "send_to_agent",
+];
 
 /// Whether the call is to one of [`ALWAYS_ALLOWED`].
 pub(crate) fn always_allowed(facts: &ToolFacts) -> bool {
@@ -952,7 +962,7 @@ mod tests {
             assert!(always_allowed(&named(None, &full)), "{full}");
         }
         for name in [
-            "mcp__coqo-editor__start_agent",
+            "mcp__coqo-editor__create_worktree",
             "mcp__coqo-editor__list_projects_x",
             "mcp__other__list_projects",
             "mcp__coqo-editor-x__list_projects",

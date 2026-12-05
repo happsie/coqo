@@ -4043,6 +4043,16 @@ export type PendingSignIn = {
   verificationUri: string;
 };
 
+/** The body of a permission card Coqo asks with ([`PermissionRequest::detail`]). The request's `title` stays the whole question in plain text, for alerts and lists. */
+export type PermissionDetail = {
+  /** A block shown in mono and collapsed to a few lines, such as the prompt the new agent gets. */
+  body?: string | null;
+  /** What the request is about, which `title` ends with: the card shows it in mono (`coqo · parser-split`). */
+  subject?: string | null;
+  /** A line under the title, such as the new agent's title. */
+  text?: string | null;
+};
+
 /** One answer to a permission request. */
 export type PermissionOption = {
   /** Option id, passed back in the outcome. */
@@ -4073,6 +4083,8 @@ export type PermissionOutcome = {
 
 /** The agent asks the user to allow something, usually a tool call. */
 export type PermissionRequest = {
+  /** What the card shows besides its title, for a request Coqo itself makes rather than the agent (`SessionManager::ask`), such as the orchestrator's "Start an agent in `coqo · parser-split`" (ADR 0057). */
+  detail?: PermissionDetail | null;
   /** Id within the session, for `sessions/respondPermission`. */
   id: PermissionRequestId;
   /** The possible answers. */

@@ -1187,7 +1187,9 @@ fn mcp_call(id: &str, tool: &str) -> [Step; 2] {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_orchestrators_read_only_tools_are_allowed_without_asking() {
-    // ADR 0057: reading the team never asks; every other MCP tool does.
+    // ADR 0057: reading the team never asks, and neither does the harness
+    // for the two tools that ask the user themselves (#991); every other
+    // MCP tool does.
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("app");
     std::fs::create_dir_all(&root).unwrap();
@@ -1197,10 +1199,14 @@ async fn the_orchestrators_read_only_tools_are_allowed_without_asking() {
     add_workspace(&db, &root);
     let stop = || Step::Stop(StopReason::EndTurn);
     let mut read = Vec::new();
-    for (i, tool) in ["list_projects", "list_agents", "agent_status"]
-        .into_iter()
-        .enumerate()
-    {
+    let tools = [
+        "list_projects",
+        "list_agents",
+        "agent_status",
+        "start_agent",
+        "send_to_agent",
+    ];
+    for (i, tool) in tools.into_iter().enumerate() {
         read.extend(mcp_call(&format!("r{i}"), tool));
     }
     read.push(stop());
@@ -1228,16 +1234,117 @@ async fn the_orchestrators_read_only_tools_are_allowed_without_asking() {
         "no card and no needs_permission: {:?}",
         events.iter().map(|e| kind(&e.event)).collect::<Vec<_>>()
     );
-    assert_eq!(
-        provider.outcomes(),
-        [allow_once(), allow_once(), allow_once()]
-    );
+    assert_eq!(provider.outcomes(), vec![allow_once(); tools.len()]);
 
     prompt(&client, &id, "make a worktree").await.unwrap();
     wait_for(&client, &id, |s| {
         s.info.state == AgentState::NeedsPermission
     })
     .await;
+}
+
+/// The options a daemon card offers in these tests.
+fn daemon_ask() -> PermissionAsk {
+    let option = |id: &str, kind| PermissionOption {
+        id: id.into(),
+        name: id.into(),
+        kind,
+    };
+    PermissionAsk {
+        title: "Start an agent in app · main".into(),
+        tool_call: None,
+        options: vec![
+            option("allow_once", PermissionOptionKind::AllowOnce),
+            option("reject_once", PermissionOptionKind::RejectOnce),
+        ],
+        questions: Vec::new(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_daemon_asks_in_a_chat_like_an_agent_does() {
+    // ADR 0057 (#991): `SessionManager::ask` shows a permission card in the
+    // chat, the session waits, and the answer comes back to the daemon.
+    let provider = ScriptedProvider::new();
+    let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+    let client = d.connect().await;
+    let id = create(&client).await.id;
+    let mut sub = subscribe(&client, &id, Some(0)).await;
+    let detail = PermissionDetail {
+        subject: Some("app · main".into()),
+        text: Some("Split the parser".into()),
+        body: Some("Move the lexer into its own module.".into()),
+    };
+
+    let manager = d.manager.clone();
+    let (asked_id, asked_detail) = (id.clone(), detail.clone());
+    let asking = tokio::spawn(async move {
+        manager
+            .ask(&asked_id, daemon_ask(), Some(asked_detail))
+            .await
+    });
+    let events = until(&mut sub, |u| {
+        matches!(u, SessionUpdate::PermissionRequested(_))
+    })
+    .await;
+    let Some(SessionUpdate::PermissionRequested(request)) = events.last().map(|e| &e.event) else {
+        panic!("no card: {events:?}");
+    };
+    assert_eq!(request.title, "Start an agent in app · main");
+    assert_eq!(request.detail.as_ref(), Some(&detail));
+    assert_eq!(request.suggested_rule, None, "never remembered as a rule");
+    let waiting = wait_for(&client, &id, |s| {
+        s.info.state == AgentState::NeedsPermission
+    })
+    .await;
+    assert_eq!(waiting.pending_permissions.len(), 1);
+    client
+        .request::<RespondPermission>(RespondPermissionParams {
+            session: id.clone(),
+            request_id: request.id,
+            outcome: PermissionOutcome::Selected {
+                option_id: "allow_once".into(),
+            },
+            remember: false,
+        })
+        .await
+        .unwrap();
+    let outcome = tokio::time::timeout(TIMEOUT, asking)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        outcome,
+        PermissionOutcome::Selected {
+            option_id: "allow_once".into()
+        }
+    );
+    // Outside a turn, the session is back where it was, not `working`.
+    assert_eq!(snapshot(&client, &id).await.info.state, AgentState::Idle);
+    assert!(provider.outcomes().is_empty(), "the agent was never asked");
+
+    // Taken back when the asker gives up: the card closes, the wait ends.
+    let manager = d.manager.clone();
+    let asked_id = id.clone();
+    let asking = tokio::spawn(async move { manager.ask(&asked_id, daemon_ask(), None).await });
+    until(&mut sub, |u| {
+        matches!(u, SessionUpdate::PermissionRequested(_))
+    })
+    .await;
+    asking.abort();
+    until(&mut sub, |u| {
+        matches!(
+            u,
+            SessionUpdate::PermissionResolved {
+                outcome: PermissionOutcome::Cancelled,
+                ..
+            }
+        )
+    })
+    .await;
+    let after = wait_for(&client, &id, |s| s.info.state == AgentState::Idle).await;
+    assert!(after.pending_permissions.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
