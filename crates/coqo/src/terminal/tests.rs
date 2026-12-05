@@ -41,6 +41,8 @@ struct Fake {
     calls: RefCell<Vec<Call>>,
     spawned: RefCell<Vec<SpawnParams>>,
     feeds: RefCell<Vec<(TerminalId, mpsc::UnboundedSender<Update>)>>,
+    /// Make `spawn` fail with this.
+    spawn_error: RefCell<Option<String>>,
 }
 
 impl Fake {
@@ -70,7 +72,11 @@ impl TerminalBackend for Fake {
         self.calls.borrow_mut().push(Call::Spawn);
         self.spawned.borrow_mut().push(params.clone());
         let (tx, rx) = oneshot::channel();
-        let _ = tx.send(Ok(info(ID, params.size)));
+        let result = match self.spawn_error.borrow().clone() {
+            Some(error) => Err(error),
+            None => Ok(info(ID, params.size)),
+        };
+        let _ = tx.send(result);
         rx
     }
     fn attach(&self, id: TerminalId) -> mpsc::UnboundedReceiver<Update> {
@@ -248,6 +254,19 @@ fn prompt_screen() -> Screen {
         ],
         (2, 2),
     )
+}
+
+#[test]
+fn a_terminal_that_cannot_start_says_so() {
+    let mut h = open_with(MemoryLayoutStore::default());
+    *h.fake.spawn_error.borrow_mut() = Some("no such program".into());
+    h.dock(|_, window, cx| {
+        let dock = cx.entity();
+        super::open_new(&dock, window, cx);
+    });
+    h.cx.run_until_parked();
+    assert!(h.cx.has_pending_prompt(), "the failure is shown");
+    assert!(h.dock(|dock, _, _| dock.active_tab().is_none()));
 }
 
 #[test]

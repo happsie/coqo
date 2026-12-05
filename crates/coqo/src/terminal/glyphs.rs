@@ -104,7 +104,9 @@ pub fn plan(span: &Span, fonts: &dyn Coverage) -> Vec<Piece> {
             }
             Kind::Drawn => Piece::Drawn { col, ch: c },
             Kind::Symbol => {
-                let cells = if !span.wide && groups.next_if_eq(&" ").is_some() {
+                let cells = if span.wide {
+                    step
+                } else if groups.next_if_eq(&" ").is_some() {
                     2
                 } else {
                     1
@@ -363,7 +365,7 @@ mod tests {
             matches!(c, '\u{00A0}'..='\u{024F}' | '\u{2190}'..='\u{2193}')
         }
         fn in_symbols_font(&self, c: char) -> bool {
-            matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0001}'..='\u{F1AF0}' | '\u{23FB}')
+            matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0001}'..='\u{F1AF0}' | '\u{23FB}' | '\u{26A1}')
         }
     }
 
@@ -582,6 +584,19 @@ mod tests {
 
     /// Material Design icons sit in the supplementary private-use plane;
     /// symbols outside the private-use areas still come from the symbols font.
+    #[test]
+    fn wide_symbol_glyphs_advance_two_cells() {
+        let pieces = plan(&span(0, "\u{26A1}\u{26A1}", true));
+        let cols: Vec<u16> = pieces
+            .iter()
+            .map(|p| match p {
+                Piece::Symbol { col, .. } | Piece::Glyph { col, .. } => *col,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(cols, vec![0, 2]);
+    }
+
     #[test]
     fn symbols_font_icons_anywhere_use_it() {
         let pieces = plan(&span(0, "\u{F08DB}\u{23FB}", false));

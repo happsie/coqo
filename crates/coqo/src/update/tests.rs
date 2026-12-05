@@ -391,6 +391,32 @@ fn a_development_build_offers_no_install() {
 }
 
 #[test]
+fn another_action_while_installing_changes_nothing() {
+    let ui = Ui::open(
+        Install::App {
+            app: "/Users/you/Applications/Coqo.app".into(),
+        },
+        ready(),
+    );
+    ui.cx.update(|cx| {
+        ui.updates.update(cx, |u, _| {
+            u.set_busy_for_tests(Some(Busy::Installing));
+        });
+        ui.updates.update(cx, |u, cx| {
+            u.check(cx);
+            u.install(cx);
+            u.restart_now(cx);
+        });
+    });
+    let (busy, error) = ui.cx.read(|cx| {
+        let u = ui.updates.read(cx);
+        (u.busy(), u.error().map(str::to_owned))
+    });
+    assert_eq!(busy, Some(Busy::Installing));
+    assert_eq!(error, None, "the later actions did nothing");
+}
+
+#[test]
 fn restart_now_warns_while_turns_run() {
     let mut ui = Ui::open(
         Install::App {
