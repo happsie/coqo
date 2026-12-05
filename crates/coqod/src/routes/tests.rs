@@ -129,6 +129,7 @@ pub(crate) fn context_with(dir: &Path, agent: ScriptedProvider) -> DaemonContext
         git_hosts: Default::default(),
         mod_host: crate::mods::HostConfig::default(),
         exit_work: crate::lifecycle::ExitWork::default(),
+        mod_api: crate::mods::ApiServer::default(),
     }
 }
 

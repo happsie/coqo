@@ -9,8 +9,8 @@
 //!
 //! These types are what mod authors build against: the schema test writes
 //! them into `protocol/schema/coqo-mod.schema.json` and
-//! `protocol/ts/coqo-mod.ts`. The allowlisted methods come with #928,
-//! `status/set` with the status items.
+//! `protocol/ts/coqo-mod.ts`. What a mod may call is [`crate::modapi`];
+//! `status/set` comes with the status items.
 //!
 //! **Views** (#927): coqod opens a view instance with [`ViewOpen`] when the
 //! first window shows it and closes it with [`ViewClose`] when the last
@@ -280,6 +280,8 @@ pub struct ShutdownResult {}
 /// Params of `log`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+// `LogParams` in the mod schema is `git/log`'s, which the mod API has.
+#[cfg_attr(test, schemars(rename = "ModLogParams"))]
 #[serde(rename_all = "camelCase")]
 pub struct LogParams {
     /// How much it matters.

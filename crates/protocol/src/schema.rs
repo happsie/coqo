@@ -1614,16 +1614,104 @@ fn schema_files_are_up_to_date() {
     check_or_bless("protocol/schema/walkthrough.schema.json", &walkthrough);
     let skeleton = serde_json::to_string_pretty(&skeleton_schema()).unwrap() + "\n";
     check_or_bless("protocol/schema/skeleton.schema.json", &skeleton);
-    let (mod_doc, mod_defs) = mod_schema();
+    let (mod_doc, mod_defs, api) = mod_schema();
     let mod_json = serde_json::to_string_pretty(&mod_doc).unwrap() + "\n";
     check_or_bless("protocol/schema/coqo-mod.schema.json", &mod_json);
-    check_or_bless("protocol/ts/coqo-mod.ts", &mod_typescript(&mod_defs));
+    check_or_bless("protocol/ts/coqo-mod.ts", &mod_typescript(&mod_defs, &api));
+}
+
+/// One method or topic of the mod API, as the mod schema lists it.
+struct ModApiEntry {
+    entry: Entry,
+    permission: &'static str,
+}
+
+/// The `$defs` names `schema` refers to.
+fn refs(schema: &Value, out: &mut Vec<String>) {
+    match schema {
+        Value::Object(obj) => {
+            if let Some(name) = obj
+                .get("$ref")
+                .and_then(Value::as_str)
+                .and_then(|r| r.strip_prefix("#/$defs/"))
+            {
+                out.push(name.to_owned());
+            }
+            obj.values().for_each(|v| refs(v, out));
+        }
+        Value::Array(items) => items.iter().for_each(|v| refs(v, out)),
+        _ => {}
+    }
+}
+
+/// The mod API (`modapi::ALLOWLIST`): each entry's params and result as the
+/// protocol schema has them (the mod-only methods' own), with the
+/// definitions they use and no others.
+fn mod_api() -> (Vec<ModApiEntry>, Map<String, Value>) {
+    use crate::modapi::{self, AllowedKind};
+    let mut g = SchemaSettings::draft2020_12().into_generator();
+    let mut all = entries(&mut g);
+    all.push(request::<modapi::SecretGet>(
+        &mut g,
+        "mod→coqod",
+        "The value the mod stored under `name` in the keychain, or null.",
+    ));
+    all.push(request::<modapi::SecretSet>(
+        &mut g,
+        "mod→coqod",
+        "Store a value under `name` in the keychain, replacing what was there.",
+    ));
+    all.push(request::<modapi::SecretDelete>(
+        &mut g,
+        "mod→coqod",
+        "Delete the value stored under `name` in the keychain.",
+    ));
+    let defs = g.take_definitions(true);
+    let mut picked = Vec::new();
+    for allowed in modapi::ALLOWLIST {
+        let kind = match allowed.kind {
+            AllowedKind::Method | AllowedKind::Mod => "request",
+            AllowedKind::Topic => "topic",
+        };
+        let at = all
+            .iter()
+            .position(|e| e.name == allowed.name && e.kind == kind)
+            .unwrap_or_else(|| panic!("`{}` isn't in the schema as a {kind}", allowed.name));
+        let mut entry = all.swap_remove(at);
+        if kind == "request" {
+            entry.direction = "mod→coqod";
+        }
+        picked.push(ModApiEntry {
+            entry,
+            permission: allowed.permission,
+        });
+    }
+    // Only the definitions the picked entries reach.
+    let mut queue = Vec::new();
+    for e in &picked {
+        refs(&e.entry.params, &mut queue);
+        refs(e.entry.result.as_ref().unwrap_or(&Value::Null), &mut queue);
+    }
+    let mut used = Map::new();
+    while let Some(name) = queue.pop() {
+        if used.contains_key(&name) {
+            continue;
+        }
+        let schema = defs
+            .get(&name)
+            .unwrap_or_else(|| panic!("no definition `{name}`"))
+            .clone();
+        refs(&schema, &mut queue);
+        used.insert(name, schema);
+    }
+    (picked, used)
 }
 
 /// The schema of what a mod sends and receives: the view tree, its actions
-/// and `view/event`'s payload, and the stdio messages (`initialize`,
-/// `shutdown`, `log`, `view/*` and `command/run`; ADR 0055).
-fn mod_schema() -> (Value, Map<String, Value>) {
+/// and `view/event`'s payload, the stdio messages (`initialize`,
+/// `shutdown`, `log`, `view/*` and `command/run`; ADR 0055), and the mod
+/// API (`x-methods`: what a mod may call, with the permission each needs).
+fn mod_schema() -> (Value, Map<String, Value>, Vec<ModApiEntry>) {
     use crate::modview::{ViewAction, ViewEvent, ViewNode};
     use crate::modwire::{
         ActionResult, CommandRunParams, InitializeParams, InitializeResult, LogParams,
@@ -1645,23 +1733,55 @@ fn mod_schema() -> (Value, Map<String, Value>) {
     g.subschema_for::<ViewEventParams>();
     g.subschema_for::<CommandRunParams>();
     g.subschema_for::<ActionResult>();
-    let defs = canonical(Value::Object(g.take_definitions(true)));
+    g.subschema_for::<crate::modapi::ModForbidden>();
+    let mut defs = g.take_definitions(true);
+    let (api, api_defs) = mod_api();
+    for (name, schema) in api_defs {
+        match defs.get(&name) {
+            Some(own) => assert_eq!(
+                own, &schema,
+                "`{name}` means two things in the mod schema; rename one"
+            ),
+            None => {
+                defs.insert(name, schema);
+            }
+        }
+    }
+    let defs = canonical(Value::Object(defs));
     let defs = defs.as_object().unwrap().clone();
+    let methods: Map<String, Value> = api
+        .iter()
+        .map(|a| {
+            let e = &a.entry;
+            let mut m = json!({
+                "kind": e.kind,
+                "direction": e.direction,
+                "description": e.doc,
+                "permission": a.permission,
+                "params": e.params,
+            });
+            let key = if e.kind == "topic" { "event" } else { "result" };
+            m[key] = e.result.clone().unwrap_or(Value::Null);
+            (e.name.to_owned(), m)
+        })
+        .collect();
     let doc = json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$comment": "Generated from crates/protocol by `COQO_BLESS=1 cargo test -p coqo-protocol schema`. Do not edit.",
         "title": "Coqo mod protocol",
+        "x-methods": canonical(Value::Object(methods)),
         "$defs": defs,
     });
-    (doc, defs)
+    (doc, defs, api)
 }
 
-fn mod_typescript(defs: &Map<String, Value>) -> String {
+fn mod_typescript(defs: &Map<String, Value>, api: &[ModApiEntry]) -> String {
     let mut out = String::from(
         "// SPDX-License-Identifier: Apache-2.0\n\
          // Generated from crates/protocol by `COQO_BLESS=1 cargo test -p coqo-protocol schema`.\n\
-         // Do not edit. Types for mods: the view tree, its actions, and the stdio\n\
-         // messages (`initialize`, `shutdown`, `log`, `view/*`, `command/run`).\n\n",
+         // Do not edit. Types for mods: the view tree, its actions, the stdio\n\
+         // messages (`initialize`, `shutdown`, `log`, `view/*`, `command/run`)\n\
+         // and the mod API.\n\n",
     );
     for (name, schema) in defs {
         if let Some(d) = schema.get("description").and_then(Value::as_str) {
@@ -1669,7 +1789,65 @@ fn mod_typescript(defs: &Map<String, Value>) -> String {
         }
         let _ = writeln!(out, "export type {name} = {};\n", ts_type(schema));
     }
+    out.push_str(
+        "/** The mod API: requests a mod may send, with the permission each needs. */\n\
+         export interface ModRequests {\n",
+    );
+    for a in api.iter().filter(|a| a.entry.kind == "request") {
+        let e = &a.entry;
+        let _ = writeln!(
+            out,
+            "  /** {} */\n  \"{}\": {{ permission: \"{}\"; params: {}; result: {} }};",
+            e.doc,
+            e.name,
+            a.permission,
+            ts_type(&e.params),
+            ts_type(e.result.as_ref().unwrap())
+        );
+    }
+    out.push_str(
+        "}\n\n/** Topics a mod may subscribe to (`coqo/subscribe`), with the permission each needs. */\n\
+         export interface ModTopics {\n",
+    );
+    for a in api.iter().filter(|a| a.entry.kind == "topic") {
+        let e = &a.entry;
+        let _ = writeln!(
+            out,
+            "  /** {} */\n  \"{}\": {{ permission: \"{}\"; params: {}; event: {} }};",
+            e.doc,
+            e.name,
+            a.permission,
+            ts_type(&e.params),
+            ts_type(e.result.as_ref().unwrap())
+        );
+    }
+    out.push_str("}\n");
     out
+}
+
+#[test]
+fn the_mod_schema_lists_the_mod_api() {
+    use crate::modapi::{ALLOWLIST, AllowedKind};
+    let (doc, _, _) = mod_schema();
+    let methods = doc["x-methods"].as_object().unwrap();
+    assert_eq!(methods.len(), ALLOWLIST.len());
+    for allowed in ALLOWLIST {
+        let m = &methods[allowed.name];
+        assert_eq!(m["permission"], allowed.permission, "{}", allowed.name);
+        let kind = if allowed.kind == AllowedKind::Topic {
+            "topic"
+        } else {
+            "request"
+        };
+        assert_eq!(m["kind"], kind, "{}", allowed.name);
+        assert!(m["params"].is_object(), "{}", allowed.name);
+    }
+    // Every reference resolves inside the file.
+    let mut used = Vec::new();
+    refs(&doc, &mut used);
+    for name in used {
+        assert!(doc["$defs"].get(&name).is_some(), "no definition `{name}`");
+    }
 }
 
 /// The schema of what agents propose (`propose_skeleton`, served as the MCP

@@ -382,8 +382,28 @@ impl Client {
     ) -> Result<Subscription<T>, ProtocolError> {
         let params = serde_json::to_value(&params)
             .map_err(|e| ProtocolError::conversion(format!("params of {}", T::NAME), e))?;
+        self.subscribe_named(T::NAME, params, since).await
+    }
+
+    /// Subscribe to the topic named `topic` with untyped params; its events
+    /// stay JSON. For passing a subscription on as it is (the mod API).
+    pub async fn subscribe_raw(
+        &self,
+        topic: &str,
+        params: Value,
+        since: Option<u64>,
+    ) -> Result<Subscription<AnyTopic>, ProtocolError> {
+        self.subscribe_named(topic, params, since).await
+    }
+
+    async fn subscribe_named<T: Topic>(
+        &self,
+        topic: &str,
+        params: Value,
+        since: Option<u64>,
+    ) -> Result<Subscription<T>, ProtocolError> {
         let request = SubscribeParams {
-            topic: T::NAME.to_owned(),
+            topic: topic.to_owned(),
             params,
             since,
         };
@@ -587,6 +607,16 @@ fn on_event(state: &State, outgoing: &mpsc::WeakSender<Message>, p: EventParams)
             subs.remove(&p.subscription);
         }
     }
+}
+
+/// Whatever topic [`Client::subscribe_raw`] was given: its params and
+/// events are plain JSON.
+#[derive(Debug)]
+pub enum AnyTopic {}
+impl Topic for AnyTopic {
+    const NAME: &'static str = "(a topic by name)";
+    type Params = Value;
+    type Event = Value;
 }
 
 /// A live subscription: a [`Stream`] of sequenced, typed events.

@@ -21,6 +21,7 @@
 //! | `{"serve": {}}` | Until stdin ends (then exit 0): answer `shutdown` with `{}`, never `initialize`, echo other requests' params |
 //! | `{"hang": {}}` | Sleep until killed, reading nothing |
 //! | `{"views": {…}}` | Until stdin ends (then exit 0): draw views and answer events and commands, below |
+//! | `{"call": {"method", "params"?, "as", "count"?}}` | Send `count` (default 1) requests, then wait for every answer, reporting each |
 //!
 //! `views` logs `got <method> <params>` (a `log` notification) for every
 //! message it reads, before it does anything else with it, so a test waits
@@ -34,8 +35,15 @@
 //!   `id` or the command is `exitOn`;
 //! - `shutdown`: answers `{}`.
 //!
+//! `call` reports what coqod tells it in `log` notifications at `info`,
+//! which the tests read on `mods/log`: `answer <as> {"result": …}` or
+//! `answer <as> {"error": …}` for each answer, `event <params>` for each
+//! `coqo/event`, `ended <params>` for each `coqo/subscriptionEnded`. While
+//! it waits for answers, and while it serves, it answers coqod's requests
+//! as `serve` does, and reports events the same way.
+//!
 //! Every process of a mod reads the script again, so a test changes what
-//! the next one does by writing the file. #928 adds steps.
+//! the next one does by writing the file.
 
 use std::io::{BufRead as _, Write as _};
 use std::path::PathBuf;
@@ -72,6 +80,19 @@ enum Step {
     Serve {},
     Hang {},
     Views(Box<Views>),
+    Call {
+        method: String,
+        #[serde(default)]
+        params: Value,
+        #[serde(rename = "as")]
+        label: String,
+        #[serde(default = "one")]
+        count: usize,
+    },
+}
+
+fn one() -> usize {
+    1
 }
 
 #[derive(Debug, Deserialize)]
@@ -114,6 +135,39 @@ fn send(message: &Value) -> std::io::Result<()> {
     out(&message.to_string())
 }
 
+/// A `log` line for the test to read.
+fn report(message: &str) -> std::io::Result<()> {
+    send(&json!({
+        "jsonrpc": "2.0",
+        "method": "log",
+        "params": { "level": "info", "message": message },
+    }))
+}
+
+/// Handle one message from coqod that isn't an answer to the mod's own
+/// requests: answer its requests as `serve` does, and report events.
+/// Returns the message when it is an answer, for the caller.
+fn handle(message: Value) -> std::io::Result<Option<Value>> {
+    let method = message["method"].as_str();
+    match (method, message.get("id")) {
+        (Some("initialize"), _) => {}
+        (Some(method), Some(id)) => {
+            let result = match method {
+                "shutdown" => json!({}),
+                _ => message.get("params").cloned().unwrap_or(Value::Null),
+            };
+            send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }))?;
+        }
+        (Some("coqo/event"), None) => report(&format!("event {}", message["params"]))?,
+        (Some("coqo/subscriptionEnded"), None) => {
+            report(&format!("ended {}", message["params"]))?;
+        }
+        (Some(_), None) => {}
+        (None, _) => return Ok(Some(message)),
+    }
+    Ok(None)
+}
+
 /// Wait for `initialize` and answer `{ api }`, saving its params to
 /// `save`. `false` when stdin ended first.
 fn initialize(
@@ -143,6 +197,7 @@ fn run() -> Result<ExitCode, String> {
     let steps: Vec<Step> = serde_json::from_str(&text).map_err(|e| format!("{script}: {e}"))?;
     let mut stdin = std::io::stdin().lock().lines();
     let io = |e: std::io::Error| e.to_string();
+    let mut next_id: i64 = 1;
     for step in steps {
         match step {
             Step::WriteEnv(path) => {
@@ -195,18 +250,46 @@ fn run() -> Result<ExitCode, String> {
                 for line in stdin.by_ref() {
                     let message: Value =
                         serde_json::from_str(&line.map_err(io)?).unwrap_or_default();
-                    let (Some(method), Some(id)) = (message["method"].as_str(), message.get("id"))
-                    else {
-                        continue;
-                    };
-                    let result = match method {
-                        "initialize" => continue,
-                        "shutdown" => json!({}),
-                        _ => message.get("params").cloned().unwrap_or(Value::Null),
-                    };
-                    send(&json!({ "jsonrpc": "2.0", "id": id, "result": result })).map_err(io)?;
+                    handle(message).map_err(io)?;
                 }
                 return Ok(ExitCode::SUCCESS);
+            }
+            Step::Call {
+                method,
+                params,
+                label,
+                count,
+            } => {
+                let mut waiting = std::collections::HashSet::new();
+                for _ in 0..count {
+                    send(&json!({
+                        "jsonrpc": "2.0",
+                        "id": next_id,
+                        "method": method,
+                        "params": params,
+                    }))
+                    .map_err(io)?;
+                    waiting.insert(next_id);
+                    next_id += 1;
+                }
+                while !waiting.is_empty() {
+                    let Some(line) = stdin.next() else {
+                        return Ok(ExitCode::SUCCESS);
+                    };
+                    let message: Value =
+                        serde_json::from_str(&line.map_err(io)?).unwrap_or_default();
+                    let Some(answer) = handle(message).map_err(io)? else {
+                        continue;
+                    };
+                    if !answer["id"].as_i64().is_some_and(|id| waiting.remove(&id)) {
+                        return Err(format!("an answer to a request it didn't send: {answer}"));
+                    }
+                    let outcome = match answer.get("error") {
+                        Some(error) => json!({ "error": error }),
+                        None => json!({ "result": answer["result"] }),
+                    };
+                    report(&format!("answer {label} {outcome}")).map_err(io)?;
+                }
             }
             Step::Hang {} => loop {
                 std::thread::park();

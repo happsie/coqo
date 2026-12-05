@@ -159,6 +159,9 @@ pub struct ModConn {
     closed: CancellationToken,
     /// Cancelled to close the mod's stdin.
     close_stdin: CancellationToken,
+    /// Set by a handler while it takes a request ([`Self::after_answer`]):
+    /// fired once the answer is written.
+    answered: Mutex<Option<oneshot::Sender<()>>>,
 }
 
 impl fmt::Debug for ModConn {
@@ -192,6 +195,7 @@ impl ModConn {
             next_id: AtomicI64::new(1),
             closed: CancellationToken::new(),
             close_stdin: CancellationToken::new(),
+            answered: Mutex::new(None),
         });
         tokio::spawn(write_lines(io.stdin, rx, conn.close_stdin.clone()));
         tokio::spawn(read_lines(Arc::clone(&conn), io.stdout, wiring));
@@ -219,6 +223,15 @@ impl ModConn {
     /// coqod did with what the mod sent, for the mod's author.
     pub fn log(&self, level: LogLevel, text: &str) {
         self.log.coqo(level, text);
+    }
+
+    /// For a [`ModHandler::request`] to call before it returns: resolves
+    /// once the answer to that request is written to the mod, so what must
+    /// follow the answer (a subscription's events) can wait for it.
+    pub fn after_answer(&self) -> oneshot::Receiver<()> {
+        let (tx, rx) = oneshot::channel();
+        *self.answered.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        rx
     }
 
     /// Whether the process is gone (its stdout ended).
@@ -381,6 +394,13 @@ impl ModConn {
             }
             Message::Request(Request { id, method, params }) => {
                 let answer = wiring.handler.request(self, method, params);
+                // Requests are read one at a time, so this is the handler's
+                // for this request.
+                let answered = self
+                    .answered
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
                 let conn = Arc::clone(self);
                 tokio::spawn(async move {
                     let outcome = answer.await;
@@ -388,6 +408,9 @@ impl ModConn {
                         id: Some(id),
                         outcome,
                     }));
+                    if let Some(answered) = answered {
+                        let _ = answered.send(());
+                    }
                 });
             }
         }

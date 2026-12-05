@@ -245,8 +245,8 @@ default = "cloud"
 
 - **Non-secret values:** the user's `settings.toml`, in the table `[mods."acme.jira"]`, written through the daemon's settings service like every other setting. Comments are kept, edits apply live, and a hand edit of the file works. Each mod's settings are a settings section registered when the mod is installed, with every field `FieldScope::User`. The settings id grammar gains one quoted segment for the mod id (`mods."acme.jira".host`).
 - **Never from a workspace.** A workspace's `.coqo/settings.toml` can't set a mod's settings, exactly as it can't set the theme (user-only fields are ignored there). Otherwise a cloned repository could point a Jira mod's host at an attacker's server and receive the token.
-- **Secret values:** only in the OS keychain, under `mod-setting.<id>.<key>`, apart from the `mod.<id>.<name>` keys the mod's own `keychain` calls use, so neither can reach the other. Never in `settings.toml`, the lock, logs, a view tree or any `mods/*` answer. The field shows "Not set" with **Set…**, or "Set" with **Replace…** and **Remove**. It never shows the value. The UI sends it once, with `mods/setSecretSetting { id, key, value }`; `mods/clearSecretSetting { id, key }` removes it. There is no method that reads it back.
-- **Removing a mod** deletes its `[mods."<id>"]` table and its `mod-setting.<id>.*` keychain entries, unless `keepData`.
+- **Secret values:** only in the OS keychain, under `mod-setting.<id>:<key>`, apart from the `mod.<id>:<name>` keys the mod's own `keychain` calls use, so neither can reach the other. Never in `settings.toml`, the lock, logs, a view tree or any `mods/*` answer. The field shows "Not set" with **Set…**, or "Set" with **Replace…** and **Remove**. It never shows the value. The UI sends it once, with `mods/setSecretSetting { id, key, value }`; `mods/clearSecretSetting { id, key }` removes it. There is no method that reads it back.
+- **Removing a mod** deletes its `[mods."<id>"]` table and its `mod-setting.<id>:*` keychain entries, unless `keepData`.
 
 **How the mod reads them.** `initialize` carries `settings`: every declared key with its value or default, secrets included, and `missing`: the required keys without a value. When the user changes one, coqod sends `settings/changed { settings, missing }` with the full set. A mod can't write its settings in api 1.
 
@@ -327,11 +327,11 @@ Applying exports the new commit into the store, moves the pin, keeps the old pin
 
 | Permission | Shown as | Methods (api 1) |
 |---|---|---|
-| `workspace.read` | workspace files | `workspace/list`, `workspace/get`, `fs/list`, `fs/stat`, `fs/read`, `fs/find`, `fs/changes` (topic), `search/run`, `symbols/search` |
+| `workspace.read` | workspace files | `workspace/list`, `workspace/get`, `fs/list`, `fs/stat`, `fs/read`, `fs/find`, `fs/changes` (topic), `search/run` (topic), `symbols/search` |
 | `git.read` | git | `git/status`, `git/untracked`, `git/diff`, `git/diffFiles`, `git/log`, `git/branches`, `git/blame`, `git/commitDetails`, `git/worktrees`, `git/changes` (topic) |
 | `agents.read` | agent chats | `sessions/list`, `sessions/get`, `sessions/changes` (topic) |
 | `editor.read` | open files and selection | `editor/getContext` |
-| `keychain` | keychain | `mod/secretGet`, `mod/secretSet`, `mod/secretDelete`: the OS keychain under the key `mod.<id>.<name>` only |
+| `keychain` | keychain | `mod/secretGet`, `mod/secretSet`, `mod/secretDelete`: the OS keychain under the key `mod.<id>:<name>` only |
 | `edits.propose` | **propose changes** | `mod/proposeEdit`, `mod/withdrawProposal` (below) |
 | `workspace.write` | **change workspace files** | `fs/create`, `fs/rename`, `fs/copy`, `fs/delete` (to the trash only), `fs/restore`, and `mod/writeFile` (below) |
 | `git.write` | **stage and commit** | `git/stage`, `git/unstage`, `git/commit` (not `amend`) |
@@ -494,6 +494,21 @@ Details settled while building views, events and commands (#927):
 - **`primitives`** is one flat list: the 15 node types and the 7 action types the renderer reads (`modview::NODE_TYPES`, `modview::ACTION_TYPES`). `open_settings` joins it when the renderer knows it.
 - **Timeouts** are `HostConfig::view_event_timeout` (10 s) and `command_timeout` (30 s).
 - **Commands with `tab`** open their tab in the UI without asking the mod; the UI doesn't call `mods/runCommand` for them. coqod would still send `command/run` if it did.
+
+Details settled while building the mod API (#928):
+
+- **One table.** The allowlist is `coqo_protocol::modapi::ALLOWLIST`: name, kind (a router method, a router topic, or a mod-only `mod/…` method) and permission. It lives in the protocol crate so the schema test can write it into `coqo-mod.schema.json` as `x-methods`, each with its `permission`, params and result (or event), taken from the protocol schema with only the definitions they use; `coqo-mod.ts` gets `ModRequests` and `ModTopics`. The gate is `coqod::mods::api` (`ModApi`). A pin test in coqod checks every entry against the daemon's real router: a method is a method route, a topic a topic route, a `mod/…` method no route; no entry is never-allowlisted; every permission is the ADR's. Adding a method is one table line.
+- **`search/run` is a topic** (its results stream), so a mod subscribes to it, and it counts towards the 32 subscriptions.
+- **Never allowlisted** is `modapi::NEVER_ALLOWLISTED` (a name ending in `/` covers everything under it) plus every `sessions/…` method other than `sessions/list`, `sessions/get` and `sessions/changes`: the rest drive a session. A topic asked for as a method, or a method as a topic, is not in the API either.
+- **Refusals:** `MOD_FORBIDDEN` with `data: { method, permission? }` (`ModForbidden`); the message names the permission when the method is in the API ("`fs/read` needs the `workspace.read` permission, which this mod wasn't granted") and says "isn't something a mod may call" otherwise. The mod's log gets "Refused: …" once per method and process, for its author. `MOD_BUSY` isn't logged.
+- **Dispatch:** one in-process connection to the daemon's server per mod process, opened on its first call, with the daemon token, so the router answers as it answers the UI and sees every workspace. It isn't a client: mods still don't keep the daemon busy. The daemon sets the server once it built it (`DaemonContext::mod_api`) and clears it when it stops serving, so the router → host → API → server cycle doesn't keep a stopped daemon's services alive (#859).
+- **Subscriptions** are the server's own: the mod gets the server's subscription id, then `coqo/event` and, when the daemon ends one, `coqo/subscriptionEnded`. Events never come before the answer that gave the id (`ModConn::after_answer`). `coqo/unsubscribe` ends one of the mod's own. When the process goes, its subscriptions and its connection end with it, and its log says "Ended 2 subscriptions: git/changes, fs/changes".
+- **Limits are per process:** 64 requests waiting for an answer (every request counts, keychain ones too) and 32 subscriptions, those being set up included.
+- **`initialize`'s `methods`** are the allowlisted names the grant opens, in the table's order, then `coqo/subscribe` and `coqo/unsubscribe` when one of them is a topic.
+- **The keychain key is `mod.<id>:<name>`**: the keychain's `<namespace>:<name>` form with the namespace `mod.<id>`. Ids have dots, so a name joined with a dot could reach another mod's keys (`acme` + `jira.token` = `acme.jira` + `token`); the `:` keeps them apart. Names are `^[a-z0-9_.-]{1,64}$` without `..`, which also keeps out every key Coqo uses (they have a `:` in the name). Mod settings' secrets (#944) use `mod-setting.<id>:<key>` the same way. Results carry values as `Secret`s; an empty value is the keychain's `INVALID_SECRET_KEY`.
+- **In the handler slot:** `ModApi` is the `api` of #927's `ModDispatch`: it gets every request (anything not allowlisted is refused there), `initialize`'s `methods`, and the notifications that aren't `view/render`, which it ignores.
+- **For #938:** a write is an `ALLOWLIST` entry with its permission (the `modapi` constants gain the write ones; the pin test already accepts them), and its path check goes in the API's request handling (`api.rs`) after the gate grants the call and before it is dispatched, answering `MOD_FORBIDDEN` with the reason. Its `mod/…` methods are served in `own` in `api.rs`, as the keychain's are.
+- The `log` notification's params are `ModLogParams` in the mod schema, because `LogParams` there is `git/log`'s.
 
 ### The view tree
 

@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use coqo_mods::Permission;
+use coqo_protocol::RouteKind;
+use coqo_protocol::methods::codes;
+use coqo_protocol::modapi::{ALLOWLIST, AllowedKind, never_allowlisted};
+
+use super::*;
+
+fn launch(granted: &[Permission]) -> ModLaunch {
+    let manifest = coqo_mods::manifest::parse(
+        r#"
+api = 1
+id = "me.test"
+name = "Test"
+version = "0.1.0"
+description = "A test."
+run = ["true"]
+"#,
+    )
+    .manifest
+    .expect("a valid manifest");
+    ModLaunch {
+        id: "me.test".into(),
+        dir: PathBuf::from("/nowhere"),
+        data_dir: PathBuf::from("/nowhere/data"),
+        manifest: Arc::new(manifest),
+        granted: granted.to_vec(),
+        consent_sha256: "0".repeat(64),
+    }
+}
+
+fn data(e: &ErrorObject) -> ModForbidden {
+    serde_json::from_value(e.data.clone().expect("data")).unwrap()
+}
+
+/// The ADR's permissions: the reads this task built, then the writes
+/// (#938, #939), which add their entries to the same table.
+const ADR_PERMISSIONS: [&str; 10] = [
+    "workspace.read",
+    "git.read",
+    "agents.read",
+    "editor.read",
+    "keychain",
+    "edits.propose",
+    "workspace.write",
+    "git.write",
+    "questions.write",
+    "alerts.raise",
+];
+
+/// The pin (ADR 0055, "Testing"): every allowlisted name is a route of the
+/// daemon's router of the right kind (or a mod-only method, which isn't a
+/// route), none is on the never-allowlisted list, and every permission is
+/// one of the ADR's.
+#[tokio::test]
+async fn every_allowlisted_name_is_a_real_route_of_its_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = crate::routes::tests::context(dir.path());
+    let routes = crate::routes::router(&ctx).unwrap().routes();
+    for allowed in ALLOWLIST {
+        let kinds: Vec<RouteKind> = routes
+            .iter()
+            .filter(|r| r.name == allowed.name)
+            .map(|r| r.kind)
+            .collect();
+        let expected = match allowed.kind {
+            AllowedKind::Method => vec![RouteKind::Method],
+            AllowedKind::Topic => vec![RouteKind::Topic],
+            AllowedKind::Mod => vec![],
+        };
+        assert_eq!(kinds, expected, "{allowed:?}");
+        if allowed.kind == AllowedKind::Mod {
+            assert!(allowed.name.starts_with("mod/"), "{allowed:?}");
+        }
+        assert!(!never_allowlisted(allowed.name), "{allowed:?}");
+        assert!(ADR_PERMISSIONS.contains(&allowed.permission), "{allowed:?}");
+        assert!(
+            Permission::from_id(allowed.permission).is_some(),
+            "{allowed:?}"
+        );
+    }
+    // The never list names real routes, so it means something.
+    for never in [
+        "secrets/set",
+        "settings/set",
+        "sessions/prompt",
+        "questions/ask",
+    ] {
+        assert!(routes.iter().any(|r| r.name == never), "{never}");
+    }
+}
+
+#[test]
+fn granted_calls_pass_the_gate_and_others_are_forbidden() {
+    let reads = launch(&[Permission::GitRead]);
+    let Ok(Gate::Call(allowed)) = gate("git/status", &reads) else {
+        panic!("git/status is granted");
+    };
+    assert_eq!(allowed.permission, "git.read");
+    assert_eq!(gate("coqo/subscribe", &reads), Ok(Gate::Subscribe));
+    assert_eq!(gate("coqo/unsubscribe", &reads), Ok(Gate::Unsubscribe));
+
+    // Allowlisted, not granted: names the permission.
+    let e = gate("fs/read", &reads).unwrap_err();
+    assert_eq!(e.code, codes::MOD_FORBIDDEN);
+    assert_eq!(
+        data(&e),
+        ModForbidden {
+            method: "fs/read".into(),
+            permission: Some("workspace.read".into()),
+        }
+    );
+    assert!(e.message.contains("`workspace.read`"), "{}", e.message);
+
+    // Never allowlisted, or unknown: no permission opens them.
+    let all = launch(&Permission::ALL);
+    for name in [
+        "secrets/list",
+        "settings/set",
+        "sessions/prompt",
+        "terminal/write",
+        "no/such",
+    ] {
+        let e = gate(name, &all).unwrap_err();
+        assert_eq!(e.code, codes::MOD_FORBIDDEN, "{name}");
+        assert_eq!(data(&e).permission, None, "{name}");
+    }
+    // A topic isn't a method, and a method isn't a topic.
+    assert!(gate("git/changes", &all).is_err());
+    assert!(check("git/status", &all, true).is_err());
+    assert!(check("git/changes", &all, true).is_ok());
+    assert!(check("git/changes", &reads, true).is_ok());
+    assert!(check("fs/changes", &reads, true).is_err());
+}
+
+#[test]
+fn initialize_lists_what_the_grant_opens() {
+    assert_eq!(methods(&launch(&[])), Vec::<String>::new());
+    assert_eq!(
+        methods(&launch(&[Permission::EditorRead])),
+        ["editor/getContext"]
+    );
+    assert_eq!(
+        methods(&launch(&[Permission::Keychain])),
+        ["mod/secretGet", "mod/secretSet", "mod/secretDelete"]
+    );
+    let git = methods(&launch(&[Permission::GitRead]));
+    assert_eq!(git.first().map(String::as_str), Some("git/status"));
+    assert!(git.contains(&"git/changes".to_owned()), "{git:?}");
+    assert_eq!(
+        &git[git.len() - 2..],
+        ["coqo/subscribe", "coqo/unsubscribe"]
+    );
+    assert!(!git.iter().any(|m| m.starts_with("fs/")), "{git:?}");
+}
+
+#[test]
+fn keychain_keys_stay_in_the_mods_namespace() {
+    assert_eq!(
+        secret_key("acme.jira", "token").unwrap().as_str(),
+        "mod.acme.jira:token"
+    );
+    // A dotted name can't reach another mod's keys: `acme` + `jira.token`
+    // is not `acme.jira` + `token`.
+    assert_eq!(
+        secret_key("acme", "jira.token").unwrap().as_str(),
+        "mod.acme:jira.token"
+    );
+    for bad in ["..", "a..b", "github:github.com", "../token", "Token", ""] {
+        let e = secret_key("acme.jira", bad).unwrap_err();
+        assert_eq!(e.code, codes::MOD_FORBIDDEN, "{bad}");
+    }
+}
+
+#[test]
+fn in_flight_calls_are_bounded() {
+    let in_flight = InFlight::default();
+    let mut waiting: Vec<Waiting> = (0..MAX_IN_FLIGHT)
+        .map(|_| in_flight.enter().expect("room"))
+        .collect();
+    assert!(in_flight.enter().is_none(), "one over the limit");
+    assert!(in_flight.enter().is_none(), "still over");
+    waiting.pop();
+    let one_more = in_flight.enter();
+    assert!(one_more.is_some(), "one answered, one more fits");
+    assert!(in_flight.enter().is_none(), "and no other");
+}
