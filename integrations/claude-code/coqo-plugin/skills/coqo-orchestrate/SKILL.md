@@ -30,7 +30,7 @@ Give it a short `title`. If the user denies the card, don't retry: ask what they
 
 ## 3. Wait for wake notes; never poll
 
-Coqo wakes you. When a child is done, waits for the user or fails, a note comes as your next prompt, such as "Agent *Split the parser* (coqo · parser-split) is done: 4 of 4 criteria met." After starting children, report and end your turn. Never loop on `list_agents` or `agent_status`, and never sleep. Use `agent_status {session}` when a note needs detail or the user asks. `await_agent {sessions, until, timeout_s}` holds your turn open: use it only when Coqo can't wake you (a terminal-mode chat) or the user asks you to wait.
+Coqo wakes you. When a child is done, asks the user something, is blocked, fails or is closed, a note comes as your next prompt, such as "Agent *Split the parser* (coqo · parser-split) is done: 4 of 4 criteria met." After starting children, report and end your turn. Never loop on `list_agents` or `agent_status`, and never sleep. Use `agent_status {session}` when a note needs detail or the user asks. `await_agent {sessions, until, timeout_s}` holds your turn open: use it only when Coqo can't wake you (a terminal-mode chat) or the user asks you to wait.
 
 ## 4. Never stand in for the user
 
