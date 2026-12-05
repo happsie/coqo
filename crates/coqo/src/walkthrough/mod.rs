@@ -95,8 +95,20 @@ pub struct OpenWalkthrough {
 /// Where the player's keys apply.
 pub const KEY_CONTEXT: &str = "WalkthroughPlayer";
 
+/// The walkthrough actions every workbench window handles.
+fn window_actions(
+    el: coqo_ui::gpui::Stateful<coqo_ui::gpui::Div>,
+    cx: &mut coqo_ui::gpui::Context<crate::shell::Shell>,
+) -> coqo_ui::gpui::Stateful<coqo_ui::gpui::Div> {
+    use coqo_ui::gpui::InteractiveElement as _;
+    el.on_action(cx.listener(|shell, action: &OpenWalkthrough, window, cx| {
+        open_action(shell.dock(), action, window, cx)
+    }))
+}
+
 /// Register the `walkthrough` tab kind and bind the player's keys.
 pub fn init(cx: &mut App) {
+    crate::shell::window_actions::register(cx, "walkthrough", window_actions);
     use crate::commands::Command;
     let command = |id: &'static str, title: &'static str, action: Box<dyn Action>| {
         Command::new_boxed(id, title, "Walkthrough", action).context(KEY_CONTEXT)

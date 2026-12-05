@@ -194,9 +194,41 @@ const NEW_CHAT_KEY: &str = "cmd-shift-n";
 #[cfg(not(target_os = "macos"))]
 const NEW_CHAT_KEY: &str = "ctrl-shift-n";
 
+/// The chat actions every workbench window handles.
+fn window_actions(
+    el: coqo_ui::gpui::Stateful<coqo_ui::gpui::Div>,
+    cx: &mut coqo_ui::gpui::Context<crate::shell::Shell>,
+) -> coqo_ui::gpui::Stateful<coqo_ui::gpui::Div> {
+    use coqo_ui::gpui::InteractiveElement as _;
+    el.on_action(
+        cx.listener(|shell, _: &NewChat, window, cx| {
+            new_chat(shell.dock().downgrade(), window, cx)
+        }),
+    )
+    .on_action(cx.listener(|shell, location: &OpenLocation, window, cx| {
+        open_location(shell.dock().downgrade(), location, window, cx)
+    }))
+    .on_action(cx.listener(|shell, action: &RunInTerminal, window, cx| {
+        run_in_terminal(shell.dock(), action, window, cx)
+    }))
+    .on_action(cx.listener(|shell, action: &OpenTerminal, window, cx| {
+        open_terminal(shell.dock(), action, window, cx)
+    }))
+    .on_action(cx.listener(|shell, action: &AskAgent, window, cx| {
+        ask_agent(shell.dock(), action, window, cx)
+    }))
+    .on_action(cx.listener(|shell, action: &StartFromChat, window, cx| {
+        start_from(shell.dock().downgrade(), action, window, cx)
+    }))
+    .on_action(cx.listener(|shell, _: &ReopenLastChat, window, cx| {
+        reopen_last(shell.dock().downgrade(), window, cx)
+    }))
+}
+
 /// Register the `chat` tab kind, the chat list and the keys. Call after the
 /// daemon and workspaces are initialised.
 pub fn init(cx: &mut App) {
+    crate::shell::window_actions::register(cx, "chat", window_actions);
     crate::commands::register(
         cx,
         [

@@ -10,7 +10,9 @@
 //! found", a tab with unsaved edits keeps them). Each window saves its
 //! layout and republishes the editor context agents see.
 
-use coqo_protocol::methods::workspace::{RootId, WorkspaceId};
+use std::path::PathBuf;
+
+use coqo_protocol::methods::workspace::{RootId, WorkspaceId, WorkspaceInfo};
 use coqo_ui::gpui::{App, AppContext as _, Entity, EventEmitter, Global};
 
 /// A file operation that succeeded. Paths are root-relative.
@@ -91,6 +93,24 @@ pub fn moved_path(path: &str, from: &str, to: &str) -> Option<String> {
         return None;
     }
     Some(format!("{to}{}", &path[from.len()..]))
+}
+
+/// The folder `path` is in (`""` for the root).
+pub fn parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+/// The last component of `path`.
+pub fn base_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The absolute path of root-relative `path` under `root` of `info`.
+pub fn absolute(info: &WorkspaceInfo, root: RootId, path: &str) -> Option<PathBuf> {
+    let root = info.roots.iter().find(|r| r.id == root)?;
+    let mut abs = PathBuf::from(&root.path);
+    abs.extend(path.split('/').filter(|c| !c.is_empty()));
+    Some(abs)
 }
 
 #[cfg(test)]

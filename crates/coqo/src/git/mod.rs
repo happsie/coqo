@@ -56,6 +56,8 @@ pub const PANE: &str = "git";
 /// the `git-diff` tab kind, the git commands (fetch, pull and push among
 /// them) and the file tree's status letters.
 pub fn init(cx: &mut App) {
+    crate::shell::window_actions::register(cx, "git.network", |el, _| network::on_actions(el));
+    crate::shell::window_actions::register(cx, "git.history", history::on_actions);
     decorations::init(cx);
     network::init(cx);
     history::init(cx);

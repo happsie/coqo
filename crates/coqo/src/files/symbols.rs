@@ -24,25 +24,16 @@ use coqo_ui::{
     widgets::Icon,
 };
 
-use super::finder::open_file;
+use super::finder::{location_id, open_file, parse_item_id, retry_while_indexing, root_names};
 use crate::{
     commands::{PaletteItem, PaletteProvider, PaletteScope, palette},
     daemon::Daemon,
-    workspace::Workspaces,
 };
 
 /// The palette prefix of the symbol mode.
 pub const PALETTE_PREFIX: &str = "@";
 /// How many symbols a query lists.
 const LIMIT: u32 = 60;
-/// While the daemon is still building the index, ask again this many
-/// times, as the finder does. No pause between asks: the daemon holds each
-/// `symbols/search` for up to two seconds while the index is built, and
-/// answers as soon as it is. (A timer here runs on the UI's clock, which a
-/// test's executor moves only while it blocks, so in a test the search
-/// could wait forever: #651.)
-const INDEXING_RETRIES: usize = 40;
-
 /// Register the symbol mode. Called by [`super::init`].
 pub fn init(cx: &mut App) {
     palette::register_provider(cx, Rc::new(SymbolsProvider::default()));
@@ -72,23 +63,20 @@ pub fn kind_icon(kind: SymbolKind) -> Icon {
 
 /// The item id of a symbol: root, 1-based line and column, and path.
 fn item_id(s: &SymbolMatch) -> SharedString {
-    format!(
-        "{}\u{1f}{}\u{1f}{}\u{1f}{}",
-        s.root.0,
-        s.range.start.line + 1,
-        s.range.start.character + 1,
-        s.path
+    location_id(
+        s.root,
+        Some(s.range.start.line + 1),
+        Some(s.range.start.character + 1),
+        &s.path,
     )
-    .into()
 }
 
-/// What [`item_id`] encoded.
-fn parse_item_id(id: &str) -> Option<(RootId, u32, u32, String)> {
-    let mut parts = id.splitn(4, '\u{1f}');
-    let root = RootId(parts.next()?.parse().ok()?);
-    let line = parts.next()?.parse().ok().filter(|&l| l > 0)?;
-    let column = parts.next()?.parse().ok().filter(|&c| c > 0)?;
-    Some((root, line, column, parts.next()?.to_owned()))
+/// What [`item_id`] encoded: a symbol always has a line and a column.
+fn parse_symbol_id(id: &str) -> Option<(RootId, u32, u32, String)> {
+    match parse_item_id(id)? {
+        (root, Some(line), Some(column), path) => Some((root, line, column, path)),
+        _ => None,
+    }
 }
 
 /// A palette row for `s`; `roots` names the roots of a multi-root
@@ -107,23 +95,6 @@ fn row(s: &SymbolMatch, roots: &[(RootId, SharedString)]) -> PaletteItem {
         format!("in {} · {file}", s.container.join(".")).into()
     });
     item
-}
-
-/// The root names to show before paths, in a multi-root workspace.
-fn root_names(scope: &PaletteScope, cx: &App) -> Vec<(RootId, SharedString)> {
-    let Some(info) = Workspaces::for_handle(scope.window, cx)
-        .and_then(|w| w.read(cx).current().cloned())
-        .filter(|info| Some(&info.id) == scope.workspace.as_ref())
-    else {
-        return Vec::new();
-    };
-    if info.roots.len() < 2 {
-        return Vec::new();
-    }
-    info.roots
-        .into_iter()
-        .map(|r| (r.id, r.name.into()))
-        .collect()
 }
 
 /// The symbol mode. See the module docs.
@@ -178,22 +149,9 @@ impl PaletteProvider for SymbolsProvider {
             limit: Some(LIMIT),
         };
         cx.spawn(async move |cx| {
-            let mut found = Vec::new();
-            for attempt in 0..=INDEXING_RETRIES {
-                let call = cx.update(|cx| daemon.read(cx).request::<sm::Search>(params.clone()));
-                match call.await {
-                    Ok(result) => {
-                        found = result.symbols;
-                        if !result.indexing || attempt == INDEXING_RETRIES {
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("coqo: symbols/search failed: {e}");
-                        break;
-                    }
-                }
-            }
+            let found =
+                retry_while_indexing::<sm::Search>(&daemon, params, |r| r.indexing, cx).await;
+            let found = found.map(|r| r.symbols).unwrap_or_default();
             found.iter().map(|s| row(s, &roots)).collect()
         })
     }
@@ -225,7 +183,7 @@ impl SymbolsProvider {
         let (Some(workspace), Some(dock)) = (scope.workspace.as_ref(), scope.dock.upgrade()) else {
             return;
         };
-        let Some((root, line, column, path)) = parse_item_id(&item.id) else {
+        let Some((root, line, column, path)) = parse_symbol_id(&item.id) else {
             return;
         };
         open_file(
@@ -279,7 +237,7 @@ mod tests {
             Some("in CheckoutService · src/shop/CheckoutService.java")
         );
         assert_eq!(
-            parse_item_id(&r.id),
+            parse_symbol_id(&r.id),
             Some((RootId(2), 10, 17, "src/shop/CheckoutService.java".into()))
         );
         let roots = [(RootId(1), "api".into()), (RootId(2), "web".into())];

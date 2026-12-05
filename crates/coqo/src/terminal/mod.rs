@@ -62,6 +62,18 @@ struct Terminals {
 
 impl Global for Terminals {}
 
+/// The terminal actions every workbench window handles (registered by
+/// [`crate::shell::init`]).
+pub fn window_actions(
+    el: coqo_ui::gpui::Stateful<coqo_ui::gpui::Div>,
+    cx: &mut coqo_ui::gpui::Context<crate::shell::Shell>,
+) -> coqo_ui::gpui::Stateful<coqo_ui::gpui::Div> {
+    use coqo_ui::gpui::InteractiveElement as _;
+    el.on_action(cx.listener(|shell, _: &NewTerminal, window, cx| {
+        open_new(shell.dock(), window, cx);
+    }))
+}
+
 /// Enable terminal tabs, backed by `backend`. Without this, saved terminal
 /// tabs are kept as placeholders and `NewTerminal` does nothing.
 pub fn init(backend: Rc<dyn TerminalBackend>, cx: &mut App) {

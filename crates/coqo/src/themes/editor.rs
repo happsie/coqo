@@ -9,6 +9,11 @@
 //! again and the theme re-applied. **Reset** removes the key, so the base's
 //! colour (zen dark or light, by the theme's base) applies. A text colour
 //! under 4.5:1 on any background says its worst pair.
+//!
+//! The file is written and the folder read off the UI thread (a home folder
+//! can be slow), one batch at a time: what is changed while a batch is
+//! being written waits for it, the latest value per key, so typing a name
+//! writes the file a couple of times rather than once per keystroke.
 
 use std::path::PathBuf;
 
@@ -17,7 +22,7 @@ use coqo_ui::{
     gpui::{
         self, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
         FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-        StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+        StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
         prelude::FluentBuilder as _, px, relative,
     },
     input::{PromptInput, PromptInputEvent},
@@ -111,6 +116,16 @@ pub enum EditorEvent {
     Close,
 }
 
+/// A key to write to the theme file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct KeyWrite {
+    /// The table (`colors`, `syntax`), or `None` for the top level.
+    table: Option<&'static str>,
+    key: &'static str,
+    /// `None` removes the key.
+    value: Option<String>,
+}
+
 /// The editor of theme `id`.
 pub struct ThemeEditor {
     id: String,
@@ -118,6 +133,15 @@ pub struct ThemeEditor {
     name: Entity<PromptInput>,
     fields: Vec<(Field, Entity<PromptInput>)>,
     error: Option<String>,
+    /// Writes waiting for the batch being written: the latest per key.
+    queued: Vec<KeyWrite>,
+    /// The keys of the batch being written now.
+    writing: Vec<(Option<&'static str>, &'static str)>,
+    /// Whether [`Self::write_queued`]'s task runs: it takes what is queued
+    /// until nothing is.
+    writer_running: bool,
+    /// Writes the batches, one after the other, while there are any.
+    _writer: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -176,6 +200,10 @@ impl ThemeEditor {
             name,
             fields,
             error: None,
+            queued: Vec::new(),
+            writing: Vec::new(),
+            writer_running: false,
+            _writer: None,
             _subscriptions: subscriptions,
         }
     }
@@ -205,10 +233,71 @@ impl ThemeEditor {
         cx.try_global::<Themes>()?.find(&self.id)
     }
 
-    /// Write `key` = `value` (or remove it) and apply the result.
-    fn write(&mut self, table: Option<&str>, key: &str, value: Option<&str>, cx: &mut App) {
-        self.error = file::write_key(&self.path, table, key, value).err();
-        super::refresh(cx);
+    /// Write `key` = `value` (or remove it) and apply the result, off the
+    /// UI thread: in the next batch, or now if none is being written.
+    fn write(
+        &mut self,
+        table: Option<&'static str>,
+        key: &'static str,
+        value: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.queued.retain(|w| (w.table, w.key) != (table, key));
+        self.queued.push(KeyWrite { table, key, value });
+        if !self.writer_running {
+            self.write_queued(cx);
+        }
+    }
+
+    /// Whether `key` waits to be written or is being written: the theme
+    /// shown doesn't have its value yet.
+    fn pending(&self, table: Option<&'static str>, key: &'static str) -> bool {
+        self.writing.contains(&(table, key))
+            || self.queued.iter().any(|w| (w.table, w.key) == (table, key))
+    }
+
+    /// Write the queued batches in the background, one after the other,
+    /// reading the folder again after each.
+    fn write_queued(&mut self, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let dir = super::get(cx).dir;
+        self.writer_running = true;
+        self._writer = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let batch = this.update(cx, |this, _| {
+                    let batch = std::mem::take(&mut this.queued);
+                    this.writing = batch.iter().map(|w| (w.table, w.key)).collect();
+                    this.writer_running = !batch.is_empty();
+                    batch
+                });
+                let Ok(batch) = batch else { return };
+                if batch.is_empty() {
+                    return;
+                }
+                let (path, dir) = (path.clone(), dir.clone());
+                let (error, themes) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mut error = None;
+                        for w in &batch {
+                            error =
+                                file::write_key(&path, w.table, w.key, w.value.as_deref()).err();
+                        }
+                        (error, super::Themes::scan(&dir))
+                    })
+                    .await;
+                let shown = this.update(cx, |this, cx| {
+                    // Written: the theme shown has these values now.
+                    this.writing.clear();
+                    this.error = error;
+                    super::show_scan(themes, cx);
+                    cx.notify();
+                });
+                if shown.is_err() {
+                    return;
+                }
+            }
+        }));
     }
 
     fn typed(&mut self, field: Field, text: &str, cx: &mut Context<Self>) {
@@ -218,11 +307,12 @@ impl ThemeEditor {
         let Some(entry) = self.entry(cx) else {
             return;
         };
-        // Already its colour (the base's too: nothing to write).
-        if field.value(&entry.theme) == Some(color) {
+        // Already its colour (the base's too: nothing to write), unless
+        // another colour is on its way to the file.
+        if field.value(&entry.theme) == Some(color) && !self.pending(Some(field.table), field.key) {
             return;
         }
-        self.write(Some(field.table), field.key, Some(&color.hex()), cx);
+        self.write(Some(field.table), field.key, Some(color.hex()), cx);
         cx.notify();
     }
 
@@ -230,10 +320,11 @@ impl ThemeEditor {
         let Some(entry) = self.entry(cx) else {
             return;
         };
-        if name.is_empty() || entry.theme.name.as_ref() == name {
+        let unchanged = entry.theme.name.as_ref() == name && !self.pending(None, "name");
+        if name.is_empty() || unchanged {
             return;
         }
-        self.write(None, "name", Some(name), cx);
+        self.write(None, "name", Some(name.to_owned()), cx);
         cx.notify();
     }
 
@@ -242,7 +333,7 @@ impl ThemeEditor {
             Appearance::Light => "light",
             _ => "dark",
         };
-        self.write(None, "appearance", Some(value), cx);
+        self.write(None, "appearance", Some(value.to_owned()), cx);
         cx.notify();
     }
 

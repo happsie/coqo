@@ -299,9 +299,7 @@ impl FileEditor {
             self.close_popover(window, cx);
         }
         self.ask = None;
-        self.drop_file_step(cx);
-        self.drop_thread_card(cx);
-        self.drop_thread_composer(cx);
+        self.drop_shared_slot(cx);
         self.card_pending = None;
         let end = lines.end.max(lines.start + 1);
         let target = FileLines {
