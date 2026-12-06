@@ -33,7 +33,7 @@ use coqo_ui::{
 use super::{
     chrome::{ChromePart, GitChrome, NO_REPOSITORY},
     diff::{self, DiffTab},
-    model::{DiscardNotice, GitModel, GitModelEvent, RemoteOp, RootGit},
+    model::{DiscardNotice, GitModel, GitModelEvent, RemoteOp, RootGit, StashAction},
     pane::{GitPane, Group},
 };
 use crate::{
@@ -299,6 +299,54 @@ fn branches_and_stashes_from_the_git_pane() {
     ui.click(("git-stash-pop", 0usize));
     ui.wait_for("the pop", |ui| ui.rows(Group::Unstaged).len() == 1);
     assert_eq!(repo.read("README.md"), "changed\n");
+}
+
+/// `git/changes` can show a write's result before the write answers: a
+/// stash row's click made while a write is still in flight waits for it
+/// and then runs, instead of being dropped (#1080).
+#[test]
+fn a_stash_click_during_a_write_runs_when_the_write_ends() {
+    let (tmp, repo) = fixture_repo();
+    repo.write("README.md", "stashed\n");
+    repo.git(&["stash", "push"]);
+    repo.write("notes.txt", "new\n");
+    let mut ui = open_ui(repo.path().to_owned(), tmp);
+    ui.click("sidebar-git");
+    let pane = ui.pane();
+    let model = ui.cx.read(|cx| pane.read(cx).model().clone());
+    ui.wait_for("the stash and the new file", |ui| {
+        ui.cx.read(|cx| {
+            model
+                .read(cx)
+                .roots()
+                .first()
+                .is_some_and(|r| r.stashes.len() == 1)
+        }) && ui.rows(Group::Unstaged).len() == 1
+    });
+    let (root, stash) = ui.cx.read(|cx| {
+        let r = &model.read(cx).roots()[0];
+        (r.root, r.stashes[0].clone())
+    });
+    ui.cx.update(|cx| {
+        model.update(cx, |m, cx| {
+            m.stage(root, vec!["notes.txt".into()], cx);
+            assert!(m.is_busy());
+            m.stash(root, stash.index, stash.oid.clone(), StashAction::Pop, cx);
+        });
+    });
+    ui.wait_for("the pop after the stage", |ui| {
+        ui.cx
+            .read(|cx| model.read(cx).roots()[0].stashes.is_empty())
+    });
+    assert_eq!(repo.read("README.md"), "stashed\n");
+    assert_eq!(repo.git(&["stash", "list"]), "");
+    ui.wait_for("the staged file and the popped one", |ui| {
+        ui.rows(Group::Staged).len() == 1 && ui.rows(Group::Unstaged).len() == 1
+    });
+    assert_eq!(
+        ui.cx.read(|cx| model.read(cx).error().map(str::to_owned)),
+        None
+    );
 }
 
 #[test]
