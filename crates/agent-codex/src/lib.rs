@@ -29,6 +29,8 @@
 //!   configure the user's Codex, and Coqo neither reads nor sets them.
 //! - **Mode roles** ([`roles`]): Codex's `read-only` mode, by its id, for
 //!   shared code that must not know it (#640).
+//! - **The adapter's own shapes** ([`CodexExtensions`]): which MCP tool a
+//!   call is to, and a command's output as it runs, for the ACP host.
 //! - **Billing badge, modes, config options and commands** come from the
 //!   adapter through the ACP host: auth status reduced to kind, label and
 //!   plan (no email or workspace name), session modes, and the available
@@ -38,6 +40,7 @@
 use coqo_workspace_hack as _;
 
 pub mod detect;
+mod extensions;
 pub mod launch;
 mod provider;
 
@@ -47,6 +50,7 @@ use coqo_agents::register_provider;
 use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind, Setting, SettingsSection};
 use coqo_kernel::{KernelError, Registries};
 
+pub use extensions::CodexExtensions;
 pub use provider::{CodexOptions, CodexProvider, SIGN_IN_HOW, status};
 
 /// Who registers the provider and the `codex` settings.

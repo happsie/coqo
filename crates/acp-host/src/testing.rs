@@ -101,6 +101,15 @@
 //!   `background` and `subagent` send their tool calls with no `_meta`
 //!   (`tool`'s title is the name), and `usage` its `usage_update` with
 //!   none.
+//! - `FAKE_ACP_CODEX=1`: an agent shaped like the Codex ACP adapter
+//!   (2.13, ADR 0060): its modes are `read-only`, `workspace-write`,
+//!   `agent` ("Auto review", the current one) and `agent-full-access`;
+//!   `mcp <server> <tool>` and `tool <server>/<tool>` send the call titled
+//!   `<server>: <tool>` with `_meta.is_mcp_tool_call` and `rawInput:
+//!   {server, tool, arguments}`, and `mcp`'s permission request carries
+//!   only the call's id, kind and status; `bash` and `background` keep the
+//!   display terminals (the adapters share them) without `claudeCode`;
+//!   `subagent`'s calls have no parent; `usage` has no `_meta`.
 //! - `FAKE_ACP_NO_IMAGES=1`: `initialize` doesn't advertise
 //!   `promptCapabilities.image` (#745).
 //! - `FAKE_ACP_LOG=<file>`: appends one JSON line per event: `start` (argv
@@ -312,6 +321,21 @@ async fn ask(
     fields: acp::ToolCallUpdateFields,
     meta: Option<acp::Meta>,
 ) -> Result<Option<bool>, agent_client_protocol::Error> {
+    let request = fields.clone();
+    ask_with(cx, id, call_id, fields, meta, request).await
+}
+
+/// [`ask`], with `request` as the permission request's tool call instead of
+/// the whole call again (the Codex adapter's MCP approval refers to the
+/// call by id, with its kind and status only).
+async fn ask_with(
+    cx: &ConnectionTo<Client>,
+    id: &acp::SessionId,
+    call_id: &acp::ToolCallId,
+    fields: acp::ToolCallUpdateFields,
+    meta: Option<acp::Meta>,
+    request: acp::ToolCallUpdateFields,
+) -> Result<Option<bool>, agent_client_protocol::Error> {
     let mut call = acp::ToolCall::new(call_id.clone(), fields.title.clone().unwrap_or_default());
     call.meta = meta;
     call.kind = fields.kind.unwrap_or_default();
@@ -326,7 +350,7 @@ async fn ask(
     let answer = cx
         .send_request(acp::RequestPermissionRequest::new(
             id.clone(),
-            acp::ToolCallUpdate::new(call_id.clone(), fields),
+            acp::ToolCallUpdate::new(call_id.clone(), request),
             vec![
                 option("reject", "Reject", acp::PermissionOptionKind::RejectOnce),
                 option(
@@ -391,10 +415,16 @@ fn notify(cx: &ConnectionTo<Client>, id: &acp::SessionId, update: acp::SessionUp
 }
 
 /// The Claude adapter's `_meta` for a report of tool `name`, with `extra`
-/// keys beside `claudeCode`; `None` for a plain agent (`FAKE_ACP_PLAIN`).
+/// keys beside `claudeCode`; `None` for a plain agent (`FAKE_ACP_PLAIN`),
+/// and only the `extra` keys for one shaped like the Codex adapter
+/// (`FAKE_ACP_CODEX`).
 fn adapter_meta(name: &str, claude: Value, extra: Value) -> Option<acp::Meta> {
     if flag("FAKE_ACP_PLAIN") {
         return None;
+    }
+    if flag("FAKE_ACP_CODEX") {
+        // The Codex adapter: the display-terminal keys, and no `claudeCode`.
+        return extra.as_object().filter(|m| !m.is_empty()).cloned();
     }
     let mut code = json!({"toolName": name});
     if let (Some(code), Some(more)) = (code.as_object_mut(), claude.as_object()) {
@@ -672,6 +702,21 @@ fn subagent(cx: &ConnectionTo<Client>, id: &acp::SessionId, n: usize, descriptio
     );
 }
 
+/// A call to `tool` of MCP server `server` as the Codex adapter reports
+/// it: titled `<server>: <tool>`, with `rawInput: {server, tool,
+/// arguments}` and the marker `_meta.is_mcp_tool_call`.
+fn codex_mcp_call(server: &str, tool: &str) -> (acp::ToolCallUpdateFields, Option<acp::Meta>) {
+    let fields = acp::ToolCallUpdateFields::new()
+        .title(format!("{server}: {tool}"))
+        .kind(acp::ToolKind::Execute)
+        .status(acp::ToolCallStatus::Pending)
+        .raw_input(json!({"server": server, "tool": tool, "arguments": {}}));
+    (
+        fields,
+        json!({"is_mcp_tool_call": true}).as_object().cloned(),
+    )
+}
+
 fn modes() -> acp::SessionModeState {
     let mode = |id: &str, name: &str| acp::SessionMode::new(acp::SessionModeId::new(id), name);
     if flag("FAKE_ACP_PLAIN") {
@@ -681,6 +726,17 @@ fn modes() -> acp::SessionModeState {
                 mode("ask", "Ask first"),
                 mode("auto", "Auto"),
                 mode("architect", "Architect"),
+            ],
+        );
+    }
+    if flag("FAKE_ACP_CODEX") {
+        return acp::SessionModeState::new(
+            acp::SessionModeId::new("agent"),
+            vec![
+                mode("read-only", "Read-only"),
+                mode("workspace-write", "Workspace access"),
+                mode("agent", "Auto review"),
+                mode("agent-full-access", "Full access"),
             ],
         );
     }
@@ -887,7 +943,7 @@ async fn turn(
                     acp::UsageUpdate::new(1200, 200_000)
                         .cost(acp::Cost::new(0.25, "USD"))
                         .meta(
-                            (!flag("FAKE_ACP_PLAIN"))
+                            (!flag("FAKE_ACP_PLAIN") && !flag("FAKE_ACP_CODEX"))
                                 .then(|| {
                                     json!({"_claude/model": "fake-model", "email": "me@example.com"})
                                         .as_object()
@@ -970,13 +1026,26 @@ async fn turn(
                 // plain agent only titles it with the tool's name.
                 let (server, tool) = rest.split_once(' ').unwrap_or((rest, ""));
                 let call_id = acp::ToolCallId::new(format!("mcp-{n}"));
-                let fields = acp::ToolCallUpdateFields::new()
-                    .title(tool)
-                    .kind(acp::ToolKind::Other)
-                    .status(acp::ToolCallStatus::Pending)
-                    .raw_input(json!({}));
-                let meta = adapter_meta(&format!("mcp__{server}__{tool}"), json!({}), json!({}));
-                let status = match ask(&cx, &id, &call_id, fields, meta).await? {
+                let asked = if flag("FAKE_ACP_CODEX") {
+                    // The Codex adapter: the call names its server and tool
+                    // in `rawInput` under a marker in `_meta`, and the
+                    // approval refers to it by id.
+                    let (fields, meta) = codex_mcp_call(server, tool);
+                    let request = acp::ToolCallUpdateFields::new()
+                        .kind(acp::ToolKind::Execute)
+                        .status(acp::ToolCallStatus::Pending);
+                    ask_with(&cx, &id, &call_id, fields, meta, request).await?
+                } else {
+                    let fields = acp::ToolCallUpdateFields::new()
+                        .title(tool)
+                        .kind(acp::ToolKind::Other)
+                        .status(acp::ToolCallStatus::Pending)
+                        .raw_input(json!({}));
+                    let meta =
+                        adapter_meta(&format!("mcp__{server}__{tool}"), json!({}), json!({}));
+                    ask(&cx, &id, &call_id, fields, meta).await?
+                };
+                let status = match asked {
                     Some(true) => acp::ToolCallStatus::Completed,
                     Some(false) => acp::ToolCallStatus::Failed,
                     None => return Ok(acp::StopReason::Cancelled),
@@ -993,7 +1062,17 @@ async fn turn(
             "tool" => {
                 let mut call = acp::ToolCall::new(acp::ToolCallId::new(format!("tool-{n}")), rest);
                 call.status = acp::ToolCallStatus::Completed;
-                if !flag("FAKE_ACP_PLAIN") {
+                if flag("FAKE_ACP_CODEX") {
+                    // `tool <server>/<tool>` is an MCP server's tool; any
+                    // other name is one of Codex's own, with no `_meta`.
+                    if let Some((server, tool)) = rest.split_once('/') {
+                        let (fields, meta) = codex_mcp_call(server, tool);
+                        call.title = fields.title.unwrap_or_default();
+                        call.kind = acp::ToolKind::Execute;
+                        call.raw_input = fields.raw_input;
+                        call.meta = meta;
+                    }
+                } else if !flag("FAKE_ACP_PLAIN") {
                     call.meta = json!({"claudeCode": {"toolName": rest}})
                         .as_object()
                         .cloned();

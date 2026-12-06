@@ -464,11 +464,12 @@ impl Shared {
                     }
                     let mut ask = convert::permission(&req);
                     // The MCP tool it is about, as the agent's extensions
-                    // read it (the request may repeat the call's `_meta`).
-                    if let (Some(call), Some(meta)) =
-                        (ask.tool_call.as_mut(), req.tool_call.meta.as_ref())
-                    {
-                        call.mcp = self.extensions.tool_call_meta(meta).mcp;
+                    // read it (the request may repeat the call).
+                    if let Some(call) = ask.tool_call.as_mut() {
+                        call.mcp = self
+                            .extensions
+                            .tool_call(&convert::tool_call_report(&req.tool_call))
+                            .mcp;
                     }
                     if let Some(content) = ask.tool_call.as_mut().and_then(|t| t.content.as_mut()) {
                         self.map_terminal_content(&id, content);
