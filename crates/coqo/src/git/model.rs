@@ -168,6 +168,17 @@ pub enum StashAction {
     Drop,
 }
 
+/// A stash row's click made while a write was running: it runs when the
+/// write ends.
+#[derive(Clone, Debug)]
+struct QueuedStash {
+    workspace: WorkspaceId,
+    root: RootId,
+    index: u32,
+    oid: String,
+    action: StashAction,
+}
+
 /// What the last discard did, for the pane's note (with Undo when it moved
 /// untracked files to the trash).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -358,6 +369,8 @@ pub struct GitModel {
     history: Option<Entity<History>>,
     /// Writes in flight.
     busy: usize,
+    /// A stash click waiting for the writes in flight to end.
+    queued_stash: Option<QueuedStash>,
     /// The fetch, pull or push running now.
     remote: Option<RemoteRun>,
     /// What the last one did.
@@ -437,6 +450,7 @@ impl GitModel {
                     this.in_flight.clear();
                     this.stale.clear();
                     this.busy = 0;
+                    this.queued_stash = None;
                     this.remote = None;
                     cx.notify();
                 }
@@ -461,6 +475,7 @@ impl GitModel {
             notice: None,
             history,
             busy: 0,
+            queued_stash: None,
             remote: None,
             remote_notice: None,
             auto_fetch_error: None,
@@ -835,6 +850,7 @@ impl GitModel {
                         }
                     }
                 }
+                this.run_queued_stash(cx);
                 cx.notify();
             })
             .ok();
@@ -1041,6 +1057,7 @@ impl GitModel {
                     this.error = Some(format!("Couldn't restore from the trash: {err}"));
                 }
                 this.load(notice.root, Part::Status, cx);
+                this.run_queued_stash(cx);
                 cx.notify();
             })
             .ok();
@@ -1139,8 +1156,14 @@ impl GitModel {
 
     /// Apply, pop or drop `stash@{index}`, which must still be `oid` (the
     /// list shifts when a stash goes, so a row's index alone can name
-    /// another stash). Ignored while a write is running: a second click
-    /// would act on the list as it was before the first one finished.
+    /// another stash).
+    ///
+    /// While a write is running the click waits for it to end (one click;
+    /// more are ignored), so two git writes never race on the repository.
+    /// It is not dropped: `git/changes` can show a write's result, a new
+    /// stash row, before the write itself has answered, and a click on
+    /// that row must still act (#1080). If the write moved the stash, the
+    /// oid check refuses the click and the pane says so.
     pub fn stash(
         &mut self,
         root: RootId,
@@ -1149,12 +1172,45 @@ impl GitModel {
         action: StashAction,
         cx: &mut Context<Self>,
     ) {
-        if self.is_busy() {
-            return;
-        }
         let Some(workspace) = self.workspace.as_ref().map(|w| w.id.clone()) else {
             return;
         };
+        let click = QueuedStash {
+            workspace,
+            root,
+            index,
+            oid,
+            action,
+        };
+        if self.is_busy() {
+            self.queued_stash.get_or_insert(click);
+            return;
+        }
+        self.run_stash(click, cx);
+    }
+
+    /// Run the stash click that waited, once no write is in flight, if
+    /// the workspace it was made in is still shown.
+    fn run_queued_stash(&mut self, cx: &mut Context<Self>) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(click) = self.queued_stash.take() else {
+            return;
+        };
+        if self.workspace.as_ref().map(|w| &w.id) == Some(&click.workspace) {
+            self.run_stash(click, cx);
+        }
+    }
+
+    fn run_stash(&mut self, click: QueuedStash, cx: &mut Context<Self>) {
+        let QueuedStash {
+            workspace,
+            root,
+            index,
+            oid,
+            action,
+        } = click;
         let params = gm::StashParams {
             workspace,
             root,
