@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use coqo_acp_host::AgentCommand;
+use coqo_acp_host::npm;
 use coqo_agents::McpServer;
 use serde_json::{Map, Value, json};
 
@@ -143,17 +144,7 @@ pub fn cli_args(
 /// dependencies: those are the Agent SDK's bundled `claude` binaries, and
 /// the adapter runs the user's own `claude` instead.
 pub fn npm_install_args(adapter_dir: &Path) -> Vec<OsString> {
-    vec![
-        "install".into(),
-        "--prefix".into(),
-        adapter_dir.into(),
-        "--omit=optional".into(),
-        "--save-exact".into(),
-        "--no-fund".into(),
-        "--no-audit".into(),
-        "--loglevel=error".into(),
-        format!("{ADAPTER_PACKAGE}@{ADAPTER_VERSION}").into(),
-    ]
+    npm::install_args(adapter_dir, &format!("{ADAPTER_PACKAGE}@{ADAPTER_VERSION}"))
 }
 
 #[cfg(test)]
