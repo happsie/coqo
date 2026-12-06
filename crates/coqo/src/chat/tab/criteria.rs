@@ -9,6 +9,9 @@
 //! and its text; evidence is listed under it, and evidence with a file
 //! opens that file at its line.
 //!
+//! A criterion shows folded: one line, its text cut to fit. Clicking the
+//! line unfolds it to the whole text, the evidence and who marked it.
+//!
 //! The user can change a status by clicking its glyph (pending → met →
 //! failed → pending). That goes to the daemon as `sessions/setCriteria` with
 //! the daemon token, so the change is the user's: the agent sees it, marked
@@ -44,6 +47,14 @@ impl ChatTab {
     /// The session's acceptance criteria, newest info first.
     pub(crate) fn criteria<'a>(&'a self, cx: &'a coqo_ui::gpui::App) -> &'a [AcceptanceCriterion] {
         self.latest_info(cx).map_or(&[], |i| i.criteria.as_slice())
+    }
+
+    /// Unfold criterion `id`, or fold it again.
+    pub(crate) fn toggle_criterion(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.criteria_open.remove(id) {
+            self.criteria_open.insert(id.to_owned());
+        }
+        cx.notify();
     }
 
     /// The user marks criterion `id` with `status`.
@@ -139,32 +150,49 @@ impl ChatTab {
                         this.mark_criterion(id.clone(), next, cx);
                     }));
             }
+            let open = self.criteria_open.contains(&c.id);
+            let toggle_id = c.id.clone();
+            let title = div()
+                .id(("chat-criterion-title", n))
+                .test_support()
+                .flex()
+                .items_start()
+                .gap(px(8.))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_criterion(&toggle_id, cx);
+                }))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.blue.hsla())
+                        .child(SharedString::from(c.id.clone())),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(!open, |d| d.truncate())
+                        .child(SharedString::from(c.text.clone())),
+                )
+                .child(div().flex_none().pt(px(2.)).child(icon(
+                    if open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    px(12.),
+                    p.text_subtle.hsla(),
+                )));
             let mut body = div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(3.))
-                .child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .flex_none()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.blue.hsla())
-                                .child(SharedString::from(c.id.clone())),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(SharedString::from(c.text.clone())),
-                        ),
-                )
-                .when(by_user, |d| {
+                .child(title)
+                .when(open && by_user, |d| {
                     d.child(
                         div()
                             .id(("chat-criterion-by-user", n))
@@ -174,7 +202,8 @@ impl ChatTab {
                             .child("Marked by you"),
                     )
                 });
-            for (k, e) in c.evidence.iter().enumerate() {
+            let evidence = if open { c.evidence.as_slice() } else { &[] };
+            for (k, e) in evidence.iter().enumerate() {
                 let place = e.path.as_deref().map(|path| {
                     let shown = self.relative(path);
                     match e.line {

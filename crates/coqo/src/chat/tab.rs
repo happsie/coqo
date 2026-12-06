@@ -24,6 +24,7 @@ mod images;
 mod permission;
 mod question;
 mod queue;
+mod resize;
 mod skeletons;
 mod team;
 mod tools;
@@ -95,6 +96,11 @@ pub struct ChatTab {
     composer: Entity<PromptInput>,
     /// Entries the user expanded (tool calls, thoughts).
     expanded: HashSet<usize>,
+    /// Acceptance criteria the user unfolded, by id.
+    criteria_open: HashSet<String>,
+    /// The session panel's width; the user drags its left edge.
+    panel_width: coqo_ui::gpui::Pixels,
+    _save_panel_width: Option<Task<()>>,
     /// The last failed request, shown above the composer.
     error: Option<String>,
     focus: FocusHandle,
@@ -235,6 +241,9 @@ impl ChatTab {
             list,
             composer,
             expanded: HashSet::new(),
+            criteria_open: HashSet::new(),
+            panel_width: Self::stored_panel_width(window, cx),
+            _save_panel_width: None,
             error: None,
             focus: cx.focus_handle(),
             providers: Vec::new(),
@@ -1927,13 +1936,10 @@ impl ChatTab {
         // The cards stack at their own height; when they are taller than
         // the tab, the panel scrolls. (Cards that shrank to fit used to
         // paint over each other in a short window.)
-        div()
+        let scroller = div()
             .id("chat-session-panel")
             .test_support()
-            .flex_shrink(1.)
-            .w(px(300.))
-            .min_w_0()
-            .min_h_0()
+            .size_full()
             .overflow_y_scroll()
             .border_l_1()
             .border_color(p.surface.hsla())
@@ -1955,6 +1961,28 @@ impl ChatTab {
                     // Only once there is a rule to show or forget.
                     .when(!self.permissions.rules.is_empty(), |d| {
                         d.child(self.render_rules(cx))
+                    }),
+            );
+        // The left edge drags; the handle straddles the border.
+        div()
+            .relative()
+            .flex_shrink(1.)
+            .w(self.panel_width)
+            .min_w_0()
+            .min_h_0()
+            .child(scroller)
+            .child(
+                div()
+                    .id("chat-panel-handle")
+                    .test_support()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(-3.))
+                    .w(px(6.))
+                    .cursor_col_resize()
+                    .on_drag(resize::DraggedPanelEdge, |_, _, _, cx| {
+                        cx.new(|_| resize::EmptyDrag)
                     }),
             )
             .into_any_element()
@@ -2206,6 +2234,11 @@ impl Render for ChatTab {
                 }),
             )
             .on_file_drop_exit(cx.listener(|this, _, _, cx| this.drag_files_gone(cx)))
+            .on_drag_move(cx.listener(
+                |this, e: &DragMoveEvent<resize::DraggedPanelEdge>, window, cx| {
+                    this.resize_panel(e, window, cx)
+                },
+            ))
             // A row from the file tree is mentioned (#748).
             .on_drop(cx.listener(
                 |this, entry: &crate::files::tree::DraggedEntry, window, cx| {

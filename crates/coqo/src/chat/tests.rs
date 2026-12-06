@@ -3247,11 +3247,33 @@ fn acceptance_criteria_show_in_the_panel_and_the_user_can_mark_them() {
         assert!(window.try_find(("chat-criterion", 0usize)).is_some());
         assert!(window.try_find(("chat-criterion", 1usize)).is_some());
         assert!(window.try_find("chat-criteria-count").is_some());
+        // Folded: the title line only.
+        assert!(
+            window
+                .try_find(name("chat-criterion-evidence-0-0"))
+                .is_none()
+        );
+    });
+    // Clicking the title unfolds it to the evidence, and again folds it.
+    ui.frame(|window, cx| window.click(("chat-criterion-title", 0usize), cx));
+    ui.frame(|window, _| {
         assert!(
             window
                 .try_find(name("chat-criterion-evidence-0-0"))
                 .is_some()
         );
+    });
+    ui.frame(|window, cx| window.click(("chat-criterion-title", 0usize), cx));
+    ui.frame(|window, _| {
+        assert!(
+            window
+                .try_find(name("chat-criterion-evidence-0-0"))
+                .is_none()
+        );
+    });
+    ui.frame(|window, cx| window.click(("chat-criterion-title", 0usize), cx));
+    ui.frame(|window, cx| window.click(("chat-criterion-title", 1usize), cx));
+    ui.frame(|window, _| {
         assert!(
             window
                 .try_find(("chat-criterion-by-user", 1usize))
@@ -3294,6 +3316,32 @@ fn acceptance_criteria_show_in_the_panel_and_the_user_can_mark_them() {
     });
     next.notify_one();
     ui.wait_for("the end of the turn", |ui| !running(ui, &chat));
+}
+
+#[test]
+fn dragging_the_panel_edge_resizes_the_session_panel_within_limits() {
+    let fixture = Fixture::new(ScriptedProvider::new());
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    let panel = |ui: &mut Ui| ui.frame(|w, _| w.find("chat-session-panel").bounds().size.width);
+    assert_eq!(panel(&mut ui), px(300.));
+    let drag_to = |ui: &mut Ui, x: f32| {
+        let handle = ui.frame(|w, _| w.find("chat-panel-handle").bounds().center());
+        ui.frame(|w, cx| w.drag(handle, Point::new(px(x), handle.y), cx));
+        ui.cx.run_until_parked();
+    };
+    // Wider by 100 to the left.
+    let handle = ui.frame(|w, _| w.find("chat-panel-handle").bounds().center());
+    drag_to(&mut ui, f32::from(handle.x) - 100.);
+    assert!((panel(&mut ui) - px(400.)).abs() <= px(1.));
+    // No narrower than the minimum, no wider than the maximum.
+    drag_to(&mut ui, 1430.);
+    assert_eq!(panel(&mut ui), px(220.));
+    // Dragged all the way left, the transcript keeps its 320.
+    drag_to(&mut ui, 0.);
+    assert!(ui.cx.read(|cx| chat.read(cx).panel_width()) <= px(720.));
+    let transcript = ui.frame(|w, _| w.find("chat-transcript").bounds().size.width);
+    assert!((transcript - px(320.)).abs() <= px(1.), "{transcript:?}");
 }
 
 #[test]
