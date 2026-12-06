@@ -232,13 +232,22 @@ fn stage_a_file_and_commit_it_from_the_git_pane() {
     ui.frame(|window, cx| {
         input.update(cx, |i, cx| i.set_text("Expand the README", window, cx));
     });
+    // The daemon tells `git/changes` about a write before it answers it,
+    // so the pane can show a write's result while the write still counts
+    // as running. The Commit button is disabled until the stage's answer
+    // is in, and the message box is cleared by the commit's answer (#1085).
+    let model = ui.cx.read(|cx| pane.read(cx).model().clone());
+    ui.wait_for("the Commit button enabled", |ui| {
+        !ui.cx.read(|cx| model.read(cx).is_busy())
+    });
     ui.click("git-commit");
-    ui.wait_for("the commit", |ui| ui.rows(Group::Staged).is_empty());
+    ui.wait_for("the commit and the cleared message", |ui| {
+        ui.rows(Group::Staged).is_empty() && ui.cx.read(|cx| input.read(cx).text(cx)).is_empty()
+    });
     assert_eq!(
         repo.git(&["log", "-1", "--format=%s"]).trim(),
         "Expand the README"
     );
-    assert_eq!(ui.cx.read(|cx| input.read(cx).text(cx)), "");
     assert_eq!(
         ui.rows(Group::Unstaged),
         [("notes.txt".to_owned(), Some(FileChange::Untracked))]
