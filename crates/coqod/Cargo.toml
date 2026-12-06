@@ -88,7 +88,7 @@ getrandom = { version = "0.3", features = ["std"] }
 # the tree through `ignore`).
 globset = "0.4"
 ignore = "0.4"
-nix = { version = "0.30", default-features = false, features = ["fs", "process", "signal"] }
+nix = { version = "0.30", default-features = false, features = ["dir", "fs", "process", "signal"] }
 notify = "8"
 # Cross-platform PTYs (MIT, from wezterm).
 portable-pty = "0.9"
@@ -124,7 +124,7 @@ rustix = { version = "1", default-features = false, features = ["std", "process"
 [dev-dependencies]
 # Installer tests download from a local HTTP server (#452).
 coqo-updater = { path = "../updater", features = ["loopback-http"] }
-nix = { version = "0.30", default-features = false, features = ["fs", "process", "signal"] }
+nix = { version = "0.30", default-features = false, features = ["dir", "fs", "process", "signal"] }
 proptest.workspace = true
 tempfile = "3"
 url = "2"

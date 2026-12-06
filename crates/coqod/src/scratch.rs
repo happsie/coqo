@@ -180,7 +180,7 @@ impl ScratchService {
             .await?;
         let (real, _) = self
             .workspaces
-            .entry_path(p.workspace.clone(), p.root, created.path.clone())
+            .entry_path(p.workspace.clone(), p.root, created.path.clone(), false)
             .await?;
         let text = p.text;
         let written = tokio::task::spawn_blocking(move || write_new(&real, &text))

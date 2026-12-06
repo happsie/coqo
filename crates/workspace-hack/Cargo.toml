@@ -48,7 +48,7 @@ litemap = { version = "0.8", default-features = false, features = ["alloc"] }
 log = { version = "0.4", default-features = false, features = ["serde", "std"] }
 lsp-types = { version = "0.97", features = ["proposed"] }
 memchr = { version = "2" }
-nix = { version = "0.30", default-features = false, features = ["fs", "signal", "user"] }
+nix = { version = "0.30", default-features = false, features = ["dir", "signal", "user"] }
 num-traits = { version = "0.2", features = ["i128", "libm"] }
 once_cell = { version = "1" }
 parking_lot = { version = "0.12" }

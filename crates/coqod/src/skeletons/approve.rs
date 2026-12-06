@@ -502,19 +502,22 @@ impl Approver {
     ) -> Result<(), ErrorObject> {
         let (from_real, from_rel) = self
             .workspaces
-            .entry_path(ws.id.clone(), root, from.to_owned())
+            .entry_path(ws.id.clone(), root, from.to_owned(), false)
             .await?;
         let renamed = self
             .buffers
             .move_files(
                 &ws.id,
                 &from_real,
-                self.workspaces.rename_entry(RenameParams {
-                    workspace: ws.id.clone(),
-                    root,
-                    from: from.to_owned(),
-                    to: to.to_owned(),
-                }),
+                self.workspaces.rename_entry(
+                    RenameParams {
+                        workspace: ws.id.clone(),
+                        root,
+                        from: from.to_owned(),
+                        to: to.to_owned(),
+                    },
+                    false,
+                ),
             )
             .await?;
         if let Some(moves) = &self.moves {

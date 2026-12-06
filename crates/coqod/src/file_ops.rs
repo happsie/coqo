@@ -44,25 +44,7 @@ pub fn register(
     let ws = Arc::clone(&workspaces);
     let router = router.method_with::<fsm::Rename, _, _>(Access::daemon(), move |_ctx, p| {
         let (ws, buffers, moves) = (Arc::clone(&ws), Arc::clone(&buffers), Arc::clone(&moves));
-        async move {
-            let (from, old) = ws
-                .entry_path(p.workspace.clone(), p.root, p.from.clone())
-                .await?;
-            let workspace = p.workspace.clone();
-            let root = p.root;
-            let renamed = buffers
-                .move_files(&workspace, &from, ws.rename_entry(p))
-                .await?;
-            moves
-                .moved(PathMove {
-                    workspace,
-                    root,
-                    from: old,
-                    to: renamed.rel.clone(),
-                })
-                .await;
-            Ok(fsm::EntryResult { path: renamed.rel })
-        }
+        async move { rename(&ws, &buffers, &moves, p, false).await }
     });
     let ws = Arc::clone(&workspaces);
     let router = router.method_with::<fsm::CopyEntry, _, _>(Access::daemon(), move |_ctx, p| {
@@ -78,6 +60,35 @@ pub fn register(
         let ws = Arc::clone(&workspaces);
         async move { ws.restore_entry(p).await }
     })
+}
+
+/// `fs/rename`: on disk, then the open buffers and what is anchored to the
+/// paths follow. `confined`: a mod's, on paths the gate checked, acted on
+/// through handles (#1072).
+pub(crate) async fn rename(
+    ws: &Arc<WorkspaceService>,
+    buffers: &BufferService,
+    moves: &PathMoves,
+    p: fsm::RenameParams,
+    confined: bool,
+) -> Result<fsm::EntryResult, coqo_protocol::ErrorObject> {
+    let (from, old) = ws
+        .entry_path(p.workspace.clone(), p.root, p.from.clone(), confined)
+        .await?;
+    let workspace = p.workspace.clone();
+    let root = p.root;
+    let renamed = buffers
+        .move_files(&workspace, &from, ws.rename_entry(p, confined))
+        .await?;
+    moves
+        .moved(PathMove {
+            workspace,
+            root,
+            from: old,
+            to: renamed.rel.clone(),
+        })
+        .await;
+    Ok(fsm::EntryResult { path: renamed.rel })
 }
 
 #[cfg(test)]
