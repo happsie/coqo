@@ -445,8 +445,14 @@ impl Checked {
 /// Read and check `dir`'s `coqo-mod.toml`. A missing, unreadable or too
 /// large file is one error.
 pub fn read(dir: &Path) -> Checked {
+    read_opened(dir, std::fs::File::open(dir.join(FILE_NAME)))
+}
+
+/// [`read`] from `opened`, `dir`'s `coqo-mod.toml` as the caller opened it
+/// (with no symlink followed, say).
+pub fn read_opened(dir: &Path, opened: std::io::Result<std::fs::File>) -> Checked {
     let path = dir.join(FILE_NAME);
-    let file = match std::fs::File::open(&path) {
+    let file = match opened {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Checked::failed(Problem::error(

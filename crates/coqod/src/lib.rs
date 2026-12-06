@@ -74,6 +74,7 @@ pub mod builtins;
 pub mod change_map;
 pub mod cli;
 pub mod code_hosts;
+pub(crate) mod confined;
 pub mod daemon;
 pub mod editor;
 pub mod editor_mcp;

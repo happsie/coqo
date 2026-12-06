@@ -965,3 +965,100 @@ async fn acp_file_traffic_reaches_open_buffers_through_the_agent_fs_bridge() {
     assert_eq!(w.editor, "fn c() {}\n");
     assert!(!bridge.replace_open(&session, &d.path("closed.rs"), "x"));
 }
+
+// ---- confined whole writes (#1031) ------------------------------------------
+
+/// Swap the folder `dir` for a symlink to `to`, the way a process racing a
+/// mod's write would between the path check and the write.
+#[cfg(unix)]
+fn swap_for_a_symlink(dir: &std::path::Path, to: &std::path::Path) {
+    let aside = dir.with_extension("old");
+    fs::rename(dir, aside).unwrap();
+    std::os::unix::fs::symlink(to, dir).unwrap();
+}
+
+/// A mod's write was checked (`src/…` is inside the root), then `src`
+/// became a symlink out of the root before the write. The write is refused,
+/// and nothing outside changes.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_confined_write_never_follows_a_folder_swapped_after_the_check() {
+    let d = Daemon::new(&[("src/a.rs", "a\n")]).await;
+    let outside = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(d.folder.path()).unwrap();
+    // As checked: real, symlink-free paths inside the root.
+    let checked = [root.join("src/new.rs"), root.join("src/deep/er/new.rs")];
+    swap_for_a_symlink(&root.join("src"), outside.path());
+    for real in checked {
+        let e = d
+            .buffers
+            .write_whole_confined(
+                &d.workspace,
+                &bufm::Origin::of_mod("m"),
+                real.clone(),
+                "written".into(),
+            )
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("symlink"), "{}: {e:?}", real.display());
+    }
+    let left: Vec<_> = fs::read_dir(outside.path()).unwrap().collect();
+    assert!(left.is_empty(), "nothing was written outside: {left:?}");
+}
+
+/// The same for a file open in a buffer: its save doesn't follow the swap.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_confined_write_to_an_open_file_never_follows_a_swapped_folder() {
+    let d = Daemon::new(&[("src/a.rs", "a\n")]).await;
+    let _w = d.window("src/a.rs").await;
+    let outside = tempfile::tempdir().unwrap();
+    // The same text as the buffer's, so a save wouldn't see a conflict.
+    fs::write(outside.path().join("a.rs"), "a\n").unwrap();
+    let root = fs::canonicalize(d.folder.path()).unwrap();
+    let real = root.join("src/a.rs");
+    swap_for_a_symlink(&root.join("src"), outside.path());
+    let r = d
+        .buffers
+        .write_whole_confined(
+            &d.workspace,
+            &bufm::Origin::of_mod("m"),
+            real,
+            "written".into(),
+        )
+        .await;
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(
+        fs::read_to_string(outside.path().join("a.rs")).unwrap(),
+        "a\n"
+    );
+}
+
+/// The file itself swapped for a symlink out of the root: its target is
+/// neither read (into what an undo would put back) nor written.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_confined_write_never_reads_through_a_file_swapped_for_a_symlink() {
+    let d = Daemon::new(&[("src/a.rs", "a\n")]).await;
+    let outside = tempfile::tempdir().unwrap();
+    let secret = outside.path().join("secret.txt");
+    fs::write(&secret, "secret\n").unwrap();
+    let root = fs::canonicalize(d.folder.path()).unwrap();
+    let real = root.join("src/a.rs");
+    fs::remove_file(&real).unwrap();
+    std::os::unix::fs::symlink(&secret, &real).unwrap();
+    let r = d
+        .buffers
+        .write_whole_confined(
+            &d.workspace,
+            &bufm::Origin::of_mod("m"),
+            real,
+            "written".into(),
+        )
+        .await;
+    if let Ok(super::WholeWrite::Disk { before, .. }) = &r {
+        assert_ne!(before.as_deref(), Some(&b"secret\n"[..]), "read through");
+    }
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "secret\n");
+}

@@ -15,9 +15,11 @@
 //!   file first: one whose text changed since the proposal, or that has
 //!   unsaved edits in an editor, makes the whole proposal `stale` and
 //!   nothing is written. Otherwise each file is written through
-//!   [`BufferService::write_whole`] with the mod's origin (an open buffer
-//!   gets a revertible change and is saved), or deleted to the trash; if
-//!   one fails, the ones done are put back.
+//!   [`BufferService::write_whole_confined`] with the mod's origin (an open
+//!   buffer gets a revertible change and is saved), reaching the path
+//!   checked again just before with no symlink followed (#1031), or
+//!   deleted to the trash (by path, through `fs/delete`'s handler); if one
+//!   fails, the ones done are put back.
 //! - **The mod hears** `edit/resolved` with the outcome (`accepted`,
 //!   `rejected`, `stale` with the changed files, `withdrawn`), on its
 //!   running process. `mod/withdrawProposal` withdraws one of its own;
@@ -593,7 +595,7 @@ impl ModWrites {
             let result = match &h.text {
                 Some(text) => services
                     .buffers
-                    .write_whole(&info.workspace, &origin, h.real.clone(), text.clone())
+                    .write_whole_confined(&info.workspace, &origin, h.real.clone(), text.clone())
                     .await
                     .map(|write| Done::Wrote(h.real.clone(), write)),
                 None => services
