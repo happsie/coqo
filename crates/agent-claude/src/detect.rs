@@ -4,11 +4,12 @@
 //! the adapter in Coqo's data directory. Cheap enough to run for every
 //! `agents/providers` (file checks; `node --version` is cached per binary).
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::Mutex;
-use std::time::SystemTime;
+
+use coqo_acp_host::npm::{self, NodeFinder};
+
+pub use coqo_acp_host::npm::Node;
 
 use crate::{ADAPTER_BIN, ADAPTER_PACKAGE, ADAPTER_VERSION, MIN_NODE_MAJOR};
 
@@ -19,23 +20,6 @@ pub struct Claude {
     pub on_path: PathBuf,
     /// The binary itself, symlinks resolved: `CLAUDE_CODE_EXECUTABLE`.
     pub real: PathBuf,
-}
-
-/// Node.js on `PATH`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Node {
-    /// Where `PATH` finds `node`.
-    pub path: PathBuf,
-    /// `node --version`, if it ran.
-    pub version: Option<(u32, u32, u32)>,
-}
-
-impl Node {
-    /// Whether it can run the adapter.
-    pub fn new_enough(&self) -> bool {
-        self.version
-            .is_some_and(|(major, _, _)| major >= MIN_NODE_MAJOR)
-    }
 }
 
 /// Everything the provider needs, found at one moment.
@@ -54,6 +38,13 @@ pub struct Detection {
 }
 
 impl Detection {
+    /// Whether Node.js can run the adapter.
+    pub fn node_ok(&self) -> bool {
+        self.node
+            .as_ref()
+            .is_some_and(|n| n.at_least(MIN_NODE_MAJOR))
+    }
+
     /// Whether the pinned adapter version is installed.
     pub fn adapter_ok(&self) -> bool {
         self.adapter_version.as_deref() == Some(ADAPTER_VERSION)
@@ -62,70 +53,25 @@ impl Detection {
 
     /// Whether a session can start.
     pub fn ready(&self) -> bool {
-        self.claude.is_some()
-            && self.node.as_ref().is_some_and(Node::new_enough)
-            && self.adapter_ok()
+        self.claude.is_some() && self.node_ok() && self.adapter_ok()
     }
 }
 
 /// `<dir>/node_modules/.bin/claude-agent-acp`.
 pub fn adapter_bin(dir: &Path) -> PathBuf {
-    dir.join("node_modules").join(".bin").join(ADAPTER_BIN)
+    npm::package_bin(dir, ADAPTER_BIN)
 }
 
 /// The installed adapter's `package.json` version.
 pub fn installed_version(dir: &Path) -> Option<String> {
-    let mut manifest = dir.join("node_modules");
-    manifest.extend(ADAPTER_PACKAGE.split('/'));
-    manifest.push("package.json");
-    let text = std::fs::read_to_string(manifest).ok()?;
-    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
-    json.get("version")?.as_str().map(str::to_owned)
+    npm::installed_version(dir, ADAPTER_PACKAGE)
 }
-
-/// The first executable `name` in the absolute directories of `path`.
-pub fn find_on_path(name: &str, path: &OsStr) -> Option<PathBuf> {
-    std::env::split_paths(path)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(name))
-        .find(|candidate| is_executable(candidate))
-}
-
-#[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
-#[cfg(not(unix))]
-fn is_executable(path: &Path) -> bool {
-    path.is_file()
-}
-
-/// `v24.18.0` → `(24, 18, 0)`.
-pub fn parse_node_version(output: &str) -> Option<(u32, u32, u32)> {
-    let v = output.trim().strip_prefix('v')?;
-    let mut parts = v.splitn(3, '.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts
-        .next()?
-        .split(|c: char| !c.is_ascii_digit())
-        .next()?
-        .parse()
-        .ok()?;
-    Some((major, minor, patch))
-}
-
-type NodeKey = (PathBuf, Option<SystemTime>);
-type Version = (u32, u32, u32);
 
 /// Finds things, caching `node --version` per binary.
 #[derive(Debug)]
 pub struct Detector {
-    path: Option<OsString>,
+    node: NodeFinder,
     adapter_dir: PathBuf,
-    node_versions: Mutex<Option<(NodeKey, Option<Version>)>>,
 }
 
 impl Detector {
@@ -133,9 +79,8 @@ impl Detector {
     /// in `adapter_dir`.
     pub fn new(path: Option<OsString>, adapter_dir: PathBuf) -> Self {
         Self {
-            path,
+            node: NodeFinder::new(path),
             adapter_dir,
-            node_versions: Mutex::new(None),
         }
     }
 
@@ -146,70 +91,28 @@ impl Detector {
 
     /// The `PATH` searched.
     pub fn path(&self) -> OsString {
-        self.path
-            .clone()
-            .or_else(|| std::env::var_os("PATH"))
-            .unwrap_or_default()
+        self.node.path()
     }
 
     /// What is installed now.
     pub fn detect(&self) -> Detection {
-        let path = self.path();
-        let claude = find_on_path("claude", &path).and_then(|on_path| {
+        let claude = self.node.find("claude").and_then(|on_path| {
             let real = std::fs::canonicalize(&on_path).ok()?;
             Some(Claude { on_path, real })
         });
-        let node = find_on_path("node", &path).map(|path| {
-            let version = self.node_version(&path);
-            Node { path, version }
-        });
         Detection {
             claude,
-            node,
-            npm: find_on_path("npm", &path),
+            node: self.node.node(),
+            npm: self.node.npm(),
             adapter_dir: self.adapter_dir.clone(),
             adapter_version: installed_version(&self.adapter_dir),
         }
-    }
-
-    fn node_version(&self, node: &Path) -> Option<(u32, u32, u32)> {
-        let real = std::fs::canonicalize(node).unwrap_or_else(|_| node.to_path_buf());
-        let modified = std::fs::metadata(&real).and_then(|m| m.modified()).ok();
-        let key = (real, modified);
-        let mut cache = self
-            .node_versions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((cached, version)) = cache.as_ref()
-            && *cached == key
-        {
-            return *version;
-        }
-        let version = Command::new(node)
-            .arg("--version")
-            .env("PATH", self.path())
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .and_then(|o| parse_node_version(&String::from_utf8_lossy(&o.stdout)));
-        *cache = Some((key, version));
-        version
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn node_versions_parse() {
-        assert_eq!(parse_node_version("v24.18.0\n"), Some((24, 18, 0)));
-        assert_eq!(parse_node_version("v22.0.1-nightly"), Some((22, 0, 1)));
-        assert_eq!(parse_node_version("24.1.0"), None);
-        assert_eq!(parse_node_version("vx"), None);
-    }
 
     #[cfg(unix)]
     #[test]
@@ -244,7 +147,7 @@ mod tests {
         );
         let node = found.node.clone().unwrap();
         assert_eq!(node.version, Some((20, 11, 1)));
-        assert!(!node.new_enough());
+        assert!(!node.at_least(MIN_NODE_MAJOR));
         assert_eq!(found.npm, None);
         assert_eq!(found.adapter_version, None);
         assert!(!found.ready());

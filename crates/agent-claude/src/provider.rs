@@ -6,11 +6,11 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use coqo_acp_host::npm::NpmInstall;
 use coqo_acp_host::{AcpOptions, AcpProvider, AgentCli, FsHandle};
 use coqo_agents::model::{
     ProviderAction, ProviderActionRun, ProviderCapabilities, ProviderRoles, ProviderStatus,
@@ -20,7 +20,6 @@ use coqo_agents::{
     ResumeRequest, SessionContext, SessionEvents,
 };
 use coqo_kernel::BoxFuture;
-use tokio::io::AsyncReadExt as _;
 
 use crate::detect::{Detection, Detector, adapter_bin};
 use crate::launch::{adapter_command, cli_args, npm_install_args, session_markers};
@@ -170,7 +169,7 @@ impl ClaudeProvider {
         if found.adapter_ok() {
             return Ok(());
         }
-        if !found.node.as_ref().is_some_and(|n| n.new_enough()) {
+        if !found.node_ok() {
             return Err(ProviderError::Failed(not_ready_message(&found, false)));
         }
         let Some(npm) = found.npm.clone() else {
@@ -181,47 +180,17 @@ impl ClaudeProvider {
         self.inner.installing.store(true, Ordering::SeqCst);
         let _done = Reset(&self.inner.installing);
         let dir = found.adapter_dir.clone();
-        tokio::fs::create_dir_all(&dir)
-            .await
-            .map_err(|e| ProviderError::Failed(format!("cannot create {}: {e}", dir.display())))?;
         tracing::info!(dir = %dir.display(), npm = %npm.display(), "installing {ADAPTER_PACKAGE}@{ADAPTER_VERSION}");
-        let mut command = tokio::process::Command::new(&npm);
-        command
-            .args(npm_install_args(&dir))
-            .current_dir(&dir)
-            .env("PATH", self.inner.detector.path())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        for key in session_markers(std::env::vars_os()) {
-            command.env_remove(key);
+        NpmInstall {
+            npm,
+            args: npm_install_args(&dir),
+            dir,
+            path: self.inner.detector.path(),
+            env_remove: session_markers(std::env::vars_os()),
+            timeout: INSTALL_TIMEOUT,
         }
-        let mut child = command
-            .spawn()
-            .map_err(|e| ProviderError::Failed(format!("cannot run npm: {e}")))?;
-        let mut stderr = child.stderr.take();
-        let run = async {
-            let mut err = Vec::new();
-            if let Some(s) = stderr.as_mut() {
-                let _ = s.read_to_end(&mut err).await;
-            }
-            (child.wait().await, err)
-        };
-        let (status, err) = tokio::time::timeout(INSTALL_TIMEOUT, run)
-            .await
-            .map_err(|_| ProviderError::Failed("npm install timed out".into()))?;
-        let status = status.map_err(|e| ProviderError::Failed(format!("npm: {e}")))?;
-        if !status.success() {
-            let err = String::from_utf8_lossy(&err);
-            let tail: Vec<&str> = err.lines().rev().take(6).collect();
-            let tail: Vec<&str> = tail.into_iter().rev().collect();
-            tracing::warn!(%status, "npm install failed: {}", tail.join(" | "));
-            return Err(ProviderError::Failed(format!(
-                "npm install failed ({status}): {}",
-                tail.join("\n")
-            )));
-        }
+        .run()
+        .await?;
         let found = self.detect();
         if !found.adapter_ok() {
             return Err(ProviderError::Failed(format!(
@@ -256,13 +225,10 @@ fn not_ready_message(found: &Detection, installing: bool) -> String {
                  wasn't found on PATH."
             );
         }
-        Some(node) if !node.new_enough() => {
-            let found = node.version.map_or_else(
-                || "an unknown version".into(),
-                |(a, b, c)| format!("v{a}.{b}.{c}"),
-            );
+        Some(node) if !node.at_least(MIN_NODE_MAJOR) => {
             return format!(
-                "The Claude ACP adapter needs Node.js {MIN_NODE_MAJOR} or newer; found {found}."
+                "The Claude ACP adapter needs Node.js {MIN_NODE_MAJOR} or newer; found {}.",
+                node.version_label()
             );
         }
         Some(_) => {}
@@ -310,7 +276,7 @@ pub fn status(found: &Detection, installing: bool) -> ProviderStatus {
     }
     let can_install = !installing
         && found.claude.is_some()
-        && found.node.as_ref().is_some_and(|n| n.new_enough())
+        && found.node_ok()
         && found.npm.is_some()
         && !found.adapter_ok();
     let actions = if can_install {
@@ -466,6 +432,9 @@ mod tests {
         let s = status(&old, false);
         assert!(s.actions.is_empty());
         assert!(s.message.unwrap().contains("found v20.0.0"));
+        old.node.as_mut().unwrap().version = None;
+        let message = status(&old, false).message.unwrap();
+        assert!(message.contains("found an unknown version."), "{message}");
 
         let mut no_npm = found();
         no_npm.npm = None;
