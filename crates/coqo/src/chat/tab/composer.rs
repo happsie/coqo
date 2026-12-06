@@ -645,7 +645,7 @@ impl ChatTab {
         self.providers.iter().find(|p| p.id == id)
     }
 
-    fn has_prompts(transcript: &Transcript) -> bool {
+    pub(super) fn has_prompts(transcript: &Transcript) -> bool {
         transcript
             .entries
             .iter()
@@ -2566,6 +2566,9 @@ impl ChatTab {
         if self.is_closed() || self.transcript.ended.is_some() {
             return self.render_finished(cx);
         }
+        if let Some(terminal) = self.cli_terminal(cx) {
+            return self.render_in_terminal(terminal, cx);
+        }
         let provider = if self.switching {
             "Switching…".to_owned()
         } else {
@@ -2690,6 +2693,7 @@ impl ChatTab {
             );
         }
         row = row.child(div().flex_1());
+        row = row.children(self.render_cli_button(cx));
         let button = div()
             .flex()
             .flex_none()

@@ -26,7 +26,15 @@ use coqo_kernel::{RestartPolicy, Supervisor};
 use crate::convert;
 use crate::extensions::{AcpExtensions, AcpStandard};
 use crate::fs::FsHandle;
-use crate::host::{ConfigState, Conn, Host, Replay, Route, track_config};
+use crate::host::{ConfigState, Conn, CursorState, Host, Import, Replay, Route, track_config};
+
+/// What a session's route and its `AcpSession` share: its config options
+/// and the last message, as the agent reported them.
+#[derive(Clone, Default)]
+struct Tracking {
+    config: ConfigState,
+    cursor: CursorState,
+}
 use crate::terminal::TerminalHandle;
 
 /// How to start an agent process.
@@ -143,6 +151,9 @@ impl AcpOptions {
                 modes: true,
                 images: true,
                 embedded_context: true,
+                // ACP has no CLI to hand a session to; a provider that
+                // knows its agent's says so.
+                terminal: false,
             },
             roles: ProviderRoles::default(),
             fs: FsHandle::new(),
@@ -291,6 +302,8 @@ impl Inner {
 
     /// Reattaches ACP session `id` on `conn`: `session/resume` if the agent
     /// has it, else `session/load` (whose replay `replay` decides about).
+    /// With `import_after`, always `session/load`, forwarding the history
+    /// after that message ([`ResumeRequest::import_after`]).
     #[allow(clippy::too_many_arguments)]
     async fn reattach(
         &self,
@@ -300,22 +313,29 @@ impl Inner {
         cx: &SessionContext,
         events: &SessionEvents,
         replay: Replay,
-        config: &ConfigState,
+        import_after: Option<String>,
+        state: &Tracking,
     ) -> Result<Attached, ProviderError> {
-        let route = |replay| Route {
+        let route = |replay, import| Route {
             coqo: cx.session.clone(),
             events: events.clone(),
             workspace: cx.workspace.clone(),
             cwd: cx.cwd.clone(),
             replay,
             auth_sent: None,
-            config: Arc::clone(config),
+            config: Arc::clone(&state.config),
+            cursor: Arc::clone(&state.cursor),
+            import,
         };
+        // An agent that can't replay its history can't import: it resumes,
+        // and says so.
+        let unimported = import_after.is_some() && !conn.caps.load;
+        let import_after = import_after.filter(|_| conn.caps.load);
         let session_id = acp::SessionId::new(id);
         let mcp: Vec<acp::McpServer> = cx.mcp_servers.iter().map(convert::to_acp_mcp).collect();
         let mut failure = None;
-        if conn.caps.resume {
-            host.shared.register(id, route(Replay::Live));
+        if conn.caps.resume && import_after.is_none() {
+            host.shared.register(id, route(Replay::Live, None));
             let resumed = self
                 .request_or(
                     "session/resume",
@@ -331,7 +351,14 @@ impl Inner {
                 )
                 .await;
             match resumed {
-                Ok(r) => return Ok(Attached::new(r.modes, r.config_options.as_deref())),
+                Ok(r) => {
+                    if unimported {
+                        events.update(AgentUpdate::NotImported(
+                            "the agent can't replay its history".into(),
+                        ));
+                    }
+                    return Ok(Attached::new(r.modes, r.config_options.as_deref()));
+                }
                 Err(e @ ProviderError::AuthRequired(_)) => {
                     host.shared.unregister(id);
                     return Err(e);
@@ -348,7 +375,12 @@ impl Inner {
                 ProviderError::SessionLost("the agent can't resume sessions".into())
             }));
         }
-        host.shared.register(id, route(replay));
+        match import_after {
+            Some(after) => host
+                .shared
+                .register(id, route(Replay::Import, Some(Import::after(after)))),
+            None => host.shared.register(id, route(replay, None)),
+        }
         let loaded = self
             .request_or(
                 "session/load",
@@ -365,7 +397,13 @@ impl Inner {
             .await;
         match loaded {
             Ok(r) => {
+                let found = host.shared.end_import(id);
                 host.shared.set_replay(id, Replay::Live);
+                if found == Some(false) {
+                    events.update(AgentUpdate::NotImported(
+                        "the agent's history no longer has this chat's last message".into(),
+                    ));
+                }
                 Ok(Attached::new(r.modes, r.config_options.as_deref()))
             }
             Err(e) => {
@@ -541,13 +579,13 @@ impl AgentProvider for AcpProvider {
             if let Some(modes) = &created.modes {
                 events.update(AgentUpdate::Modes(convert::modes(modes)));
             }
-            let config = ConfigState::default();
+            let tracking = Tracking::default();
             let options = created
                 .config_options
                 .as_deref()
                 .map(convert::config_options)
                 .unwrap_or_default();
-            publish(&events, &config, options);
+            publish(&events, &tracking.config, options);
             host.shared.register(
                 &id,
                 Route {
@@ -557,7 +595,9 @@ impl AgentProvider for AcpProvider {
                     cwd: cx.cwd.clone(),
                     replay: Replay::Live,
                     auth_sent: None,
-                    config: Arc::clone(&config),
+                    config: Arc::clone(&tracking.config),
+                    cursor: Arc::clone(&tracking.cursor),
+                    import: None,
                 },
             );
             Ok(Arc::new(AcpSession::new(
@@ -567,7 +607,7 @@ impl AgentProvider for AcpProvider {
                 cx,
                 events,
                 conn.generation,
-                config,
+                tracking,
             )) as Arc<dyn ProviderSession>)
         })
     }
@@ -584,9 +624,18 @@ impl AgentProvider for AcpProvider {
             let host = inner.host(&cx);
             let starting = host.starting();
             let conn = inner.connection(&host, &cx.cwd).await?;
-            let config = ConfigState::default();
+            let tracking = Tracking::default();
             match inner
-                .reattach(&host, &conn, &id, &cx, &events, Replay::Forward, &config)
+                .reattach(
+                    &host,
+                    &conn,
+                    &id,
+                    &cx,
+                    &events,
+                    Replay::Forward,
+                    request.import_after,
+                    &tracking,
+                )
                 .await
             {
                 Ok(attached) => {
@@ -596,7 +645,7 @@ impl AgentProvider for AcpProvider {
                     let options = inner
                         .restore(&conn, &id, &request.config_options, attached.config_options)
                         .await;
-                    publish(&events, &config, options);
+                    publish(&events, &tracking.config, options);
                 }
                 Err(e) => {
                     drop(starting);
@@ -611,7 +660,7 @@ impl AgentProvider for AcpProvider {
                 cx,
                 events,
                 conn.generation,
-                config,
+                tracking,
             )) as Arc<dyn ProviderSession>)
         })
     }
@@ -630,8 +679,8 @@ struct AcpSession {
     reattach: tokio::sync::Mutex<()>,
     cancelled: AtomicBool,
     closed: AtomicBool,
-    /// Its config options, as the agent last reported them.
-    config: ConfigState,
+    /// Its config options and last message, as the agent reported them.
+    tracking: Tracking,
 }
 
 impl AcpSession {
@@ -642,7 +691,7 @@ impl AcpSession {
         cx: SessionContext,
         events: SessionEvents,
         generation: u64,
-        config: ConfigState,
+        tracking: Tracking,
     ) -> Self {
         Self {
             inner,
@@ -654,12 +703,15 @@ impl AcpSession {
             reattach: tokio::sync::Mutex::new(()),
             cancelled: AtomicBool::new(false),
             closed: AtomicBool::new(false),
-            config,
+            tracking,
         }
     }
 
     fn config(&self) -> MutexGuard<'_, Vec<SessionConfigOption>> {
-        self.config.lock().unwrap_or_else(PoisonError::into_inner)
+        self.tracking
+            .config
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn session_id(&self) -> acp::SessionId {
@@ -691,14 +743,15 @@ impl AcpSession {
                     &self.cx,
                     &self.events,
                     Replay::Drop,
-                    &self.config,
+                    None,
+                    &self.tracking,
                 )
                 .await?;
             let options = self
                 .inner
                 .restore(&conn, &self.id, &wanted, attached.config_options)
                 .await;
-            publish(&self.events, &self.config, options);
+            publish(&self.events, &self.tracking.config, options);
             self.attached.store(conn.generation, Ordering::SeqCst);
         }
         Ok(conn)
@@ -716,6 +769,14 @@ impl AcpSession {
 impl ProviderSession for AcpSession {
     fn provider_session_id(&self) -> Option<String> {
         Some(self.id.clone())
+    }
+
+    fn history_cursor(&self) -> Option<String> {
+        self.tracking
+            .cursor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn prompt(
@@ -782,7 +843,7 @@ impl ProviderSession for AcpSession {
                     .inner
                     .set_config(&conn, &self.id, &config_id, &value)
                     .await?;
-                publish(&self.events, &self.config, options);
+                publish(&self.events, &self.tracking.config, options);
                 return Ok(());
             }
             self.inner
@@ -808,7 +869,7 @@ impl ProviderSession for AcpSession {
                 .inner
                 .set_config(&conn, &self.id, &config_id, &value)
                 .await?;
-            publish(&self.events, &self.config, options);
+            publish(&self.events, &self.tracking.config, options);
             Ok(())
         })
     }

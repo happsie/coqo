@@ -3488,3 +3488,288 @@ async fn a_chat_started_from_another_sends_its_context_with_the_users_first_prom
     assert_eq!(prompts[2].len(), 2, "the context, then the user's prompt");
     assert_eq!(prompts[2][1], text("Go on"));
 }
+
+// ---- moving a session to its agent's CLI and back (#1081) -------------------
+
+/// What a [`FakeTerminals`] was asked to launch.
+type Launch = (SessionId, coqo_agents::CliCommand, std::path::PathBuf);
+/// How a [`FakeTerminals`] ends a CLI.
+type Exit = (TerminalId, tokio::sync::oneshot::Sender<()>);
+
+/// Daemon terminals for agents' CLIs: records launches and closes, and lets
+/// the test end a CLI.
+#[derive(Clone, Default)]
+struct FakeTerminals {
+    launched: Arc<std::sync::Mutex<Vec<Launch>>>,
+    exits: Arc<std::sync::Mutex<Vec<Exit>>>,
+    closed: Arc<std::sync::Mutex<Vec<TerminalId>>>,
+}
+
+impl FakeTerminals {
+    fn launched(&self) -> Vec<Launch> {
+        self.launched.lock().unwrap().clone()
+    }
+
+    /// The CLI in `terminal` exits.
+    fn exit(&self, terminal: TerminalId) {
+        let mut exits = self.exits.lock().unwrap();
+        if let Some(i) = exits.iter().position(|(t, _)| *t == terminal) {
+            let (_, tx) = exits.remove(i);
+            let _ = tx.send(());
+        }
+    }
+}
+
+impl coqo_agents::CliTerminals for FakeTerminals {
+    fn launch(
+        &self,
+        session: &SessionId,
+        command: coqo_agents::CliCommand,
+        cwd: std::path::PathBuf,
+        _size: Option<TermSize>,
+    ) -> Result<coqo_agents::CliRun, String> {
+        let mut launched = self.launched.lock().unwrap();
+        launched.push((session.clone(), command, cwd));
+        let terminal = TerminalId(6 + launched.len() as u64);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.exits.lock().unwrap().push((terminal, tx));
+        Ok(coqo_agents::CliRun {
+            terminal,
+            exited: Box::pin(async move {
+                let _ = rx.await;
+            }),
+        })
+    }
+
+    fn close(&self, terminal: TerminalId) {
+        self.closed.lock().unwrap().push(terminal);
+        self.exit(terminal);
+    }
+}
+
+use coqo_protocol::methods::terminal::{TermSize, TerminalId};
+
+fn with_terminals(d: &Daemon) -> FakeTerminals {
+    let terminals = FakeTerminals::default();
+    d.manager
+        .set_cli_terminals(Arc::new(terminals.clone()) as Arc<dyn coqo_agents::CliTerminals>);
+    terminals
+}
+
+async fn open_in_terminal(client: &Client, id: &SessionId) -> Result<TerminalId, ProtocolError> {
+    client
+        .request::<OpenInTerminal>(OpenInTerminalParams {
+            session: id.clone(),
+            size: None,
+        })
+        .await
+}
+
+fn handoff(u: &SessionUpdate) -> Option<&Handoff> {
+    match u {
+        SessionUpdate::Handoff(h) => Some(h),
+        _ => None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_moves_to_its_cli_and_back_with_what_the_cli_added() {
+    let provider = ScriptedProvider::new()
+        .cli("/usr/bin/fake-cli")
+        .turn([chunk("hello"), Step::Stop(StopReason::EndTurn)])
+        .turn([chunk("back in the chat"), Step::Stop(StopReason::EndTurn)]);
+    provider.set_cursor(Some("m1"));
+    provider.on_import(
+        "m1",
+        [
+            AgentUpdate::UserMessageChunk(text("typed in the cli")),
+            AgentUpdate::AgentMessageChunk(text("answered in the cli")),
+        ],
+    );
+    let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+    let terminals = with_terminals(&d);
+    let client = d.connect().await;
+    let providers = client.request::<Providers>(()).await.unwrap();
+    assert!(providers[0].capabilities.unwrap().terminal);
+
+    let id = create(&client).await.id;
+    let mut sub = subscribe(&client, &id, Some(0)).await;
+    prompt(&client, &id, "hi").await.unwrap();
+    until(&mut sub, turn_ended).await;
+
+    let terminal = open_in_terminal(&client, &id).await.unwrap();
+    let launched = terminals.launched();
+    assert_eq!(launched.len(), 1);
+    assert_eq!(launched[0].0, id);
+    assert_eq!(
+        launched[0].1.program,
+        std::path::Path::new("/usr/bin/fake-cli")
+    );
+    assert_eq!(launched[0].1.args, ["--resume", "fake-1"]);
+    assert_eq!(launched[0].1.title, "Fake agent: Test");
+    assert_eq!(launched[0].2, std::path::Path::new("/work/app"));
+    // The chat's agent let go of the session before the CLI started.
+    assert!(provider.calls().contains(&Call::Close));
+    let events = until(&mut sub, |u| handoff(u).is_some()).await;
+    assert_eq!(
+        events.last().unwrap().event,
+        SessionUpdate::Handoff(Handoff::Terminal { terminal })
+    );
+    assert_eq!(snapshot(&client, &id).await.info.terminal, Some(terminal));
+
+    // The chat takes no prompts meanwhile; asking again shows the same
+    // terminal.
+    let refused = prompt(&client, &id, "from the chat").await.unwrap_err();
+    assert_eq!(app_error(refused), app_codes::SESSION_IN_TERMINAL);
+    assert_eq!(open_in_terminal(&client, &id).await.unwrap(), terminal);
+    assert_eq!(terminals.launched().len(), 1);
+
+    // Quitting the CLI brings the session back, with what it added, then
+    // says it is back.
+    terminals.exit(terminal);
+    let events = until(&mut sub, |u| *u == SessionUpdate::Handoff(Handoff::Chat)).await;
+    let kinds: Vec<_> = events.iter().map(|e| e.event.clone()).collect();
+    let n = kinds.len();
+    assert_eq!(
+        kinds[n - 3..],
+        [
+            SessionUpdate::UserMessageChunk {
+                content: text("typed in the cli"),
+            },
+            SessionUpdate::AgentMessageChunk {
+                content: text("answered in the cli"),
+            },
+            SessionUpdate::Handoff(Handoff::Chat),
+        ]
+    );
+    assert!(provider.calls().contains(&Call::Import("m1".into())));
+    let snap = wait_for(&client, &id, |s| s.info.terminal.is_none()).await;
+    assert_eq!(snap.info.terminal, None);
+
+    // And the chat goes on, without loading the session again.
+    prompt(&client, &id, "and now?").await.unwrap();
+    until(&mut sub, turn_ended).await;
+    let imports = provider
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, Call::Import(_) | Call::Resume(_)))
+        .count();
+    assert_eq!(imports, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_moves_to_its_cli_only_between_turns() {
+    let gate = Arc::new(Notify::new());
+    let provider = ScriptedProvider::new().cli("/usr/bin/fake-cli").turn([
+        chunk("working"),
+        Step::Wait(Arc::clone(&gate)),
+        Step::Stop(StopReason::EndTurn),
+    ]);
+    let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+    let terminals = with_terminals(&d);
+    let client = d.connect().await;
+    let id = create(&client).await.id;
+    let mut sub = subscribe(&client, &id, Some(0)).await;
+    prompt(&client, &id, "hi").await.unwrap();
+    until(&mut sub, |u| {
+        matches!(u, SessionUpdate::AgentMessageChunk { .. })
+    })
+    .await;
+
+    let busy = open_in_terminal(&client, &id).await.unwrap_err();
+    assert_eq!(app_error(busy), app_codes::SESSION_BUSY);
+    assert!(terminals.launched().is_empty());
+
+    gate.notify_one();
+    until(&mut sub, turn_ended).await;
+    open_in_terminal(&client, &id).await.unwrap();
+    assert_eq!(terminals.launched().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn back_to_chat_ends_the_cli() {
+    let provider = ScriptedProvider::new().cli("/usr/bin/fake-cli");
+    provider.set_cursor(Some("m1"));
+    provider.on_import("m1", []);
+    let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+    let terminals = with_terminals(&d);
+    let client = d.connect().await;
+    let id = create(&client).await.id;
+    let mut sub = subscribe(&client, &id, Some(0)).await;
+    prompt(&client, &id, "hi").await.unwrap();
+    until(&mut sub, turn_ended).await;
+    let terminal = open_in_terminal(&client, &id).await.unwrap();
+
+    let back = client
+        .request::<BackToChat>(SessionParams {
+            session: id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(back);
+    assert_eq!(*terminals.closed.lock().unwrap(), [terminal]);
+    assert_eq!(snapshot(&client, &id).await.info.terminal, None);
+    until(&mut sub, |u| *u == SessionUpdate::Handoff(Handoff::Chat)).await;
+    // Nothing to bring back a second time.
+    let again = client
+        .request::<BackToChat>(SessionParams {
+            session: id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(!again);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_the_cli_added_is_reported_when_it_cant_be_imported() {
+    // The agent's messages have no ids: Coqo can't tell where its
+    // transcript ends in the agent's history.
+    let provider = ScriptedProvider::new().cli("/usr/bin/fake-cli");
+    let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+    let terminals = with_terminals(&d);
+    let client = d.connect().await;
+    let id = create(&client).await.id;
+    let mut sub = subscribe(&client, &id, Some(0)).await;
+    prompt(&client, &id, "hi").await.unwrap();
+    until(&mut sub, turn_ended).await;
+    let terminal = open_in_terminal(&client, &id).await.unwrap();
+
+    terminals.exit(terminal);
+    let events = until(&mut sub, |u| *u == SessionUpdate::Handoff(Handoff::Chat)).await;
+    let n = events.len();
+    assert!(
+        matches!(
+            events[n - 2].event,
+            SessionUpdate::Handoff(Handoff::NotImported { .. })
+        ),
+        "{events:?}"
+    );
+    // The usual resume, its replay dropped.
+    wait_for(&client, &id, |_| {
+        provider.calls().contains(&Call::Resume("fake-1".into()))
+    })
+    .await;
+    assert!(
+        !provider
+            .calls()
+            .iter()
+            .any(|c| matches!(c, Call::Import(_)))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_without_a_cli_stays_in_the_chat() {
+    let provider = ScriptedProvider::new();
+    let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+    let terminals = with_terminals(&d);
+    let client = d.connect().await;
+    let id = create(&client).await.id;
+    let mut sub = subscribe(&client, &id, Some(0)).await;
+    prompt(&client, &id, "hi").await.unwrap();
+    until(&mut sub, turn_ended).await;
+
+    let refused = open_in_terminal(&client, &id).await.unwrap_err();
+    assert_eq!(app_error(refused), app_codes::UNSUPPORTED);
+    assert!(terminals.launched().is_empty());
+    prompt(&client, &id, "still here").await.unwrap();
+}

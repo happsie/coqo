@@ -107,7 +107,8 @@ impl Fold {
             | SessionUpdate::Question(_)
             | SessionUpdate::Walkthrough(_)
             | SessionUpdate::Closed
-            | SessionUpdate::Reopened => {}
+            | SessionUpdate::Reopened
+            | SessionUpdate::Handoff(_) => {}
         }
     }
 

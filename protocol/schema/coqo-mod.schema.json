@@ -4871,6 +4871,17 @@
           ],
           "description": "What the agent says it is doing, if it said so this turn (or its\n`blocked` or `done` outcome)."
         },
+        "terminal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TerminalId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "While the session runs in its agent's own CLI\n(`sessions/openInTerminal`): the daemon terminal it runs in. The chat\ntakes no prompts meanwhile. Not stored: a restarted daemon starts\nwith none."
+        },
         "title": {
           "description": "Title for tabs and the sidebar: the user's (`sessions/create`,\n`sessions/rename`), else the agent's own, else one derived from the\nfirst prompt. `None` until the first prompt.",
           "type": [
@@ -5649,6 +5660,12 @@
         }
       },
       "type": "object"
+    },
+    "TerminalId": {
+      "description": "Identifies a terminal for the lifetime of the daemon.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
     },
     "Tone": {
       "description": "How a node's text or badge is coloured. The theme decides what each means:\n`ok` is sage, `warn` sand, `error` rose and `info` blue.",

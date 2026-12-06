@@ -13,8 +13,10 @@
 //!   carrying an email and an organization that the host must drop.
 //! - `session/new` answers with three modes (`default`, `acceptEdits`,
 //!   `plan`), then sends `available_commands_update`.
-//! - `session/load` replays one user and one agent chunk before answering;
-//!   `session/resume` accepts any id without replay.
+//! - `session/load` replays one user and one agent chunk (message
+//!   `msg-1`) before answering; `session/resume` accepts any id without
+//!   replay. A prompt's agent message chunks are message `msg-<n>`, for the
+//!   process's `n`th prompt.
 //! - Each line of a prompt's text is a command:
 //!   - `say <text>`: agent message chunks, one per word;
 //!   - `think <text>`: a thought chunk;
@@ -78,6 +80,9 @@
 //!
 //! - `FAKE_ACP_SIGNED_OUT=1`: `session/new`, `session/resume` and
 //!   `session/load` fail with `auth_required`.
+//! - `FAKE_ACP_CLI_TURN=1`: `session/load`'s replay goes on with a turn the
+//!   agent's CLI added: user chunk `(typed in the cli)`, agent chunk
+//!   `(answered in the cli)` (message `msg-cli`).
 //! - `FAKE_ACP_NO_RESUME=1`: no `session/resume` (only `session/load`).
 //! - `FAKE_ACP_FORGETS=1`: `session/resume` and `session/load` fail with
 //!   "Session not found", as an agent that lost its session files.
@@ -153,6 +158,8 @@ impl Log {
 #[derive(Default)]
 struct State {
     next: AtomicU64,
+    /// Prompts run, for message ids.
+    prompts: AtomicU64,
     cancels: Mutex<HashMap<String, Arc<Notify>>>,
     /// The client takes boolean config options.
     booleans: std::sync::atomic::AtomicBool,
@@ -835,12 +842,21 @@ async fn turn(
         })
         .collect::<Vec<_>>()
         .join("\n");
+    // What the agent says in a turn is one message, as the Claude adapter
+    // groups an assistant message's chunks.
+    let message = format!("msg-{}", state.prompts.fetch_add(1, Ordering::Relaxed) + 1);
     for (n, line) in script.lines().enumerate() {
         let (cmd, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
         match cmd {
             "say" => {
                 for word in rest.split_inclusive(' ') {
-                    notify(&cx, &id, acp::SessionUpdate::AgentMessageChunk(text(word)));
+                    notify(
+                        &cx,
+                        &id,
+                        acp::SessionUpdate::AgentMessageChunk(
+                            text(word).message_id(acp::MessageId::new(message.clone())),
+                        ),
+                    );
                 }
             }
             "think" => notify(&cx, &id, acp::SessionUpdate::AgentThoughtChunk(text(rest))),
@@ -1211,8 +1227,27 @@ pub async fn run_fake_agent() -> Result<(), agent_client_protocol::Error> {
                 notify(
                     &cx,
                     &id,
-                    acp::SessionUpdate::AgentMessageChunk(text("(replayed answer)")),
+                    acp::SessionUpdate::AgentMessageChunk(
+                        text("(replayed answer)").message_id(acp::MessageId::new("msg-1")),
+                    ),
                 );
+                if flag("FAKE_ACP_CLI_TURN") {
+                    notify(
+                        &cx,
+                        &id,
+                        acp::SessionUpdate::UserMessageChunk(
+                            text("(typed in the cli)").message_id(acp::MessageId::new("u-cli")),
+                        ),
+                    );
+                    notify(
+                        &cx,
+                        &id,
+                        acp::SessionUpdate::AgentMessageChunk(
+                            text("(answered in the cli)")
+                                .message_id(acp::MessageId::new("msg-cli")),
+                        ),
+                    );
+                }
                 responder.respond(
                     acp::LoadSessionResponse::new()
                         .modes(modes())

@@ -463,6 +463,10 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     // One set of terminals: the `terminal/*` routes and ACP agents' commands
     // (issue #185) share it, so agents' commands show in `terminal/list`.
     let terminals = terminal::Terminals::for_daemon(ctx);
+    // A session moves to its agent's own CLI in one of them (#1081).
+    sessions.set_cli_terminals(Arc::new(terminal::CliTerminalService::new(
+        terminals.clone(),
+    )));
     let title: Arc<terminal::SessionTitle> =
         Arc::new(move |id| sessions.snapshot(id).ok()?.info.title);
     ctx.agent_terminals

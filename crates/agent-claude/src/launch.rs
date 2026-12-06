@@ -6,6 +6,8 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use coqo_acp_host::AgentCommand;
+use coqo_agents::McpServer;
+use serde_json::{Map, Value, json};
 
 use crate::detect::{Claude, Node, adapter_bin};
 use crate::{ADAPTER_PACKAGE, ADAPTER_VERSION};
@@ -90,6 +92,53 @@ pub fn adapter_command(
     command.env("CLAUDE_CODE_EXECUTABLE", &claude.real)
 }
 
+/// The arguments of the user's `claude` continuing session `session` in a
+/// terminal (`sessions/openInTerminal`, #1081): `--resume <session>`, with
+/// what Coqo gives its ACP sessions: its MCP servers (`--mcp-config`, as
+/// JSON; the adapter passes them on the CLI's argv the same way, and the
+/// `coqo-editor` ticket in them is single-use), its plugin
+/// (`--plugin-dir`) and its guide (`--append-system-prompt`). Only Claude
+/// Code's own documented flags: the binary is the user's, unmodified.
+pub fn cli_args(
+    session: &str,
+    mcp_servers: &[McpServer],
+    plugin_dir: Option<&Path>,
+    guide: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec!["--resume".to_owned(), session.to_owned()];
+    if !mcp_servers.is_empty() {
+        let servers: Map<String, Value> = mcp_servers
+            .iter()
+            .map(|m| {
+                let env: Map<String, Value> = m
+                    .env
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                    .collect();
+                (
+                    m.name.clone(),
+                    json!({
+                        "command": m.command.display().to_string(),
+                        "args": m.args,
+                        "env": env,
+                    }),
+                )
+            })
+            .collect();
+        args.push("--mcp-config".into());
+        args.push(json!({ "mcpServers": servers }).to_string());
+    }
+    if let Some(dir) = plugin_dir {
+        args.push("--plugin-dir".into());
+        args.push(dir.display().to_string());
+    }
+    if let Some(guide) = guide {
+        args.push("--append-system-prompt".into());
+        args.push(guide.to_owned());
+    }
+    args
+}
+
 /// `npm install` of the pinned adapter into `adapter_dir`, without optional
 /// dependencies: those are the Agent SDK's bundled `claude` binaries, and
 /// the adapter runs the user's own `claude` instead.
@@ -112,6 +161,44 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn the_cli_resumes_the_session_with_coqos_servers_plugin_and_guide() {
+        let servers = [McpServer {
+            name: "coqo-editor".into(),
+            command: "/opt/coqo/coqod".into(),
+            args: vec!["mcp".into()],
+            env: vec![("COQO_MCP_TICKET".into(), "t-1".into())],
+        }];
+        let args = cli_args(
+            "s-1",
+            &servers,
+            Some(Path::new("/data/claude-plugins/coqo")),
+            Some("Be careful."),
+        );
+        assert_eq!(args[..2], ["--resume", "s-1"]);
+        assert_eq!(args[2], "--mcp-config");
+        let config: Value = serde_json::from_str(&args[3]).unwrap();
+        assert_eq!(
+            config,
+            json!({"mcpServers": {"coqo-editor": {
+                "command": "/opt/coqo/coqod",
+                "args": ["mcp"],
+                "env": {"COQO_MCP_TICKET": "t-1"},
+            }}})
+        );
+        assert_eq!(
+            args[4..],
+            [
+                "--plugin-dir",
+                "/data/claude-plugins/coqo",
+                "--append-system-prompt",
+                "Be careful."
+            ]
+        );
+        // Nothing else: a bare resume.
+        assert_eq!(cli_args("s-1", &[], None, None), ["--resume", "s-1"]);
+    }
 
     fn vars(keys: &[&str]) -> Vec<(OsString, OsString)> {
         keys.iter().map(|k| ((*k).into(), "x".into())).collect()

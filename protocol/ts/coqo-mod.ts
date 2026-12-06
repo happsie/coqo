@@ -1450,6 +1450,8 @@ export type SessionInfo = {
   stateSince?: number | null;
   /** What the agent says it is doing, if it said so this turn (or its `blocked` or `done` outcome). */
   status?: AgentStatus | null;
+  /** While the session runs in its agent's own CLI (`sessions/openInTerminal`): the daemon terminal it runs in. The chat takes no prompts meanwhile. Not stored: a restarted daemon starts with none. */
+  terminal?: TerminalId | null;
   /** Title for tabs and the sidebar: the user's (`sessions/create`, `sessions/rename`), else the agent's own, else one derived from the first prompt. `None` until the first prompt. */
   title?: string | null;
   /** The tools the agent called this session and how often, in order of first use, counted from its tool calls (live ones, not replays). */
@@ -1659,6 +1661,9 @@ export type TableRow = {
   key?: string | null;
   onClick?: ViewAction | null;
 };
+
+/** Identifies a terminal for the lifetime of the daemon. */
+export type TerminalId = number;
 
 /** How a node's text or badge is coloured. The theme decides what each means: `ok` is sage, `warn` sand, `error` rose and `info` blue. */
 export type Tone = "default" | "muted" | "ok" | "warn" | "error" | "info";

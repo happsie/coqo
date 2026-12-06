@@ -58,6 +58,7 @@ use serde_json::Value;
 
 use crate::method::{Method, Topic};
 use crate::methods::skeletons::SkeletonMode;
+use crate::methods::terminal::{TermSize, TerminalId};
 
 // ---- ids ---------------------------------------------------------------------
 
@@ -124,6 +125,10 @@ pub struct ProviderCapabilities {
     /// Prompts may contain embedded resources (file contents).
     #[serde(default)]
     pub embedded_context: bool,
+    /// A session can move to the agent's own CLI in a daemon terminal and
+    /// back (`sessions/openInTerminal`, `sessions/backToChat`).
+    #[serde(default)]
+    pub terminal: bool,
 }
 
 /// Which of a provider's modes and models play a part Coqo needs (#640).
@@ -1869,6 +1874,33 @@ pub enum SessionUpdate {
     /// its context, or a fork): its first prompt carries that transcript
     /// to the agent as context.
     StartedFrom(SessionOrigin),
+    /// The session moved to the agent's own CLI in a terminal, or back to
+    /// the chat (`sessions/openInTerminal`, `sessions/backToChat`).
+    Handoff(Handoff),
+}
+
+/// A move between the chat and the agent's own CLI ([`SessionUpdate::Handoff`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(tag = "to", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum Handoff {
+    /// The session went on in the agent's CLI, in daemon terminal
+    /// `terminal`.
+    Terminal {
+        /// The terminal.
+        terminal: TerminalId,
+    },
+    /// The session is back in the chat, and the agent's session is loaded
+    /// again. What the CLI added comes just before this, as replayed history
+    /// (`user_message_chunk`, `agent_message_chunk`, tool calls), or a
+    /// `not_imported` says why it couldn't.
+    Chat,
+    /// What the CLI added could not be brought into the transcript. The
+    /// agent still has it.
+    NotImported {
+        /// Why.
+        reason: String,
+    },
 }
 
 /// Where a prompt came from, when the user didn't type it in the chat.
@@ -1995,6 +2027,12 @@ pub struct SessionInfo {
     /// Why, for `failed`: what the agent said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor_tools_reason: Option<String>,
+    /// While the session runs in its agent's own CLI
+    /// (`sessions/openInTerminal`): the daemon terminal it runs in. The chat
+    /// takes no prompts meanwhile. Not stored: a restarted daemon starts
+    /// with none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<TerminalId>,
     /// Whether it was closed.
     pub closed: bool,
     /// Created, Unix milliseconds.
@@ -2577,6 +2615,47 @@ impl Method for Retry {
     const NAME: &'static str = "sessions/retry";
     type Params = SessionParams;
     type Result = PromptResult;
+}
+
+/// Params of `sessions/openInTerminal`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct OpenInTerminalParams {
+    /// The session.
+    pub session: SessionId,
+    /// The terminal's size, if the client knows the tab's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<TermSize>,
+}
+
+/// `sessions/openInTerminal`: move a session to its agent's own CLI, run in
+/// a daemon terminal in the session's folder (for Claude Code,
+/// `claude --resume <its session>`). The chat's agent process lets go of the
+/// session first, so only the CLI writes it. Until the CLI exits or
+/// `sessions/backToChat`, the session's info carries the terminal and
+/// prompts fail with `SESSION_IN_TERMINAL`. Only between turns:
+/// `SESSION_BUSY` while a turn runs or a permission request waits.
+/// `UNSUPPORTED` if the provider has no CLI (`terminal` capability) or the
+/// session has not started its agent yet. Returns the terminal; for a session
+/// already in one, that terminal.
+#[derive(Debug)]
+pub enum OpenInTerminal {}
+impl Method for OpenInTerminal {
+    const NAME: &'static str = "sessions/openInTerminal";
+    type Params = OpenInTerminalParams;
+    type Result = TerminalId;
+}
+
+/// `sessions/backToChat`: bring a session that runs in its agent's CLI back
+/// to the chat. Its terminal is closed (ending the CLI), and the agent's
+/// session is loaded again in the background, bringing what the CLI added
+/// into the transcript. Result is `true` if it was in a terminal.
+#[derive(Debug)]
+pub enum BackToChat {}
+impl Method for BackToChat {
+    const NAME: &'static str = "sessions/backToChat";
+    type Params = SessionParams;
+    type Result = bool;
 }
 
 /// `sessions/close`: end a session (cancelling a running turn). Its

@@ -342,6 +342,16 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "Send the session's last prompt again, as a new turn.",
         ),
+        request::<agents::OpenInTerminal>(
+            g,
+            "client→server",
+            "Move a session to its agent's own CLI in a daemon terminal, between turns.",
+        ),
+        request::<agents::BackToChat>(
+            g,
+            "client→server",
+            "Bring a session that runs in its agent's CLI back to the chat.",
+        ),
         request::<agents::Close>(
             g,
             "client→server",
@@ -1322,6 +1332,7 @@ fn error_codes() -> Value {
         ("PROVIDER_ERROR", methods::codes::PROVIDER_ERROR),
         ("STORAGE_ERROR", methods::codes::STORAGE_ERROR),
         ("SESSION_ENDED", methods::codes::SESSION_ENDED),
+        ("SESSION_IN_TERMINAL", methods::codes::SESSION_IN_TERMINAL),
         ("UNKNOWN_BUFFER", methods::codes::UNKNOWN_BUFFER),
         ("UNSUPPORTED_ENCODING", methods::codes::UNSUPPORTED_ENCODING),
         ("REVISION_GONE", methods::codes::REVISION_GONE),
@@ -2417,6 +2428,8 @@ fn schema_covers_every_builtin_method() {
         agents::Rename::NAME,
         agents::Reopen::NAME,
         agents::Retry::NAME,
+        agents::OpenInTerminal::NAME,
+        agents::BackToChat::NAME,
         agents::PermissionRules::NAME,
         agents::DeletePermissionRule::NAME,
         agents::ChangedBy::NAME,

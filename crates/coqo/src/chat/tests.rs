@@ -1627,6 +1627,7 @@ fn no_embedding() -> ProviderCapabilities {
         modes: true,
         images: false,
         embedded_context: false,
+        terminal: false,
     }
 }
 
@@ -2337,6 +2338,7 @@ fn chat_screenshots() {
         worktrees: Vec::new(),
         editor_tools: Some(coqo_agents::model::EditorTools::Connected),
         editor_tools_reason: None,
+        terminal: None,
         skeleton_mode: None,
         mode: Some("default".into()),
         closed: false,
@@ -4740,6 +4742,7 @@ fn takes_images() -> ProviderCapabilities {
         modes: true,
         images: true,
         embedded_context: true,
+        terminal: false,
     }
 }
 
@@ -5037,6 +5040,7 @@ fn team_screenshots() {
                 worktrees: Vec::new(),
                 editor_tools: None,
                 editor_tools_reason: None,
+                terminal: None,
                 skeleton_mode: None,
                 mode: Some("default".into()),
                 closed: false,
@@ -5202,4 +5206,120 @@ fn team_screenshots() {
             println!("wrote {}", path.display());
         }
     }
+}
+
+// ---- continuing in the agent's CLI (#1081) ----------------------------------
+
+/// Daemon terminals for agents' CLIs that run nothing: they record what
+/// they were asked, and a closed one exits.
+#[derive(Clone, Default)]
+struct FakeCli {
+    launched: Arc<std::sync::Mutex<Vec<coqo_agents::CliCommand>>>,
+    exits: Arc<std::sync::Mutex<Vec<tokio::sync::oneshot::Sender<()>>>>,
+    closed: Arc<std::sync::Mutex<Vec<u64>>>,
+}
+
+impl coqo_agents::CliTerminals for FakeCli {
+    fn launch(
+        &self,
+        _session: &coqo_agents::model::SessionId,
+        command: coqo_agents::CliCommand,
+        _cwd: PathBuf,
+        _size: Option<coqo_protocol::methods::terminal::TermSize>,
+    ) -> Result<coqo_agents::CliRun, String> {
+        self.launched.lock().unwrap().push(command);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.exits.lock().unwrap().push(tx);
+        Ok(coqo_agents::CliRun {
+            terminal: coqo_protocol::methods::terminal::TerminalId(41),
+            exited: Box::pin(async move {
+                let _ = rx.await;
+            }),
+        })
+    }
+
+    fn close(&self, terminal: coqo_protocol::methods::terminal::TerminalId) {
+        self.closed.lock().unwrap().push(terminal.0);
+        if let Some(tx) = self.exits.lock().unwrap().pop() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+fn notice(ui: &mut Ui, chat: &Entity<ChatTab>, text: &str) -> bool {
+    ui.entries(chat)
+        .iter()
+        .any(|e| matches!(e, Entry::Notice { text: t, .. } if t == text))
+}
+
+/// The terminal button moves a chat to its agent's CLI, only between turns;
+/// meanwhile a bar stands in for the composer, and "Back to chat" brings the
+/// session back with what the CLI added.
+#[test]
+fn a_chat_continues_in_the_terminal_and_comes_back() {
+    let gate = Arc::new(Notify::new());
+    let provider = ScriptedProvider::new().cli("/usr/bin/fake-cli").turn([
+        chunk("working"),
+        Step::Wait(Arc::clone(&gate)),
+        Step::Stop(StopReason::EndTurn),
+    ]);
+    provider.set_cursor(Some("m1"));
+    provider.on_import(
+        "m1",
+        [
+            AgentUpdate::UserMessageChunk(ContentBlock::text("typed in the cli")),
+            AgentUpdate::AgentMessageChunk(ContentBlock::text("answered in the cli")),
+        ],
+    );
+    let fixture = Fixture::new(provider);
+    let cli = FakeCli::default();
+    fixture
+        .daemon
+        .manager
+        .set_cli_terminals(Arc::new(cli.clone()) as Arc<dyn coqo_agents::CliTerminals>);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.wait_for("the terminal button", |ui| ui.shows("chat-terminal"));
+    // Nothing to continue before the agent has answered.
+    assert!(ui.cx.read(|cx| chat.read(cx).terminal_blocked()).is_some());
+
+    // Not while a turn runs.
+    ui.send(&chat, "hi");
+    ui.wait_for("the turn", |ui| running(ui, &chat));
+    assert_eq!(
+        ui.cx.read(|cx| chat.read(cx).terminal_blocked()),
+        Some("Continue in the terminal once the turn ends")
+    );
+    ui.click("chat-terminal");
+    ui.cx.run_until_parked();
+    assert!(cli.launched.lock().unwrap().is_empty());
+
+    gate.notify_one();
+    ui.wait_for("the end of the turn", |ui| !running(ui, &chat));
+    ui.wait_for("the button to be usable", |ui| {
+        ui.cx.read(|cx| chat.read(cx).terminal_blocked()).is_none()
+    });
+    ui.click("chat-terminal");
+    ui.wait_for("the bar in place of the composer", |ui| {
+        ui.shows("chat-in-terminal")
+    });
+    assert!(!ui.shows("chat-composer"));
+    assert!(ui.shows("chat-show-terminal"));
+    let launched = cli.launched.lock().unwrap().clone();
+    assert_eq!(launched.len(), 1);
+    assert_eq!(launched[0].args[0], "--resume");
+    ui.wait_for("the transcript's note", |ui| {
+        notice(ui, &chat, "Continued in the terminal")
+    });
+
+    ui.click("chat-back-to-chat");
+    ui.wait_for("the composer back, with what the CLI added", |ui| {
+        ui.shows("chat-composer") && notice(ui, &chat, "Back in the chat")
+    });
+    assert_eq!(*cli.closed.lock().unwrap(), [41]);
+    assert!(ui.agent_text(&chat).ends_with("answered in the cli"));
+    assert!(ui.entries(&chat).iter().any(|e| matches!(
+        e,
+        Entry::User { content } if *content == [ContentBlock::text("typed in the cli")]
+    )));
 }

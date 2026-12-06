@@ -151,6 +151,10 @@ pub mod codes {
     /// prompts (its `ended` update says why). Start a new chat with its
     /// context: `sessions/create` with `from`.
     pub const SESSION_ENDED: i64 = 1110;
+    /// The session runs in its agent's own CLI in a terminal
+    /// (`sessions/openInTerminal`): bring it back with `sessions/backToChat`,
+    /// or quit the CLI.
+    pub const SESSION_IN_TERMINAL: i64 = 1111;
 
     /// No open buffer has the given id (it was unloaded, or the daemon
     /// restarted): open it again by path.

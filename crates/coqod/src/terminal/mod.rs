@@ -48,7 +48,7 @@ use coqo_protocol::{Access, ErrorObject, Router};
 
 use crate::{Activity, DaemonContext};
 
-pub use agent::{AgentTerminalService, SessionTitle};
+pub use agent::{AgentTerminalService, CliTerminalService, SessionTitle};
 pub use session::Terminal;
 
 /// What to run in a new terminal.
@@ -62,6 +62,8 @@ pub struct SpawnSpec {
     /// Extra environment variables, on top of the daemon's environment and
     /// `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=coqo`.
     pub env: Vec<(OsString, OsString)>,
+    /// Variables of the daemon's environment the program doesn't get.
+    pub env_remove: Vec<OsString>,
     pub size: TermSize,
     /// Title until the program sets one; defaults to the program name.
     pub title: Option<String>,
@@ -101,6 +103,11 @@ impl SpawnSpec {
         self
     }
 
+    pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
+        self.env_remove.push(key.into());
+        self
+    }
+
     pub fn size(mut self, size: TermSize) -> Self {
         self.size = size;
         self
@@ -123,6 +130,7 @@ impl From<SpawnParams> for SpawnSpec {
                 .into_iter()
                 .map(|(k, v)| (k.into(), v.into()))
                 .collect(),
+            env_remove: Vec::new(),
             size: p.size,
             title: p.title,
         }

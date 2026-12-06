@@ -67,13 +67,13 @@ mod tool_use;
 
 pub use error::AgentError;
 pub use manager::{
-    ManagerOptions, McpServerSource, PromptNote, PromptNotes, SKELETON_FIRST, SessionManager,
-    SkeletonDefault, UpdateObserver,
+    CliRun, CliTerminals, ManagerOptions, McpServerSource, PromptNote, PromptNotes, SKELETON_FIRST,
+    SessionManager, SkeletonDefault, UpdateObserver,
 };
 pub use provider::{
-    ActionRequest, AgentProvider, AgentUpdate, KeepAlive, McpServer, PermissionAsk, ProviderError,
-    ProviderSession, ResumeRequest, SessionContext, SessionEvents, TURN_BUSY_PREFIX,
-    WorkspaceContext,
+    ActionRequest, AgentProvider, AgentUpdate, CliCommand, CliRequest, KeepAlive, McpServer,
+    PermissionAsk, ProviderError, ProviderSession, ResumeRequest, SessionContext, SessionEvents,
+    TURN_BUSY_PREFIX, WorkspaceContext,
 };
 pub use registry::{
     AgentProviderImpls, ProviderRegistry, StaticProviders, provider_info, register_provider,

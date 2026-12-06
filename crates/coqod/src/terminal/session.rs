@@ -181,6 +181,9 @@ impl Terminal {
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "coqo");
         cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+        for k in &spec.env_remove {
+            cmd.env_remove(k);
+        }
         for (k, v) in &spec.env {
             cmd.env(k, v);
         }

@@ -30,19 +30,25 @@
 //! - Titles ([`crate::title`]): the first prompt of an untitled session
 //!   gives it a title; the provider's own title replaces that one; a user's
 //!   title (`sessions/create`, `sessions/rename`) is never replaced.
+//! - A session can move to its agent's own CLI in a terminal and back
+//!   between turns ([`handoff`]).
+
+mod handoff;
+
+pub use handoff::{CliRun, CliTerminals};
 
 use std::any::Any;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use coqo_kernel::BoxFuture;
 use coqo_protocol::methods::agents::{
     AgentQuestionKind, AgentState, AgentStatus, AgentTools, ChatCommandParams, ChatCommandResult,
     ConfigValue, ContentBlock, CreateSessionParams, CriterionAuthor, EDITOR_TOOLS_SERVER,
-    EditorTools, ImageResult, ListSessionsParams, ModeChange, PermissionDetail,
+    EditorTools, Handoff, ImageResult, ListSessionsParams, ModeChange, PermissionDetail,
     PermissionOptionKind, PermissionOutcome, PermissionRequest, PermissionRequestId,
     PermissionRule, PermissionRuleId, PromptResult, PromptSource, ProviderInfo, QuestionAnswer,
     RuleDecision, RunActionParams, SessionId, SessionInfo, SessionList, SessionOrigin,
@@ -52,10 +58,11 @@ use coqo_protocol::methods::agents::{
 };
 use coqo_protocol::methods::questions::Question;
 use coqo_protocol::methods::skeletons::{SkeletonMode, SkeletonSummary};
+use coqo_protocol::methods::terminal::TerminalId;
 use coqo_protocol::methods::walkthroughs::WalkthroughSummary;
 use coqo_protocol::{ErrorObject, EventFeed, Sequenced};
 use coqo_storage::Timestamp;
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot, watch};
 
 use crate::error::AgentError;
 use crate::feed::{Page, feed};
@@ -75,6 +82,10 @@ use crate::tool_use;
 use crate::{context, criteria};
 
 type Result<T> = std::result::Result<T, AgentError>;
+
+/// Why what the agent's CLI added can't be imported when Coqo doesn't know
+/// where its transcript ends in the agent's history.
+const NO_CURSOR: &str = "the agent didn't say where this chat's transcript ends in its history";
 
 /// Live updates buffered per session before a slow subscriber falls back to
 /// reading the store.
@@ -184,6 +195,20 @@ struct Inner {
     stopped: AtomicBool,
     /// What adds notes to a prompt ([`SessionManager::add_prompt_notes`]).
     notes: Mutex<Vec<Weak<dyn PromptNotes>>>,
+    /// Where agents' CLIs run ([`SessionManager::set_cli_terminals`]).
+    cli_terminals: OnceLock<Arc<dyn CliTerminals>>,
+}
+
+/// A session's trip to its agent's own CLI ([`handoff`]).
+enum Cli {
+    /// The chat's agent is letting go of it, and the CLI is starting.
+    Starting,
+    /// The CLI runs in `terminal`; `done` turns true once the session is
+    /// back.
+    In {
+        terminal: TerminalId,
+        done: watch::Receiver<bool>,
+    },
 }
 
 struct Session {
@@ -210,6 +235,8 @@ struct SessionState {
     /// Drop agent updates: the provider is replaying history we already have.
     replaying: bool,
     busy: Option<Box<dyn Any + Send + Sync>>,
+    /// While the session runs in its agent's CLI: no prompts, no resumes.
+    cli: Option<Cli>,
 }
 
 impl SessionState {
@@ -564,6 +591,7 @@ impl Inner {
             info.editor_tools = st.info().editor_tools;
             info.editor_tools_reason
                 .clone_from(&st.info().editor_tools_reason);
+            info.terminal = st.info().terminal;
         }
     }
 
@@ -580,10 +608,13 @@ impl Inner {
     /// The live provider session, starting or resuming it if needed.
     async fn ensure_live(self: &Arc<Self>, s: &Arc<Session>) -> Result<Arc<dyn ProviderSession>> {
         let _starting = s.live_lock.lock().await;
-        let (info, provider_session, head, config_options, turns) = {
+        let (info, provider_session, head, config_options, turns, import_after) = {
             let st = lock(&s.state);
             if st.info().closed {
                 return Err(AgentError::Closed(s.id.clone()));
+            }
+            if st.cli.is_some() {
+                return Err(AgentError::InTerminal(s.id.clone()));
             }
             if let Some(live) = &st.live {
                 return Ok(Arc::clone(live));
@@ -600,6 +631,7 @@ impl Inner {
                 st.head,
                 st.fold.config_options.clone(),
                 st.fold.turns,
+                st.stored.import_after.clone(),
             )
         };
         let provider = self
@@ -629,18 +661,50 @@ impl Inner {
         if let Some(provider_session) = provider_session
             && provider.capabilities().resume
         {
-            lock(&s.state).replaying = head > 0;
+            // What the agent's CLI added comes in with this resume's replay
+            // (`handoff`); otherwise the replay is history Coqo has.
+            let import_after = match import_after {
+                Some(c) if c == handoff::UNKNOWN_CURSOR => {
+                    let mut st = lock(&s.state);
+                    st.stored.import_after = None;
+                    self.record(
+                        s,
+                        &mut st,
+                        SessionUpdate::Handoff(Handoff::NotImported {
+                            reason: NO_CURSOR.into(),
+                        }),
+                    )?;
+                    self.record(s, &mut st, SessionUpdate::Handoff(Handoff::Chat))?;
+                    self.save_info(&mut st)?;
+                    None
+                }
+                other => other,
+            };
+            let importing = import_after.is_some();
+            lock(&s.state).replaying = head > 0 && !importing;
             let resumed = provider
                 .resume_session(
                     ResumeRequest {
                         context: context(),
                         provider_session,
                         config_options,
+                        import_after,
                     },
                     events.clone(),
                 )
                 .await;
             lock(&s.state).replaying = false;
+            if importing && resumed.is_ok() {
+                let mut st = lock(&s.state);
+                st.stored.import_after = None;
+                if let Ok(l) = &resumed
+                    && let Some(cursor) = l.history_cursor()
+                {
+                    st.stored.history_cursor = Some(cursor);
+                }
+                self.record(s, &mut st, SessionUpdate::Handoff(Handoff::Chat))?;
+                self.save_info(&mut st)?;
+            }
             match resumed {
                 Ok(l) => live = Some(l),
                 Err(e @ ProviderError::AuthRequired(_)) => return Err(e.into()),
@@ -742,6 +806,13 @@ impl Inner {
             return Ok(());
         }
         self.cancel_pending(s, &mut st)?;
+        // Where the transcript ends in the agent's history, for a trip to
+        // its CLI (`handoff`) after a daemon restart.
+        let cursor = st.live.as_ref().and_then(|l| l.history_cursor());
+        if cursor.is_some() && cursor != st.stored.history_cursor {
+            st.stored.history_cursor = cursor;
+            self.save_info(&mut st)?;
+        }
         let (stop_reason, error) = match result {
             Ok(r) => (r, None),
             Err(e) => (StopReason::Error, Some(e.to_string())),
@@ -821,6 +892,7 @@ impl Session {
                 waiters: HashMap::new(),
                 replaying: false,
                 busy: None,
+                cli: None,
             }),
             live_lock: tokio::sync::Mutex::new(()),
             updates: broadcast::channel(UPDATE_CHANNEL).0,
@@ -1210,6 +1282,7 @@ impl SessionManager {
             changes_tx: broadcast::channel(CHANGE_CHANNEL).0,
             stopped: AtomicBool::new(false),
             notes: Mutex::default(),
+            cli_terminals: OnceLock::new(),
         });
         for id in inner.store.running()? {
             let s = inner.session(&id)?;
@@ -1485,6 +1558,7 @@ impl SessionManager {
                 worktrees: Vec::new(),
                 editor_tools: None,
                 editor_tools_reason: None,
+                terminal: None,
                 skeleton_mode: None,
                 closed: false,
                 created_at: ts,
@@ -1492,6 +1566,8 @@ impl SessionManager {
                 parent: params.parent,
             },
             provider_session: None,
+            history_cursor: None,
+            import_after: None,
         };
         let id = stored.info.id.clone();
         let s = Arc::new(Session::new(stored, 0, Fold::default()));
@@ -1554,6 +1630,8 @@ impl SessionManager {
         let check = |st: &SessionState| {
             if st.info().closed {
                 Err(AgentError::Closed(id.clone()))
+            } else if st.cli.is_some() {
+                Err(AgentError::InTerminal(id.clone()))
             } else if st.turn.is_some() {
                 Err(AgentError::Busy(id.clone()))
             } else {
@@ -2195,6 +2273,9 @@ impl SessionManager {
         let inner = &self.inner;
         let s = inner.session(id)?;
         let _starting = s.live_lock.lock().await;
+        if !lock(&s.state).info().closed {
+            inner.close_cli(&s);
+        }
         let (live, running) = {
             let st = lock(&s.state);
             if st.info().closed {
