@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use coqo_acp_host::{AcpOptions, AcpProvider, FsHandle};
+use coqo_acp_host::{AcpOptions, AcpProvider, AgentCli, FsHandle};
 use coqo_agents::model::{
     ProviderAction, ProviderActionRun, ProviderCapabilities, ProviderRoles, ProviderStatus,
 };
@@ -94,10 +94,6 @@ pub struct ClaudeProvider {
 struct Inner {
     detector: Arc<Detector>,
     acp: AcpProvider,
-    /// Coqo's plugin, if it was written: the CLI loads it too.
-    plugin_dir: Option<PathBuf>,
-    /// Coqo's guide, if it is appended: the CLI gets it too.
-    guide: Option<String>,
     /// One install at a time.
     install: tokio::sync::Mutex<()>,
     installing: AtomicBool,
@@ -134,6 +130,7 @@ impl ClaudeProvider {
                 ),
             }
         }
+        acp.cli = Some(cli(Arc::clone(&detector), plugin_dir, guide));
         let launch = Arc::clone(&detector);
         let plan_logins = options.plan_logins;
         let acp = AcpProvider::new(
@@ -156,8 +153,6 @@ impl ClaudeProvider {
             inner: Arc::new(Inner {
                 detector,
                 acp,
-                plugin_dir,
-                guide,
                 install: tokio::sync::Mutex::new(()),
                 installing: AtomicBool::new(false),
             }),
@@ -336,13 +331,36 @@ pub fn status(found: &Detection, installing: bool) -> ProviderStatus {
     }
 }
 
+/// The user's own `claude --resume <session>` ([`cli_args`]) with Coqo's
+/// MCP servers, plugin and guide, without the Claude Code session markers of
+/// the daemon's environment. `claude --resume` continues any session the
+/// adapter ran.
+fn cli(detector: Arc<Detector>, plugin_dir: Option<PathBuf>, guide: Option<String>) -> AgentCli {
+    AgentCli::new(move |request: &CliRequest| {
+        let found = detector.detect();
+        let Some(claude) = found.claude.clone() else {
+            return Err(ProviderError::Failed(not_ready_message(&found, false)));
+        };
+        Ok(CliCommand {
+            program: claude.on_path,
+            args: cli_args(
+                &request.provider_session,
+                &request.context.mcp_servers,
+                plugin_dir.as_deref(),
+                guide.as_deref(),
+            ),
+            env_remove: session_markers(std::env::vars_os())
+                .into_iter()
+                .filter_map(|k| k.into_string().ok())
+                .collect(),
+            title: "Claude Code".into(),
+        })
+    })
+}
+
 impl AgentProvider for ClaudeProvider {
     fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities {
-            // `claude --resume` continues any session the adapter ran.
-            terminal: true,
-            ..self.inner.acp.capabilities()
-        }
+        self.inner.acp.capabilities()
     }
 
     fn roles(&self) -> ProviderRoles {
@@ -379,27 +397,8 @@ impl AgentProvider for ClaudeProvider {
         self.inner.acp.resume_session(request, events)
     }
 
-    /// The user's own `claude --resume <session>` ([`cli_args`]), without
-    /// the Claude Code session markers of the daemon's environment.
     fn cli_command(&self, request: CliRequest) -> Result<CliCommand, ProviderError> {
-        let found = self.detect();
-        let Some(claude) = found.claude.clone() else {
-            return Err(ProviderError::Failed(not_ready_message(&found, false)));
-        };
-        Ok(CliCommand {
-            program: claude.on_path,
-            args: cli_args(
-                &request.provider_session,
-                &request.context.mcp_servers,
-                self.inner.plugin_dir.as_deref(),
-                self.inner.guide.as_deref(),
-            ),
-            env_remove: session_markers(std::env::vars_os())
-                .into_iter()
-                .filter_map(|k| k.into_string().ok())
-                .collect(),
-            title: "Claude Code".into(),
-        })
+        self.inner.acp.cli_command(request)
     }
 }
 

@@ -9,12 +9,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use coqo_acp_host::{
-    AcpExtensions, AcpOptions, AcpProvider, AgentCommand, AgentFs, FsHandle, ToolCallMeta,
+    AcpExtensions, AcpOptions, AcpProvider, AgentCli, AgentCommand, AgentFs, FsHandle, ToolCallMeta,
 };
 use coqo_agents::model::*;
 use coqo_agents::{
-    AgentError, ManagerOptions, McpServer, ProviderError, SessionManager, SessionStore,
-    StaticProviders,
+    AgentError, AgentProvider, CliCommand, CliRequest, CliRun, CliTerminals, ManagerOptions,
+    McpServer, ProviderError, SessionManager, SessionStore, StaticProviders,
 };
 use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
 use coqo_kernel::{Backoff, RestartMode, RestartPolicy};
@@ -1683,4 +1683,89 @@ fn images(manager: &SessionManager) -> bool {
         .find(|p| p.id == "fake")
         .and_then(|p| p.capabilities)
         .is_some_and(|c| c.images)
+}
+
+/// Daemon terminals that run nothing: they record the command, and a
+/// closed one exits.
+#[derive(Default)]
+struct Terminals {
+    launched: Mutex<Vec<(CliCommand, PathBuf)>>,
+    exit: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+}
+
+impl CliTerminals for Terminals {
+    fn launch(
+        &self,
+        _session: &SessionId,
+        command: CliCommand,
+        cwd: PathBuf,
+        _size: Option<coqo_protocol::methods::terminal::TermSize>,
+    ) -> Result<CliRun, String> {
+        self.launched.lock().unwrap().push((command, cwd));
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        *self.exit.lock().unwrap() = Some(tx);
+        Ok(CliRun {
+            terminal: coqo_protocol::methods::terminal::TerminalId(3),
+            exited: Box::pin(async move {
+                let _ = rx.await;
+            }),
+        })
+    }
+
+    fn close(&self, _terminal: coqo_protocol::methods::terminal::TerminalId) {
+        if let Some(tx) = self.exit.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+/// The handoff is the ACP host's, not one agent's: any ACP agent that names
+/// how its CLI resumes a session moves to it and back, with what the CLI
+/// added. One that names none stays in the chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn any_acp_agent_that_names_its_cli_continues_there_and_comes_back() {
+    let env = Env::new();
+    let plain = env.provider(&[]);
+    assert!(!plain.capabilities().terminal);
+
+    let provider = env.provider_with(&[("FAKE_ACP_CLI_TURN", "1")], |o| {
+        o.cli = Some(AgentCli::new(|r: &CliRequest| {
+            Ok(CliCommand {
+                program: "fake-cli".into(),
+                args: vec!["resume".into(), r.provider_session.clone()],
+                title: "Fake CLI".into(),
+                ..CliCommand::default()
+            })
+        }));
+    });
+    assert!(provider.capabilities().terminal);
+    let manager = env.manager(provider);
+    let terminals = Arc::new(Terminals::default());
+    manager.set_cli_terminals(Arc::clone(&terminals) as Arc<dyn CliTerminals>);
+    let id = manager.create(env.params("ws-1")).await.unwrap().id;
+    prompt(&manager, &id, "say first").await;
+    until(&manager, &id, 0, turn_ended).await;
+
+    let since = head(&manager, &id);
+    manager.open_in_terminal(&id, None).await.unwrap();
+    let launched = terminals.launched.lock().unwrap().clone();
+    let (command, cwd) = &launched[0];
+    assert_eq!(command.program, PathBuf::from("fake-cli"));
+    assert_eq!(command.args[0], "resume");
+    assert!(!command.args[1].is_empty(), "the agent's own session id");
+    assert_eq!(cwd, &env.root);
+
+    assert!(manager.back_to_chat(&id).await.unwrap());
+    let updates = until(&manager, &id, since, |u| {
+        matches!(u, SessionUpdate::Handoff(Handoff::Chat))
+    })
+    .await;
+    assert!(
+        updates.contains(&SessionUpdate::UserMessageChunk {
+            content: ContentBlock::text("(typed in the cli)"),
+        }),
+        "{updates:?}"
+    );
+    assert_eq!(said(&updates), "(answered in the cli)");
+    manager.shutdown().await;
 }

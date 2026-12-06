@@ -17,8 +17,8 @@ use coqo_agents::model::{
     StopReason, config_category,
 };
 use coqo_agents::{
-    AgentProvider, AgentUpdate, ProviderError, ProviderSession, ResumeRequest, SessionContext,
-    SessionEvents,
+    AgentProvider, AgentUpdate, CliCommand, CliRequest, ProviderError, ProviderSession,
+    ResumeRequest, SessionContext, SessionEvents,
 };
 use coqo_kernel::BoxFuture;
 use coqo_kernel::{RestartPolicy, Supervisor};
@@ -98,6 +98,41 @@ where
     }
 }
 
+/// How an agent's own CLI continues a session it ran over ACP (#1081,
+/// ADR 0059): ACP doesn't say, so the agent's provider does. Any ACP agent
+/// whose CLI can resume its sessions by id gets the chat's "continue in the
+/// terminal" by setting [`AcpOptions::cli`].
+pub trait CliLauncher: Send + Sync + 'static {
+    /// The command that resumes `request.provider_session` in the agent's
+    /// own CLI, run in `request.context.cwd`.
+    fn command(&self, request: &CliRequest) -> Result<CliCommand, ProviderError>;
+}
+
+impl<F> CliLauncher for F
+where
+    F: Fn(&CliRequest) -> Result<CliCommand, ProviderError> + Send + Sync + 'static,
+{
+    fn command(&self, request: &CliRequest) -> Result<CliCommand, ProviderError> {
+        self(request)
+    }
+}
+
+/// The agent's [`CliLauncher`], in [`AcpOptions`].
+#[derive(Clone)]
+pub struct AgentCli(pub Arc<dyn CliLauncher>);
+
+impl fmt::Debug for AgentCli {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AgentCli(..)")
+    }
+}
+
+impl AgentCli {
+    pub fn new(launcher: impl CliLauncher) -> Self {
+        Self(Arc::new(launcher))
+    }
+}
+
 /// Settings of an [`AcpProvider`].
 #[derive(Clone, Debug)]
 pub struct AcpOptions {
@@ -139,6 +174,10 @@ pub struct AcpOptions {
     /// The agent's ACP extensions: `_meta` shapes only its adapter sends.
     /// [`AcpStandard`] (the default) reads none.
     pub extensions: Arc<dyn AcpExtensions>,
+    /// How the agent's own CLI continues a session. Set, the provider
+    /// offers the `terminal` capability; `None` (the default) keeps
+    /// sessions in the chat.
+    pub cli: Option<AgentCli>,
 }
 
 impl AcpOptions {
@@ -151,8 +190,7 @@ impl AcpOptions {
                 modes: true,
                 images: true,
                 embedded_context: true,
-                // ACP has no CLI to hand a session to; a provider that
-                // knows its agent's says so.
+                // Follows `cli`.
                 terminal: false,
             },
             roles: ProviderRoles::default(),
@@ -166,6 +204,7 @@ impl AcpOptions {
             system_prompt: None,
             session_meta: None,
             extensions: Arc::new(AcpStandard),
+            cli: None,
         }
     }
 }
@@ -536,11 +575,21 @@ impl AgentProvider for AcpProvider {
             caps.images &= conn.caps.image;
             caps.embedded_context &= conn.caps.embedded_context;
         }
+        caps.terminal = self.inner.options.cli.is_some();
         caps
     }
 
     fn roles(&self) -> ProviderRoles {
         self.inner.options.roles.clone()
+    }
+
+    fn cli_command(&self, request: CliRequest) -> Result<CliCommand, ProviderError> {
+        match &self.inner.options.cli {
+            Some(cli) => cli.0.command(&request),
+            None => Err(ProviderError::Unsupported(
+                "this agent has no CLI to continue in".into(),
+            )),
+        }
     }
 
     fn start_session(

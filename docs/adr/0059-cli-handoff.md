@@ -24,7 +24,7 @@ Terminal mode as planned in ADR 0005 (#57, closed in the 2026-12-06 backlog clea
 `sessions/openInTerminal` runs on the daemon's session manager (`crates/agents/src/manager/handoff.rs`). In one step, under the session's start lock, it:
 
 1. refuses while a turn runs or a permission or question waits (`SESSION_BUSY`), so the move only happens after a turn has ended;
-2. asks the provider for its CLI (`AgentProvider::cli_command`). Providers opt in with the `terminal` capability. Claude returns the user's own `claude --resume <session>` from `PATH`, plus the documented flags `--mcp-config` (Coqo's servers, with a fresh single-use `coqo-editor` ticket, as the adapter already puts on argv), `--plugin-dir` (Coqo's plugin) and `--append-system-prompt` (Coqo's guide). It runs without the Claude Code session markers of the daemon's environment;
+2. asks the provider for its CLI (`AgentProvider::cli_command`). Nothing in the manager, the protocol or the chat is specific to one agent. For ACP agents the ACP host answers: a provider sets `AcpOptions::cli` (a `CliLauncher` that turns the agent's session id into a command), and the host then offers the `terminal` capability and builds the command (#1095). A provider that sets none keeps its sessions in the chat. Claude returns the user's own `claude --resume <session>` from `PATH`, plus the documented flags `--mcp-config` (Coqo's servers, with a fresh single-use `coqo-editor` ticket, as the adapter already puts on argv), `--plugin-dir` (Coqo's plugin) and `--append-system-prompt` (Coqo's guide). It runs without the Claude Code session markers of the daemon's environment;
 3. marks the session as in the terminal, so prompts and resumes fail with `SESSION_IN_TERMINAL`;
 4. closes the chat's ACP session, so the adapter lets go of it;
 5. starts the CLI in a daemon terminal (`CliTerminals`, implemented by coqod's terminals) in the session's folder, records `handoff {to: terminal}` and sets `SessionInfo.terminal`.
@@ -42,12 +42,13 @@ Coqo keeps its own transcript and normally drops an agent's replayed history (AD
 
 ### In the chat
 
-A terminal icon in the composer's row ("Continue in the terminal") is shown for providers with the `terminal` capability. It is dimmed, with the reason in its tooltip, while a turn runs or before the agent has answered. A click opens the terminal tab. While the session is in the terminal, a bar stands in for the composer: "This chat continues in the terminal.", **Show terminal** and **Back to chat**. Coming back closes the terminal tab. The transcript has a line for each move ("Continued in the terminal", "Back in the chat").
+A small ghost terminal icon (no box, a background on hover) in the composer's row ("Continue in the terminal") is shown for providers with the `terminal` capability. It is dimmed, with the reason in its tooltip, while a turn runs or before the agent has answered. A click opens the terminal tab. While the session is in the terminal, a bar stands in for the composer: "This chat continues in the terminal.", **Show terminal** and **Back to chat**. Coming back closes the terminal tab. The transcript has a line for each move ("Continued in the terminal", "Back in the chat").
 
 ## Consequences
 
 - Claude policy (PLAN §7.3) holds: the binary is the user's, unmodified, run with its own documented flags. Coqo reads nothing under `~/.claude`, and the user answers Claude Code's dialogs (folder trust included) in the tab.
 - Skeleton mode `always` and Coqo's permission rules don't reach the CLI. The TUI asks for permissions in its own way. This is the same limit terminal mode had (PLAN §7.11).
 - Imported tool calls are stamped with the time of the import, not the time they ran.
+- The import needs the agent to stamp ACP `messageId` on its chunks. An agent that doesn't stamp them still moves to its CLI and back, but the chat reports `not_imported` instead of showing the CLI's turns.
 - A subagent's messages carry ids too. If the last id Coqo saw was one the replay doesn't contain, the import reports `not_imported` rather than guessing.
 - Verified against the real `claude`: `claude --resume <the chat's ACP session id>`, run in the chat's folder, opens the chat's conversation.

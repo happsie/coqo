@@ -69,7 +69,7 @@ pub mod testing;
 
 pub use extensions::{AcpExtensions, AcpStandard, ToolCallMeta};
 pub use fs::{AgentFs, FsHandle};
-pub use provider::{AcpOptions, AcpProvider, AgentCommand, Launcher};
+pub use provider::{AcpOptions, AcpProvider, AgentCli, AgentCommand, CliLauncher, Launcher};
 pub use terminal::{
     AgentTerminal, AgentTerminals, TerminalExit, TerminalHandle, TerminalRequest, TerminalText,
 };
