@@ -1,6 +1,6 @@
 # 60. Codex integration: the Codex ACP adapter on the user's own `codex`
 
-- **Status:** Accepted. The parts marked *unverified* wait for a run against a signed-in Codex (#1092).
+- **Status:** Accepted. A first run against a signed-in Codex is recorded under *What the real run found*; the list under *Unverified* still holds what it did not cover.
 - **Date:** 2026-12-06
 - **Issue:** #1089, epic #1088. Replaces the ACP half of the parked #59.
 
@@ -52,6 +52,14 @@ The questions here are which adapter, how it gets onto the machine, and where th
 - Two adapters to keep pinned and to upgrade deliberately. Both release often.
 - **The adapter and the user's Codex can drift apart.** The adapter is built against `@openai/codex` ^0.172.0 and speaks Codex's app-server protocol, which is not frozen. A much older or newer `codex` on the user's machine may fail in ways only a run shows. If that turns out to bite, the status should compare `codex --version` with what the pinned adapter supports.
 - `codex.command` is user-only: a project's settings can never choose the binary Coqo runs.
+
+## What the real run found (#1092, #1106)
+
+The gated check (`crates/coqod/tests/it/real_codex.rs`) ran on 2026-12-06 against **codex-cli 0.174.0** with **`@agentclientprotocol/codex-acp` 2.13.0**, signed in with ChatGPT Free, on main `09b54c3e`. 14 of 15 checks passed.
+
+- **Codex writes files through its shell.** Asked to create `hello.txt` with one line, it used no edit tool. Behind a permission prompt it ran `printf '%s\n' 'hello from codex 7341' > hello.txt`: an `execute` tool call with no diff. The file was right (`edit` passed) and `diff` failed. This is Codex's usual way (`printf`, `sed -i`, `apply_patch` through the shell), so Coqo now diffs the work tree around every command call and attaches the changes to the call ([ADR 0061](0061-command-diffs.md), #1106).
+- The other 14 checks passed.
+- **Run again with ADR 0061** (same versions, the project a git repository): every check passed. This time Codex wrote the file with `cat > hello.txt <<'EOF' …`, again an `execute` call behind a permission prompt, and `diff` passed on that call.
 
 ## Unverified until a real run (#1092)
 

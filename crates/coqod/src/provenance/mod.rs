@@ -14,7 +14,9 @@
 //!   - a **completed tool call** whose `diff` content names the file, or an
 //!     `edit` / `delete` / `move` tool call whose locations do (the session
 //!     manager hands every recorded update to [`Signals::observer`]). A
-//!     call that fails or is rejected records nothing;
+//!     call that fails or is rejected records nothing. The diffs of what a
+//!     command changed reach its call after it completed (ADR 0061), and
+//!     count the same;
 //!   - an ACP **`fs/write_text_file`** that succeeded, into an open buffer
 //!     or to disk (the ACP host's [`AgentFs::wrote`], through
 //!     [`crate::agents::BufferFs`]).
@@ -518,13 +520,21 @@ impl Provenance {
                 if let Some(kind) = u.kind {
                     call.kind = kind;
                 }
+                // Diffs can come after the call completed: what a command
+                // changed is added to its call then (ADR 0061).
+                let mut late = false;
                 if let Some(content) = &u.content {
-                    call.diffs = diff_paths(content);
+                    let diffs = diff_paths(content);
+                    late = call.done && diffs != call.diffs;
+                    call.diffs = diffs;
                 }
                 if let Some(locations) = u.locations {
                     call.locations = locations.into_iter().map(|l| l.path).collect();
                 }
-                (u.status == Some(ToolCallStatus::Completed)).then_some(key)
+                if late {
+                    call.done = false;
+                }
+                (late || u.status == Some(ToolCallStatus::Completed)).then_some(key)
             }
             _ => None,
         };

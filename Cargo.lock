@@ -1272,6 +1272,7 @@ version = "0.4.2"
 dependencies = [
  "agent-client-protocol",
  "coqo-agents",
+ "coqo-git",
  "coqo-kernel",
  "coqo-protocol",
  "coqo-workspace-hack",
@@ -1322,6 +1323,7 @@ name = "coqo-agents"
 version = "0.4.2"
 dependencies = [
  "base64 0.22.1",
+ "coqo-git",
  "coqo-kernel",
  "coqo-protocol",
  "coqo-storage",

@@ -28,7 +28,6 @@ crc32fast = { version = "1" }
 crossbeam-utils = { version = "0.8" }
 derive_more = { version = "2", features = ["add", "add_assign", "deref", "deref_mut", "display", "from", "from_str", "mul", "mul_assign", "not"] }
 digest-93f6ce9d446188ac = { package = "digest", version = "0.10", features = ["mac", "std"] }
-fastrand = { version = "2" }
 foldhash = { version = "0.2" }
 form_urlencoded = { version = "1" }
 futures = { version = "0.3" }
@@ -120,6 +119,7 @@ winnow = { version = "1" }
 [target.x86_64-unknown-linux-gnu.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
 digest-a6292c17cd707f01 = { package = "digest", version = "0.11", features = ["alloc", "mac", "oid"] }
+fastrand = { version = "2" }
 futures-lite = { version = "2" }
 futures-util = { version = "0.3" }
 getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng"] }
@@ -169,7 +169,6 @@ slab = { version = "0.4" }
 [target.aarch64-apple-darwin.build-dependencies]
 bitflags = { version = "2", default-features = false, features = ["serde", "std"] }
 errno = { version = "0.3" }
-fastrand = { version = "2" }
 getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 libc = { version = "0.2", features = ["extra_traits"] }
 once_cell = { version = "1" }

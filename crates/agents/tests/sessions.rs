@@ -593,6 +593,16 @@ async fn cancel_resolves_pending_permissions_and_ends_the_turn() {
         )
     })
     .await;
+    // The agent has the prompt (a turn cancelled before that never
+    // reaches it).
+    let prompts = || {
+        let calls = provider.calls();
+        calls
+            .iter()
+            .filter(|c| matches!(c, Call::Prompt(_)))
+            .count()
+    };
+    wait_for(&client, &id, |_| prompts() == 2).await;
     assert!(client.request::<Cancel>(session.clone()).await.unwrap());
     let snap = wait_for(&client, &id, |s| !s.running).await;
     assert_eq!(snap.info.state, AgentState::Idle);
@@ -3237,7 +3247,15 @@ async fn a_chat_command_goes_to_the_workspaces_open_chats_of_the_provider() {
     ]);
     let mut busy_sub = subscribe(&client, &busy, Some(0)).await;
     prompt(&client, &busy, "Long job").await.unwrap();
-    wait_for(&client, &busy, |s| s.running).await;
+    // The prompt has reached the agent (a turn's task sends it).
+    wait_for(&client, &busy, |s| {
+        s.running
+            && provider
+                .calls()
+                .iter()
+                .any(|c| matches!(c, Call::Prompt(_)))
+    })
+    .await;
     let before = provider.calls().len();
 
     let e = chat_command(&client, "  ", None).await.unwrap_err();
@@ -3772,4 +3790,244 @@ async fn an_agent_without_a_cli_stays_in_the_chat() {
     assert_eq!(app_error(refused), app_codes::UNSUPPORTED);
     assert!(terminals.launched().is_empty());
     prompt(&client, &id, "still here").await.unwrap();
+}
+
+// ---- a command's changes become diffs (ADR 0061, #1106) -----------------------
+
+/// A shell command's tool call, as an agent that runs it itself reports it.
+fn command(id: &str, line: &str) -> Step {
+    Step::Update(AgentUpdate::ToolCall(ToolCall {
+        id: ToolCallId(id.into()),
+        title: line.into(),
+        kind: ToolKind::Execute,
+        status: ToolCallStatus::Pending,
+        raw_input: Some(serde_json::json!({ "command": line })),
+        ..ToolCall::default()
+    }))
+}
+
+fn tool_update(id: &str, status: Option<ToolCallStatus>, content: Option<&str>) -> Step {
+    Step::Update(AgentUpdate::ToolCallUpdate(ToolCallUpdate {
+        id: ToolCallId(id.into()),
+        status,
+        content: content.map(|t| vec![ToolCallContent::Content { content: text(t) }]),
+        ..ToolCallUpdate::default()
+    }))
+}
+
+fn completed(id: &str, output: Option<&str>) -> Step {
+    tool_update(id, Some(ToolCallStatus::Completed), output)
+}
+
+/// The content of an update of call `id` that has a diff.
+fn diffed(u: &SessionUpdate, id: &str) -> Option<Vec<ToolCallContent>> {
+    match u {
+        SessionUpdate::ToolCallUpdate(u) if u.id.0 == id => u
+            .content
+            .clone()
+            .filter(|c| c.iter().any(|c| matches!(c, ToolCallContent::Diff { .. }))),
+        _ => None,
+    }
+}
+
+/// Waits for call `id`'s diffs.
+async fn diff_of(sub: &mut Subscription<Updates>, id: &str) -> Vec<ToolCallContent> {
+    let events = until(sub, |u| diffed(u, id).is_some()).await;
+    diffed(&events.last().unwrap().event, id).unwrap()
+}
+
+fn file_diff(
+    repo: &coqo_git::testing::Fixture,
+    rel: &str,
+    old: Option<&str>,
+    new: &str,
+) -> ToolCallContent {
+    ToolCallContent::Diff {
+        path: repo.path().join(rel).to_str().unwrap().into(),
+        old_text: old.map(str::to_owned),
+        new_text: new.into(),
+    }
+}
+
+fn fixture(dir: &tempfile::TempDir) -> coqo_git::testing::Fixture {
+    let repo = coqo_git::testing::Fixture::init(&dir.path().join("repo"));
+    repo.write("notes.txt", "one\n");
+    repo.commit_all("first");
+    repo
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_that_writes_files_gets_their_diffs() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = fixture(&dir);
+    let run = Arc::new(Notify::new());
+    let provider = ScriptedProvider::new()
+        .turn([
+            command("c1", "printf 'hello\\n' > hello.txt"),
+            Step::Wait(Arc::clone(&run)),
+            completed("c1", Some("done")),
+            Step::Wait(Arc::clone(&run)),
+            // The agent reports the call's content once more.
+            tool_update("c1", None, Some("done, again")),
+            Step::Stop(StopReason::EndTurn),
+        ])
+        .turn([Step::Stop(StopReason::EndTurn)]);
+    let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+    let client = d.connect().await;
+    let id = create_in(&client, repo.path()).await;
+    let mut sub = subscribe(&client, &id, Some(0)).await;
+
+    // The user's own change, made before the turn, is not the command's.
+    repo.write("mine.txt", "mine\n");
+    prompt(&client, &id, "say hello").await.unwrap();
+    until(&mut sub, |u| matches!(u, SessionUpdate::ToolCall(_))).await;
+    // The command runs.
+    repo.write("hello.txt", "hello\n");
+    repo.write("notes.txt", "one\ntwo\n");
+    run.notify_one();
+
+    let expected = [
+        file_diff(&repo, "hello.txt", None, "hello\n"),
+        file_diff(&repo, "notes.txt", Some("one\n"), "one\ntwo\n"),
+    ];
+    let content = diff_of(&mut sub, "c1").await;
+    assert_eq!(
+        content[0],
+        ToolCallContent::Content {
+            content: text("done")
+        }
+    );
+    assert_eq!(content[1..], expected);
+
+    // Content the agent sends later keeps the diffs.
+    run.notify_one();
+    let content = diff_of(&mut sub, "c1").await;
+    assert_eq!(
+        content[0],
+        ToolCallContent::Content {
+            content: text("done, again")
+        }
+    );
+    assert_eq!(content[1..], expected);
+    until(&mut sub, turn_ended).await;
+
+    // Recorded once, in the transcript.
+    prompt(&client, &id, "thanks").await.unwrap();
+    let rest = until(&mut sub, turn_ended).await;
+    assert!(rest.iter().all(|u| diffed(&u.event, "c1").is_none()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn overlapping_commands_share_no_change_and_an_edit_keeps_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = fixture(&dir);
+    let run = Arc::new(Notify::new());
+    let edited = repo.path().join("edited.txt").to_str().unwrap().to_owned();
+    let edit = ToolCall {
+        id: ToolCallId("e1".into()),
+        title: "Write edited.txt".into(),
+        kind: ToolKind::Edit,
+        status: ToolCallStatus::Pending,
+        content: vec![ToolCallContent::Diff {
+            path: edited.clone(),
+            old_text: None,
+            new_text: "by the edit tool\n".into(),
+        }],
+        ..ToolCall::default()
+    };
+    let provider = ScriptedProvider::new()
+        .turn([
+            command("c1", "make a"),
+            command("c2", "make b"),
+            Step::Update(AgentUpdate::ToolCall(edit)),
+            Step::Wait(Arc::clone(&run)),
+            completed("e1", None),
+            completed("c1", None),
+            Step::Wait(Arc::clone(&run)),
+            completed("c2", None),
+            Step::Stop(StopReason::EndTurn),
+        ])
+        .turn([Step::Stop(StopReason::EndTurn)]);
+    let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+    let client = d.connect().await;
+    let id = create_in(&client, repo.path()).await;
+    let mut sub = subscribe(&client, &id, Some(0)).await;
+
+    prompt(&client, &id, "build").await.unwrap();
+    until(
+        &mut sub,
+        |u| matches!(u, SessionUpdate::ToolCall(c) if c.id.0 == "e1"),
+    )
+    .await;
+    repo.write("a.txt", "a\n");
+    repo.write("edited.txt", "by the edit tool\n");
+    run.notify_one();
+    // What changed while both ran goes to the one that ended first, without
+    // the file the edit tool reported itself.
+    assert_eq!(
+        diff_of(&mut sub, "c1").await,
+        [file_diff(&repo, "a.txt", None, "a\n")]
+    );
+    repo.write("b.txt", "b\n");
+    run.notify_one();
+    // The other has only what changed since.
+    assert_eq!(
+        diff_of(&mut sub, "c2").await,
+        [file_diff(&repo, "b.txt", None, "b\n")]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_with_its_own_diff_and_a_folder_outside_git_get_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = fixture(&dir);
+    let plain = dir.path().join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    let run = Arc::new(Notify::new());
+    let own = ToolCallContent::Diff {
+        path: repo.path().join("own.txt").to_str().unwrap().into(),
+        old_text: None,
+        new_text: "the agent's diff\n".into(),
+    };
+    let script = |with_diff: bool| {
+        let own = own.clone();
+        [
+            command("c1", "apply_patch"),
+            Step::Wait(Arc::clone(&run)),
+            Step::Update(AgentUpdate::ToolCallUpdate(ToolCallUpdate {
+                id: ToolCallId("c1".into()),
+                status: Some(ToolCallStatus::Completed),
+                content: with_diff.then(|| vec![own]),
+                ..ToolCallUpdate::default()
+            })),
+            Step::Stop(StopReason::EndTurn),
+        ]
+    };
+    for (cwd, with_diff) in [(repo.path(), true), (plain.as_path(), false)] {
+        let provider = ScriptedProvider::new()
+            .turn(script(with_diff))
+            .turn([Step::Stop(StopReason::EndTurn)]);
+        let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+        let client = d.connect().await;
+        let id = create_in(&client, cwd).await;
+        let mut sub = subscribe(&client, &id, Some(0)).await;
+        prompt(&client, &id, "go").await.unwrap();
+        until(&mut sub, |u| matches!(u, SessionUpdate::ToolCall(_))).await;
+        std::fs::write(cwd.join("own.txt"), "the agent's diff\n").unwrap();
+        std::fs::write(cwd.join("other.txt"), "x\n").unwrap();
+        run.notify_one();
+        let mut events = until(&mut sub, turn_ended).await;
+        // The next turn starts once the first one's commands are settled.
+        prompt(&client, &id, "next").await.unwrap();
+        events.extend(until(&mut sub, turn_ended).await);
+        let updates: Vec<_> = events
+            .iter()
+            .filter_map(|u| match &u.event {
+                SessionUpdate::ToolCallUpdate(u) => Some(u.content.clone()),
+                _ => None,
+            })
+            .collect();
+        let expected = with_diff.then(|| vec![own.clone()]);
+        assert_eq!(updates, [expected], "in {}", cwd.display());
+    }
 }

@@ -249,7 +249,8 @@ impl ToolFacts {
             .collect();
     }
 
-    fn paths(&self) -> Vec<&str> {
+    /// Every path the call names.
+    pub fn paths(&self) -> Vec<&str> {
         let mut all: Vec<&str> = self
             .raw_paths
             .iter()

@@ -30,6 +30,10 @@
 //!     writes the file itself (like Claude Code) and completes the call;
 //!   - `run <command>`: the same for a shell command (`kind: execute`,
 //!     `rawInput.command`, like the adapter's `Bash`), without running it;
+//!   - `shell <path> <line>`: a shell command that writes a file, as Codex
+//!     edits (#1106): the same call as `run` for `printf '%s\n' '<line>' >
+//!     <path>`, with no diff; if allowed it writes `<line>` and a newline to
+//!     the file and completes the call;
 //!   - `terminal [options] -- <command>`: `terminal/create` (with no args:
 //!     the command line as one string), says `created <id>`, then
 //!     `terminal/wait_for_exit`, `terminal/output` and `terminal/release`,
@@ -1007,6 +1011,37 @@ async fn turn(
                     .content(vec![]);
                 let status = match ask(&cx, &id, &call_id, fields, None).await? {
                     Some(true) => acp::ToolCallStatus::Completed,
+                    Some(false) => acp::ToolCallStatus::Failed,
+                    None => return Ok(acp::StopReason::Cancelled),
+                };
+                notify(
+                    &cx,
+                    &id,
+                    acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
+                        call_id,
+                        acp::ToolCallUpdateFields::new().status(status),
+                    )),
+                );
+            }
+            "shell" => {
+                // A command that writes a file, as Codex edits (#1106): an
+                // `execute` call with no diff, a permission request, then
+                // the write.
+                let (path, line) = rest.split_once(' ').unwrap_or((rest, ""));
+                let command = format!("printf '%s\\n' '{line}' > {path}");
+                let call_id = acp::ToolCallId::new(format!("shell-{n}"));
+                let fields = acp::ToolCallUpdateFields::new()
+                    .title(command.clone())
+                    .kind(acp::ToolKind::Execute)
+                    .status(acp::ToolCallStatus::Pending)
+                    .raw_input(json!({"command": command}))
+                    .content(vec![]);
+                let status = match ask(&cx, &id, &call_id, fields, None).await? {
+                    Some(true) => {
+                        std::fs::write(path, format!("{line}\n"))
+                            .map_err(agent_client_protocol::Error::into_internal_error)?;
+                        acp::ToolCallStatus::Completed
+                    }
                     Some(false) => acp::ToolCallStatus::Failed,
                     None => return Ok(acp::StopReason::Cancelled),
                 };

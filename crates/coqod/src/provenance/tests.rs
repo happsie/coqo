@@ -245,6 +245,43 @@ async fn completed_tool_calls_record_the_files_they_changed() {
     assert_eq!(paths_of(&got[0]), ["README.md", "src/lib.rs"]);
 }
 
+/// What a command changed is added to its call as diffs after the call
+/// completed (ADR 0061, #1106): the files are the session's, as an edit's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diffs_added_to_a_completed_command_record_its_files() {
+    let provider = ScriptedProvider::new();
+    let h = harness(&provider).await;
+    let hello = h.path("hello.txt");
+    provider.push_turn([
+        Step::Update(AgentUpdate::ToolCall(ToolCall {
+            id: ToolCallId("c1".into()),
+            title: "printf hello > hello.txt".into(),
+            kind: ToolKind::Execute,
+            status: ToolCallStatus::Pending,
+            ..Default::default()
+        })),
+        Step::Update(status("c1", ToolCallStatus::Completed)),
+        Step::Update(AgentUpdate::ToolCallUpdate(ToolCallUpdate {
+            id: ToolCallId("c1".into()),
+            content: Some(vec![ToolCallContent::Diff {
+                path: hello,
+                old_text: None,
+                new_text: "hello\n".into(),
+            }]),
+            ..ToolCallUpdate::default()
+        })),
+        Step::Stop(StopReason::EndTurn),
+    ]);
+    let s = h.session("Greeter").await;
+    h.turn(&s).await;
+
+    let got = h.changed_by(&["hello.txt"]).await;
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].session, s);
+    assert_eq!(got[0].strength, ChangeStrength::Write);
+    assert_eq!(paths_of(&got[0]), ["hello.txt"]);
+}
+
 /// `agents/changedSince` (#265): the files changed from a time on, each
 /// counted once, for the session that changed it last.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
