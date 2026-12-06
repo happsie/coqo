@@ -92,7 +92,11 @@ pub enum Incoming {
     },
 }
 
-type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value, CallError>>>>>;
+/// Requests waiting for their answer; `None` once the stream ended. A
+/// request looks whether it closed and registers in one step, under this
+/// lock, so it never registers after the reader failed what was waiting
+/// (#1083).
+type Pending = Arc<Mutex<Option<HashMap<i64, oneshot::Sender<Result<Value, CallError>>>>>>;
 
 /// One side of a JSON-RPC connection.
 #[derive(Debug)]
@@ -103,6 +107,18 @@ pub struct Connection {
     closed: CancellationToken,
     /// Where every message both ways is written (#516).
     log: Option<Arc<ServerLog>>,
+    /// Where a request pauses on its way in, for tests that close the
+    /// connection right there (#1083).
+    #[cfg(test)]
+    seam: Mutex<Option<Seam>>,
+}
+
+/// A request pausing: it says it got there, then waits to go on.
+#[cfg(test)]
+#[derive(Debug)]
+struct Seam {
+    reached: oneshot::Sender<()>,
+    go: oneshot::Receiver<()>,
 }
 
 fn frame(msg: &Value) -> Vec<u8> {
@@ -180,10 +196,12 @@ impl Connection {
         let (in_tx, in_rx) = mpsc::unbounded_channel();
         let conn = Arc::new(Self {
             out: out_tx,
-            pending: Pending::default(),
+            pending: Arc::new(Mutex::new(Some(HashMap::new()))),
             next_id: AtomicI64::new(1),
             closed: CancellationToken::new(),
             log: log.clone(),
+            #[cfg(test)]
+            seam: Mutex::default(),
         });
         let closed = conn.closed.clone();
         tokio::spawn(async move {
@@ -219,13 +237,9 @@ impl Connection {
                     }
                 }
             }
+            let waiting = pending.lock().unwrap_or_else(|e| e.into_inner()).take();
             closed.cancel();
-            let waiting: Vec<_> = pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .drain()
-                .collect();
-            for (_, tx) in waiting {
+            for (_, tx) in waiting.into_iter().flatten() {
                 let _ = tx.send(Err(CallError::Closed));
             }
         });
@@ -274,13 +288,15 @@ impl Connection {
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, CallError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
-        if self.is_closed() {
-            return Err(CallError::Closed);
+        #[cfg(test)]
+        self.pause().await;
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(pending) = pending.as_mut() else {
+                return Err(CallError::Closed);
+            };
+            pending.insert(id, tx);
         }
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id, tx);
         let mut guard = CancelOnDrop {
             conn: self,
             id,
@@ -302,9 +318,23 @@ impl Connection {
         serde_json::from_value(v).map_err(|e| CallError::Malformed(format!("{method}: {e}")))
     }
 
+    /// Wait at the seam, if a test set one.
+    #[cfg(test)]
+    async fn pause(&self) {
+        let seam = self.seam.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(Seam { reached, go }) = seam {
+            let _ = reached.send(());
+            let _ = go.await;
+        }
+    }
+
     /// Ids of requests still waiting. For tests.
     pub fn pending(&self) -> usize {
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map_or(0, HashMap::len)
     }
 }
 
@@ -317,11 +347,15 @@ struct CancelOnDrop<'a> {
 impl Drop for CancelOnDrop<'_> {
     fn drop(&mut self) {
         if self.armed {
-            self.conn
+            if let Some(pending) = self
+                .conn
                 .pending
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .remove(&self.id);
+                .as_mut()
+            {
+                pending.remove(&self.id);
+            }
             if !self.conn.is_closed() {
                 self.conn.notify("$/cancelRequest", json!({"id": self.id}));
             }
@@ -347,7 +381,8 @@ fn dispatch(msg: Value, pending: &Pending, incoming: &mpsc::UnboundedSender<Inco
             let Some(tx) = pending
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .remove(&id)
+                .as_mut()
+                .and_then(|p| p.remove(&id))
             else {
                 return;
             };
@@ -417,5 +452,38 @@ mod tests {
         drop(sw);
         drop(sr);
         assert_eq!(call.await.unwrap(), Err(CallError::Closed));
+    }
+
+    /// #1083: the stream ends while a request is on its way in, before it
+    /// registers for its answer (it used to have looked whether the
+    /// connection was open by then). The reader has failed what was pending
+    /// already; the request still learns the connection closed, and does
+    /// not wait for ever.
+    #[tokio::test]
+    async fn a_request_racing_the_close_fails_closed() {
+        let (client_io, server_io) = tokio::io::duplex(1 << 16);
+        let (cr, cw) = tokio::io::split(client_io);
+        let (conn, mut incoming) = Connection::start(cr, cw);
+        let (reached_tx, reached) = oneshot::channel();
+        let (go, go_rx) = oneshot::channel();
+        *conn.seam.lock().unwrap() = Some(Seam {
+            reached: reached_tx,
+            go: go_rx,
+        });
+        let c = Arc::clone(&conn);
+        let call = tokio::spawn(async move { c.request("late", Value::Null).await });
+        reached.await.unwrap();
+        // The server goes; the reader closes and fails what is pending.
+        // It drops `incoming`'s sender last: then it is done.
+        drop(server_io);
+        assert!(incoming.recv().await.is_none());
+        assert!(conn.is_closed());
+        go.send(()).unwrap();
+        // A guard, not a wait: the answer is due at once.
+        let got = tokio::time::timeout(std::time::Duration::from_secs(5), call)
+            .await
+            .expect("the request waits for an answer that never comes");
+        assert_eq!(got.unwrap(), Err(CallError::Closed));
+        assert_eq!(conn.pending(), 0);
     }
 }
