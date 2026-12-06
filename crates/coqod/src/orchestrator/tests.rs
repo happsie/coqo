@@ -935,7 +935,7 @@ async fn start_agent_picks_the_provider_and_refuses_an_unknown_one_with_the_list
     let (text, v) = t.home.ok("list_projects", json!({})).await;
     let mut ids = names(&v, "providers", "id");
     ids.sort();
-    assert_eq!(ids, ["claude-acp", "fake", "second"], "{text}");
+    assert_eq!(ids, ["claude-acp", "codex-acp", "fake", "second"], "{text}");
     assert_eq!(v["providers"][0]["available"], false, "{text}");
     assert!(text.contains("`second` Second"), "{text}");
 

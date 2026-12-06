@@ -126,7 +126,8 @@ impl Ui {
     fn click(&mut self, id: &str) {
         // The section list scrolls in a short window: bring the entry in.
         if id.starts_with("settings-nav-") {
-            let delta = if id == "settings-nav-keyboard" {
+            // The last entries are reached from the end of the list.
+            let delta = if matches!(id, "settings-nav-keyboard" | "settings-nav-terminal") {
                 -100_000.
             } else {
                 100_000.

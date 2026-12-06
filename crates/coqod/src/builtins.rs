@@ -48,8 +48,8 @@ fn startup_switch(settings: &BTreeMap<String, Value>, key: &str, env: &str) -> b
 }
 
 /// The kernel registries with every built-in feature registered. `data`
-/// is the daemon's data directory (Claude's ACP adapter is installed under
-/// it); agents read and write files through `agent_fs` and run commands
+/// is the daemon's data directory (Claude's and Codex's ACP adapters are
+/// installed under it); agents read and write files through `agent_fs` and run commands
 /// they hand the client through `agent_terminals`. `settings` are the
 /// user's settings as the daemon started
 /// ([`startup_values`](crate::settings::startup_values)), for the options
@@ -91,6 +91,15 @@ pub fn register(
         coqo_agent_claude::PLUGIN_SETTING,
         CLAUDE_PLUGIN_ENV,
     );
+    let mut codex = coqo_agent_codex::CodexOptions::new(data.root());
+    codex.fs = agent_fs.clone();
+    codex.acp.terminals = agent_terminals.clone();
+    codex.command = settings
+        .get(coqo_agent_codex::COMMAND_SETTING)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|command| !command.is_empty())
+        .map(std::path::PathBuf::from);
     report(
         crate::settings::workbench::PROVIDER,
         crate::settings::workbench::register(registries),
@@ -103,6 +112,10 @@ pub fn register(
     report(
         coqo_agent_claude::PROVIDER,
         coqo_agent_claude::register(registries, claude),
+    );
+    report(
+        coqo_agent_codex::PROVIDER,
+        coqo_agent_codex::register(registries, codex),
     );
 }
 
@@ -155,7 +168,14 @@ pub(crate) mod tests {
                 .any(|p| p.id.as_str() == coqo_agent_claude::PROVIDER_ID),
             "{providers:?}"
         );
-        // The settings sections of the workbench, git and Claude.
+        // So is Codex.
+        assert!(
+            providers
+                .iter()
+                .any(|p| p.id.as_str() == coqo_agent_codex::PROVIDER_ID),
+            "{providers:?}"
+        );
+        // The settings sections of the workbench, git, Claude and Codex.
         let sections: Vec<_> = registries
             .contributions
             .contributions_of::<points::SettingsSections>()
@@ -163,7 +183,15 @@ pub(crate) mod tests {
             .iter()
             .map(|c| c.id.to_string())
             .collect();
-        for id in ["appearance", "files", "git", "claude", "updates", "mods"] {
+        for id in [
+            "appearance",
+            "files",
+            "git",
+            "claude",
+            "codex",
+            "updates",
+            "mods",
+        ] {
             assert!(sections.iter().any(|s| s == id), "{id}: {sections:?}");
         }
     }

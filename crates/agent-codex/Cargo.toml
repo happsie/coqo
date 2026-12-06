@@ -1,0 +1,34 @@
+[package]
+name = "coqo-agent-codex"
+description = "OpenAI's Codex CLI as a Coqo agent provider, through the Codex ACP adapter and the user's own login."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# The scripted ACP agent from coqo-acp-host, standing in for the adapter in
+# this crate's integration tests.
+[[bin]]
+name = "coqo-fake-codex-acp"
+path = "src/bin/fake_codex_acp.rs"
+test = false
+doc = false
+
+[dependencies]
+coqo-acp-host = { path = "../acp-host" }
+coqo-agents = { path = "../agents" }
+coqo-kernel = { path = "../kernel" }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+tracing = "0.1"
+coqo-workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+[dev-dependencies]
+coqo-protocol = { path = "../protocol" }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+serde_json = "1"
+tempfile = "3"
+
+[lints]
+workspace = true
