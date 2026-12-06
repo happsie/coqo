@@ -261,7 +261,9 @@ impl Ui {
                 });
                 format!(
                     "busy={} notice={:?} picker={:?} peek={} source={:?}",
-                    n.is_busy(),
+                    // A request still in flight counts as busy, so `settle`
+                    // waits for a slow answer (#1103).
+                    n.is_busy() || n.is_asking(),
                     n.notice().map(|n| n.text.to_string()),
                     picker,
                     n.peek_card().is_some(),
