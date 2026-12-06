@@ -323,19 +323,23 @@ long first, which shows a server that keeps crashing (#825: on VS Code's own
 `jvm_matrix_in_the_ui`, in the same file, turns several languages on at once
 and checks every click against where it must land. `fixtures/jvm-matrix/`
 holds six generated Maven projects (Java, Kotlin and mixed, single- and
-multi-module) plus a copy of `checkout-service`, and each one's clicks:
-Java ↔ Java, Kotlin ↔ Kotlin and Java ↔ Kotlin both ways, across modules,
-into a jar, the JDK and the Kotlin stdlib, implementations and references.
+multi-module), their Gradle twins (#1003) and a copy of `checkout-service`,
+and each one's clicks: Java ↔ Java, Kotlin ↔ Kotlin and Java ↔ Kotlin both
+ways, across modules, into a jar, the JDK and the Kotlin stdlib,
+implementations and references. Mixed projects also check that Java using
+Kotlin shows no errors (`clean`).
 
 ```sh
 fixtures/jvm-matrix/run.sh mixed-multi java,kotlin   # one project
-fixtures/jvm-matrix/run-all.sh                       # all seven
+fixtures/jvm-matrix/run-all.sh                       # all thirteen
 ```
 
 Each run starts from a fresh data folder, so Coqo installs JDT LS,
 kotlin-lsp and a JDK itself; `COQO_MATRIX_DATA=<folder>` keeps them between
-runs. The `JVM matrix` workflow runs all seven on Linux and macOS, nightly
-and by hand. See `fixtures/jvm-matrix/README.md`.
+runs. The Gradle twins need a Gradle once, for their wrapper
+(`COQO_GRADLE` or `gradle` on `PATH`). The `JVM matrix` workflow runs all
+thirteen on Linux and macOS, nightly, by hand, and on pull requests that
+change the matrix or the JVM glue. See `fixtures/jvm-matrix/README.md`.
 
 `ts_click_in_the_ui`, in the same file, needs no project. It writes a small
 TypeScript monorepo with a relative import, a `paths` alias, a workspace

@@ -3500,6 +3500,11 @@ impl LspManager {
         Some(def.project_root(path, &top))
     }
 
+    /// Coqo's data folder, if it has one: where it installs runtimes.
+    pub fn data_dir(&self) -> Option<&Path> {
+        self.config.data_dir.as_deref()
+    }
+
     /// The workspace's roots, for hooks.
     pub fn workspace_roots(&self, workspace: &str) -> Vec<(RootId, PathBuf)> {
         self.roots(workspace)
