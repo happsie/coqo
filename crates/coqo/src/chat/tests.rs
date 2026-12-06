@@ -3850,6 +3850,13 @@ fn a_closed_chat_reopens_from_history_and_an_ended_one_continues_in_a_new_chat()
     assert!(ui.shows("chat-ended"));
     assert!(!ui.shows("chat-error"), "the ended notice says it");
     assert_eq!(ui.composer_text(&chat).trim(), "What was it?");
+    // The daemon ends the chat before it answers the prompt: until that
+    // answer puts the text back, "Start a new chat" isn't offered, or the
+    // new chat would start without it (#1050).
+    ui.frame(|_, cx| chat.update(cx, |c, cx| c.set_sending(true, cx)));
+    assert!(ui.shows("chat-ended") && !ui.shows("chat-continue"));
+    ui.frame(|_, cx| chat.update(cx, |c, cx| c.set_sending(false, cx)));
+    assert!(ui.shows("chat-continue"));
     ui.frame(|window, cx| window.click("chat-continue", cx));
     ui.wait_for("the new chat", |ui| ui.chats().len() == 2);
     let next = ui
