@@ -30,7 +30,10 @@
 //! - **Events and commands.** `mods/event` goes to the mod as `view/event`
 //!   ([`HostConfig::view_event_timeout`](super::HostConfig)), and
 //!   `mods/runCommand` as `command/run` (`command_timeout`), for a command
-//!   of the manifest. Their answer's action is passed back as it is.
+//!   of the manifest. Their answer's action is passed back as it is. A
+//!   command for a mod that is still starting waits for its handshake, at
+//!   most `command_timeout`: the palette and the keys offer a mod's
+//!   commands from the moment it is on (#1041).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -282,6 +285,9 @@ pub struct ViewRouter {
     command_timeout: Duration,
     mods: OnceLock<Weak<Mods>>,
     state: Mutex<State>,
+    /// Told when a process connects or a mod's state may have changed,
+    /// for a command waiting on a mod that is starting.
+    changed: Notify,
 }
 
 impl fmt::Debug for ViewRouter {
@@ -310,6 +316,7 @@ impl ViewRouter {
             command_timeout: config.command_timeout,
             mods: OnceLock::new(),
             state: Mutex::new(State::default()),
+            changed: Notify::new(),
         })
     }
 
@@ -341,6 +348,7 @@ impl ViewRouter {
                         return;
                     };
                     router.refresh().await;
+                    router.changed.notify_waiters();
                     // Fell behind: follow again from now; the refresh
                     // above caught up.
                     if !matches!(next, Some(Ok(_))) {
@@ -597,12 +605,7 @@ impl ViewRouter {
                 p.mod_id, p.command
             )));
         }
-        let conn = self
-            .state()
-            .conns
-            .get(&p.mod_id)
-            .cloned()
-            .ok_or_else(|| not_running(&p.mod_id))?;
+        let conn = self.started(&p.mod_id).await?;
         conn.call::<CommandRun>(
             CommandRunParams {
                 command: p.command,
@@ -612,6 +615,31 @@ impl ViewRouter {
         )
         .await
         .map_err(super::CallError::into_error)
+    }
+
+    /// Mod `id`'s process once its handshake is done. While the mod is
+    /// starting (or running, before the process is registered here) it is
+    /// waited for, at most `command_timeout`; in any other state, or past
+    /// that, the mod isn't running.
+    async fn started(&self, id: &str) -> Result<Arc<ModConn>, ErrorObject> {
+        let deadline = tokio::time::Instant::now() + self.command_timeout;
+        loop {
+            // Listening before looking, so a change in between still wakes
+            // this.
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if let Some(conn) = self.state().conns.get(id).cloned() {
+                return Ok(conn);
+            }
+            let starting = self
+                .target(id)
+                .await
+                .is_some_and(|t| t.status.state == ViewState::Loading);
+            if !starting || tokio::time::timeout_at(deadline, changed).await.is_err() {
+                return Err(not_running(id));
+            }
+        }
     }
 
     /// Whether a notification from a mod is the views' (`view/render`).
@@ -632,6 +660,8 @@ impl ModHandler for ViewRouter {
         for instance in state.of_mod(conn.id()) {
             instance.open_on(conn);
         }
+        drop(state);
+        self.changed.notify_waiters();
     }
 
     fn disconnected(&self, conn: &Arc<ModConn>) {
