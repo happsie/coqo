@@ -7,8 +7,13 @@
 //! |---|---|
 //! | `coqo://schemas/walkthrough.json` | JSON Schema of what `publish_walkthrough` takes |
 //! | `coqo://schemas/skeleton.json` | JSON Schema of what `propose_skeleton` takes |
+//! | `coqo://mods/guide.md` | The mod authoring guide (`docs/mods/README.md`) |
+//! | `coqo://mods/protocol.md` | The mod protocol in brief (`protocol/md/coqo-mod.md`) |
+//!
+//! All are compiled in, so they match the running Coqo and need no network.
 
 use coqo_protocol::methods::{skeletons, walkthroughs};
+use coqo_protocol::modref;
 
 /// One resource.
 #[derive(Debug)]
@@ -46,6 +51,27 @@ const ALL: &[StaticResource] = &[
                       decisions that are the user's.",
         mime_type: "application/schema+json",
         text: skeletons::SCHEMA_JSON,
+    },
+    StaticResource {
+        uri: modref::GUIDE_URI,
+        name: "mods-guide.md",
+        title: "Coqo mod guide",
+        description: "How to write a Coqo mod, for this Coqo: every coqo-mod.toml field, \
+                      settings, the permission table, the protocol and lifecycle, every view \
+                      node and action, commands, status items and tools, limits, publishing \
+                      and pitfalls.",
+        mime_type: "text/markdown",
+        text: modref::GUIDE_MD,
+    },
+    StaticResource {
+        uri: modref::PROTOCOL_URI,
+        name: "mods-protocol.md",
+        title: "Coqo mod protocol",
+        description: "What a mod and this Coqo say to each other, in brief: every stdio \
+                      message, every method and topic a mod may use with its permission and \
+                      params and result shapes, and the view tree and action types.",
+        mime_type: "text/markdown",
+        text: modref::PROTOCOL_MD,
     },
 ];
 

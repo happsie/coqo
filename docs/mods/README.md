@@ -112,7 +112,12 @@ the side menu.
   `coqo-mods` skill
   ([`integrations/claude-code/coqo-plugin/skills/coqo-mods`](../../integrations/claude-code/coqo-plugin/skills/coqo-mods/SKILL.md))
   with the way to work, a starter `main.js`, a worked example and the
-  pitfalls below. It points here for the reference.
+  pitfalls below. It points here for the reference, which Coqo serves to
+  its agents as MCP resources of `coqo-editor`, matching the running
+  version: this guide as `coqo://mods/guide.md`, and the protocol in brief
+  ([`protocol/md/coqo-mod.md`](../../protocol/md/coqo-mod.md): every
+  message, method and topic with its permission and shapes) as
+  `coqo://mods/protocol.md`.
 - **Types.** Coqo generates [`protocol/ts/coqo-mod.ts`](../../protocol/ts/coqo-mod.ts)
   (TypeScript types for every message, the view tree, and `ModRequests` /
   `ModTopics`: the methods and topics a mod may use, with the permission

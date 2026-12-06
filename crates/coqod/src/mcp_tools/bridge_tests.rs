@@ -1037,6 +1037,60 @@ async fn acceptance_criteria_reach_the_session_and_the_ui() {
     drop(a_dir);
 }
 
+/// The mod reference ships with Coqo (#1027): an agent lists and reads the
+/// guide and the protocol summary through the bridge, as compiled in.
+#[tokio::test]
+async fn the_mod_reference_is_listed_and_readable() {
+    use coqo_protocol::modref;
+
+    let h = Harness::start();
+    let ui = h.ui().await;
+    let (a_dir, a) = project(&ui).await;
+    let token = h
+        .ctx
+        .auth
+        .issue_ticket(a.id.0.clone(), "s-1", crate::auth::TICKET_TTL)
+        .unwrap();
+    let mut agent = Agent::start(h.connect(token).await, &a).await;
+
+    let list = agent.request("resources/list", json!({})).await;
+    let listed = list["result"]["resources"].as_array().unwrap();
+    for (uri, text, words) in [
+        (modref::GUIDE_URI, modref::GUIDE_MD, "# Writing a Coqo mod"),
+        (
+            modref::PROTOCOL_URI,
+            modref::PROTOCOL_MD,
+            "# The Coqo mod protocol, in brief",
+        ),
+    ] {
+        let r = listed
+            .iter()
+            .find(|r| r["uri"] == uri)
+            .unwrap_or_else(|| panic!("{uri} is not listed: {list}"));
+        assert_eq!(r["mimeType"], "text/markdown", "{r}");
+        assert_eq!(r["size"], text.len(), "{r}");
+        assert!(
+            r["description"].as_str().is_some_and(|d| !d.is_empty()),
+            "{r}"
+        );
+
+        let read = agent.request("resources/read", json!({ "uri": uri })).await;
+        let contents = &read["result"]["contents"][0];
+        assert_eq!(contents["uri"], uri, "{read}");
+        assert_eq!(contents["mimeType"], "text/markdown", "{read}");
+        let body = contents["text"].as_str().unwrap();
+        assert_eq!(body, text);
+        assert!(body.starts_with(words), "{uri}: {}", &body[..80]);
+    }
+    // The summary names what a mod calls, with its permission.
+    assert!(
+        modref::PROTOCOL_MD.contains("- `fs/read` (`workspace.read`)"),
+        "{}",
+        modref::PROTOCOL_MD
+    );
+    drop(a_dir);
+}
+
 #[tokio::test]
 async fn publish_walkthrough_end_to_end() {
     use coqo_protocol::methods::walkthroughs as wtm;
