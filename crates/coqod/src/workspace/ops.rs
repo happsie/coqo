@@ -13,8 +13,21 @@
 //!
 //! The checks and the operation are separate steps, so a local process that
 //! swaps a folder for a symlink in between could redirect one. The daemon
-//! only ever acts for the same user, so this is accepted (as for reads).
+//! only ever acts for the same user, so this is accepted for the user's
+//! own operations (as for reads).
+//!
+//! **A mod's operations are confined** ([`Roots::confined`], #1072): the
+//! gate checked each path and passes it real and symlink-free, so it is
+//! opened with no symlink followed on the way ([`confined`]) and the
+//! operation acts on the folders' handles: `mkdirat` and `O_EXCL` creates,
+//! `renameat` between the two folders, a copy that follows nothing, and a
+//! move into the trash folder. A folder swapped for a symlink since the
+//! check refuses the operation. The OS trash (`fs/delete`) and restoring
+//! from it take paths: the parent is re-checked against its handle right
+//! before, which leaves only the moment between that and the trash's own
+//! call.
 
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -26,6 +39,7 @@ use coqo_protocol::methods::fs::EntryKind;
 use super::error;
 use super::fs::Roots;
 use super::paths;
+use crate::confined::{self, Dir, Limit};
 
 /// Where `fs/delete` puts what it deletes, unless asked to delete for good.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -48,6 +62,8 @@ pub(crate) struct Entry {
     /// The entry: the parent's real folder joined with the name. Not
     /// resolved itself (it may be a symlink, or not exist yet).
     pub path: PathBuf,
+    /// The parent folder's handle, when [`Roots::confined`].
+    pub dir: Option<Dir>,
 }
 
 impl Entry {
@@ -55,6 +71,29 @@ impl Entry {
     pub fn rel(&self) -> String {
         self.comps.join("/")
     }
+
+    /// The entry's name in its folder.
+    pub fn name(&self) -> &OsStr {
+        OsStr::new(self.comps.last().map_or("", String::as_str))
+    }
+}
+
+/// Whether the parent folder of `entry`, as its path resolves now, is still
+/// the one its handle holds: the re-check right before an act that takes a
+/// path (the OS trash). Not confined: nothing to re-check.
+pub(crate) fn still_there(entry: &Entry) -> Result<(), ErrorObject> {
+    let (Some(dir), Some(parent)) = (&entry.dir, entry.path.parent()) else {
+        return Ok(());
+    };
+    if dir.is_at(parent) {
+        return Ok(());
+    }
+    Err(error::io(
+        entry.rel(),
+        &io::Error::other(
+            "it changed since it was checked: a folder on the way to it is a symlink now, or was moved",
+        ),
+    ))
 }
 
 /// Resolve the parent of `rel` and name the entry in it. `rel` must not be
@@ -67,6 +106,15 @@ pub(crate) fn entry(roots: &Roots<'_>, rel: &str) -> Result<Entry, ErrorObject> 
         ));
     };
     let parent_rel = parents.join("/");
+    if roots.confined {
+        let real = paths::join(roots.root, parents);
+        let dir = confined::open_dir(&real).map_err(|e| error::io(&parent_rel, &e))?;
+        return Ok(Entry {
+            path: real.join(name),
+            comps: comps.into_iter().map(str::to_owned).collect(),
+            dir: Some(dir),
+        });
+    }
     let (_, parent) = paths::resolve(roots.root, roots.all, &parent_rel)?;
     if !parent.meta.is_dir() {
         return Err(error::not_a_directory(&parent_rel));
@@ -74,6 +122,7 @@ pub(crate) fn entry(roots: &Roots<'_>, rel: &str) -> Result<Entry, ErrorObject> 
     Ok(Entry {
         path: parent.real.join(name),
         comps: comps.into_iter().map(str::to_owned).collect(),
+        dir: None,
     })
 }
 
@@ -105,6 +154,9 @@ pub(crate) fn create(roots: &Roots<'_>, rel: &str, kind: EntryKind) -> Result<St
         return Err(ErrorObject::invalid_params(
             "fs/create needs the path of the new entry",
         ));
+    }
+    if roots.confined {
+        return create_confined(roots, &comps, kind);
     }
     // The deepest folder on the way that exists already; the rest is made.
     let mut have = comps.len() - 1;
@@ -138,6 +190,47 @@ pub(crate) fn create(roots: &Roots<'_>, rel: &str, kind: EntryKind) -> Result<St
             Err(e) => return Err(error::io(&shown, &e)),
         }
         dir = path;
+    }
+    Ok(comps.join("/"))
+}
+
+/// [`create`] through handles: each folder on the way opened with no
+/// symlink followed, the missing ones made with `mkdirat`, the entry made
+/// beneath its folder's handle.
+fn create_confined(
+    roots: &Roots<'_>,
+    comps: &[&str],
+    kind: EntryKind,
+) -> Result<String, ErrorObject> {
+    let mut dir = confined::open_dir(roots.root).map_err(|e| error::io(".", &e))?;
+    for (i, name) in comps.iter().enumerate() {
+        let shown = comps[..=i].join("/");
+        let name = OsStr::new(name);
+        let last = i + 1 == comps.len();
+        let made = if last && kind == EntryKind::File {
+            dir.create_file(name).map(drop)
+        } else if last {
+            dir.create_dir(name)
+        } else {
+            match dir.dir(name) {
+                Ok(next) => {
+                    dir = next;
+                    continue;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => dir.create_dir(name),
+                Err(e) => Err(e),
+            }
+        };
+        match made {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(error::exists(&shown));
+            }
+            Err(e) => return Err(error::io(&shown, &e)),
+        }
+        if !last {
+            dir = dir.dir(name).map_err(|e| error::io(&shown, &e))?;
+        }
     }
     Ok(comps.join("/"))
 }
@@ -183,7 +276,11 @@ pub(crate) fn rename(roots: &Roots<'_>, from: &str, to: &str) -> Result<Renamed,
     {
         return Err(error::exists(&target.rel()));
     }
-    fs::rename(&source.path, &target.path).map_err(|e| error::io(source.rel(), &e))?;
+    match (&source.dir, &target.dir) {
+        (Some(from), Some(to)) => from.rename(source.name(), to, target.name()),
+        _ => fs::rename(&source.path, &target.path),
+    }
+    .map_err(|e| error::io(source.rel(), &e))?;
     Ok(renamed)
 }
 
@@ -235,11 +332,22 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
 pub(crate) fn copy(roots: &Roots<'_>, from: &str, dir: &str) -> Result<String, ErrorObject> {
     let source = entry(roots, from)?;
     let meta = existing(&source)?;
-    let (dir_comps, target_dir) = paths::resolve(roots.root, roots.all, dir)?;
-    if !target_dir.meta.is_dir() {
-        return Err(error::not_a_directory(dir));
-    }
-    if meta.is_dir() && target_dir.real.starts_with(&source.path) {
+    let (dir_comps, target_real, target_dir) = if roots.confined {
+        let comps: Vec<String> = paths::parse_rel(dir)?
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let real = roots.root.join(comps.join("/"));
+        let handle = confined::open_dir(&real).map_err(|e| error::io(dir, &e))?;
+        (comps, real, Some(handle))
+    } else {
+        let (comps, resolved) = paths::resolve(roots.root, roots.all, dir)?;
+        if !resolved.meta.is_dir() {
+            return Err(error::not_a_directory(dir));
+        }
+        (comps, resolved.real, None)
+    };
+    if meta.is_dir() && target_real.starts_with(&source.path) {
         return Err(ErrorObject::invalid_params(format!(
             "cannot copy {:?} into itself",
             source.rel()
@@ -247,16 +355,35 @@ pub(crate) fn copy(roots: &Roots<'_>, from: &str, dir: &str) -> Result<String, E
     }
     let name = source.comps.last().map_or("entry", String::as_str);
     let name = copy_name(name, |candidate| {
-        fs::symlink_metadata(target_dir.real.join(candidate)).is_ok()
+        fs::symlink_metadata(target_real.join(candidate)).is_ok()
     });
-    let to = target_dir.real.join(&name);
-    if let Err(e) = copy_tree(&source.path, &to) {
-        // Don't leave half a copy behind.
-        let _ = match fs::symlink_metadata(&to) {
-            Ok(m) if m.is_dir() => fs::remove_dir_all(&to),
-            Ok(_) => fs::remove_file(&to),
-            Err(_) => Ok(()),
-        };
+    let to = target_real.join(&name);
+    let copied = match (&source.dir, &target_dir) {
+        (Some(from), Some(into)) => confined::copy(
+            from,
+            source.name(),
+            into,
+            OsStr::new(&name),
+            &mut Limit::none(),
+        )
+        .map(drop),
+        _ => copy_tree(&source.path, &to),
+    };
+    if let Err(e) = copied {
+        // Don't leave half a copy behind (but never what was there).
+        match &target_dir {
+            Some(_) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Some(into) => {
+                let _ = into.remove_all(OsStr::new(&name));
+            }
+            None => {
+                let _ = match fs::symlink_metadata(&to) {
+                    Ok(m) if m.is_dir() => fs::remove_dir_all(&to),
+                    Ok(_) => fs::remove_file(&to),
+                    Err(_) => Ok(()),
+                };
+            }
+        }
         return Err(match e.kind() {
             io::ErrorKind::AlreadyExists => error::exists(&name),
             io::ErrorKind::InvalidInput => ErrorObject::invalid_params(format!(
@@ -289,7 +416,9 @@ pub(crate) fn delete(
     let meta = existing(&entry)?;
     not_a_root(roots, &entry)?;
     if permanent {
-        let removed = if meta.is_dir() {
+        let removed = if let Some(dir) = &entry.dir {
+            dir.remove_all(entry.name())
+        } else if meta.is_dir() {
             fs::remove_dir_all(&entry.path)
         } else {
             fs::remove_file(&entry.path)
@@ -299,6 +428,7 @@ pub(crate) fn delete(
     }
     let binned = match trash {
         Trash::System => {
+            still_there(&entry)?;
             trash::delete(&entry.path).map_err(|e| trash_failed(&entry, &e))?;
             None
         }
@@ -330,10 +460,17 @@ fn to_folder(entry: &Entry, folder: &Path) -> Result<PathBuf, ErrorObject> {
             folder.join(format!("{name}.{n}"))
         };
         if fs::symlink_metadata(&to).is_err() {
-            return fs::rename(&entry.path, &to)
-                .map(|()| to)
-                .map_err(|e| trash_failed(entry, &e));
+            let moved = match &entry.dir {
+                Some(dir) => confined::open_own_dir(folder).and_then(|bin| {
+                    dir.rename(entry.name(), &bin, to.file_name().unwrap_or_default())
+                }),
+                None => fs::rename(&entry.path, &to),
+            };
+            return moved.map(|()| to).map_err(|e| trash_failed(entry, &e));
         }
         n += 1;
     }
 }
+
+#[cfg(test)]
+mod tests;

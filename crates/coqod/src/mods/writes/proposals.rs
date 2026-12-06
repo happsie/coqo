@@ -54,7 +54,9 @@ use futures_util::StreamExt as _;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use super::{Intent, ModConn, ModWrites, checked_path, lock, refused, rel_of, shown, to_value};
+use super::{
+    Intent, ModConn, ModWrites, acting, checked_path, lock, refused, rel_of, shown, to_value,
+};
 use crate::alerts::NewAlert;
 use crate::buffers::WholeWrite;
 use crate::walkthroughs::current_text;
@@ -598,20 +600,34 @@ impl ModWrites {
                     .write_whole_confined(&info.workspace, &origin, h.real.clone(), text.clone())
                     .await
                     .map(|write| Done::Wrote(h.real.clone(), write)),
-                None => services
-                    .workspaces
-                    .delete_entry(DeleteParams {
-                        workspace: info.workspace.clone(),
-                        root: file.root,
-                        path: file.path.clone(),
-                        permanent: false,
-                    })
+                // Deleted where it was checked, through handles (#1072).
+                None => match self
+                    .root(&info.workspace, file.root)
                     .await
-                    .map(|deleted| Done::Removed {
-                        root: file.root,
-                        rel: file.path.clone(),
-                        restore: deleted.restore,
-                    }),
+                    .and_then(|root| {
+                        acting(&root, &file.path, false).map_err(|reason| {
+                            refused(mm::ResolveProposal::NAME, EDITS_PROPOSE, reason)
+                        })
+                    }) {
+                    Err(e) => Err(e),
+                    Ok(rel) => services
+                        .workspaces
+                        .delete_entry_as(
+                            DeleteParams {
+                                workspace: info.workspace.clone(),
+                                root: file.root,
+                                path: rel.clone(),
+                                permanent: false,
+                            },
+                            true,
+                        )
+                        .await
+                        .map(|deleted| Done::Removed {
+                            root: file.root,
+                            rel,
+                            restore: deleted.restore,
+                        }),
+                },
             };
             match result {
                 Ok(d) => done.push(d),
@@ -649,12 +665,15 @@ impl ModWrites {
                     restore: Some(restore),
                 } => services
                     .workspaces
-                    .restore_entry(RestoreParams {
-                        workspace: info.workspace.clone(),
-                        root,
-                        path: rel,
-                        restore,
-                    })
+                    .restore_entry_as(
+                        RestoreParams {
+                            workspace: info.workspace.clone(),
+                            root,
+                            path: rel,
+                            restore,
+                        },
+                        true,
+                    )
                     .await
                     .map(drop),
                 Done::Removed { rel, .. } => Err(ErrorObject::internal(format!(
