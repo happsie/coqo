@@ -140,7 +140,27 @@ const JAVA_BEFORE_163: u32 = 21;
 /// focus) schedules the diagnostics job, which wakes another worker: it
 /// finds the validation due and runs it. It publishes the document's
 /// diagnostics again, and nothing else.
+///
+/// Its handler needs a thread of the JVM's common pool
+/// ([`COMMON_POOL_THREADS`]).
 pub const VALIDATE_AFTER: Duration = Duration::from_millis(500);
+
+/// The least threads JDT LS's common pool (`ForkJoinPool.commonPool()`)
+/// gets (#1043). JDT LS runs every request and `java/validateDocument` on
+/// it, and a request waiting for the "Validate documents" job keeps its
+/// thread until the job has run, cancelled or not. The pool's default is
+/// one thread fewer than the machine has cores: on two cores the first
+/// request after a `didOpen` held the only one, and `java/validateDocument`
+/// ([`VALIDATE_AFTER`]) never ran.
+pub const COMMON_POOL_THREADS: usize = 16;
+
+/// The JVM argument that sizes JDT LS's common pool on a machine with
+/// `cores` cores: [`COMMON_POOL_THREADS`], or the default where that is
+/// more.
+pub fn common_pool_arg(cores: usize) -> String {
+    let threads = COMMON_POOL_THREADS.max(cores.saturating_sub(1));
+    format!("-Djava.util.concurrent.ForkJoinPool.common.parallelism={threads}")
+}
 
 pub fn server() -> ServerDef {
     ServerDef::new(
@@ -1104,7 +1124,10 @@ fn launch(_def: &ServerDef, program: &Path, cx: &ConfigContext<'_>) -> Result<La
     ]
     .iter()
     .map(|s| (*s).to_owned())
-    .chain([format!("-Xmx{heap}")])
+    .chain([
+        format!("-Xmx{heap}"),
+        common_pool_arg(std::thread::available_parallelism().map_or(1, usize::from)),
+    ])
     .collect();
     let state_args = [
         "-configuration".to_owned(),
@@ -1264,6 +1287,16 @@ mod jdk_tests {
             "{:?}",
             after.delay
         );
+    }
+
+    /// #1043: with the default (cores - 1) one waiting request starves
+    /// `java/validateDocument` on a small machine.
+    #[test]
+    fn the_common_pool_has_threads_to_spare() {
+        let arg = "-Djava.util.concurrent.ForkJoinPool.common.parallelism=";
+        assert_eq!(common_pool_arg(2), format!("{arg}16"));
+        assert_eq!(common_pool_arg(12), format!("{arg}16"));
+        assert_eq!(common_pool_arg(64), format!("{arg}63"));
     }
 
     #[test]
@@ -1918,6 +1951,13 @@ mod tests {
         assert!(arg("-configuration").ends_with("configuration"));
         assert_eq!(arg("-jar"), launcher);
         assert!(l.args.contains(&"-Xmx4G".to_owned()));
+        assert!(
+            l.args
+                .iter()
+                .any(|a| a.starts_with("-Djava.util.concurrent.ForkJoinPool.common.parallelism=")),
+            "{:?}",
+            l.args
+        );
         assert!(
             l.args
                 .iter()
