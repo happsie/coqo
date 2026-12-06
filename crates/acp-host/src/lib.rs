@@ -47,8 +47,9 @@
 //!
 //! - **Extensions:** an agent's own `_meta` shapes are read only through
 //!   [`AcpExtensions`] ([`AcpOptions::extensions`]): extra client
-//!   capabilities, and a tool call's parent call and display-terminal
-//!   output, mapped onto neutral fields. [`AcpStandard`] reads none.
+//!   capabilities, and a tool call's parent call, display-terminal output
+//!   and MCP tool (from its `_meta`, title or `rawInput`), mapped onto
+//!   neutral fields. [`AcpStandard`] reads none.
 //!
 //! `agent-client-protocol` is pinned exactly and used only in this crate,
 //! so its churn stays here.
@@ -71,7 +72,10 @@ mod provider;
 mod terminal;
 pub mod testing;
 
-pub use extensions::{AcpExtensions, AcpStandard, ToolCallMeta};
+pub use extensions::{
+    AcpExtensions, AcpStandard, ToolCallMeta, ToolCallReport, display_terminal,
+    display_terminal_capabilities,
+};
 pub use fs::{AgentFs, FsHandle};
 pub use provider::{AcpOptions, AcpProvider, AgentCli, AgentCommand, CliLauncher, Launcher};
 pub use terminal::{

@@ -31,9 +31,9 @@
 //!   `tool_call` before its permission request, whose tool call refers to
 //!   it by id.
 
-use coqo_acp_host::{AcpExtensions, ToolCallMeta};
-use coqo_agents::model::{McpToolRef, ToolCallId, ToolExit, ToolOutputUpdate};
-use serde_json::{Map, Value, json};
+use coqo_acp_host::{AcpExtensions, ToolCallMeta, display_terminal, display_terminal_capabilities};
+use coqo_agents::model::{McpToolRef, ToolCallId};
+use serde_json::{Map, Value};
 
 /// The Claude adapter's extensions.
 #[derive(Clone, Copy, Debug, Default)]
@@ -42,9 +42,7 @@ pub struct ClaudeExtensions;
 impl AcpExtensions for ClaudeExtensions {
     /// Bash output as a display terminal, streamed in chunks as it runs.
     fn client_capabilities_meta(&self) -> Option<Map<String, Value>> {
-        json!({"terminal_output": true, "terminal_output_delta": true})
-            .as_object()
-            .cloned()
+        Some(display_terminal_capabilities())
     }
 
     fn tool_call_meta(&self, meta: &Map<String, Value>) -> ToolCallMeta {
@@ -58,34 +56,10 @@ impl AcpExtensions for ClaudeExtensions {
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
             .map(|id| ToolCallId(id.to_owned()));
-        let data = |key: &str| {
-            meta.get(key)
-                .and_then(|o| o.get("data"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        };
-        let (text, replace) = match (data("terminal_output"), data("terminal_output_delta")) {
-            (Some(whole), _) => (Some(whole), true),
-            (None, Some(delta)) => (Some(delta), false),
-            (None, None) => (None, false),
-        };
-        let exit = meta
-            .get("terminal_exit")
-            .filter(|e| e.is_object())
-            .map(|e| ToolExit {
-                code: e
-                    .get("exit_code")
-                    .and_then(Value::as_i64)
-                    .and_then(|c| i32::try_from(c).ok()),
-            });
-        let output = (text.is_some() || exit.is_some()).then(|| ToolOutputUpdate {
-            text: text.unwrap_or_default(),
-            replace,
-            exit,
-        });
+        let (terminal, output) = display_terminal(meta);
         ToolCallMeta {
             parent,
-            terminal: meta.get("terminal_info").is_some_and(Value::is_object),
+            terminal,
             output,
             mcp,
         }
@@ -105,6 +79,9 @@ fn mcp_tool(name: &str) -> Option<McpToolRef> {
 
 #[cfg(test)]
 mod tests {
+    use coqo_agents::model::{ToolExit, ToolOutputUpdate};
+    use serde_json::json;
+
     use super::*;
 
     fn read(meta: Value) -> ToolCallMeta {

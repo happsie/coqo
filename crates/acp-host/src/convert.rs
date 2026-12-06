@@ -9,7 +9,7 @@ use coqo_agents::model as m;
 use coqo_agents::{AgentUpdate, McpServer, PermissionAsk};
 use serde_json::{Map, Value};
 
-use crate::extensions::AcpExtensions;
+use crate::extensions::{AcpExtensions, ToolCallReport};
 
 // ---- Coqo → ACP ------------------------------------------------------------------
 
@@ -191,8 +191,18 @@ pub(crate) fn tool_call_update(u: &acp::ToolCallUpdate) -> m::ToolCallUpdate {
     }
 }
 
-/// Adds to `update` what the agent's `_meta` on the tool call report `u`
-/// says, as its extensions read it: the call's parent, its display
+/// A `tool_call_update` (or a permission request's tool call) as the
+/// agent's extensions read it.
+pub(crate) fn tool_call_report(tu: &acp::ToolCallUpdate) -> ToolCallReport<'_> {
+    ToolCallReport {
+        meta: tu.meta.as_ref(),
+        title: tu.fields.title.as_deref(),
+        raw_input: tu.fields.raw_input.as_ref(),
+    }
+}
+
+/// Adds to `update` what the tool call report `u` says in the agent's own
+/// shapes, as its extensions read it: the call's parent, its display
 /// terminal's output and the MCP tool it is to. Plain ACP sends none of it.
 pub(crate) fn tool_call_meta(
     extensions: &dyn AcpExtensions,
@@ -201,8 +211,11 @@ pub(crate) fn tool_call_meta(
 ) {
     match (u, update) {
         (acp::SessionUpdate::ToolCall(tc), AgentUpdate::ToolCall(call)) => {
-            let Some(meta) = tc.meta.as_ref() else { return };
-            let facts = extensions.tool_call_meta(meta);
+            let facts = extensions.tool_call(&ToolCallReport {
+                meta: tc.meta.as_ref(),
+                title: Some(&tc.title),
+                raw_input: tc.raw_input.as_ref(),
+            });
             call.parent = facts.parent;
             call.mcp = facts.mcp;
             if facts.terminal || facts.output.is_some() {
@@ -214,8 +227,7 @@ pub(crate) fn tool_call_meta(
             }
         }
         (acp::SessionUpdate::ToolCallUpdate(tu), AgentUpdate::ToolCallUpdate(update)) => {
-            let Some(meta) = tu.meta.as_ref() else { return };
-            let facts = extensions.tool_call_meta(meta);
+            let facts = extensions.tool_call(&tool_call_report(tu));
             update.parent = facts.parent;
             update.mcp = facts.mcp;
             update.output = facts

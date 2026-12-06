@@ -20,6 +20,7 @@ doc = false
 coqo-acp-host = { path = "../acp-host" }
 coqo-agents = { path = "../agents" }
 coqo-kernel = { path = "../kernel" }
+serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1"
 coqo-workspace-hack = { version = "0.1", path = "../workspace-hack" }
@@ -27,7 +28,6 @@ coqo-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 [dev-dependencies]
 coqo-protocol = { path = "../protocol" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-serde_json = "1"
 tempfile = "3"
 
 [lints]

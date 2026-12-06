@@ -55,6 +55,7 @@ impl CodexOptions {
             fs: FsHandle::new(),
             path: None,
             acp: AcpOptions {
+                extensions: Arc::new(crate::CodexExtensions),
                 roles: crate::roles(),
                 ..AcpOptions::new(crate::ADAPTER_BIN)
             },
