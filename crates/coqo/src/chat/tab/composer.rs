@@ -1544,44 +1544,40 @@ impl ChatTab {
                 return;
             };
             let result = request.await;
-            let accepted = result.is_ok();
+            // One update: the message is back (or queued) by the time
+            // `sending` clears, so nothing shows the chat without it, such
+            // as the ended chat's "Start a new chat with this context",
+            // which takes the composer's text along (#1050).
             this.update(cx, |this, cx| {
                 if this.dispatches == dispatch {
                     this.sending = false;
                     // A turn that ended while the reply was on its way
                     // found `sending` set and sent nothing: do it now.
-                    if std::mem::take(&mut this.drain_when_sent) && accepted {
+                    if std::mem::take(&mut this.drain_when_sent) && result.is_ok() {
                         this.send_queued(cx);
                     }
                 }
-                cx.notify();
-            })
-            .ok();
-            let Err(e) = result else {
-                return;
-            };
-            if e.code() == Some(app_codes::SESSION_BUSY) {
-                // A turn started meanwhile: the message waits for its end.
-                this.update(cx, |this, cx| {
-                    match back {
+                match result {
+                    Ok(_) => {}
+                    // A turn started meanwhile: the message waits for its end.
+                    Err(e) if e.code() == Some(app_codes::SESSION_BUSY) => match back {
                         GiveBack::Queue => this.queue.insert(0, item),
                         GiveBack::Composer(_) => this.queue.push(item),
+                    },
+                    Err(e) => {
+                        if e.code() == Some(app_codes::AUTH_REQUIRED) {
+                            this.transcript.sign_in = Some(e.to_string());
+                        } else if e.code() == Some(app_codes::SESSION_ENDED) {
+                            // The `ended` notice and the composer's "Start a
+                            // new chat with this context" say it; the text
+                            // goes along.
+                        } else {
+                            this.error = Some(format!("The message wasn't sent: {e}"));
+                        }
+                        this.give_back(item, back, cx);
                     }
-                    cx.notify();
-                })
-                .ok();
-                return;
-            }
-            this.update(cx, |this, cx| {
-                if e.code() == Some(app_codes::AUTH_REQUIRED) {
-                    this.transcript.sign_in = Some(e.to_string());
-                } else if e.code() == Some(app_codes::SESSION_ENDED) {
-                    // The `ended` notice and the composer's "Start a new
-                    // chat with this context" say it; the text goes along.
-                } else {
-                    this.error = Some(format!("The message wasn't sent: {e}"));
                 }
-                this.give_back(item, back, cx);
+                cx.notify();
             })
             .ok();
         })
@@ -1728,7 +1724,10 @@ impl ChatTab {
             .text_size(m.text_sm)
             .text_color(p.text_subtle.hsla())
             .child(text)
-            .child(button)
+            // The daemon ends the chat before it answers the prompt that
+            // found it lost: until that answer puts the message back in the
+            // composer, a new chat would start without it (#1050).
+            .children((!ended || !self.sending).then_some(button))
             .into_any_element()
     }
 
