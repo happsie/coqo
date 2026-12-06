@@ -73,6 +73,14 @@ pub struct StoredSession {
     pub provider_session: Option<String>,
     /// Where `info.title` came from; `None` while it has none.
     pub title_source: Option<TitleSource>,
+    /// The id of the last message the agent sent (ACP `messageId`), as of
+    /// the last turn's end: where Coqo's transcript ends in the agent's own
+    /// history.
+    pub history_cursor: Option<String>,
+    /// Set while what the agent's CLI added (`sessions/openInTerminal`)
+    /// waits to be brought into the transcript: its history after this
+    /// message is replayed into it on the next resume.
+    pub import_after: Option<String>,
 }
 
 /// Agent sessions and their transcripts in `coqo.db`.
@@ -103,7 +111,8 @@ fn parse_state(s: &str) -> AgentState {
 const SELECT: &str = "SELECT id, provider, workspace, cwd, title, state, state_reason, mode, \
                       closed, created_at, updated_at, provider_session, change_seq, \
                       state_since, status, criteria, tool_use, title_source, \
-                      skeleton_mode, parent FROM agent_sessions";
+                      skeleton_mode, parent, history_cursor, import_after \
+                      FROM agent_sessions";
 
 /// A stored status; one that no longer parses is dropped (it is only a
 /// hint), not an error.
@@ -157,6 +166,7 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<(StoredSession, u64)> {
                 worktrees: Vec::new(),
                 editor_tools: None,
                 editor_tools_reason: None,
+                terminal: None,
                 skeleton_mode: row
                     .get::<_, Option<String>>(18)?
                     .and_then(|m| SkeletonMode::parse(&m)),
@@ -167,6 +177,8 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<(StoredSession, u64)> {
             },
             provider_session: row.get(11)?,
             title_source,
+            history_cursor: row.get(20)?,
+            import_after: row.get(21)?,
         },
         u64_of(row.get(12)?),
     ))
@@ -208,9 +220,9 @@ impl SessionStore {
                 "INSERT INTO agent_sessions (id, provider, workspace, cwd, title, state,
                      state_reason, mode, closed, provider_session, created_at, updated_at,
                      change_seq, state_since, status, criteria, tool_use, title_source,
-                     skeleton_mode, parent)
+                     skeleton_mode, parent, history_cursor, import_after)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                     ?16, ?17, ?18, ?19, ?20)
+                     ?16, ?17, ?18, ?19, ?20, ?21, ?22)
                  ON CONFLICT (id) DO UPDATE SET
                      title = excluded.title, state = excluded.state,
                      state_reason = excluded.state_reason, mode = excluded.mode,
@@ -219,7 +231,9 @@ impl SessionStore {
                      state_since = excluded.state_since, status = excluded.status,
                      criteria = excluded.criteria, tool_use = excluded.tool_use,
                      title_source = excluded.title_source,
-                     skeleton_mode = excluded.skeleton_mode",
+                     skeleton_mode = excluded.skeleton_mode,
+                     history_cursor = excluded.history_cursor,
+                     import_after = excluded.import_after",
             )?
             .execute(params![
                 i.id.0,
@@ -242,6 +256,8 @@ impl SessionStore {
                 session.title_source.map(TitleSource::as_str),
                 i.skeleton_mode.map(SkeletonMode::as_str),
                 i.parent.as_ref().map(|p| p.0.as_str()),
+                session.history_cursor,
+                session.import_after,
             ])?;
         Ok(())
     }
@@ -535,6 +551,7 @@ mod tests {
                 worktrees: Vec::new(),
                 editor_tools: None,
                 editor_tools_reason: None,
+                terminal: None,
                 skeleton_mode: None,
                 closed: false,
                 created_at: 1,
@@ -543,6 +560,8 @@ mod tests {
             },
             provider_session: Some("p-1".into()),
             title_source: None,
+            history_cursor: Some("msg_1".into()),
+            import_after: None,
         }
     }
 

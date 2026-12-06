@@ -169,6 +169,14 @@ pub struct OpenTerminal {
     pub id: u64,
 }
 
+/// Close the tab of daemon terminal `id`, if one shows it (a chat that came
+/// back from its agent's CLI, #1081).
+#[derive(Clone, Debug, PartialEq, Eq, Action)]
+#[action(namespace = chat, no_json)]
+pub struct CloseTerminal {
+    pub id: u64,
+}
+
 /// Send `prompt` to agent session `session` from outside its chat (the
 /// walkthrough player's "Ask <agent> to explain it", #264): its chat tab is
 /// opened (or shown) with the prompt in the composer, and sent unless a
@@ -214,6 +222,11 @@ fn window_actions(
     .on_action(cx.listener(|shell, action: &OpenTerminal, window, cx| {
         open_terminal(shell.dock(), action, window, cx)
     }))
+    .on_action(
+        cx.listener(|shell, action: &CloseTerminal, _, cx| {
+            close_terminal(shell.dock(), action, cx)
+        }),
+    )
     .on_action(cx.listener(|shell, action: &AskAgent, window, cx| {
         ask_agent(shell.dock(), action, window, cx)
     }))
@@ -578,6 +591,14 @@ pub fn open_terminal(
     dock.update(cx, |dock, cx| {
         dock.open_tab(tab, window, cx);
     });
+}
+
+/// Close the tab that shows terminal `action.id`, if one does.
+pub fn close_terminal(dock: &Entity<Dock>, action: &CloseTerminal, cx: &mut App) {
+    let key = format!("terminal:{}", action.id);
+    if let Some(id) = dock.read(cx).find_tab(crate::terminal::KIND, &key, cx) {
+        dock.update(cx, |dock, cx| dock.close_tab(id, cx));
+    }
 }
 
 /// Start a chat in the open workspace with the [`preferred_provider`]

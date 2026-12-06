@@ -24,6 +24,10 @@ pub enum AgentError {
     /// The session was closed.
     #[error("agent session {0} is closed")]
     Closed(SessionId),
+    /// The session runs in its agent's own CLI in a terminal
+    /// (`sessions/openInTerminal`).
+    #[error("this chat continues in the agent's CLI in a terminal; come back to the chat first")]
+    InTerminal(SessionId),
     /// The agent's session can't be resumed, so the session takes no more
     /// prompts.
     #[error("the agent can't resume this chat ({reason}); start a new chat with its context")]
@@ -67,6 +71,7 @@ impl AgentError {
             Self::UnknownProvider(_) => codes::UNKNOWN_PROVIDER,
             Self::Busy(_) => codes::SESSION_BUSY,
             Self::Closed(_) => codes::SESSION_CLOSED,
+            Self::InTerminal(_) => codes::SESSION_IN_TERMINAL,
             Self::Ended { .. } | Self::Provider(ProviderError::SessionLost(_)) => {
                 codes::SESSION_ENDED
             }

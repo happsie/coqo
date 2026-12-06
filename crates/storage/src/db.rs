@@ -550,6 +550,19 @@ pub const GLOBAL_MIGRATIONS: &[Migration] = &[
                 WHERE parent IS NOT NULL;
         ",
     },
+    Migration {
+        version: 28,
+        name: "agent session handoff to the cli",
+        // Moving a session to its agent's own CLI and back (#1081).
+        // `history_cursor` is the id of the last message the agent sent
+        // (ACP `messageId`), as of the last turn's end. `import_after` is
+        // set while what the CLI added waits to be brought into the
+        // transcript: the replay after that message. NULL otherwise.
+        sql: "
+            ALTER TABLE agent_sessions ADD COLUMN history_cursor TEXT;
+            ALTER TABLE agent_sessions ADD COLUMN import_after TEXT;
+        ",
+    },
 ];
 
 /// Schema of a per-workspace database, `workspaces/<id>/workspace.db`.

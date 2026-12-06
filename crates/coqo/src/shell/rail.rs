@@ -1500,6 +1500,7 @@ mod screenshots {
             worktrees: Vec::new(),
             editor_tools: None,
             editor_tools_reason: None,
+            terminal: None,
             skeleton_mode: None,
             mode: None,
             closed: false,

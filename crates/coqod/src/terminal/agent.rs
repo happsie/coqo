@@ -10,10 +10,13 @@
 use std::fmt;
 use std::sync::Arc;
 
+use std::path::PathBuf;
+
 use coqo_acp_host::{AgentTerminal, AgentTerminals, TerminalExit, TerminalRequest, TerminalText};
 use coqo_agents::model::SessionId;
+use coqo_agents::{CliCommand, CliRun, CliTerminals};
 use coqo_kernel::BoxFuture;
-use coqo_protocol::methods::terminal::{TermSize, TerminalStatus};
+use coqo_protocol::methods::terminal::{TermSize, TerminalId, TerminalStatus};
 
 use super::{SpawnSpec, Terminal, Terminals};
 
@@ -89,6 +92,62 @@ impl AgentTerminals for AgentTerminalService {
             terminals: self.terminals.clone(),
             term,
         }))
+    }
+}
+
+/// Runs agents' own CLIs on their sessions (`sessions/openInTerminal`,
+/// #1081) in the daemon's [`Terminals`], so they show in `terminal/list`
+/// like any other and the chat opens them as a terminal tab.
+///
+/// The session manager holds it, so it holds nothing of the manager's: the
+/// command's title already names the session.
+#[derive(Clone)]
+pub struct CliTerminalService {
+    terminals: Terminals,
+}
+
+impl fmt::Debug for CliTerminalService {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CliTerminalService").finish_non_exhaustive()
+    }
+}
+
+impl CliTerminalService {
+    /// CLIs run in `terminals`.
+    pub fn new(terminals: Terminals) -> Self {
+        Self { terminals }
+    }
+}
+
+impl CliTerminals for CliTerminalService {
+    fn launch(
+        &self,
+        session: &SessionId,
+        command: CliCommand,
+        cwd: PathBuf,
+        size: Option<TermSize>,
+    ) -> Result<CliRun, String> {
+        let mut spec = SpawnSpec::command(&command.program)
+            .args(&command.args)
+            .cwd(cwd)
+            .size(size.unwrap_or(SIZE))
+            .title(command.title.clone());
+        for key in &command.env_remove {
+            spec = spec.env_remove(key);
+        }
+        let term = self.terminals.spawn(spec).map_err(|e| e.to_string())?;
+        tracing::info!(terminal = %term.id(), %session, "the agent's CLI took over the session");
+        let terminal = term.id();
+        Ok(CliRun {
+            terminal,
+            exited: Box::pin(async move {
+                term.wait().await;
+            }),
+        })
+    }
+
+    fn close(&self, terminal: TerminalId) {
+        self.terminals.close(terminal);
     }
 }
 

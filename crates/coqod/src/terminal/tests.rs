@@ -403,3 +403,44 @@ fn running_terminals_keep_the_daemon_busy() {
         activity.snapshot().busy.is_empty().then_some(())
     });
 }
+
+/// An agent's CLI on a session (#1081): it runs in the session's folder
+/// without the variables it must not inherit, and the session hears when it
+/// exits, by itself or closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_cli_runs_until_it_exits_or_is_closed() {
+    use coqo_agents::{CliCommand, CliTerminals as _};
+
+    let terminals = Terminals::new();
+    let service = CliTerminalService::new(terminals.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = std::fs::canonicalize(dir.path()).unwrap();
+    let session = coqo_agents::model::SessionId("s-1".into());
+    let command = CliCommand {
+        program: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            r#"printf 'in %s home=%s\n' "$PWD" "${HOME-unset}"; read line"#.into(),
+        ],
+        env_remove: vec!["HOME".into()],
+        title: "Fake: Fix the bug".into(),
+    };
+
+    let run = service
+        .launch(&session, command.clone(), cwd.clone(), None)
+        .unwrap();
+    let term = terminals.get(run.terminal).unwrap();
+    wait_line(&term, &format!("in {} home=unset", cwd.display()));
+    assert_eq!(term.info().title, "Fake: Fix the bug");
+    term.write("\n");
+    tokio::time::timeout(TIMEOUT, run.exited)
+        .await
+        .expect("the CLI's exit is heard");
+
+    let run = service.launch(&session, command, cwd, None).unwrap();
+    service.close(run.terminal);
+    tokio::time::timeout(TIMEOUT, run.exited)
+        .await
+        .expect("a closed CLI's exit is heard");
+    assert!(terminals.get(run.terminal).is_none());
+}

@@ -34,8 +34,8 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::provider::{
-    ActionRequest, AgentProvider, AgentUpdate, PermissionAsk, ProviderError, ProviderSession,
-    ResumeRequest, SessionContext, SessionEvents, WorkspaceContext,
+    ActionRequest, AgentProvider, AgentUpdate, CliCommand, CliRequest, PermissionAsk,
+    ProviderError, ProviderSession, ResumeRequest, SessionContext, SessionEvents, WorkspaceContext,
 };
 
 /// One step of a scripted turn.
@@ -85,6 +85,11 @@ pub enum Call {
     },
     /// `resume_session` with this provider session id.
     Resume(String),
+    /// `resume_session` that imports the history after this message
+    /// ([`ResumeRequest::import_after`]).
+    Import(String),
+    /// `cli_command` for this provider session id.
+    Cli(String),
     /// `prompt`.
     Prompt(Vec<ContentBlock>),
     /// `cancel`.
@@ -127,6 +132,13 @@ struct Script {
     next_session: AtomicU64,
     /// Called with the mode of each `set_mode`, before it is reported.
     on_set_mode: Option<SetModeProbe>,
+    /// The program `cli_command` runs, if the agent has a CLI.
+    cli: Option<std::path::PathBuf>,
+    /// What a resume that imports reports, by the message it imports after;
+    /// one it doesn't know reports [`AgentUpdate::NotImported`].
+    imports: Mutex<Vec<(String, Vec<AgentUpdate>)>>,
+    /// What [`ProviderSession::history_cursor`] says.
+    cursor: Mutex<Option<String>>,
 }
 
 /// What [`ScriptedProvider::on_set_mode`] calls.
@@ -252,6 +264,7 @@ impl ScriptedProvider {
                     modes: true,
                     images: false,
                     embedded_context: true,
+                    terminal: false,
                 },
                 roles: test_roles(),
                 on_start: vec![AgentUpdate::Modes(test_modes())],
@@ -289,6 +302,27 @@ impl ScriptedProvider {
     /// Updates reported while a session resumes (history replay).
     pub fn on_resume(self, updates: impl IntoIterator<Item = AgentUpdate>) -> Self {
         self.edit(|s| s.on_resume = updates.into_iter().collect())
+    }
+
+    /// An agent with a CLI (the `terminal` capability): `cli_command` runs
+    /// `program --resume <session>`.
+    pub fn cli(self, program: impl Into<std::path::PathBuf>) -> Self {
+        let program = program.into();
+        self.edit(|s| {
+            s.capabilities.terminal = true;
+            s.cli = Some(program);
+        })
+    }
+
+    /// What its CLI added after message `after`: a resume that imports
+    /// after it reports `updates`.
+    pub fn on_import(&self, after: &str, updates: impl IntoIterator<Item = AgentUpdate>) {
+        lock(&self.script.imports).push((after.to_owned(), updates.into_iter().collect()));
+    }
+
+    /// Sets what its sessions' [`ProviderSession::history_cursor`] says.
+    pub fn set_cursor(&self, cursor: Option<&str>) {
+        *lock(&self.script.cursor) = cursor.map(str::to_owned);
     }
 
     /// Fail every `start_session` with `error`.
@@ -445,12 +479,30 @@ impl AgentProvider for ScriptedProvider {
         })
     }
 
+    fn cli_command(&self, request: CliRequest) -> Result<CliCommand, ProviderError> {
+        self.call(Call::Cli(request.provider_session.clone()));
+        let program = self
+            .script
+            .cli
+            .clone()
+            .ok_or_else(|| ProviderError::Unsupported("no CLI".into()))?;
+        Ok(CliCommand {
+            program,
+            args: vec!["--resume".into(), request.provider_session],
+            env_remove: Vec::new(),
+            title: "Fake agent".into(),
+        })
+    }
+
     fn resume_session(
         &self,
         request: ResumeRequest,
         events: SessionEvents,
     ) -> BoxFuture<'_, Result<Arc<dyn ProviderSession>, ProviderError>> {
-        self.call(Call::Resume(request.provider_session.clone()));
+        self.call(match &request.import_after {
+            Some(after) => Call::Import(after.clone()),
+            None => Call::Resume(request.provider_session.clone()),
+        });
         lock(&self.script.contexts).push(request.context);
         lock(&self.script.resume_options).push(request.config_options.clone());
         if let Some(e) = &self.script.fail_resume {
@@ -458,6 +510,18 @@ impl AgentProvider for ScriptedProvider {
         }
         for u in &self.script.on_resume {
             events.update(u.clone());
+        }
+        if let Some(after) = &request.import_after {
+            let imported = lock(&self.script.imports)
+                .iter()
+                .find(|(a, _)| a == after)
+                .map(|(_, updates)| updates.clone());
+            match imported {
+                Some(updates) => updates.into_iter().for_each(|u| events.update(u)),
+                None => events.update(AgentUpdate::NotImported(format!(
+                    "message {after} isn't in the agent's history"
+                ))),
+            }
         }
         // Like an agent that keeps its settings across a resume.
         let options = config_options(&self.script.on_resume).unwrap_or(request.config_options);
@@ -481,6 +545,10 @@ struct ScriptedSession {
 impl ProviderSession for ScriptedSession {
     fn provider_session_id(&self) -> Option<String> {
         Some(self.id.clone())
+    }
+
+    fn history_cursor(&self) -> Option<String> {
+        lock(&self.provider.script.cursor).clone()
     }
 
     fn prompt(

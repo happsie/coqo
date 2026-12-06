@@ -7,9 +7,10 @@
 
 use coqo_protocol::methods::agents::CriterionAuthor;
 use coqo_protocol::methods::agents::{
-    Cancel, Changes, ChatCommand, Close, Create, DeletePermissionRule, Get, ImageData, List,
-    PermissionRules, Prompt, Providers, Rename, Reopen, RespondPermission, Retry, RunAction,
-    SetConfigOption, SetCriteria, SetMode, SetSkeletonMode, SetStatus, Tools, Updates,
+    BackToChat, Cancel, Changes, ChatCommand, Close, Create, DeletePermissionRule, Get, ImageData,
+    List, OpenInTerminal, PermissionRules, Prompt, Providers, Rename, Reopen, RespondPermission,
+    Retry, RunAction, SetConfigOption, SetCriteria, SetMode, SetSkeletonMode, SetStatus, Tools,
+    Updates,
 };
 use coqo_protocol::{Access, Router, Scope};
 
@@ -44,6 +45,8 @@ pub fn register(router: Router, manager: SessionManager) -> Router {
     let reopen = m.clone();
     let retry = m.clone();
     let close = m.clone();
+    let open_in_terminal = m.clone();
+    let back_to_chat = m.clone();
     let rules = m.clone();
     let delete_rule = m.clone();
     let updates = m.clone();
@@ -139,6 +142,18 @@ pub fn register(router: Router, manager: SessionManager) -> Router {
         .method_with::<Retry, _, _>(Access::daemon(), move |_, p| {
             let m = retry.clone();
             async move { m.retry(&p.session).await.map_err(Into::into) }
+        })
+        .method_with::<OpenInTerminal, _, _>(Access::daemon(), move |_, p| {
+            let m = open_in_terminal.clone();
+            async move {
+                m.open_in_terminal(&p.session, p.size)
+                    .await
+                    .map_err(Into::into)
+            }
+        })
+        .method_with::<BackToChat, _, _>(Access::daemon(), move |_, p| {
+            let m = back_to_chat.clone();
+            async move { m.back_to_chat(&p.session).await.map_err(Into::into) }
         })
         .method_with::<Close, _, _>(Access::daemon(), move |_, p| {
             let m = close.clone();

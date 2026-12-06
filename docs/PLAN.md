@@ -277,6 +277,8 @@ A JVM language server alone can use 1–3 GB, and often you only want to read co
 | **Terminal agent** | The official, unmodified `claude` CLI runs interactively in a Coqo terminal tab (the PTY is owned by the daemon, so it survives UI close), launched with `--mcp-config <coqo>`. You get the CLI's own UI, and **all Coqo editor features still work through MCP**. | Claude Code TUI |
 | **Native loop** | Coqo's own Rust agent loop over provider HTTP APIs, with an API key, Coqo tools, MCP servers (`rmcp`), and skills | Anthropic API, OpenAI API, OpenRouter, Ollama, Bedrock, Vertex |
 
+A chat moves between the two Claude kinds between turns: **Continue in the terminal** hands the session to `claude --resume <id>` in a daemon terminal (one writer at a time), and **Back to chat** returns it with what the CLI added ([ADR 0059](adr/0059-cli-handoff.md)).
+
 **Claude authentication, within Anthropic policy.** Per [Anthropic's legal & compliance page](https://code.claude.com/docs/en/legal-and-compliance): third-party developers may not offer Claude.ai login in their own apps, may not route requests through Free/Pro/Max credentials on behalf of users, and may not collect, store, or intermediate Claude.ai credentials or tokens. An end user is not prevented from "signing in to the unmodified Claude Code binary with their own Claude subscription".
 
 | Mode | Auth | Billing |

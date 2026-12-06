@@ -12,10 +12,10 @@
 use std::{cell::OnceCell, collections::HashMap};
 
 use coqo_protocol::methods::agents::{
-    AgentState, AuthKind, AuthStatus, AvailableCommand, ChildNote, ContentBlock, PermissionOutcome,
-    PermissionRequest, PermissionRequestId, PermissionRule, PlanEntry, PromptSource,
-    SessionConfigOption, SessionModes, SessionOrigin, SessionUpdate, StopReason, ToolCall,
-    ToolCallContent, ToolCallId, ToolCallStatus, ToolCallUpdate, Usage, config_category,
+    AgentState, AuthKind, AuthStatus, AvailableCommand, ChildNote, ContentBlock, Handoff,
+    PermissionOutcome, PermissionRequest, PermissionRequestId, PermissionRule, PlanEntry,
+    PromptSource, SessionConfigOption, SessionModes, SessionOrigin, SessionUpdate, StopReason,
+    ToolCall, ToolCallContent, ToolCallId, ToolCallStatus, ToolCallUpdate, Usage, config_category,
     follow_mode,
 };
 use coqo_protocol::methods::questions::{Question, QuestionId};
@@ -777,6 +777,20 @@ impl Transcript {
                     changes,
                 );
                 self.started_from = Some(origin);
+            }
+            SessionUpdate::Handoff(handoff) => {
+                changes.meta = true;
+                let (kind, text) = match handoff {
+                    Handoff::Terminal { .. } => {
+                        (NoticeKind::Info, "Continued in the terminal".into())
+                    }
+                    Handoff::Chat => (NoticeKind::Info, "Back in the chat".into()),
+                    Handoff::NotImported { reason } => (
+                        NoticeKind::Attention,
+                        format!("The terminal's turns aren't shown here: {reason}"),
+                    ),
+                };
+                self.push(Entry::Notice { kind, text }, changes);
             }
         }
     }

@@ -587,6 +587,63 @@ async fn a_restarted_daemon_resumes_the_agent_session() {
     }
 }
 
+/// After a trip to the agent's CLI (#1081), the session is loaded, not
+/// resumed, and what the CLI added after Coqo's last message comes into the
+/// transcript; if that message isn't in the agent's history, the
+/// transcript says so instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_load_after_the_cli_imports_what_it_added() {
+    for (after, imported) in [("msg-1", true), ("msg-gone", false)] {
+        let env = Env::new();
+        let agent_env: &[(&str, &str)] = &[("FAKE_ACP_CLI_TURN", "1")];
+        let db = env.dir.path().join("coqo.db");
+        let id = {
+            let manager = env.manager(env.provider(agent_env));
+            let id = manager.create(env.params("ws-1")).await.unwrap().id;
+            prompt(&manager, &id, "say first").await;
+            until(&manager, &id, 0, turn_ended).await;
+            manager.shutdown().await;
+            id
+        };
+        // Coqo knows where its transcript ends in the agent's history.
+        let store = SessionStore::open(&db).unwrap();
+        let mut stored = store.get(&id).unwrap().unwrap();
+        assert_eq!(stored.history_cursor.as_deref(), Some("msg-1"));
+        // The session went to the CLI, which added a turn.
+        stored.import_after = Some(after.into());
+        store
+            .save(&stored, store.change_head().unwrap() + 1)
+            .unwrap();
+        drop(store);
+
+        let manager = env.manager(env.provider(agent_env));
+        let since = head(&manager, &id);
+        prompt(&manager, &id, "say second").await;
+        let updates = until(&manager, &id, since, turn_ended).await;
+        assert!(env.logged("session/resume").is_empty(), "after={after}");
+        assert_eq!(env.logged("session/load").len(), 1, "after={after}");
+        let cli_prompt = SessionUpdate::UserMessageChunk {
+            content: ContentBlock::text("(typed in the cli)"),
+        };
+        if imported {
+            assert!(updates.contains(&cli_prompt), "{updates:?}");
+            assert_eq!(said(&updates), "(answered in the cli)second");
+        } else {
+            assert!(!updates.contains(&cli_prompt), "{updates:?}");
+            assert_eq!(said(&updates), "second");
+            assert!(
+                updates
+                    .iter()
+                    .any(|u| matches!(u, SessionUpdate::Handoff(Handoff::NotImported { .. }))),
+                "{updates:?}"
+            );
+        }
+        manager.shutdown().await;
+        let stored = SessionStore::open(&db).unwrap().get(&id).unwrap().unwrap();
+        assert_eq!(stored.import_after, None, "imported once");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_crashed_agent_fails_the_turn_and_the_session_reattaches() {
     let env = Env::new();

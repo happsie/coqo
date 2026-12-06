@@ -6983,6 +6983,60 @@
       ],
       "type": "object"
     },
+    "Handoff": {
+      "description": "A move between the chat and the agent's own CLI ([`SessionUpdate::Handoff`]).",
+      "oneOf": [
+        {
+          "description": "The session went on in the agent's CLI, in daemon terminal\n`terminal`.",
+          "properties": {
+            "terminal": {
+              "$ref": "#/$defs/TerminalId",
+              "description": "The terminal."
+            },
+            "to": {
+              "const": "terminal",
+              "type": "string"
+            }
+          },
+          "required": [
+            "to",
+            "terminal"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The session is back in the chat, and the agent's session is loaded\nagain. What the CLI added comes just before this, as replayed history\n(`user_message_chunk`, `agent_message_chunk`, tool calls), or a\n`not_imported` says why it couldn't.",
+          "properties": {
+            "to": {
+              "const": "chat",
+              "type": "string"
+            }
+          },
+          "required": [
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What the CLI added could not be brought into the transcript. The\nagent still has it.",
+          "properties": {
+            "reason": {
+              "description": "Why.",
+              "type": "string"
+            },
+            "to": {
+              "const": "not_imported",
+              "type": "string"
+            }
+          },
+          "required": [
+            "to",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Head": {
       "description": "Where `HEAD` is.",
       "properties": {
@@ -11792,6 +11846,30 @@
         }
       ]
     },
+    "OpenInTerminalParams": {
+      "description": "Params of `sessions/openInTerminal`.",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session."
+        },
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TermSize"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The terminal's size, if the client knows the tab's."
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "type": "object"
+    },
     "OpenParams": {
       "description": "Params of [`Open`]. Give exactly one of `path` and `id`.",
       "properties": {
@@ -14507,6 +14585,11 @@
         "resume": {
           "default": false,
           "description": "Sessions can be reattached after the daemon restarts (ACP\n`session/resume` or `session/load`).",
+          "type": "boolean"
+        },
+        "terminal": {
+          "default": false,
+          "description": "A session can move to the agent's own CLI in a daemon terminal and\nback (`sessions/openInTerminal`, `sessions/backToChat`).",
           "type": "boolean"
         }
       },
@@ -18212,6 +18295,17 @@
           ],
           "description": "What the agent says it is doing, if it said so this turn (or its\n`blocked` or `done` outcome)."
         },
+        "terminal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TerminalId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "While the session runs in its agent's own CLI\n(`sessions/openInTerminal`): the daemon terminal it runs in. The chat\ntakes no prompts meanwhile. Not stored: a restarted daemon starts\nwith none."
+        },
         "title": {
           "description": "Title for tabs and the sidebar: the user's (`sessions/create`,\n`sessions/rename`), else the agent's own, else one derived from the\nfirst prompt. `None` until the first prompt.",
           "type": [
@@ -18934,6 +19028,20 @@
           "properties": {
             "update": {
               "const": "started_from",
+              "type": "string"
+            }
+          },
+          "required": [
+            "update"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/Handoff",
+          "description": "The session moved to the agent's own CLI in a terminal, or back to\nthe chat (`sessions/openInTerminal`, `sessions/backToChat`).",
+          "properties": {
+            "update": {
+              "const": "handoff",
               "type": "string"
             }
           },
@@ -25335,6 +25443,7 @@
     "SESSION_BUSY": 1103,
     "SESSION_CLOSED": 1104,
     "SESSION_ENDED": 1110,
+    "SESSION_IN_TERMINAL": 1111,
     "SETTINGS_FILE_INVALID": 2203,
     "SKELETON_CLOSED": 2303,
     "SKELETON_CONFLICT": 2305,
@@ -27490,6 +27599,17 @@
         "$ref": "#/$defs/SecretsStatus"
       }
     },
+    "sessions/backToChat": {
+      "description": "Bring a session that runs in its agent's CLI back to the chat.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/SessionParams"
+      },
+      "result": {
+        "type": "boolean"
+      }
+    },
     "sessions/cancel": {
       "description": "Cancel the running turn. Result is true if one was running.",
       "direction": "client→server",
@@ -27554,6 +27674,17 @@
       },
       "result": {
         "$ref": "#/$defs/SessionList"
+      }
+    },
+    "sessions/openInTerminal": {
+      "description": "Move a session to its agent's own CLI in a daemon terminal, between turns.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/OpenInTerminalParams"
+      },
+      "result": {
+        "$ref": "#/$defs/TerminalId"
       }
     },
     "sessions/prompt": {

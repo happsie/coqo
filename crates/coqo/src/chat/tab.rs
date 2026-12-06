@@ -20,6 +20,7 @@
 pub(crate) mod composer;
 mod criteria;
 mod findings;
+mod handoff;
 mod images;
 mod permission;
 mod question;
@@ -130,6 +131,8 @@ pub struct ChatTab {
     /// A prompt is on its way: mentions are read and `sessions/prompt` waits
     /// for the turn to start. The Send button spins meanwhile.
     sending: bool,
+    /// A move to the agent's CLI or back is on its way (#1081).
+    handing_off: bool,
     /// How many prompts were dispatched: a reply only ends `sending` if
     /// no later prompt is on its way.
     dispatches: u64,
@@ -258,6 +261,7 @@ impl ChatTab {
             history: None,
             switching: false,
             sending: false,
+            handing_off: false,
             dispatches: 0,
             drain_when_sent: false,
             permissions: permission::Permissions::new(cx.focus_handle()),

@@ -400,6 +400,7 @@ fn info(state: AgentState) -> SessionInfo {
         worktrees: Vec::new(),
         editor_tools: None,
         editor_tools_reason: None,
+        terminal: None,
         skeleton_mode: None,
         created_at: 0,
         updated_at: 0,

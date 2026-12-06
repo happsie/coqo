@@ -64,7 +64,80 @@ pub(crate) enum Replay {
     Forward,
     /// `session/load` is replaying history Coqo already has: drop it.
     Drop,
+    /// `session/load` is replaying history of which Coqo has the start:
+    /// forward what comes after it ([`Route::import`]), announcing no edits.
+    Import,
 }
+
+/// The history a [`Replay::Import`] forwards: what follows the message
+/// `after` (ACP `messageId`), the last one Coqo has.
+#[derive(Debug)]
+pub(crate) struct Import {
+    after: String,
+    seen: Seen,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Seen {
+    /// Not at `after` yet.
+    Before,
+    /// In `after`: its chunks, and what goes with it (its tool calls), are
+    /// Coqo's already.
+    At,
+    /// Past it: everything is new.
+    Past,
+}
+
+impl Import {
+    pub(crate) fn after(after: impl Into<String>) -> Self {
+        Self {
+            after: after.into(),
+            seen: Seen::Before,
+        }
+    }
+
+    /// Whether `update` comes after the message: forward it.
+    fn forward(&mut self, update: &acp::SessionUpdate) -> bool {
+        let id = message_id(update);
+        match self.seen {
+            Seen::Before => {
+                if id == Some(self.after.as_str()) {
+                    self.seen = Seen::At;
+                }
+                false
+            }
+            Seen::At => {
+                if id.is_some_and(|id| id != self.after) {
+                    self.seen = Seen::Past;
+                    true
+                } else {
+                    false
+                }
+            }
+            Seen::Past => true,
+        }
+    }
+
+    /// Whether the replay had the message.
+    pub(crate) fn found(&self) -> bool {
+        self.seen != Seen::Before
+    }
+}
+
+/// The message a chunk belongs to (ACP `messageId`), if it says.
+fn message_id(update: &acp::SessionUpdate) -> Option<&str> {
+    match update {
+        acp::SessionUpdate::UserMessageChunk(c)
+        | acp::SessionUpdate::AgentMessageChunk(c)
+        | acp::SessionUpdate::AgentThoughtChunk(c) => c.message_id.as_ref().map(|m| &*m.0),
+        _ => None,
+    }
+}
+
+/// The id of the last message an ACP session delivered (ACP `messageId`),
+/// shared by its route and its `AcpSession`: where Coqo's transcript ends
+/// in the agent's history.
+pub(crate) type CursorState = Arc<Mutex<Option<String>>>;
 
 /// Where one ACP session's traffic goes.
 pub(crate) struct Route {
@@ -77,6 +150,10 @@ pub(crate) struct Route {
     pub auth_sent: Option<AuthStatus>,
     /// The session's config options as the agent last reported them.
     pub config: ConfigState,
+    /// The last message delivered.
+    pub cursor: CursorState,
+    /// What a [`Replay::Import`] forwards.
+    pub import: Option<Import>,
 }
 
 /// One session's config options as the agent last reported them, shared by
@@ -190,8 +267,20 @@ impl Shared {
     }
 
     fn deliver(&self, id: &str, route: &mut Route, update: &acp::SessionUpdate) {
-        if route.replay == Replay::Drop {
-            return;
+        // A replay ends where the agent's history does, which Coqo has
+        // all of once it is through (dropped or imported).
+        if let Some(message) = message_id(update) {
+            let mut cursor = lock(&route.cursor);
+            if cursor.as_deref() != Some(message) {
+                *cursor = Some(message.to_owned());
+            }
+        }
+        match route.replay {
+            Replay::Drop => return,
+            Replay::Import if !route.import.as_mut().is_some_and(|i| i.forward(update)) => {
+                return;
+            }
+            _ => {}
         }
         match update {
             acp::SessionUpdate::ToolCall(tc) => self.announce(route, &tc.content),
@@ -257,6 +346,15 @@ impl Shared {
                 self.send_auth(route);
             }
         }
+    }
+
+    /// Ends `id`'s [`Replay::Import`]: whether its replay had the message
+    /// it imports after. Nothing if it had no import.
+    pub(crate) fn end_import(&self, id: &str) -> Option<bool> {
+        let mut routes = lock(&self.routes);
+        let route = routes.get_mut(id)?;
+        let found = route.import.take()?.found();
+        Some(found)
     }
 
     pub(crate) fn unregister(&self, id: &str) {

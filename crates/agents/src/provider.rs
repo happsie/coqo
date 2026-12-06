@@ -33,7 +33,7 @@ use std::sync::Arc;
 use coqo_kernel::BoxFuture;
 use coqo_protocol::methods::agents::{
     AgentQuestion, AgentState, AgentTools, AuthStatus, AvailableCommand, ConfigValue, ContentBlock,
-    PermissionOption, PermissionOutcome, PlanEntry, ProviderCapabilities, ProviderRoles,
+    Handoff, PermissionOption, PermissionOutcome, PlanEntry, ProviderCapabilities, ProviderRoles,
     ProviderStatus, SessionConfigOption, SessionId, SessionModes, SessionUpdate, StopReason,
     ToolCall, ToolCallUpdate, Usage,
 };
@@ -84,6 +84,40 @@ pub struct ResumeRequest {
     /// sets again each value the resumed session reports differently, if
     /// the option still takes it, and reports the options it ends up with.
     pub config_options: Vec<SessionConfigOption>,
+    /// Bring what the agent's own CLI added (`sessions/openInTerminal`) into
+    /// the transcript: replay the session's history (ACP `session/load`, not
+    /// `session/resume`) and report what comes after the message with this
+    /// id ([`ProviderSession::history_cursor`]). The updates sent before
+    /// `resume_session` returns are recorded then. If the message isn't in
+    /// the history, report [`AgentUpdate::NotImported`] and nothing else of
+    /// the replay. `None`: the usual resume, its replay dropped.
+    pub import_after: Option<String>,
+}
+
+/// The agent's own CLI, to run session `provider_session` in a terminal
+/// (`sessions/openInTerminal`): see [`AgentProvider::cli_command`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CliRequest {
+    /// Where and how. Its MCP servers carry fresh one-time credentials, as
+    /// for a resume.
+    pub context: SessionContext,
+    /// The provider's own session id.
+    pub provider_session: String,
+}
+
+/// How to run an agent's own CLI on a session ([`AgentProvider::cli_command`]),
+/// in a daemon terminal in the session's working directory.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CliCommand {
+    /// The program: the user's own, unmodified binary.
+    pub program: PathBuf,
+    /// Its arguments.
+    pub args: Vec<String>,
+    /// Variables of the daemon's environment the CLI must not inherit.
+    pub env_remove: Vec<String>,
+    /// The terminal tab's title until the CLI sets one: the agent's name.
+    /// The session manager adds the session's title.
+    pub title: String,
 }
 
 /// The workspace a provider is asked about, for its MCP servers and
@@ -224,6 +258,18 @@ pub trait AgentProvider: Send + Sync + 'static {
             "resume".into(),
         ))))
     }
+
+    /// The agent's own CLI on a session it ran (`sessions/openInTerminal`),
+    /// for a provider with the `terminal` capability. The session manager
+    /// closes the provider session first, so the CLI is the only one that
+    /// writes it, and resumes it with [`ResumeRequest::import_after`] once
+    /// the CLI is done. The default says it is unsupported.
+    fn cli_command(&self, request: CliRequest) -> Result<CliCommand, ProviderError> {
+        let _ = request;
+        Err(ProviderError::Unsupported(
+            "this agent has no CLI to continue in".into(),
+        ))
+    }
 }
 
 /// One live session of a provider.
@@ -235,6 +281,14 @@ pub trait ProviderSession: Send + Sync + 'static {
     /// agent's `--session-id`), persisted for
     /// [`AgentProvider::resume_session`]. `None` if it cannot be resumed.
     fn provider_session_id(&self) -> Option<String>;
+
+    /// The id of the last message the agent sent in this session (ACP
+    /// `messageId`), if its messages have ids: where Coqo's transcript ends
+    /// in the agent's own history ([`ResumeRequest::import_after`]). The
+    /// default has none.
+    fn history_cursor(&self) -> Option<String> {
+        None
+    }
 
     /// Runs one turn (ACP `session/prompt`) and returns why it ended. Stream
     /// output through the session's [`SessionEvents`] meanwhile. After
@@ -316,6 +370,10 @@ pub enum AgentUpdate {
     /// (the Claude adapter's `mcpServerStatus` notice, #201). Not part of
     /// the transcript: it arrives on `sessions/changes`.
     EditorToolsFailed(String),
+    /// A resume asked to bring what the agent's CLI added into the
+    /// transcript ([`ResumeRequest::import_after`]) and couldn't: why. The
+    /// transcript records a [`Handoff::NotImported`].
+    NotImported(String),
 }
 
 impl AgentUpdate {
@@ -334,6 +392,7 @@ impl AgentUpdate {
             Self::ConfigOptions(config_options) => SessionUpdate::ConfigOptions { config_options },
             Self::Usage(u) => SessionUpdate::Usage(u),
             Self::AuthStatus(a) => SessionUpdate::AuthStatus(a),
+            Self::NotImported(reason) => SessionUpdate::Handoff(Handoff::NotImported { reason }),
             Self::Title(_) | Self::EditorToolsFailed(_) => return None,
         })
     }

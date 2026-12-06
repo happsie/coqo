@@ -251,7 +251,7 @@ type SelectOption = { label?: string; value: string };
 type Selection = { range: Range; text?: string; truncated?: boolean };
 type SessionConfigOption = { category?: string; description?: string; id: string; name: string } & ({ type: "select"; currentValue: string; options: ConfigOptionValue[] } | { type: "boolean"; currentValue: boolean });
 type SessionId = string;
-type SessionInfo = { closed: boolean; createdAt: number; criteria?: AcceptanceCriterion[]; cwd: string; editorTools?: EditorTools; editorToolsReason?: string; id: SessionId; mode?: string; parent?: SessionId; provider: string; skeletonMode?: SkeletonMode; state: AgentState; stateReason?: string; stateSince?: number; status?: AgentStatus; title?: string; toolUse?: ToolUse[]; updatedAt: number; workspace?: string; worktrees?: WorktreeActivity[] };
+type SessionInfo = { closed: boolean; createdAt: number; criteria?: AcceptanceCriterion[]; cwd: string; editorTools?: EditorTools; editorToolsReason?: string; id: SessionId; mode?: string; parent?: SessionId; provider: string; skeletonMode?: SkeletonMode; state: AgentState; stateReason?: string; stateSince?: number; status?: AgentStatus; terminal?: TerminalId; title?: string; toolUse?: ToolUse[]; updatedAt: number; workspace?: string; worktrees?: WorktreeActivity[] };
 type SessionMode = { description?: string; id: string; name: string };
 type SessionModes = { availableModes: SessionMode[]; currentModeId: string };
 type SettingValues = Record<string, unknown>;
@@ -268,6 +268,7 @@ type SymbolKind = "module" | "class" | "interface" | "trait" | "struct" | "enum"
 type SymbolMatch = { container?: string[]; endLine: number; kind: SymbolKind; language: string; name: string; path: string; positions?: number[]; range: Range; root: RootId; score: number; source: SymbolSource; startLine: number };
 type SymbolSource = "index" | "buffer" | "lsp";
 type TableRow = { cells?: Record<string, unknown>; key?: string; onClick?: ViewAction };
+type TerminalId = number;
 type Tone = "default" | "muted" | "ok" | "warn" | "error" | "info";
 type ToolCallContent =
   | { type: "content"; content: ContentBlock }

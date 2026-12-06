@@ -144,7 +144,7 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Terminal.** An integrated terminal tab running a PTY in the daemon, so it survives UI restarts. Code: `crates/coqo/src/terminal/`, `crates/coqod/src/terminal/`. [ADR 0009](adr/0009-daemon-terminals.md), [design](design/terminal.md).
 
-**Terminal mode.** A Claude session where Coqo runs the user's official `claude` TUI in a daemon PTY (with `--mcp-config`) instead of through ACP. Coqo can't change the TUI's mode or answer its dialogs, so skeleton plan mode degrades there. Code: `crates/coqod/src/terminal/agent.rs`. [ADR 0005](adr/0005-claude-integration.md).
+**Terminal mode.** A Claude session where Coqo runs the user's official `claude` TUI in a daemon PTY (with `--mcp-config`) instead of through ACP. Coqo can't change the TUI's mode or answer its dialogs, so skeleton plan mode degrades there. As built, a chat moves to it and back between turns ("Continue in the terminal", the terminal icon in the composer's row): the CLI runs `claude --resume <session>` in a terminal tab while a bar stands in for the composer, and "Back to chat" (or quitting the CLI) returns the session, bringing in what the CLI added. Code: `crates/agents/src/manager/handoff.rs`, `crates/coqod/src/terminal/agent.rs`, `crates/coqo/src/chat/tab/handoff.rs`. [ADR 0005](adr/0005-claude-integration.md), [0059](adr/0059-cli-handoff.md).
 
 **Trace explorer.** See *Live trace*.
 

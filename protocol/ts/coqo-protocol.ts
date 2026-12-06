@@ -69,6 +69,7 @@ export const ErrorCodes = {
   SESSION_BUSY: 1103,
   SESSION_CLOSED: 1104,
   SESSION_ENDED: 1110,
+  SESSION_IN_TERMINAL: 1111,
   SETTINGS_FILE_INVALID: 2203,
   SKELETON_CLOSED: 2303,
   SKELETON_CONFLICT: 2305,
@@ -2385,6 +2386,19 @@ export type GraphRow = {
   edges: Array<GraphEdge>;
 };
 
+/** A move between the chat and the agent's own CLI ([`SessionUpdate::Handoff`]). */
+export type Handoff = {
+  /** The terminal. */
+  terminal: TerminalId;
+  to: "terminal";
+} | {
+  to: "chat";
+} | {
+  /** Why. */
+  reason: string;
+  to: "not_imported";
+};
+
 /** Where `HEAD` is. */
 export type Head = {
   /** Commits the upstream lacks. */
@@ -3943,6 +3957,14 @@ export type OffReason = "setting" | "devBuild" | "noReleaseKey" | "unsupported";
 /** Why a language is on or off. */
 export type OnSource = "default" | "user" | "repository" | "workspace";
 
+/** Params of `sessions/openInTerminal`. */
+export type OpenInTerminalParams = {
+  /** The session. */
+  session: SessionId;
+  /** The terminal's size, if the client knows the tab's. */
+  size?: TermSize | null;
+};
+
 /** Params of [`Open`]. Give exactly one of `path` and `id`. */
 export type OpenParams = {
   /** Reopen a known workspace. */
@@ -4812,6 +4834,8 @@ export type ProviderCapabilities = {
   modes?: boolean;
   /** Sessions can be reattached after the daemon restarts (ACP `session/resume` or `session/load`). */
   resume?: boolean;
+  /** A session can move to the agent's own CLI in a daemon terminal and back (`sessions/openInTerminal`, `sessions/backToChat`). */
+  terminal?: boolean;
 };
 
 /** An agent provider, for the chat's provider picker. */
@@ -6108,6 +6132,8 @@ export type SessionInfo = {
   stateSince?: number | null;
   /** What the agent says it is doing, if it said so this turn (or its `blocked` or `done` outcome). */
   status?: AgentStatus | null;
+  /** While the session runs in its agent's own CLI (`sessions/openInTerminal`): the daemon terminal it runs in. The chat takes no prompts meanwhile. Not stored: a restarted daemon starts with none. */
+  terminal?: TerminalId | null;
   /** Title for tabs and the sidebar: the user's (`sessions/create`, `sessions/rename`), else the agent's own, else one derived from the first prompt. `None` until the first prompt. */
   title?: string | null;
   /** The tools the agent called this session and how often, in order of first use, counted from its tool calls (live ones, not replays). */
@@ -6282,6 +6308,8 @@ export type SessionUpdate = {
   update: "ended";
 } | SessionOrigin & {
   update: "started_from";
+} | Handoff & {
+  update: "handoff";
 };
 
 /** Params of `sessions/setConfigOption`. */
@@ -8352,6 +8380,10 @@ export interface Requests {
   "sessions/reopen": { params: SessionParams; result: SessionInfo };
   /** Send the session's last prompt again, as a new turn. (client→server) */
   "sessions/retry": { params: SessionParams; result: PromptResult };
+  /** Move a session to its agent's own CLI in a daemon terminal, between turns. (client→server) */
+  "sessions/openInTerminal": { params: OpenInTerminalParams; result: TerminalId };
+  /** Bring a session that runs in its agent's CLI back to the chat. (client→server) */
+  "sessions/backToChat": { params: SessionParams; result: boolean };
   /** End a session; its transcript stays readable. Result is true if it was open. (client→server) */
   "sessions/close": { params: SessionParams; result: boolean };
   /** A workspace's permission rules (auto-approve and auto-reject), oldest first. (client→server) */
