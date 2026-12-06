@@ -8,7 +8,8 @@
 //! around the word at the request's position:
 //!
 //! - definition: the word's first occurrence in any open document (a link);
-//!   declaration: the same, as a plain location; type definition: a `jdt://`
+//!   declaration: the same, as a plain location, and none asked at that
+//!   occurrence itself; type definition: a `jdt://`
 //!   class; implementation: a `jar:` class plus the word's second
 //!   occurrence; references and highlights: every occurrence;
 //! - symbols: lines `class Name` and `fn name` (functions nest in the class
@@ -41,7 +42,9 @@
 //! initialized), `--on-ready-now <{method, params}>` (repeatable: sent when
 //! a change inserts `READY_NOW`, a server's ready signal on cue),
 //! `--define <word>=<uri>` (repeatable: the word's definition is line 0 of
-//! that URI, a class file as JDT LS answers, #83), `--folder-changes` (it
+//! that URI, a class file as JDT LS answers, #83), `--refer <word>=<uri>`
+//! (repeatable: the word's references include line 0 of that URI, a class
+//! file that uses it, #1074), `--folder-changes` (it
 //! takes `workspace/didChangeWorkspaceFolders`), `--whole-member` (a
 //! definition is a plain location of the whole member, from the `/**`
 //! above it to the line after, as JDT LS answers when it has just
@@ -102,6 +105,10 @@ struct Mock {
     /// Definitions given by `--define <word>=<uri>`: the word's definition
     /// is line 0 of that URI (a class file, as JDT LS answers).
     defines: HashMap<String, String>,
+    /// References given by `--refer <word>=<uri>`: the word's references
+    /// include line 0 of that URI (a class file that uses it, as JDT LS
+    /// answers).
+    refers: Vec<(String, String)>,
     whole_member: bool,
     /// `--attaching`: the words whose definition was asked for (`None`
     /// without the flag).
@@ -564,8 +571,12 @@ impl Mock {
                 }
             }
             "textDocument/declaration" => {
-                let (_, word, ..) = word!(self, params);
+                let (at, word, l, a, b) = word!(self, params);
+                let here = self.range(&self.text_of(&at)?, l, a, b);
                 match self.all(&word).into_iter().next() {
+                    // Asked at the declaration itself: none, as JDT LS
+                    // answers (#1074).
+                    Some((uri, r)) if uri == at && r == here => Value::Null,
                     Some((uri, r)) => json!({"uri": uri, "range": r}),
                     None => Value::Null,
                 }
@@ -599,9 +610,16 @@ impl Mock {
                     }
                 }
                 let skip = usize::from(!decl);
+                let zero = json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}});
+                let refers = self
+                    .refers
+                    .iter()
+                    .filter(|(w, _)| *w == word)
+                    .map(|(_, uri)| (uri.clone(), zero.clone()));
                 json!(
                     all.into_iter()
                         .skip(skip)
+                        .chain(refers)
                         .map(|(uri, r)| json!({"uri": uri, "range": r}))
                         .collect::<Vec<_>>()
                 )
@@ -1148,6 +1166,12 @@ pub fn run(args: &[String]) {
         defines: args
             .windows(2)
             .filter(|w| w[0] == "--define")
+            .filter_map(|w| w[1].split_once('='))
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect(),
+        refers: args
+            .windows(2)
+            .filter(|w| w[0] == "--refer")
             .filter_map(|w| w[1].split_once('='))
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
             .collect(),

@@ -5,7 +5,7 @@
 //! the notices over the workbench.
 
 use coqo_ui::popup::popup;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -238,10 +238,11 @@ fn useful_one(kind: NavKind, origin: &Origin, location: &Location) -> bool {
     kind == NavKind::References || !is_at(location, origin)
 }
 
-/// Whether `locations`, the answer to a definition asked at `origin`, say
-/// that `origin` is the definition itself.
+/// Whether `locations`, the answer to a definition or a declaration asked
+/// at `origin`, say that `origin` is that place itself.
 fn declares(kind: NavKind, origin: &Origin, locations: &[Location]) -> bool {
-    kind == NavKind::Definition && locations.iter().any(|l| is_at(l, origin))
+    matches!(kind, NavKind::Definition | NavKind::Declaration)
+        && locations.iter().any(|l| is_at(l, origin))
 }
 
 /// `locations` worth going to: the symbol's own definition is no answer to
@@ -709,10 +710,13 @@ impl Navigator {
             self.last_source = Some((kind, source.clone()));
         }
         if kind == NavKind::References && self.usages {
-            // The declaration's usages: the declaration is not one.
+            // The declaration's usages: the declaration is not one. A line
+            // that uses it twice is one row: the rows would read the same.
+            let mut seen = HashSet::new();
             let locations: Vec<_> = locations
                 .into_iter()
                 .filter(|l| !is_at(l, &origin))
+                .filter(|l| seen.insert((l.target.clone(), l.range.start.line)))
                 .collect();
             match locations.len() {
                 0 => self.show_notice(

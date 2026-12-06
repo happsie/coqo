@@ -24,7 +24,16 @@ refs | core/src/main/java/com/acme/shop/Money.java | plus(Money@1 | Cart.kt;Chec
 # a click on a declaration lists its usages, both languages' (#1036)
 click | core/src/main/java/com/acme/shop/Money.java | plus(Money@1 | picker=Some;Cart.kt;Checkout.java
 click | core/src/main/java/com/acme/shop/Money.java | of(long@1 | picker=Some;Cart.kt;HalfOff.kt
-click | core/src/main/java/com/acme/shop/Money.java | record Money@8 | picker=Some;Item.kt;Checkout.java;PriceRule.java
 click | core/src/main/kotlin/com/acme/shop/Item.kt | discounted@1 | picker=Some;Cart.kt;Checkout.java
+# a record's usages are its real users, one row a line (#1074): no Kotlin
+# class that only uses it (`class Cart`, `class HalfOff`), no line twice
+click | core/src/main/java/com/acme/shop/Money.java | record Money@8 | picker=Some("11 [;Checkout.java:4;Checkout.java:6;Money.java:4;Money.java:5;Money.java:8;Money.java:9;PriceRule.java:4;Cart.kt:6;Item.kt:3;Item.kt:5;HalfOff.kt:4
+refs | core/src/main/java/com/acme/shop/Money.java | record Money@8 | Checkout.javax2;Money.javax6;PriceRule.javax2;Cart.ktx2;Item.ktx2;HalfOff.ktx3
+click | core/src/main/java/com/acme/shop/Money.java | long cents@6 | picker=Some("2 [;Money.java:9;HalfOff.kt:4
+# a Kotlin class's references from Java keep its declaration (#1074)
+refs | app/src/main/java/com/acme/shop/Checkout.java | Cart cart@1 | Checkout.javax1;Cart.ktx1
+# Go to Declaration on a declaration lists its usages too (#1074)
+decl | core/src/main/java/com/acme/shop/Money.java | plus(Money@1 | picker=Some("2 [;Cart.kt:6;Checkout.java:7
+decl | core/src/main/kotlin/com/acme/shop/Item.kt | discounted@1 | picker=Some("2 [;Cart.kt:6;Checkout.java:6
 # no false errors in Java that uses Kotlin (#1003)
 clean | app/src/main/java/com/acme/shop/Checkout.java

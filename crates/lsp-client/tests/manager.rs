@@ -216,6 +216,11 @@ async fn every_capability_through_the_manager() {
     let decl = f.mgr.declaration(caller, &a, at).await.unwrap();
     assert_eq!(decl.locations[0].range, r(1, 3, 1, 8));
     assert_eq!(decl.locations[0].selection, None);
+    // Asked at the declaration itself the server has none (as JDT LS,
+    // #1074): its definition answers, the place asked at.
+    let own = f.mgr.declaration(caller, &a, Pos::new(1, 4)).await.unwrap();
+    assert_eq!(own.locations.len(), 1, "{own:?}");
+    assert_eq!(own.locations[0].selection, Some(r(1, 3, 1, 8)));
 
     let ty = f.mgr.type_definition(caller, &a, at).await.unwrap();
     let Target::Virtual {
@@ -2208,6 +2213,70 @@ async fn a_kotlin_class_file_from_java_is_its_kotlin_source() {
                 .any(|l| l.server == "jdtls" && l.target == ws_target(MAIN)),
             "JDT LS's own stay: {refs:?}"
         );
+    }
+}
+
+/// References from Java in a mixed project name places that use the symbol
+/// (#1074). JDT LS also answers with the Kotlin class files that use it (it
+/// reads them as a library); such a class is not the Kotlin declaration of
+/// the symbol asked about, so it is no entry: `class Cart` does not mention
+/// `Money`. Its uses in Kotlin source are kotlin-lsp's to say. And every
+/// place is listed once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kotlin_class_that_uses_a_java_symbol_is_no_reference_to_it() {
+    const CLASS: &str = "jdt://contents/coqo-kotlin-classes/com.acme/Cart.class?=app";
+    const MONEY: &str = "src/main/java/com/acme/Money.java";
+    const CART: &str = "src/main/kotlin/com/acme/Cart.kt";
+    let refer = format!("Money={CLASS}");
+    let def = |id: &str, ext: &str, extra: &[&str]| {
+        mock_def(id, ext, extra).roots(RootMode::Outermost, &["pom.xml"])
+    };
+    let config = config(vec![
+        // Twice: the class uses it in two places.
+        def("jdtls", "java", &["--refer", &refer, "--refer", &refer]).virtual_docs(&["jdt"], None),
+        def("kotlin-lsp", "kt", &[]),
+    ]);
+    let f = Fixture::with(config, &[("pom.xml", "<project/>")]);
+    let kt = f.path("src/main/kotlin/com/acme");
+    let java = f.path("src/main/java/com/acme");
+    let classes = f.path("target/coqo-kotlin-classes/com/acme");
+    for d in [&kt, &java, &classes] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(
+        kt.join("Cart.kt"),
+        "package com.acme\n\nclass Cart\nfn total\n  val sum: Money\n",
+    )
+    .unwrap();
+    std::fs::write(java.join("Money.java"), "class Money\n  Money plus\n").unwrap();
+    std::fs::write(
+        classes.join("Cart.class"),
+        coqo_lsp_client::lang::jvm::minimal_class_file("Cart.kt", true),
+    )
+    .unwrap();
+    f.start("jdtls").await;
+    f.start("kotlin-lsp").await;
+    for include_declaration in [true, false] {
+        let refs = f
+            .mgr
+            .references(None, &f.doc(MONEY), Pos::new(0, 7), include_declaration)
+            .await
+            .unwrap();
+        let mut places: Vec<(Target, Pos)> = refs
+            .locations
+            .iter()
+            .map(|l| (l.target.clone(), l.range.start))
+            .collect();
+        places.sort_by_key(|(t, p)| (format!("{t:?}"), *p));
+        let mut want = vec![
+            (ws_target(MONEY), Pos::new(1, 2)),
+            (ws_target(CART), Pos::new(4, 11)),
+        ];
+        if include_declaration {
+            want.insert(0, (ws_target(MONEY), Pos::new(0, 6)));
+        }
+        want.sort_by_key(|(t, p)| (format!("{t:?}"), *p));
+        assert_eq!(places, want, "{refs:?}");
     }
 }
 

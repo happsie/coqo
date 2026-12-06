@@ -420,6 +420,57 @@ fn a_definition_asked_on_the_declaration_shows_its_usages() {
     assert_eq!(ui.notice().as_deref(), Some("No usages of sum found"));
 }
 
+/// Go to Declaration on the symbol's own declaration shows its usages too
+/// (#1074), not "No declaration found".
+#[test]
+fn a_declaration_asked_on_the_declaration_shows_its_usages() {
+    let mut ui = open_ui();
+    // A line that uses it twice is one row.
+    write(
+        &ui.fixture.project,
+        "src/main/kotlin/Twice.kt",
+        "val twice = total + total\n",
+    );
+    ui.start_server();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    // `total` in `fn total`: used in `val sum = total` and in Order.java.
+    ui.put_cursor(&cart, at(CART, "total") + 1);
+    ui.navigate(&cart, NavKind::Declaration);
+    let nav = ui.navigator();
+    ui.wait_for("the usages or a notice", |ui| {
+        ui.notice().is_some() || ui.cx.read(|cx| nav.read(cx).picker().is_some())
+    });
+    assert_eq!(ui.notice(), None);
+    let mut found: Vec<(String, u32)> = ui.cx.read(|cx| {
+        let picker = nav.read(cx).picker().cloned().unwrap();
+        picker
+            .read(cx)
+            .locations()
+            .iter()
+            .map(|l| match &l.target {
+                Target::Workspace { path, .. } => (path.clone(), l.range.start.line),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    });
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            ("src/main/java/Order.java".to_owned(), 1),
+            ("src/main/kotlin/Cart.kt".to_owned(), 2),
+            ("src/main/kotlin/Twice.kt".to_owned(), 0),
+        ]
+    );
+    // A use still goes to its declaration.
+    ui.frame(|window, cx| nav.update(cx, |nav, cx| nav.dismiss(window, cx)));
+    ui.put_cursor(&cart, rat(CART, "total") + 1);
+    ui.navigate(&cart, NavKind::Declaration);
+    ui.wait_for("the declaration", |ui| {
+        ui.cursor(&cart).is_some_and(|p| p.line == 1)
+    });
+}
+
 /// Without a server the symbol index knows a declaration too: its usages,
 /// labelled approximate (#1036).
 #[test]
