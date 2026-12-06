@@ -10,7 +10,7 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Acceptance criteria.** What "done" means for an agent's task: a list the agent states with `set_acceptance_criteria` (ids `AC1`, `AC2`, ...), marks met or failed with evidence, and the user can edit. Walkthrough steps refer to them (`criteria_refs`). UI: the chat's session panel (board 1); they crowd the walkthrough steps list (open issue). Code: `crates/agents/src/criteria.rs`, `crates/coqo/src/chat/`. [ADR 0017](adr/0017-acceptance-criteria.md).
 
-**ACP.** The Agent Client Protocol. Coqo is an ACP client (a "host"), so any ACP agent can sit behind the chat. Claude runs through the Claude Agent ACP adapter on the user's own `claude`. The chat stays agent-neutral, not Claude-only: only `crates/agent-claude` and labelled adapter hooks may know about Claude ([design](design/chat.md#agent-neutrality-604)). Code: `crates/acp-host`, `crates/agent-claude`. [ADR 0005](adr/0005-claude-integration.md).
+**ACP.** The Agent Client Protocol. Coqo is an ACP client (a "host"), so any ACP agent can sit behind the chat. Claude runs through the Claude Agent ACP adapter on the user's own `claude`, and Codex through the Codex ACP adapter on the user's own `codex`. The chat stays agent-neutral, not Claude-only: only `crates/agent-claude` and labelled adapter hooks may know about Claude, and only `crates/agent-codex` about Codex ([design](design/chat.md#agent-neutrality-604)). Code: `crates/acp-host`, `crates/agent-claude`, `crates/agent-codex`. [ADR 0005](adr/0005-claude-integration.md), [ADR 0060](adr/0060-codex-integration.md).
 
 **Agent session.** See *Session*.
 

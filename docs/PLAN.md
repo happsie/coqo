@@ -191,7 +191,8 @@ Skills, slash commands and agent plugins belong to the agent harness (Claude Cod
 | `diff` | Shared diff component + comment threads |
 | `agents` | Chat UI, AgentProvider API, sessions, @-mentions, permission prompts |
 | `agent-claude` | Claude: ACP (your own Claude Code login), terminal mode, API key, Bedrock/Vertex |
-| `agent-openai` | OpenAI API + Codex CLI (ACP) |
+| `agent-codex` (`crates/agent-codex`) | Codex CLI: ACP, your own `codex` and login ([ADR 0060](adr/0060-codex-integration.md)) |
+| `agent-openai` | OpenAI API (native loop) |
 | `agent-acp` | Any ACP agent (Gemini CLI, …) |
 | `agent-native` | Coqo's own agent loop for API-key providers (Anthropic, OpenAI, OpenAI-compatible, Ollama, OpenRouter) |
 | `mcp` | MCP client + server manager UI (native loop) |
@@ -273,7 +274,7 @@ A JVM language server alone can use 1–3 GB, and often you only want to read co
 
 | Kind | How | Examples |
 |---|---|---|
-| **ACP agent** | The daemon runs the agent as an ACP client. It renders messages, plans, tool calls, and diffs, answers permission requests, serves `fs/*` and `terminal/*`, and **injects the `coqo-editor` MCP server** in `session/new.mcpServers`. | **Claude** (`@agentclientprotocol/claude-agent-acp`, built on the Claude Agent SDK; Coqo installs it from npm and points it at your installed `claude` with `CLAUDE_CODE_EXECUTABLE`, [ADR 0005](adr/0005-claude-integration.md)), Codex CLI, Gemini CLI, any ACP agent |
+| **ACP agent** | The daemon runs the agent as an ACP client. It renders messages, plans, tool calls, and diffs, answers permission requests, serves `fs/*` and `terminal/*`, and **injects the `coqo-editor` MCP server** in `session/new.mcpServers`. | **Claude** (`@agentclientprotocol/claude-agent-acp`, built on the Claude Agent SDK; Coqo installs it from npm and points it at your installed `claude` with `CLAUDE_CODE_EXECUTABLE`, [ADR 0005](adr/0005-claude-integration.md)), **Codex CLI** (`@agentclientprotocol/codex-acp`, installed from npm and pointed at your installed `codex` with `CODEX_PATH`, [ADR 0060](adr/0060-codex-integration.md)), Gemini CLI, any ACP agent |
 | **Terminal agent** | The official, unmodified `claude` CLI runs interactively in a Coqo terminal tab (the PTY is owned by the daemon, so it survives UI close), launched with `--mcp-config <coqo>`. You get the CLI's own UI, and **all Coqo editor features still work through MCP**. | Claude Code TUI |
 | **Native loop** | Coqo's own Rust agent loop over provider HTTP APIs, with an API key, Coqo tools, MCP servers (`rmcp`), and skills | Anthropic API, OpenAI API, OpenRouter, Ollama, Bedrock, Vertex |
 
@@ -289,6 +290,8 @@ A chat moves between the two Claude kinds between turns: **Continue in the termi
 | **Bedrock / Vertex / Foundry** | Cloud credentials | Cloud billing |
 
 Hard rules, documented in `agent-claude` and in CONTRIBUTING: no claude.ai OAuth flow in Coqo, no reading of `~/.claude` credential files, no patching or wrapping of the `claude` binary, and no proxying of subscription traffic. Because Coqo is open source and public, the project should confirm this integration model with Anthropic before the 1.0 release. The same stance applies to other licensed tools Coqo launches, such as JetBrains' IntelliJ server (§7.2, [ADR 0047](adr/0047-intellij-server-for-jvm.md)): only the user's own unmodified install, signed in and activated by the user in the vendor's own flow.
+
+**Codex, by the same rules** ([ADR 0060](adr/0060-codex-integration.md)). Coqo launches the user's own, unmodified `codex` through the Codex ACP adapter, and the user signs in there (`codex login`). Coqo implements no OpenAI or ChatGPT login or OAuth flow, never calls ACP `authenticate`, never reads `~/.codex` (`auth.json` and the rest), never proxies Codex's traffic, and never modifies or wraps the binary. The adapter is installed only when the user asks, without a Codex of its own, and its own switches (`DEFAULT_AUTH_REQUEST` above all) are never inherited from the daemon's environment. A signed-out Codex shows as "needs you to sign in", with a button that opens `codex login` in a terminal.
 
 **Skills, MCP, plugins:**
 - ACP and terminal modes: Claude Code loads the user's own skills, plugins, and MCP servers (`~/.claude`, project `.claude/`, `.mcp.json`) natively. Coqo surfaces them: a slash-command and skill palette (ACP `available_commands`), MCP status, and plugin list.

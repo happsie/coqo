@@ -47,6 +47,8 @@ anyhow = "1"
 coqo-acp-host = { path = "../acp-host" }
 # Built-in Claude Code provider.
 coqo-agent-claude = { path = "../agent-claude" }
+# Built-in Codex provider.
+coqo-agent-codex = { path = "../agent-codex" }
 coqo-agents = { path = "../agents" }
 # Anchors of questions and notes pinned to code (`questions/*`).
 coqo-anchors = { path = "../anchors" }

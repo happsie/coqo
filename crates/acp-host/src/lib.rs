@@ -53,6 +53,9 @@
 //! `agent-client-protocol` is pinned exactly and used only in this crate,
 //! so its churn stays here.
 //!
+//! [`npm`] has what a provider needs when its adapter is an npm package
+//! run by Node.js (finding `node` and `npm`, the install run).
+//!
 //! [`testing`] has a scripted fake ACP agent (binary `coqo-fake-acp-agent`).
 
 // The shared dependency features of every Coqo crate (#739, .config/hakari.toml).
@@ -63,6 +66,7 @@ mod elicit;
 mod extensions;
 mod fs;
 mod host;
+pub mod npm;
 mod provider;
 mod terminal;
 pub mod testing;

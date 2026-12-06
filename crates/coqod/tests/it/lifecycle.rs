@@ -497,13 +497,14 @@ async fn agent_sessions_are_served_from_the_global_database() {
     let env = Env::new();
     let _daemon = env.foreground(&["--idle-exit", "5m"]).await;
     let client = env.client().await;
-    // The built-in Claude Code provider, not set up in a fresh data
-    // directory (its ACP adapter installs only when the user asks).
+    // The built-in Claude Code and Codex providers, not set up in a fresh
+    // data directory (their ACP adapters install only when the user asks).
     let providers = client.request::<Providers>(()).await.unwrap();
-    assert_eq!(providers.len(), 1, "{providers:?}");
-    assert_eq!(providers[0].id, "claude-acp");
-    assert!(!providers[0].available);
+    let ids: Vec<_> = providers.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["claude-acp", "codex-acp"], "{providers:?}");
+    assert!(providers.iter().all(|p| !p.available), "{providers:?}");
     assert!(!env.data.join("claude-acp").exists());
+    assert!(!env.data.join("codex-acp").exists());
     let list = client
         .request::<List>(ListSessionsParams::default())
         .await

@@ -127,5 +127,6 @@ Usage limits are shared by every agent, so match the model to the task, and set 
   - Never modify or wrap the `claude` binary.
   - Never proxy subscription traffic.
   - Coqo only launches the user's own, unmodified Claude Code, and the user signs in there.
+- **The same for Codex (ADR 0060):** never implement an OpenAI or ChatGPT login or OAuth flow, never call ACP `authenticate`, never read `~/.codex` (`auth.json` and the rest), never modify or wrap `codex`, never proxy its traffic. Coqo only launches the user's own, unmodified Codex CLI, and the user signs in there (`codex login`).
 - **Licences:** Apache-2.0 project. Never add GPL/AGPL dependencies. Zed's `editor`, `project` and `language` crates are GPL and off limits; `gpui` and `gpui-component` are Apache-2.0 and fine.
 - **Secrets:** only in the OS keychain, never in files, logs or test fixtures.

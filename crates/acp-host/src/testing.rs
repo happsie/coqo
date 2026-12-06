@@ -104,7 +104,8 @@
 //! - `FAKE_ACP_NO_IMAGES=1`: `initialize` doesn't advertise
 //!   `promptCapabilities.image` (#745).
 //! - `FAKE_ACP_LOG=<file>`: appends one JSON line per event: `start` (argv
-//!   pid, argv and the `CLAUDE*`/`FAKE_ACP*` variables), then
+//!   pid, argv and the `CLAUDE*`, `CODEX*`, `FAKE_ACP*` and
+//!   `DEFAULT_AUTH_REQUEST` variables), then
 //!   each request with its params.
 
 use std::collections::HashMap;
@@ -1072,7 +1073,12 @@ async fn turn(
 pub async fn run_fake_agent() -> Result<(), agent_client_protocol::Error> {
     let log = Log::open();
     let env: serde_json::Map<String, Value> = std::env::vars()
-        .filter(|(k, _)| k.starts_with("CLAUDE") || k.starts_with("FAKE_ACP"))
+        .filter(|(k, _)| {
+            ["CLAUDE", "CODEX", "FAKE_ACP"]
+                .iter()
+                .any(|p| k.starts_with(p))
+                || k == "DEFAULT_AUTH_REQUEST"
+        })
         .map(|(k, v)| (k, Value::String(v)))
         .collect();
     log.write(
@@ -1104,6 +1110,7 @@ pub async fn run_fake_agent() -> Result<(), agent_client_protocol::Error> {
         Arc::clone(&state),
     );
     let l7 = log.clone();
+    let l8 = log.clone();
     agent_client_protocol::Agent
         .v1()
         .name("coqo-fake-acp-agent")
@@ -1336,6 +1343,18 @@ pub async fn run_fake_agent() -> Result<(), agent_client_protocol::Error> {
                     )),
                 );
                 Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            // Coqo runs no login, so no client of Coqo's sends this; logged
+            // so a test can say so.
+            async move |req: acp::AuthenticateRequest, responder, _cx| {
+                l8.write(
+                    "authenticate",
+                    serde_json::to_value(&req).unwrap_or_default(),
+                );
+                responder.respond(acp::AuthenticateResponse::new())
             },
             agent_client_protocol::on_receive_request!(),
         )
