@@ -202,6 +202,10 @@ pub struct Host {
     settings: SettingsSlot,
     started: Mutex<HashMap<String, Started>>,
     logs: Mutex<HashMap<String, Arc<ModLog>>>,
+    /// Run once by [`ModRuntime::start`] between spawning the driver and
+    /// listing the mod: a test holds that window open (#1030, #1062).
+    #[cfg(test)]
+    before_listing: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl fmt::Debug for Host {
@@ -298,6 +302,8 @@ impl Host {
             settings: Arc::new(RwLock::new(None)),
             started: Mutex::new(HashMap::new()),
             logs: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            before_listing: Mutex::new(None),
         })
     }
 
@@ -528,6 +534,10 @@ impl ModRuntime for Host {
         // driver is spawned, not while it runs.
         let mut started = self.started();
         let driver = driver.map(|(driver, child)| tokio::spawn(driver.run(child, stop.clone())));
+        #[cfg(test)]
+        if let Some(hold) = self.before_listing.lock().unwrap().take() {
+            hold();
+        }
         started.insert(
             id,
             Started {
@@ -918,6 +928,8 @@ mod tests {
     struct Probe {
         host: OnceLock<Weak<Host>>,
         connected: Mutex<Vec<Arc<ModConn>>>,
+        /// Told that the mod's request came, before the lookup.
+        asked: Mutex<Option<std::sync::mpsc::Sender<()>>>,
         seen: Mutex<Option<oneshot::Sender<Seen>>>,
     }
 
@@ -938,6 +950,9 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|c| Arc::ptr_eq(c, conn));
+            if let Some(asked) = self.asked.lock().unwrap().take() {
+                let _ = asked.send(());
+            }
             let found = self
                 .host
                 .get()
@@ -951,16 +966,11 @@ mod tests {
         }
     }
 
-    /// #1010: the request a mod sends right after its `initialize` answer
-    /// (in the same write) is handled once the host registered the process:
-    /// the handler heard `connected`, and a lookup by the mod's id finds it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_first_request_after_initialize_finds_the_process_by_id() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("mod");
+    /// A mod that sends its first request in the same write as its
+    /// `initialize` answer, then answers the probe and `shutdown`.
+    fn asks_at_once(tmp: &Path) -> ModLaunch {
+        let dir = tmp.join("mod");
         std::fs::create_dir_all(&dir).unwrap();
-        // The answer and the first request in one write; then the answers
-        // to the probe and to `shutdown`.
         std::fs::write(
             dir.join("mod.sh"),
             r#"IFS= read -r initialize
@@ -983,27 +993,72 @@ run = ["sh", "mod.sh"]
         )
         .manifest
         .expect("a valid manifest");
+        ModLaunch {
+            id: "me.probe".into(),
+            dir,
+            data_dir: tmp.join("data"),
+            manifest: Arc::new(manifest),
+            granted: Vec::new(),
+            consent_sha256: "0".repeat(64),
+            by_agent: false,
+        }
+    }
+
+    /// A host whose handler is a [`Probe`], and what the probe will see.
+    fn probed_host() -> (Arc<Host>, Arc<Probe>, oneshot::Receiver<Seen>) {
         let host = Host::new(ModChanges::new(), HostConfig::default());
         let probe = Arc::new(Probe::default());
         probe.host.set(Arc::downgrade(&host)).unwrap();
         let (tx, seen) = oneshot::channel();
         *probe.seen.lock().unwrap() = Some(tx);
         host.set_handler(Arc::clone(&probe) as Arc<dyn ModHandler>);
-        host.start(ModLaunch {
-            id: "me.probe".into(),
-            dir,
-            data_dir: tmp.path().join("data"),
-            manifest: Arc::new(manifest),
-            granted: Vec::new(),
-            consent_sha256: "0".repeat(64),
-            by_agent: false,
-        });
-        let seen = tokio::time::timeout(Duration::from_secs(10), seen)
+        (host, probe, seen)
+    }
+
+    async fn saw(seen: oneshot::Receiver<Seen>) -> Seen {
+        tokio::time::timeout(Duration::from_secs(10), seen)
             .await
             .expect("the mod's request arrives")
-            .unwrap();
+            .unwrap()
+    }
+
+    /// #1010: the request a mod sends right after its `initialize` answer
+    /// (in the same write) is handled once the host registered the process:
+    /// the handler heard `connected`, and a lookup by the mod's id finds it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_first_request_after_initialize_finds_the_process_by_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, _probe, seen) = probed_host();
+        host.start(asks_at_once(tmp.path()));
         assert_eq!(
-            seen,
+            saw(seen).await,
+            Seen {
+                connected: true,
+                found: true
+            }
+        );
+        host.stop("me.probe").await;
+    }
+
+    /// #1030, #1062: `start` is held between spawning the driver and
+    /// listing the mod until the mod's first request has come. The driver
+    /// finished the handshake and told the handler `connected` by then, and
+    /// the request's lookup by id still finds the process: it waits for
+    /// the listing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_that_comes_before_start_listed_the_mod_finds_the_process() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, probe, seen) = probed_host();
+        let (tx, asked) = std::sync::mpsc::channel();
+        *probe.asked.lock().unwrap() = Some(tx);
+        *host.before_listing.lock().unwrap() = Some(Box::new(move || {
+            asked
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the mod's request comes while `start` is held");
+        }));
+        host.start(asks_at_once(tmp.path()));
+        assert_eq!(
+            saw(seen).await,
             Seen {
                 connected: true,
                 found: true
