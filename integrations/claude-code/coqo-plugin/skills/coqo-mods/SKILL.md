@@ -7,7 +7,12 @@ description: Make, change or debug a Coqo mod, a program with a coqo-mod.toml th
 
 A mod is a folder with a `coqo-mod.toml` and a program Coqo runs next to its daemon. It speaks JSON-RPC on stdin and stdout, draws by sending view trees that Coqo renders with its own widgets, and reaches the workspace only through Coqo's methods, each behind a permission the user grants.
 
-This skill is how to work. **The reference is Coqo's authoring guide, `docs/mods/README.md`** in Coqo's source: every manifest field, the permission table, every view node and action, the messages, the limits. The **params and results of each method and topic** (`fs/read`, `search/run`, `git/status`, …) are in `protocol/ts/coqo-mod.ts` (`ModRequests`, `ModTopics`). Neither ships with this skill: fetch them from https://raw.githubusercontent.com/happsie/coqo/main/docs/mods/README.md and https://raw.githubusercontent.com/happsie/coqo/main/protocol/ts/coqo-mod.ts, and read the section you need rather than guessing a field or a param. The sample, `examples/mods/git-glance` in the same repository, uses most of the API.
+This skill is how to work. **The reference ships with Coqo**, matching the version that runs, as two MCP resources of the `coqo-editor` server; read them with your MCP resource tool rather than guessing a field or a param:
+
+- **`coqo://mods/guide.md`**, the authoring guide: every manifest field, the permission table, every view node and action, the messages, the limits. Read the section you need.
+- **`coqo://mods/protocol.md`**, the protocol in brief, small enough to read whole: every message, and the **params and result of each method and topic** (`fs/read`, `search/run`, `git/status`, …) with the permission it needs.
+
+Outside Coqo, with no `coqo-editor` server, fetch the same from Coqo's source: https://raw.githubusercontent.com/happsie/coqo/main/docs/mods/README.md and https://raw.githubusercontent.com/happsie/coqo/main/protocol/md/coqo-mod.md (that is `main`, which may differ from the user's Coqo). The sample, `examples/mods/git-glance` in the same repository, uses most of the API.
 
 ## The loop
 
