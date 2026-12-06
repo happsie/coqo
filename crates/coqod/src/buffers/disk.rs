@@ -20,7 +20,20 @@ pub(crate) enum ReadError {
 
 /// Read `path`, failing if it is larger than `limit` bytes.
 pub(crate) fn read(path: &Path, limit: u64) -> Result<Vec<u8>, ReadError> {
-    let file = File::open(path).map_err(ReadError::Io)?;
+    read_file(File::open(path).map_err(ReadError::Io)?, limit)
+}
+
+/// [`read`] with no symlink followed on the way to `real` (#1031): see
+/// [`confined`](crate::confined).
+pub(crate) fn read_confined(real: &Path, limit: u64) -> Result<Vec<u8>, ReadError> {
+    read_file(
+        crate::confined::open_file(real).map_err(ReadError::Io)?,
+        limit,
+    )
+}
+
+/// Read the open `file`, failing if it is larger than `limit` bytes.
+fn read_file(file: File, limit: u64) -> Result<Vec<u8>, ReadError> {
     let meta = file.metadata().map_err(ReadError::Io)?;
     if !meta.is_file() {
         return Err(ReadError::Io(io::Error::other("not a regular file")));

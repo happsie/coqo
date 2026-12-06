@@ -6,8 +6,8 @@
 //! - **`workspace.write`**: `fs/create`, `fs/rename`, `fs/copy`,
 //!   `fs/delete` (to the trash only: `permanent` is refused), `fs/restore`,
 //!   served by the router as the file tree's are, and `mod/writeFile`,
-//!   served here through [`BufferService::write_whole`] with the buffer
-//!   origin `mod` (id: the mod's id).
+//!   served here through [`BufferService::write_whole_confined`] with the
+//!   buffer origin `mod` (id: the mod's id).
 //! - **`git.write`**: `git/stage`, `git/unstage` and `git/commit` (not
 //!   `amend`), served by the router.
 //! - **`questions.write`**: `mod/createQuestion` and `mod/closeQuestion`
@@ -28,6 +28,15 @@
 //! file ([`HARNESS_FILES`](modapi::HARNESS_FILES)); proposals may (#1025).
 //! A refusal is `MOD_FORBIDDEN` with the reason. The routes' own root
 //! checks stay as a second line.
+//!
+//! **The write lands where the check approved** (#1031) for
+//! `mod/writeFile` and accepted proposals: the checked path is real and
+//! symlink-free, and it is written with no symlink followed anywhere on it,
+//! through its folder's handle ([`confined`](crate::confined)), so a folder
+//! swapped for a symlink after the check refuses the write. The router's
+//! writes (`fs/*`, `git/*`) take paths, which their handlers resolve again:
+//! their check comes just before the call, and the gap is ADR 0055's
+//! (#1072).
 //!
 //! - **Reads** that name a path never reach under `.claude` or a
 //!   `.claude.json` ([`reads`]), and `search/run` never searches there.
@@ -750,7 +759,7 @@ impl ModWrites {
             .map_err(|reason| refused(name, permission, reason))?;
         let write = services
             .buffers
-            .write_whole(
+            .write_whole_confined(
                 &p.workspace,
                 &Origin::of_mod(conn.id()),
                 real.clone(),

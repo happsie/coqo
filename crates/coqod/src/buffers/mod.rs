@@ -984,6 +984,12 @@ impl BufferService {
 
     /// `buffer/save`.
     pub async fn save(&self, p: SaveParams) -> Result<SaveResult, ErrorObject> {
+        self.save_with(p, false).await
+    }
+
+    /// [`Self::save`]; with `confined`, the file is reached with no symlink
+    /// followed on the way ([`confined`](crate::confined), #1031).
+    async fn save_with(&self, p: SaveParams, confined: bool) -> Result<SaveResult, ErrorObject> {
         let b = self.get(p.buffer)?;
         let _io = b.io.lock().await;
         let (text, rev, baseline, encoding) = {
@@ -1000,7 +1006,12 @@ impl BufferService {
         let outcome = tokio::task::spawn_blocking(move || -> Result<Option<Rope>, ErrorObject> {
             if !force {
                 // Never overwrite a change we have not seen yet.
-                match disk::read(&path, limit) {
+                let read = if confined {
+                    disk::read_confined(&path, limit)
+                } else {
+                    disk::read(&path, limit)
+                };
+                match read {
                     Ok(bytes) => {
                         if let Ok(d) = buftext::decode(bytes) {
                             let on_disk = Rope::from_str(&d.text);
@@ -1014,7 +1025,12 @@ impl BufferService {
                 }
             }
             let bytes = buftext::encode(&written.to_string(), encoding);
-            disk::write_atomic(&path, &bytes).map_err(|e| io_error(&path, &e))?;
+            if confined {
+                crate::confined::write_atomic(&path, &bytes)
+            } else {
+                disk::write_atomic(&path, &bytes)
+            }
+            .map_err(|e| io_error(&path, &e))?;
             Ok(None)
         })
         .await
@@ -1183,6 +1199,35 @@ impl BufferService {
         real: PathBuf,
         text: String,
     ) -> Result<WholeWrite, ErrorObject> {
+        self.write_whole_with(workspace, origin, real, text, false)
+            .await
+    }
+
+    /// [`Self::write_whole`] for a path checked beforehand (a mod's write,
+    /// #1031): `real` (absolute, symlink-free) is reached with no symlink
+    /// followed anywhere on it, and acted on through its folder's handle
+    /// ([`confined`](crate::confined)). A symlink on the way now (a folder
+    /// swapped since the check) refuses the write; nothing is written. Its
+    /// undo is confined too.
+    pub async fn write_whole_confined(
+        &self,
+        workspace: &WorkspaceId,
+        origin: &Origin,
+        real: PathBuf,
+        text: String,
+    ) -> Result<WholeWrite, ErrorObject> {
+        self.write_whole_with(workspace, origin, real, text, true)
+            .await
+    }
+
+    async fn write_whole_with(
+        &self,
+        workspace: &WorkspaceId,
+        origin: &Origin,
+        real: PathBuf,
+        text: String,
+        confined: bool,
+    ) -> Result<WholeWrite, ErrorObject> {
         let _loading = self.open_lock.lock().await;
         if let Some(id) = self.buffer_at(workspace, &real) {
             let before = {
@@ -1200,19 +1245,29 @@ impl BufferService {
                 before
             };
             if let Err(e) = self
-                .save(SaveParams {
-                    buffer: id,
-                    force: false,
-                })
+                .save_with(
+                    SaveParams {
+                        buffer: id,
+                        force: false,
+                    },
+                    confined,
+                )
                 .await
             {
                 self.put_back(id, origin, &before);
                 return Err(e);
             }
-            return Ok(WholeWrite::Buffer { buffer: id, before });
+            return Ok(WholeWrite::Buffer {
+                buffer: id,
+                before,
+                confined,
+            });
         }
         let limit = self.config.max_file_bytes;
         tokio::task::spawn_blocking(move || {
+            if confined {
+                return write_disk_confined(&real, &text, limit);
+            }
             let before = match disk::read(&real, limit) {
                 Ok(bytes) => Some(bytes),
                 Err(disk::ReadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -1250,7 +1305,11 @@ impl BufferService {
                 remove_dirs(&created);
                 return Err(io_error(&real, &e));
             }
-            Ok(WholeWrite::Disk { before, created })
+            Ok(WholeWrite::Disk {
+                before,
+                created,
+                confined: false,
+            })
         })
         .await
         .map_err(join_error)?
@@ -1265,16 +1324,44 @@ impl BufferService {
         write: WholeWrite,
     ) -> Result<(), ErrorObject> {
         match write {
-            WholeWrite::Buffer { buffer, before } => {
+            WholeWrite::Buffer {
+                buffer,
+                before,
+                confined,
+            } => {
                 self.put_back(buffer, origin, &before);
-                self.save(SaveParams {
-                    buffer,
-                    force: true,
-                })
+                self.save_with(
+                    SaveParams {
+                        buffer,
+                        force: true,
+                    },
+                    confined,
+                )
                 .await
                 .map(drop)
             }
-            WholeWrite::Disk { before, created } => {
+            WholeWrite::Disk {
+                before,
+                created,
+                confined: true,
+            } => {
+                let _loading = self.open_lock.lock().await;
+                tokio::task::spawn_blocking(move || {
+                    let done = match &before {
+                        Some(bytes) => crate::confined::write_atomic(&real, bytes),
+                        None => crate::confined::remove_file(&real),
+                    };
+                    crate::confined::remove_dirs(&created);
+                    done.map_err(|e| io_error(&real, &e))
+                })
+                .await
+                .map_err(join_error)?
+            }
+            WholeWrite::Disk {
+                before,
+                created,
+                confined: false,
+            } => {
                 // A buffer opened since follows the file through the
                 // watcher, as for any change on disk.
                 let _loading = self.open_lock.lock().await;
@@ -1704,6 +1791,8 @@ pub enum WholeWrite {
         buffer: BufferId,
         /// Its text before.
         before: String,
+        /// Saved with no symlink followed on the way (#1031).
+        confined: bool,
     },
     /// The file was written.
     Disk {
@@ -1711,7 +1800,50 @@ pub enum WholeWrite {
         before: Option<Vec<u8>>,
         /// The folders made for it, outermost first.
         created: Vec<PathBuf>,
+        /// Written with no symlink followed on the way (#1031).
+        confined: bool,
     },
+}
+
+/// The disk half of [`BufferService::write_whole_confined`]: `real` read,
+/// its folders made and the file written through handles, with no symlink
+/// followed on the way ([`confined`](crate::confined)).
+fn write_disk_confined(real: &Path, text: &str, limit: u64) -> Result<WholeWrite, ErrorObject> {
+    let (Some(parent), Some(name)) = (real.parent(), real.file_name()) else {
+        return Err(ErrorObject::invalid_params(format!(
+            "{} names no file",
+            real.display()
+        )));
+    };
+    let before = match disk::read_confined(real, limit) {
+        Ok(bytes) => Some(bytes),
+        Err(disk::ReadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(disk::ReadError::Io(e)) => return Err(io_error(real, &e)),
+        Err(disk::ReadError::TooLarge { size }) => {
+            return Err(ErrorObject::new(
+                codes::FILE_TOO_LARGE,
+                format!(
+                    "{} is {size} bytes, more than the limit of {limit}",
+                    real.display()
+                ),
+            ));
+        }
+    };
+    let encoding = before
+        .as_ref()
+        .and_then(|b| buftext::decode(b.clone()).ok())
+        .map_or(bufm::TextEncoding::Utf8, |d| d.encoding);
+    let (dir, created) = crate::confined::make_dir_all(parent).map_err(|e| io_error(parent, &e))?;
+    let bytes = buftext::encode(text, encoding);
+    if let Err(e) = dir.write_atomic(name, &bytes) {
+        crate::confined::remove_dirs(&created);
+        return Err(io_error(real, &e));
+    }
+    Ok(WholeWrite::Disk {
+        before,
+        created,
+        confined: true,
+    })
 }
 
 /// Remove the folders `created` (outermost first) if they are empty.

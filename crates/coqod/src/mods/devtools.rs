@@ -767,11 +767,15 @@ fn check(roots: &Roots, args: &Map<String, Value>) -> ToolOutput {
     }
     // The manifest itself must be in a root too: through a symlink out,
     // its problems would name what is in another file (#1025).
-    let file = dir.join(manifest::FILE_NAME);
+    // It is read where it was checked, with no symlink followed on the way
+    // (#1031): one swapped in since isn't read.
+    let mut file = dir.join(manifest::FILE_NAME);
     if std::fs::symlink_metadata(&file).is_ok() {
-        roots.resolve(&file)?;
+        file = roots.resolve(&file)?;
     }
-    let checked = manifest::read(&dir);
+    #[cfg(test)]
+    tests::between_check_and_read();
+    let checked = manifest::read_opened(&dir, crate::confined::open_file(&file));
     let problems = super::problems(&checked);
     let errors = checked.errors().count();
     let warnings = checked.warnings().count();
@@ -990,7 +994,21 @@ fn log_text(line: &ModLogLine) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
+
+    thread_local! {
+        /// What `check` runs between checking the manifest's path and
+        /// reading it: the seam a test swaps a path in (#1031).
+        static BETWEEN: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+    }
+
+    pub(super) fn between_check_and_read() {
+        if let Some(f) = BETWEEN.with(|b| b.borrow_mut().take()) {
+            f();
+        }
+    }
 
     #[test]
     fn a_path_is_inside_only_when_its_canonical_form_is() {
@@ -1041,6 +1059,43 @@ mod tests {
             let e = check(&roots, &args).unwrap_err();
             assert!(e.contains("outside this workspace"), "{path}: {e}");
             assert!(!e.contains("registry"), "{path}: {e}");
+        }
+    }
+
+    /// The manifest checked inside the root, then swapped for a symlink to
+    /// a file outside before it is read: what is read is never the file
+    /// outside (#1031).
+    #[cfg(unix)]
+    #[test]
+    fn mod_check_reads_the_manifest_it_checked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("ws");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(root.join("dev")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let secret = outside.join("credentials.toml");
+        std::fs::write(&secret, "[registry]\ntoken = \"x\"\n").unwrap();
+        let manifest = root.join("dev").join(manifest::FILE_NAME);
+        std::fs::write(&manifest, "id = \"dev\"\n").unwrap();
+        let roots = Roots(vec![std::fs::canonicalize(&root).unwrap()]);
+        for path in ["dev", "dev/coqo-mod.toml"] {
+            let (swapped, secret) = (manifest.clone(), secret.clone());
+            BETWEEN.with(|b| {
+                *b.borrow_mut() = Some(Box::new(move || {
+                    std::fs::remove_file(&swapped).unwrap();
+                    std::os::unix::fs::symlink(&secret, &swapped).unwrap();
+                }));
+            });
+            let mut args = Map::new();
+            args.insert("path".into(), Value::String(path.into()));
+            let text = match check(&roots, &args) {
+                Ok(out) => format!("{out:?}"),
+                Err(e) => e,
+            };
+            assert!(!text.contains("registry"), "{path}: {text}");
+            // Back to a manifest in the root for the next round.
+            std::fs::remove_file(&manifest).unwrap();
+            std::fs::write(&manifest, "id = \"dev\"\n").unwrap();
         }
     }
 
