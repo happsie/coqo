@@ -59,6 +59,7 @@ The gated check (`crates/coqod/tests/it/real_codex.rs`) ran on 2026-12-06 agains
 
 - **Codex writes files through its shell.** Asked to create `hello.txt` with one line, it used no edit tool. Behind a permission prompt it ran `printf '%s\n' 'hello from codex 7341' > hello.txt`: an `execute` tool call with no diff. The file was right (`edit` passed) and `diff` failed. This is Codex's usual way (`printf`, `sed -i`, `apply_patch` through the shell), so Coqo now diffs the work tree around every command call and attaches the changes to the call ([ADR 0061](0061-command-diffs.md), #1106).
 - The other 14 checks passed.
+- **Run again with ADR 0061** (same versions, the project a git repository): every check passed. This time Codex wrote the file with `cat > hello.txt <<'EOF' …`, again an `execute` call behind a permission prompt, and `diff` passed on that call.
 
 ## Unverified until a real run (#1092)
 
