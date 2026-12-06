@@ -217,7 +217,12 @@ impl Ui {
                             let line_text = text.lines().nth(line - 1).unwrap_or("").trim();
                             format!("line {line}: {line_text:?}")
                         });
-                        format!("file {} {}", f.path(), cursor.unwrap_or_default())
+                        // No editor yet: the tab is still loading the file.
+                        format!(
+                            "file {} {}",
+                            f.path(),
+                            cursor.unwrap_or_else(|| "loading".into())
+                        )
                     } else if let Some(r) = t.downcast::<ReadOnlyDoc>() {
                         let r = r.read(cx);
                         let e = r.editor().read(cx);
@@ -461,15 +466,24 @@ fn settle(
 ) -> Option<(&'static str, String)> {
     let t = Instant::now();
     let mut seen = vec![];
+    // When the screen last changed: a settled screen has held still a while.
+    let mut changed = Instant::now();
     while t.elapsed() < ANSWER {
         ui.pump();
         let s = ui.screen();
         if seen.last() != Some(&s) {
             eprintln!("  [{:5.2}s] {s}", t.elapsed().as_secs_f64());
             seen.push(s.clone());
+            changed = Instant::now();
         }
-        // Settled: no longer busy and something showed, for 3 s.
-        if !s.contains("busy=true") && s != before && t.elapsed() > Duration::from_secs(3) {
+        // Settled: no longer busy, no tab still loading, and something
+        // showed, 3 s after the click and held still for 500 ms (#1103).
+        if !s.contains("busy=true")
+            && !s.contains(" loading |")
+            && s != before
+            && t.elapsed() > Duration::from_secs(3)
+            && changed.elapsed() > Duration::from_millis(500)
+        {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
