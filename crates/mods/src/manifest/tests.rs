@@ -1261,3 +1261,80 @@ fn settings_keys_quote_the_mod_id() {
         assert_eq!(parse_settings_key(other), None, "{other}");
     }
 }
+
+/// `n` copies of `table`, `{i}` in it the copy's index.
+fn repeated(n: usize, table: &str) -> String {
+    tables(
+        &(0..n)
+            .map(|i| table.replace("{i}", &i.to_string()))
+            .collect::<String>(),
+    )
+}
+
+/// `table` repeated `max` times is valid, once more is an error at `key`
+/// that says the cap.
+#[track_caller]
+fn capped(key: &str, table: &str, max: usize, what: &str) -> Manifest {
+    let manifest = valid(&repeated(max, table));
+    let over = invalid(&repeated(max + 1, table), key);
+    assert_eq!(
+        over.message,
+        format!("a mod may have at most {max} {what}, not {}", max + 1)
+    );
+    manifest
+}
+
+#[test]
+fn at_most_sixty_four_tabs() {
+    let tabs = capped(
+        "tabs",
+        "[[tabs]]\nid = \"t{i}\"\ntitle = \"T\"\n",
+        MAX_TABS,
+        "tabs",
+    );
+    assert_eq!(tabs.tabs.len(), 64);
+}
+
+#[test]
+fn at_most_sixty_four_panes() {
+    let panes = capped(
+        "panes",
+        "[[panes]]\nid = \"p{i}\"\ntitle = \"P\"\n",
+        MAX_PANES,
+        "panes",
+    );
+    assert_eq!(panes.panes.len(), 64);
+}
+
+#[test]
+fn at_most_sixty_four_commands() {
+    let commands = capped(
+        "commands",
+        "[[commands]]\nid = \"c{i}\"\ntitle = \"C\"\n",
+        MAX_COMMANDS,
+        "commands",
+    );
+    assert_eq!(commands.commands.len(), 64);
+}
+
+#[test]
+fn at_most_sixteen_status_items() {
+    let items = capped(
+        "status_items",
+        "[[status_items]]\nid = \"s{i}\"\nside = \"end\"\n",
+        MAX_STATUS_ITEMS,
+        "status items",
+    );
+    assert_eq!(items.status_items.len(), 16);
+}
+
+#[test]
+fn at_most_sixty_four_tools() {
+    let tools = capped(
+        "tools",
+        "[[tools]]\nname = \"t{i}\"\ndescription = \"D\"\ninput_schema = { type = \"object\" }\n",
+        MAX_TOOLS,
+        "tools",
+    );
+    assert_eq!(tools.tools.len(), 64);
+}

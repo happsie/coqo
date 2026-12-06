@@ -181,6 +181,8 @@ input_schema = { type = "object", properties = { limit = { type = "integer" } } 
 | `tools[]` | `name` (`^[a-z][a-z0-9_]{0,40}$`), `description` (1–1,000), `input_schema` (a JSON Schema object, inline table). |
 | `settings[]` | The mod's own settings, see "Mod settings" below. |
 
+- **Each list is capped** (#1046): at most 64 `tabs`, 64 `panes`, 64 `commands`, 16 `status_items`, 64 `tools` and 30 `settings`. Over a cap is an error at the list ("a mod may have at most 16 status items, not 17"), and the mod is `failed`. coqod's per-mod limits that scale with what a manifest declares (#1021) stay bounded by these.
+
 - **Icons** are names of the Lucide icons coqo-ui bundles (`Icon`, in kebab-case: `git-branch`, `layout-grid`, `globe`). An unknown name draws no icon and is listed as a warning.
 - **Unknown keys** are warnings, listed on the mod's card. The mod still loads, so a mod written for a later `api 1` minor works.
 - **Errors** (a missing required field, a bad id, an unknown permission, a duplicate id) make the mod `failed`, with every problem listed.

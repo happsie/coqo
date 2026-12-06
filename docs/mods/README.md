@@ -556,6 +556,7 @@ Write the description for the model: what it returns, and when to use it.
 | What | Limit |
 |---|---|
 | Manifest | 64 KiB |
+| Declared in the manifest | 64 tabs, 64 panes, 64 commands, 16 status items, 64 tools, 30 settings |
 | A line from the mod | 4 MiB |
 | A view tree | 1 MiB of JSON, 5,000 nodes, 32 levels |
 | Counted as nodes | a table's columns, rows and cells (one per column), a row's badges, a select's options |

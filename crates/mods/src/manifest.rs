@@ -38,6 +38,17 @@ pub const DEFAULT_ORDER: u32 = 500;
 pub const MAX_ORDER: u32 = 899;
 /// The longest mod id.
 pub const MAX_ID_LEN: usize = 64;
+/// The most `[[tabs]]` a manifest declares.
+pub const MAX_TABS: usize = 64;
+/// The most `[[panes]]` a manifest declares.
+pub const MAX_PANES: usize = 64;
+/// The most `[[commands]]` a manifest declares.
+pub const MAX_COMMANDS: usize = 64;
+/// The most `[[status_items]]` a manifest declares: the status bar is one
+/// line, and coqod's per-mod limits scale with this (#1046).
+pub const MAX_STATUS_ITEMS: usize = 16;
+/// The most `[[tools]]` a manifest declares.
+pub const MAX_TOOLS: usize = 64;
 
 /// The icon names a manifest may use: coqo-ui's `Icon` variants in
 /// kebab-case (`layout-grid` is `Icon::LayoutGrid`). Keep in step with
@@ -881,7 +892,7 @@ fn check_permissions(ck: &mut Ck, t: &Table) -> Permissions {
 fn check_tabs(ck: &mut Ck, t: &Table) -> Vec<Tab> {
     let mut ids = Ids::default();
     let mut tabs = Vec::new();
-    for (path, tab) in ck.tables(t, "tabs") {
+    for (path, tab) in ck.capped_tables(t, "tabs", "tabs", MAX_TABS) {
         ck.unknown_keys(tab, &path, &["id", "title", "icon"]);
         let id = ck.item_id(tab, &path, &mut ids);
         let title = ck.title(tab, &path, MAX_VIEW_TITLE);
@@ -896,7 +907,7 @@ fn check_tabs(ck: &mut Ck, t: &Table) -> Vec<Tab> {
 fn check_panes(ck: &mut Ck, t: &Table) -> Vec<Pane> {
     let mut ids = Ids::default();
     let mut panes = Vec::new();
-    for (path, pane) in ck.tables(t, "panes") {
+    for (path, pane) in ck.capped_tables(t, "panes", "panes", MAX_PANES) {
         ck.unknown_keys(pane, &path, &["id", "title", "order", "icon"]);
         let id = ck.item_id(pane, &path, &mut ids);
         let title = ck.title(pane, &path, MAX_VIEW_TITLE);
@@ -917,7 +928,7 @@ fn check_panes(ck: &mut Ck, t: &Table) -> Vec<Pane> {
 fn check_commands(ck: &mut Ck, t: &Table, tabs: &[Tab]) -> Vec<Command> {
     let mut ids = Ids::default();
     let mut commands = Vec::new();
-    for (path, command) in ck.tables(t, "commands") {
+    for (path, command) in ck.capped_tables(t, "commands", "commands", MAX_COMMANDS) {
         ck.unknown_keys(command, &path, &["id", "title", "tab"]);
         let id = ck.item_id(command, &path, &mut ids);
         let title = ck.title(command, &path, 80);
@@ -937,7 +948,7 @@ fn check_commands(ck: &mut Ck, t: &Table, tabs: &[Tab]) -> Vec<Command> {
 fn check_status_items(ck: &mut Ck, t: &Table) -> Vec<StatusItem> {
     let mut ids = Ids::default();
     let mut items = Vec::new();
-    for (path, item) in ck.tables(t, "status_items") {
+    for (path, item) in ck.capped_tables(t, "status_items", "status items", MAX_STATUS_ITEMS) {
         ck.unknown_keys(item, &path, &["id", "side", "order"]);
         let id = ck.item_id(item, &path, &mut ids);
         let field = format!("{path}.side");
@@ -962,7 +973,7 @@ fn check_status_items(ck: &mut Ck, t: &Table) -> Vec<StatusItem> {
 fn check_tools(ck: &mut Ck, t: &Table) -> Vec<Tool> {
     let mut names = Ids::default();
     let mut tools = Vec::new();
-    for (path, tool) in ck.tables(t, "tools") {
+    for (path, tool) in ck.capped_tables(t, "tools", "tools", MAX_TOOLS) {
         ck.unknown_keys(tool, &path, &["name", "description", "input_schema"]);
         let field = format!("{path}.name");
         let name = ck.string(tool, "name", &field, true).and_then(|name| {
@@ -1146,6 +1157,25 @@ impl Ck {
                 Vec::new()
             }
         }
+    }
+
+    /// [`Self::tables`], with an error at `key` when there are over `max`
+    /// (`what` names them in the message). All of them are still checked.
+    fn capped_tables<'t>(
+        &mut self,
+        t: &'t Table,
+        key: &str,
+        what: &str,
+        max: usize,
+    ) -> Vec<(String, &'t Table)> {
+        let tables = self.tables(t, key);
+        if tables.len() > max {
+            self.error(
+                key,
+                format!("a mod may have at most {max} {what}, not {}", tables.len()),
+            );
+        }
+        tables
     }
 
     /// The tables of `[[key]]`, each with its field path (`tabs[0]`).
