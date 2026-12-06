@@ -122,37 +122,37 @@ impl ChatTab {
         .detach();
     }
 
-    /// The composer row's terminal button, for an agent with a CLI. Dimmed,
-    /// with the reason in its tooltip, while it can't be used.
+    /// The composer row's terminal icon, for an agent with a CLI: a small
+    /// ghost button, with a background on hover. Dimmed, with the reason in
+    /// its tooltip, while it can't be used.
     pub(super) fn render_cli_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.has_cli(cx) {
             return None;
         }
-        let t = cx.tokens();
-        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let p = cx.tokens().palette.clone();
         let blocked = self.cli_blocked();
         let tip = blocked.unwrap_or("Continue in the terminal");
         Some(
-            raised(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(px(30.))
-                    .rounded(m.radius_control),
-                cx,
-            )
-            .id("chat-terminal")
-            .test_support()
-            .child(icon(Icon::Terminal, px(13.), p.text_muted.hsla()))
-            .tooltip(move |_, cx| tooltip(tip, cx))
-            .when(blocked.is_some(), |d| d.opacity(0.5))
-            .when(blocked.is_none(), |d| {
-                d.cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| this.open_in_terminal(window, cx)))
-            })
-            .into_any_element(),
+            div()
+                .id("chat-terminal")
+                .test_support()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(26.))
+                .rounded(px(7.))
+                .child(icon(Icon::Terminal, px(15.), p.text_muted.hsla()))
+                .tooltip(move |_, cx| tooltip(tip, cx))
+                .when(blocked.is_some(), |d| d.opacity(0.4))
+                .when(blocked.is_none(), |d| {
+                    d.cursor_pointer()
+                        .hover(|s| s.bg(p.surface_selected.hsla()))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_in_terminal(window, cx)),
+                        )
+                })
+                .into_any_element(),
         )
     }
 
