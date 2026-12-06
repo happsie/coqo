@@ -38,9 +38,10 @@ use std::{
 use coqo_protocol::methods::{
     agents::{
         AvailableCommand, Close, ConfigOptionKind, ConfigValue, ContentBlock, Create,
-        CreateSessionParams, Prompt, PromptParams, ProviderInfo, Reopen, Retry,
-        SessionConfigOption, SessionInfo, SessionParams, SetConfigOption, SetConfigOptionParams,
-        SetMode, SetModeParams, SetSkeletonMode, SetSkeletonModeParams, config_category,
+        CreateSessionParams, Prompt, PromptParams, ProviderAction, ProviderActionRun, ProviderInfo,
+        Reopen, Retry, RunAction, RunActionParams, SessionConfigOption, SessionInfo, SessionParams,
+        SetConfigOption, SetConfigOptionParams, SetMode, SetModeParams, SetSkeletonMode,
+        SetSkeletonModeParams, config_category,
     },
     codes as app_codes,
     fs::{self, EntryKind, PathParams, ReadParams},
@@ -64,12 +65,13 @@ use coqo_ui::{
 use futures_util::future::join_all;
 
 use super::{
-    ChatTab, Transcript, billing_label, context_fill, context_tip, queue::Queued, usage_label,
+    ChatTab, Setup, Transcript, billing_label, context_fill, context_tip, queue::Queued,
+    usage_label,
 };
 use crate::{
     chat::{
-        SessionSwitched, StartFromChat, diff::file_name, list::ChatList, sign_in_help,
-        transcript::Entry,
+        RunInTerminal, SessionSwitched, StartFromChat, diff::file_name, list::ChatList,
+        sign_in_help, transcript::Entry,
     },
     daemon::Daemon,
     files::glyph,
@@ -653,14 +655,15 @@ impl ChatTab {
     }
 
     /// Whether the provider chip is a dropdown: no prompt sent yet and
-    /// another provider to pick.
+    /// another provider listed, set up or not (the ones that aren't show
+    /// why and their setup actions).
     pub(super) fn can_switch_provider(&self) -> bool {
         !Self::has_prompts(&self.transcript)
             && !self.transcript.running
             && !self.is_closed()
             && !self.switching
             && self.info.is_some()
-            && self.providers.iter().filter(|p| p.available).count() > 1
+            && self.providers.len() > 1
     }
 
     /// Open the model menu (screenshots).
@@ -1255,6 +1258,14 @@ impl ChatTab {
         let Some(popover) = self.popover.take() else {
             return;
         };
+        // A provider that isn't ready can't be picked: its row stays open
+        // for its setup actions.
+        if matches!(popover, Popover::Provider { .. })
+            && self.providers.get(ix).is_some_and(|p| !p.available)
+        {
+            self.popover = Some(Popover::Provider { selected: ix });
+            return;
+        }
         self.sync_capture(cx);
         match popover {
             Popover::Mention { range, matches, .. } => {
@@ -1837,6 +1848,62 @@ impl ChatTab {
         }
     }
 
+    /// Press a setup button on a provider's row in the agent dropdown: open
+    /// a terminal, or run the daemon action, then fetch the providers again
+    /// so the row is pickable once the provider is ready.
+    fn run_setup(
+        &mut self,
+        provider: String,
+        action: ProviderAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (program, args) = match action.run {
+            ProviderActionRun::Terminal { program, args } => (program, args),
+            ProviderActionRun::Daemon => {
+                if matches!(self.setup.get(&provider), Some(Setup::Running(_))) {
+                    return;
+                }
+                let Some(daemon) = Self::daemon(cx) else {
+                    self.setup
+                        .insert(provider, Setup::Failed("coqod isn't connected".into()));
+                    cx.notify();
+                    return;
+                };
+                let run = daemon
+                    .read(cx)
+                    .request::<RunAction>(RunActionParams::setup(provider.clone(), action.id));
+                self.setup
+                    .insert(provider.clone(), Setup::Running(action.label));
+                cx.spawn(async move |this, cx| {
+                    let result = run.await;
+                    this.update(cx, |this, cx| {
+                        match result {
+                            Ok(info) => {
+                                this.setup.remove(&provider);
+                                match this.providers.iter_mut().find(|p| p.id == info.id) {
+                                    Some(p) => *p = info,
+                                    None => this.providers.push(info),
+                                }
+                                this.load_providers(cx);
+                            }
+                            Err(e) => {
+                                this.setup.insert(provider, Setup::Failed(e.to_string()));
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+                cx.notify();
+                return;
+            }
+            ProviderActionRun::ChatCommand { .. } => return,
+        };
+        window.dispatch_action(Box::new(RunInTerminal { program, args }), cx);
+    }
+
     /// Replace the chat's empty session with a new one on `provider`.
     fn switch_provider(&mut self, provider: String, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_switch_provider() {
@@ -1854,6 +1921,7 @@ impl ChatTab {
         let target = self.providers.iter().find(|p| p.id == provider);
         let name = target.map_or_else(|| provider.clone(), |p| p.name.clone());
         let help = sign_in_help(target);
+        let sign_in = target.and_then(|p| p.status.as_ref()?.sign_in.clone());
         self.switching = true;
         self.error = None;
         let carry = self.latest_info(cx).and_then(|i| i.skeleton_mode);
@@ -1879,7 +1947,9 @@ impl ChatTab {
                         }
                     }
                     Err(e) if e.code() == Some(app_codes::AUTH_REQUIRED) => {
-                        this.error = Some(format!("{name} needs you to sign in. {help}"));
+                        let text = format!("{name} needs you to sign in. {help}");
+                        this.error_sign_in = sign_in.map(|a| (text.clone(), a));
+                        this.error = Some(text);
                     }
                     Err(e) => this.error = Some(format!("Couldn't switch to {name}: {e}")),
                 }
@@ -2184,6 +2254,85 @@ impl ChatTab {
         )
     }
 
+    /// The setup buttons, progress and failure under a provider that isn't
+    /// ready, in the agent dropdown.
+    fn render_setup(&self, provider: &ProviderInfo, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let mut out = Vec::new();
+        let setup = self.setup.get(&provider.id);
+        if let Some(Setup::Running(label)) = setup {
+            out.push(
+                div()
+                    .id(format!("chat-provider-setup-running-{}", provider.id))
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .pt(px(4.))
+                    .text_size(m.text_xs)
+                    .text_color(p.text_muted.hsla())
+                    .child(spinner(
+                        format!("chat-provider-setup-spinner-{}", provider.id),
+                        px(11.),
+                        p.text_muted.hsla(),
+                    ))
+                    .child(format!("{label}…"))
+                    .into_any_element(),
+            );
+        } else {
+            let actions = provider
+                .status
+                .iter()
+                .flat_map(|s| s.actions.iter())
+                .filter(|a| !matches!(a.run, ProviderActionRun::ChatCommand { .. }));
+            let buttons: Vec<AnyElement> = actions
+                .map(|action| {
+                    let (id, pid, a) = (action.id.clone(), provider.id.clone(), action.clone());
+                    let tip = action.description.clone();
+                    primary(div().px(px(8.)).py(px(2.)).rounded(px(8.)), cx)
+                        .id(format!("chat-provider-action-{}-{id}", provider.id))
+                        .test_support()
+                        .cursor_pointer()
+                        .text_size(m.text_xs)
+                        .when_some(tip, |d, tip| {
+                            d.tooltip(move |_, cx| tooltip(tip.clone(), cx))
+                        })
+                        .child(action.label.clone())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.run_setup(pid.clone(), a.clone(), window, cx);
+                        }))
+                        .into_any_element()
+                })
+                .collect();
+            if !buttons.is_empty() {
+                out.push(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .pt(px(4.))
+                        .children(buttons)
+                        .into_any_element(),
+                );
+            }
+        }
+        if let Some(Setup::Failed(error)) = setup {
+            out.push(
+                div()
+                    .id(format!("chat-provider-setup-error-{}", provider.id))
+                    .test_support()
+                    .pt(px(4.))
+                    .text_size(m.text_xs)
+                    .text_color(p.rose.hsla())
+                    .child(error.clone())
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
     /// A dropdown above its chip.
     fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = cx.tokens();
@@ -2213,6 +2362,7 @@ impl ChatTab {
                    enabled: bool,
                    name: String,
                    detail: Option<String>,
+                   extra: Vec<AnyElement>,
                    this: &Self,
                    cx: &mut Context<Self>| {
             this.render_row(id.into(), ix, ix == selected, cx)
@@ -2232,7 +2382,8 @@ impl ChatTab {
                                 .text_size(m.text_xs)
                                 .text_color(p.text_subtle.hsla())
                                 .child(d)
-                        })),
+                        }))
+                        .children(extra),
                 )
         };
         match popover_state {
@@ -2242,7 +2393,17 @@ impl ChatTab {
                     let detail = if provider.available {
                         provider.description.clone()
                     } else {
-                        Some("Not available".into())
+                        let status = provider.status.as_ref();
+                        Some(
+                            status
+                                .and_then(|s| s.message.clone())
+                                .unwrap_or_else(|| format!("{} isn't set up yet", provider.name)),
+                        )
+                    };
+                    let setup = if provider.available {
+                        Vec::new()
+                    } else {
+                        self.render_setup(provider, cx)
                     };
                     list = list.child(row(
                         format!("chat-provider-option-{}", provider.id),
@@ -2251,6 +2412,7 @@ impl ChatTab {
                         provider.available,
                         provider.name.clone(),
                         detail,
+                        setup,
                         self,
                         cx,
                     ));
