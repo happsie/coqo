@@ -21,7 +21,6 @@ use std::fs::{File, Permissions};
 use std::io::{self, Write as _};
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -274,12 +273,10 @@ impl Dir {
     /// Whether the folder at `path`, as the path resolves now, is still
     /// this one: the re-check right before an act that takes a path.
     pub(crate) fn is_at(&self, path: &Path) -> bool {
-        match (fstat(self.0.as_fd()), std::fs::metadata(path)) {
-            (Ok(st), Ok(meta)) => {
-                #[allow(clippy::useless_conversion)] // The types differ by platform.
-                let same = u64::from(st.st_dev) == meta.dev() && u64::from(st.st_ino) == meta.ino();
-                same
-            }
+        // Two results of the same call, so their field types match on every
+        // platform (`dev_t` is `i32` on macOS and `u64` on Linux).
+        match (fstat(self.0.as_fd()), nix::sys::stat::stat(path)) {
+            (Ok(here), Ok(there)) => here.st_dev == there.st_dev && here.st_ino == there.st_ino,
             _ => false,
         }
     }
