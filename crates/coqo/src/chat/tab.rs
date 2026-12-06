@@ -40,10 +40,10 @@ use coqo_protocol::{
     methods::agents::{
         AgentState, AuthKind, AutoCompactAt, Cancel, ContentBlock, ContextLimit, EditorTools, Get,
         LimitSource, PermissionOptionKind, PermissionOutcome, PermissionRequest,
-        PermissionRequestId, PlanEntryStatus, ProviderActionRun, ProviderInfo, Providers,
-        RespondPermission, RespondPermissionParams, SessionId, SessionInfo, SessionParams,
-        SessionSnapshot, SessionUpdate, ToolCallStatus, ToolGroup, ToolKind, ToolUse, Updates,
-        auto_compact_setting,
+        PermissionRequestId, PlanEntryStatus, ProviderAction, ProviderActionRun, ProviderInfo,
+        Providers, RespondPermission, RespondPermissionParams, SessionId, SessionInfo,
+        SessionParams, SessionSnapshot, SessionUpdate, ToolCallStatus, ToolGroup, ToolKind,
+        ToolUse, Updates, auto_compact_setting,
     },
     methods::{questions::ThreadPrompt, threads::ReviewLink},
 };
@@ -76,6 +76,15 @@ use crate::activity::AgentActivity;
 use crate::daemon::{Daemon, DaemonError, DaemonEvent};
 use crate::resume::{Failed, Resumable, Stage, Update};
 
+/// A provider's setup action in the agent dropdown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Setup {
+    /// Running, under the action's label.
+    Running(String),
+    /// Failed, with the error to show on the provider's row.
+    Failed(String),
+}
+
 /// The session's snapshot and its updates, across reconnects.
 type Feed = Resumable<SessionSnapshot, SessionUpdate>;
 
@@ -103,6 +112,12 @@ pub struct ChatTab {
     _save_panel_width: Option<Task<()>>,
     /// The last failed request, shown above the composer.
     error: Option<String>,
+    /// A sign-in button for `error`, when it is a provider's "needs you to
+    /// sign in" (the button shows only while the error is that text).
+    error_sign_in: Option<(String, ProviderAction)>,
+    /// Setup actions of providers that aren't ready, by provider id, while
+    /// they run or after they failed.
+    setup: HashMap<String, Setup>,
     focus: FocusHandle,
     /// `agents/providers`, for the provider dropdown and capabilities.
     providers: Vec<ProviderInfo>,
@@ -245,6 +260,8 @@ impl ChatTab {
             panel_width: Self::stored_panel_width(window, cx),
             _save_panel_width: None,
             error: None,
+            error_sign_in: None,
+            setup: HashMap::new(),
             focus: cx.focus_handle(),
             providers: Vec::new(),
             popover: None,
@@ -1649,17 +1666,38 @@ impl ChatTab {
             );
         }
         if let Some(error) = &self.error {
+            let sign_in = self
+                .error_sign_in
+                .as_ref()
+                .filter(|(text, _)| text == error)
+                .and_then(|(_, a)| match a.run.clone() {
+                    ProviderActionRun::Terminal { program, args } => {
+                        Some((a.label.clone(), RunInTerminal { program, args }))
+                    }
+                    ProviderActionRun::Daemon | ProviderActionRun::ChatCommand { .. } => None,
+                });
             banners.push(
                 div()
                     .id("chat-error")
                     .test_support()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
                     .text_size(m.text_sm)
                     .text_color(p.rose.hsla())
                     .child(icon(Icon::CircleAlert, px(13.), p.rose.hsla()))
                     .child(error.clone())
+                    .children(sign_in.map(|(label, action)| {
+                        primary(div().px(px(10.)).py(px(2.)).rounded(px(8.)), cx)
+                            .id("chat-error-sign-in")
+                            .test_support()
+                            .cursor_pointer()
+                            .child(label)
+                            .on_click(move |_, window, cx| {
+                                window.dispatch_action(Box::new(action.clone()), cx);
+                            })
+                    }))
                     .into_any_element(),
             );
         }

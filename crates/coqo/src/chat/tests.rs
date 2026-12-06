@@ -56,6 +56,10 @@ use crate::{
     workspace::{self, Workspaces},
 };
 
+use crate::terminal::backend::Update as TerminalUpdate;
+use coqo_protocol::methods::terminal::{ScrollTo, SpawnParams, TermSize, TerminalId, TerminalInfo};
+use std::cell::RefCell;
+
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The workspace service and the session manager, served on a socket.
@@ -1793,6 +1797,127 @@ fn the_provider_dropdown_starts_the_chat_on_the_chosen_provider() {
     assert_eq!(prompts(&other), [vec![ContentBlock::text("Hello")]]);
     assert!(prompts(&fixture.provider).is_empty());
     // After the first prompt the provider is fixed.
+    ui.frame(|window, cx| window.click("chat-provider", cx));
+    assert!(!ui.shows("chat-menu"));
+}
+
+fn install_action() -> ProviderAction {
+    ProviderAction {
+        id: "install-adapter".into(),
+        label: "Install the adapter".into(),
+        description: None,
+        run: ProviderActionRun::Daemon,
+    }
+}
+
+#[test]
+fn the_provider_dropdown_lists_an_agent_that_isnt_set_up_with_its_setup() {
+    let other = ScriptedProvider::new()
+        .status(ProviderStatus {
+            ready: false,
+            message: Some("The other agent needs its adapter".into()),
+            actions: vec![install_action()],
+            sign_in: None,
+        })
+        .action("install-adapter", Some(ProviderStatus::ready()));
+    let fixture = Fixture::with_other(ScriptedProvider::new(), Some(&other));
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.wait_for("the providers", |ui| {
+        ui.cx.read(|cx| chat.read(cx).providers().len() == 2)
+    });
+
+    ui.frame(|window, cx| window.click("chat-provider", cx));
+    assert!(ui.shows("chat-menu"));
+    // Its row can't be picked, and says why.
+    ui.frame(|window, cx| window.click(name("chat-provider-option-other"), cx));
+    assert!(ui.shows("chat-menu"));
+    assert!(ui.shows("chat-provider-action-other-install-adapter"));
+    assert!(other.calls().is_empty());
+
+    ui.frame(|window, cx| window.click(name("chat-provider-action-other-install-adapter"), cx));
+    ui.wait_for("the adapter install", |_| {
+        other
+            .calls()
+            .contains(&Call::RunAction(coqo_agents::ActionRequest::new(
+                "install-adapter",
+            )))
+    });
+    ui.wait_for("the provider ready", |ui| {
+        ui.cx
+            .read(|cx| chat.read(cx).providers().iter().all(|p| p.available))
+    });
+    assert!(!ui.shows("chat-provider-action-other-install-adapter"));
+    let first = ui.cx.read(|cx| chat.read(cx).session().clone());
+    ui.frame(|window, cx| window.click(name("chat-provider-option-other"), cx));
+    ui.wait_for("the new session", |ui| {
+        ui.cx.read(|cx| chat.read(cx).session().clone()) != first
+    });
+}
+
+#[test]
+fn a_switch_that_needs_a_login_offers_the_sign_in_terminal() {
+    let other = ScriptedProvider::new()
+        .status(ProviderStatus {
+            sign_in: Some(sign_in_action()),
+            ..ProviderStatus::ready()
+        })
+        .fail_start(ProviderError::AuthRequired("signed out".into()));
+    let fixture = Fixture::with_other(ScriptedProvider::new(), Some(&other));
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.wait_for("the providers", |ui| {
+        ui.cx.read(|cx| chat.read(cx).providers().len() == 2)
+    });
+    ui.frame(|window, cx| window.click("chat-provider", cx));
+    ui.frame(|window, cx| window.click(name("chat-provider-option-other"), cx));
+    ui.wait_for("the sign-in button", |ui| ui.shows("chat-error-sign-in"));
+    let spawned = Rc::new(RefCell::new(Vec::new()));
+    ui.cx.update(|cx| {
+        crate::terminal::init(
+            Rc::new(SpawnRecorder {
+                spawned: spawned.clone(),
+            }),
+            cx,
+        )
+    });
+    ui.frame(|window, cx| window.click("chat-error-sign-in", cx));
+    ui.frame(|_, _| {});
+    let spawned = spawned.borrow();
+    assert_eq!(spawned.len(), 1);
+    assert_eq!(spawned[0].program.as_deref(), Some("/usr/local/bin/claude"));
+}
+
+/// A terminal backend that only records what is started.
+struct SpawnRecorder {
+    spawned: Rc<RefCell<Vec<SpawnParams>>>,
+}
+
+impl crate::terminal::TerminalBackend for SpawnRecorder {
+    fn spawn(
+        &self,
+        params: SpawnParams,
+    ) -> futures::channel::oneshot::Receiver<Result<TerminalInfo, String>> {
+        self.spawned.borrow_mut().push(params);
+        futures::channel::oneshot::channel().1
+    }
+    fn attach(&self, _: TerminalId) -> futures::channel::mpsc::UnboundedReceiver<TerminalUpdate> {
+        futures::channel::mpsc::unbounded().1
+    }
+    fn input(&self, _: TerminalId, _: String) {}
+    fn resize(&self, _: TerminalId, _: TermSize) {}
+    fn scroll(&self, _: TerminalId, _: ScrollTo) {}
+    fn close(&self, _: TerminalId) {}
+}
+
+#[test]
+fn with_one_provider_the_chip_is_a_label() {
+    let fixture = Fixture::new(ScriptedProvider::new());
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.wait_for("the providers", |ui| {
+        ui.cx.read(|cx| chat.read(cx).providers().len() == 1)
+    });
     ui.frame(|window, cx| window.click("chat-provider", cx));
     assert!(!ui.shows("chat-menu"));
 }
