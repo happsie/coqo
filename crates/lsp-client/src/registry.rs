@@ -213,6 +213,17 @@ pub struct ReadySignal {
     pub values: Vec<Value>,
 }
 
+/// A notification a server is sent once its documents have been quiet for
+/// `delay` after a `didOpen` or `didChange`: `method` with
+/// `{"textDocument": {"uri"}}` of the last one (JDT LS, #1043).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AfterSync {
+    /// The notification (`java/validateDocument`).
+    pub method: String,
+    /// How long after the last `didOpen` or `didChange`.
+    pub delay: Duration,
+}
+
 impl ReadySignal {
     /// `method` with `pointer` equal to `value`.
     pub fn new(method: &str, pointer: &str, value: impl Into<Value>) -> Self {
@@ -900,6 +911,8 @@ pub struct ServerDef {
     pub launch: Option<LaunchFn>,
     /// The notification that says it has loaded its project.
     pub ready: Option<ReadySignal>,
+    /// A notification it is sent after its documents change.
+    pub after_sync: Option<AfterSync>,
     /// The ⚡ bolt languages (`typescript`) it runs alongside, as an
     /// addition (a companion): it has no switch of its own, and starts and
     /// stops with those languages' servers (ESLint, Emmet, the HTML/CSS/JSON
@@ -979,6 +992,7 @@ impl ServerDef {
             formatter: None,
             launch: None,
             ready: None,
+            after_sync: None,
             companion_of: Vec::new(),
             only_with: Vec::new(),
             only_when_picked: false,
@@ -1155,6 +1169,15 @@ impl ServerDef {
     /// Ready once `method` arrives with `pointer` equal to `value`.
     pub fn ready_when(mut self, method: &str, pointer: &str, value: impl Into<Value>) -> Self {
         self.ready = Some(ReadySignal::new(method, pointer, value));
+        self
+    }
+
+    /// `method` is sent `delay` after the last `didOpen` or `didChange`.
+    pub fn after_sync(mut self, method: &str, delay: Duration) -> Self {
+        self.after_sync = Some(AfterSync {
+            method: method.to_owned(),
+            delay,
+        });
         self
     }
 

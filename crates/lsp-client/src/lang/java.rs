@@ -64,6 +64,7 @@
 //!   module, as Eclipse does; a project should ignore them.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use coqo_protocol::methods::lsp::Ask;
 use serde_json::{Value, json};
@@ -120,6 +121,47 @@ const JAVA_FOR_163: u32 = 25;
 const JAVA_BEFORE_163: u32 = 21;
 
 /// JDT LS's definition.
+/// How long after the last `didOpen` or `didChange` JDT LS is sent
+/// `java/validateDocument` (#1043): past its own debounce of the document's
+/// validation, which is at most 400 ms (`DOCUMENT_LIFECYCLE_MAX_DEBOUNCE`).
+///
+/// It works around a lost wake-up in Eclipse's job pool
+/// (`org.eclipse.core.jobs`, `WorkerPool.startJob`), which JDT LS runs on:
+///
+/// - `didOpen` and `didChange` schedule the "Validate documents" job with a
+///   delay, and `jobQueued()` wakes one sleeping worker for it.
+/// - A worker that has been idle for more than `BEST_BEFORE` (60 s) finds
+///   the job not due yet and expires, instead of sleeping until it is.
+/// - No other worker was woken, so the job starts only when one's own 60 s
+///   sleep ends. Until then every request waits for it
+///   (`waitForLifecycleJobs`): JDT LS answers nothing for up to a minute.
+///
+/// `java/validateDocument` (what VS Code sends when an editor gets the
+/// focus) schedules the diagnostics job, which wakes another worker: it
+/// finds the validation due and runs it. It publishes the document's
+/// diagnostics again, and nothing else.
+///
+/// Its handler needs a thread of the JVM's common pool
+/// ([`COMMON_POOL_THREADS`]).
+pub const VALIDATE_AFTER: Duration = Duration::from_millis(500);
+
+/// The least threads JDT LS's common pool (`ForkJoinPool.commonPool()`)
+/// gets (#1043). JDT LS runs every request and `java/validateDocument` on
+/// it, and a request waiting for the "Validate documents" job keeps its
+/// thread until the job has run, cancelled or not. The pool's default is
+/// one thread fewer than the machine has cores: on two cores the first
+/// request after a `didOpen` held the only one, and `java/validateDocument`
+/// ([`VALIDATE_AFTER`]) never ran.
+pub const COMMON_POOL_THREADS: usize = 16;
+
+/// The JVM argument that sizes JDT LS's common pool on a machine with
+/// `cores` cores: [`COMMON_POOL_THREADS`], or the default where that is
+/// more.
+pub fn common_pool_arg(cores: usize) -> String {
+    let threads = COMMON_POOL_THREADS.max(cores.saturating_sub(1));
+    format!("-Djava.util.concurrent.ForkJoinPool.common.parallelism={threads}")
+}
+
 pub fn server() -> ServerDef {
     ServerDef::new(
         ID,
@@ -130,6 +172,7 @@ pub fn server() -> ServerDef {
     .roots(RootMode::Outermost, ROOT_MARKERS)
     .virtual_docs(&["jdt"], Some("java/classFileContents"))
     .ready_when("language/status", "/type", "ServiceReady")
+    .after_sync("java/validateDocument", VALIDATE_AFTER)
     .notice(notice)
     .ask(ask)
     .prepare(prepare)
@@ -1081,7 +1124,10 @@ fn launch(_def: &ServerDef, program: &Path, cx: &ConfigContext<'_>) -> Result<La
     ]
     .iter()
     .map(|s| (*s).to_owned())
-    .chain([format!("-Xmx{heap}")])
+    .chain([
+        format!("-Xmx{heap}"),
+        common_pool_arg(std::thread::available_parallelism().map_or(1, usize::from)),
+    ])
     .collect();
     let state_args = [
         "-configuration".to_owned(),
@@ -1230,6 +1276,29 @@ mod jdk_tests {
     }
 
     /// A version's runtime is a JDK when there is one (#537).
+    /// #1043: past JDT LS's 400 ms debounce, or the job it wakes a worker
+    /// for is not due yet.
+    #[test]
+    fn jdt_ls_is_asked_to_validate_after_a_document_sync() {
+        let after = server().after_sync.expect("an after-sync notification");
+        assert_eq!(after.method, "java/validateDocument");
+        assert!(
+            after.delay > Duration::from_millis(400),
+            "{:?}",
+            after.delay
+        );
+    }
+
+    /// #1043: with the default (cores - 1) one waiting request starves
+    /// `java/validateDocument` on a small machine.
+    #[test]
+    fn the_common_pool_has_threads_to_spare() {
+        let arg = "-Djava.util.concurrent.ForkJoinPool.common.parallelism=";
+        assert_eq!(common_pool_arg(2), format!("{arg}16"));
+        assert_eq!(common_pool_arg(12), format!("{arg}16"));
+        assert_eq!(common_pool_arg(64), format!("{arg}63"));
+    }
+
     #[test]
     fn a_jdk_is_the_runtime_over_a_plain_runtime() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1882,6 +1951,13 @@ mod tests {
         assert!(arg("-configuration").ends_with("configuration"));
         assert_eq!(arg("-jar"), launcher);
         assert!(l.args.contains(&"-Xmx4G".to_owned()));
+        assert!(
+            l.args
+                .iter()
+                .any(|a| a.starts_with("-Djava.util.concurrent.ForkJoinPool.common.parallelism=")),
+            "{:?}",
+            l.args
+        );
         assert!(
             l.args
                 .iter()
