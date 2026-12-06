@@ -32,6 +32,8 @@ tracing = "0.1"
 coqo-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
+# Fixture repositories: a command's changes are read through git (ADR 0061).
+coqo-git = { path = "../git" }
 coqo-protocol = { path = "../protocol" }
 tempfile = "3"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

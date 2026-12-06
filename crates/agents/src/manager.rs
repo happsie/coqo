@@ -32,7 +32,10 @@
 //!   title (`sessions/create`, `sessions/rename`) is never replaced.
 //! - A session can move to its agent's own CLI in a terminal and back
 //!   between turns ([`handoff`]).
+//! - A command that changes files gets their diffs on its tool call
+//!   ([`command_diffs`]).
 
+mod command_diffs;
 mod handoff;
 
 pub use handoff::{CliRun, CliTerminals};
@@ -63,6 +66,7 @@ use coqo_protocol::methods::walkthroughs::WalkthroughSummary;
 use coqo_protocol::{ErrorObject, EventFeed, Sequenced};
 use coqo_storage::Timestamp;
 use tokio::sync::{broadcast, oneshot, watch};
+use tokio_util::sync::CancellationToken;
 
 use crate::error::AgentError;
 use crate::feed::{Page, feed};
@@ -237,6 +241,12 @@ struct SessionState {
     busy: Option<Box<dyn Any + Send + Sync>>,
     /// While the session runs in its agent's CLI: no prompts, no resumes.
     cli: Option<Cli>,
+    /// The commands whose changes become diffs.
+    commands: command_diffs::Commands,
+    /// While the running turn's prompt has not reached the agent yet (it
+    /// waits for the work tree's baseline, [`command_diffs`]): cancelling
+    /// it ends the turn there.
+    starting: Option<CancellationToken>,
 }
 
 impl SessionState {
@@ -300,6 +310,9 @@ impl Inner {
         self.store.append(&s.id, seq, &update, now())?;
         st.head = seq;
         st.fold.apply(&update);
+        if matches!(update, SessionUpdate::TurnEnded { .. }) {
+            st.commands.turn_ended();
+        }
         if let Some(observe) = &self.options.observer {
             observe(st.info(), &update);
         }
@@ -893,6 +906,8 @@ impl Session {
                 replaying: false,
                 busy: None,
                 cli: None,
+                commands: command_diffs::Commands::default(),
+                starting: None,
             }),
             live_lock: tokio::sync::Mutex::new(()),
             updates: broadcast::channel(UPDATE_CHANNEL).0,
@@ -973,7 +988,17 @@ impl EventSink for Sink {
             SessionUpdate::ToolCallUpdate(u) => u.at = Some(now()),
             _ => {}
         }
+        // A command's changes become diffs on its call.
+        let told = {
+            let st = &mut *st;
+            let in_turn = st.turn.is_some();
+            st.commands
+                .observe(&mut update, &st.fold, in_turn, &st.stored.info.cwd)
+        };
         let result = inner.record(s, &mut st, update).and_then(|_| {
+            if let Some(told) = told {
+                st.commands.tell(told);
+            }
             if let Some((name, group)) = new_tool {
                 tool_use::count(&mut st.stored.info.tool_use, name, group);
                 inner.save_info(&mut st)?;
@@ -1684,6 +1709,8 @@ impl SessionManager {
         sent.extend(notes.iter().map(|n| ContentBlock::text(n.text.clone())));
         sent.extend(images::fill(&inner.store, content.clone())?);
 
+        let baseline;
+        let starting = CancellationToken::new();
         let (turn, seq) = {
             let mut st = lock(&s.state);
             check(&st)?;
@@ -1700,6 +1727,9 @@ impl SessionManager {
             inner.record(&s, &mut st, SessionUpdate::TurnStarted { turn })?;
             st.turn = Some(turn);
             st.command_turn = before;
+            let cwd = st.info().cwd.clone();
+            baseline = st.commands.turn_started(inner, &s, &cwd);
+            st.starting = Some(starting.clone());
             let titled = !command
                 && st.info().title.is_none()
                 && title::derive(&content).is_some_and(|t| {
@@ -1719,7 +1749,26 @@ impl SessionManager {
 
         let task_inner = Arc::clone(inner);
         tokio::spawn(async move {
-            let result = live.prompt(sent).await;
+            // The work tree as it is before the agent does anything.
+            tokio::select! {
+                () = command_diffs::baseline(baseline) => {}
+                () = starting.cancelled() => {}
+            }
+            // A turn cancelled or ended (the session closed) meanwhile
+            // never reaches the agent.
+            let send = {
+                let mut st = lock(&s.state);
+                let current = st.turn == Some(turn);
+                if current {
+                    st.starting = None;
+                }
+                current && !starting.is_cancelled()
+            };
+            let result = if send {
+                live.prompt(sent).await
+            } else {
+                Ok(StopReason::Cancelled)
+            };
             if let Err(e) = task_inner.finish_turn(&s, turn, result) {
                 tracing::error!(session = %s.id, error = %e, "cannot record the end of a turn");
             }
@@ -1762,7 +1811,14 @@ impl SessionManager {
             }
             inner.cancel_pending(&s, &mut st)?;
             inner.transition(&s, &mut st, Event::CancelRequested)?;
-            st.live.clone()
+            match &st.starting {
+                // The agent has not been prompted yet: nothing to cancel there.
+                Some(starting) => {
+                    starting.cancel();
+                    None
+                }
+                None => st.live.clone(),
+            }
         };
         if let Some(live) = live {
             live.cancel().await?;

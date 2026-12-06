@@ -18,7 +18,9 @@
 //!    skip: the test never signs in.
 //! 2. **One small turn** (`COQO_REAL_CODEX_PROMPT=1` too; it uses the
 //!    user's plan or API key): a streamed answer, a file edit with its diff
-//!    behind a permission request, a command with its output, a
+//!    behind a permission request (on the edit's call, or on the command's
+//!    when Codex writes the file through the shell, ADR 0061), a command
+//!    with its output, a
 //!    `coqo-editor` tool call counted as Coqo's; then the daemon restarts
 //!    and a follow-up shows the session resumed with its context.
 //!
@@ -408,10 +410,12 @@ async fn a_codex_chat_end_to_end() {
     assert!(info.available, "Codex is not ready: {info:?}");
 
     // A project to work in.
-    let project = tmp.path().join("greeter");
-    std::fs::create_dir_all(&project).unwrap();
-    std::fs::write(project.join("README.md"), "# greeter\n\nSays hello.\n").unwrap();
-    let project = project.canonicalize().unwrap();
+    // A git repository, as projects are: what a command changes is read
+    // through git (ADR 0061).
+    let repo = coqo_git::testing::Fixture::init(&tmp.path().join("greeter"));
+    repo.write("README.md", "# greeter\n\nSays hello.\n");
+    repo.commit_all("first");
+    let project = repo.path().to_path_buf();
     let workspace = client
         .request::<wsm::Open>(OpenParams {
             path: Some(project.display().to_string()),
@@ -544,13 +548,27 @@ async fn a_codex_chat_end_to_end() {
         !seen.asked.is_empty(),
         format!("{:?}", seen.asked),
     );
-    let diff = seen.calls.iter().any(|c| {
+    // Codex may write the file with an edit tool or with a shell command
+    // (`printf … > hello.txt`, #1106). Either way the call that wrote it
+    // carries the diff: the agent's own, or the one Coqo adds to a command
+    // (ADR 0061).
+    let diff = seen.calls.iter().find(|c| {
         c.content.iter().any(|c| {
             matches!(c, ToolCallContent::Diff { path, new_text, .. }
                 if path.ends_with(FILE) && new_text.contains(CONTENTS))
         })
     });
-    checks.check("diff", diff, "the edit's tool call carries its diff");
+    checks.check(
+        "diff",
+        diff.is_some(),
+        match diff {
+            Some(c) if c.kind == ToolKind::Execute => {
+                format!("on the command that wrote the file: {}", c.title)
+            }
+            Some(c) => format!("on the edit's tool call: {}", c.title),
+            None => "no tool call carries the file's diff".to_owned(),
+        },
+    );
     let written = std::fs::read_to_string(project.join(FILE)).unwrap_or_default();
     checks.check("edit", written.trim() == CONTENTS, format!("{written:?}"));
     let command = seen

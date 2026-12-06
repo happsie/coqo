@@ -1769,3 +1769,79 @@ async fn any_acp_agent_that_names_its_cli_continues_there_and_comes_back() {
     assert_eq!(said(&updates), "(answered in the cli)");
     manager.shutdown().await;
 }
+
+/// #1106: Codex wrote `hello.txt` with `printf … > hello.txt`, an `execute`
+/// call with no diff. The call gets the diff of what the command changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_written_by_a_codex_command_shows_as_a_diff_on_its_call() {
+    let env = Env::new();
+    let repo = coqo_git::testing::Fixture::init(&env.root);
+    repo.write("README.md", "# ws\n");
+    repo.commit_all("first");
+    let manager = env.manager(env.provider(&[("FAKE_ACP_CODEX", "1")]));
+    let id = manager.create(env.params("ws-1")).await.unwrap().id;
+    let file = env.root.join("hello.txt");
+
+    let since = head(&manager, &id);
+    let script = format!("shell {} hello from codex 7341", file.display());
+    prompt(&manager, &id, &script).await;
+    let updates = until(&manager, &id, since, |u| {
+        matches!(u, SessionUpdate::PermissionRequested(_))
+    })
+    .await;
+    // The agent's call is a command, with no diff.
+    let call = updates
+        .iter()
+        .find_map(|u| match u {
+            SessionUpdate::ToolCall(c) => Some(c.clone()),
+            _ => None,
+        })
+        .expect("a tool call");
+    assert_eq!(call.kind, ToolKind::Execute);
+    assert_eq!(call.content, []);
+    assert!(!file.exists());
+
+    let SessionUpdate::PermissionRequested(request) = updates.last().unwrap().clone() else {
+        unreachable!()
+    };
+    let allow = request
+        .options
+        .iter()
+        .find(|o| o.kind == PermissionOptionKind::AllowOnce)
+        .unwrap();
+    manager
+        .respond_permission(
+            &id,
+            request.id,
+            PermissionOutcome::Selected {
+                option_id: allow.id.clone(),
+            },
+        )
+        .unwrap();
+
+    // Once the command ended, its call carries the file as an edit does.
+    let diff = |u: &SessionUpdate| match u {
+        SessionUpdate::ToolCallUpdate(t) if t.id == call.id => t.content.clone(),
+        _ => None,
+    };
+    let rest = until(&manager, &id, since + updates.len() as u64, |u| {
+        diff(u).is_some()
+    })
+    .await;
+    assert_eq!(
+        diff(rest.last().unwrap()).unwrap(),
+        [ToolCallContent::Diff {
+            path: file.display().to_string(),
+            old_text: None,
+            new_text: "hello from codex 7341\n".into(),
+        }]
+    );
+    assert!(rest.iter().any(|u| matches!(
+        u,
+        SessionUpdate::ToolCallUpdate(t) if t.status == Some(ToolCallStatus::Completed)
+    )));
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "hello from codex 7341\n"
+    );
+}

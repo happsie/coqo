@@ -10,6 +10,8 @@ publish = false
 
 [dependencies]
 base64 = "0.22"
+# Reads a work tree around a command, for the diff of what it changed (ADR 0061).
+coqo-git = { path = "../git" }
 coqo-kernel = { path = "../kernel" }
 coqo-protocol = { path = "../protocol" }
 coqo-storage = { path = "../storage" }
