@@ -29,14 +29,16 @@
 //! A refusal is `MOD_FORBIDDEN` with the reason. The routes' own root
 //! checks stay as a second line.
 //!
-//! **The write lands where the check approved** (#1031) for
-//! `mod/writeFile` and accepted proposals: the checked path is real and
-//! symlink-free, and it is written with no symlink followed anywhere on it,
-//! through its folder's handle ([`confined`](crate::confined)), so a folder
-//! swapped for a symlink after the check refuses the write. The router's
-//! writes (`fs/*`, `git/*`) take paths, which their handlers resolve again:
-//! their check comes just before the call, and the gap is ADR 0055's
-//! (#1072).
+//! **The write lands where the check approved** (#1031, #1072): the
+//! checked path is real and symlink-free, and it is acted on with no
+//! symlink followed anywhere on it, through its folder's handle
+//! ([`confined`](crate::confined)), so a folder swapped for a symlink after
+//! the check refuses the write. That holds for `mod/writeFile`, accepted
+//! proposals and the `fs/*` writes, which are served here, in-process, on
+//! the checked paths ([`acting`]) with the file tree's confined operations
+//! (`Roots::confined`), not passed on to the router. Left: the OS trash
+//! takes a path, re-checked against its folder's handle right before; and
+//! `git/stage`/`git/unstage` go to the router (they write only the index).
 //!
 //! - **Reads** that name a path never reach under `.claude` or a
 //!   `.claude.json` ([`reads`]), and `search/run` never searches there.
@@ -81,6 +83,7 @@ use super::{ModConn, ModLaunch, ModLifecycle};
 use crate::alerts::{AlertService, NewAlert};
 use crate::buffers::{BufferService, WholeWrite};
 use crate::git::GitService;
+use crate::path_moves::PathMoves;
 use crate::questions::{ModQuestions, QuestionService};
 use crate::workspace::WorkspaceService;
 
@@ -105,6 +108,8 @@ pub struct WriteServices {
     pub questions: Arc<QuestionService>,
     /// Alerts.
     pub alerts: Arc<AlertService>,
+    /// What follows a renamed path (open tabs, threads, …), for `fs/rename`.
+    pub moves: Arc<PathMoves>,
 }
 
 /// The mod API's writes. Shared by the API, the questions service and the
@@ -285,6 +290,32 @@ pub fn checked_path(
         ));
     }
     Ok(real)
+}
+
+/// Where an `fs/*` write acts for `rel` (checked already): its folder's
+/// real, symlink-free path relative to `root`, with its own name, which the
+/// operation never follows (renaming a link renames the link). With
+/// `follow`, the whole path's real one: a folder the operation acts in
+/// (`fs/copy`'s `dir`). The confined operations open exactly this, so they
+/// act where the check approved (#1072).
+pub(crate) fn acting(root: &Path, rel: &str, follow: bool) -> Result<String, String> {
+    if follow {
+        return checked_path(root, root, rel, true, Intent::Write).map(|real| rel_of(root, &real));
+    }
+    let comps: Vec<&str> = rel
+        .split('/')
+        .filter(|c| !c.is_empty() && *c != ".")
+        .collect();
+    let Some((name, parents)) = comps.split_last() else {
+        return Ok(String::new());
+    };
+    let parent = checked_path(root, root, &parents.join("/"), true, Intent::Propose)?;
+    let mut out = rel_of(root, &parent);
+    if !out.is_empty() {
+        out.push('/');
+    }
+    out.push_str(name);
+    Ok(out)
 }
 
 /// Why a direct write of `s`, the harness file `h`, is refused.
@@ -574,17 +605,19 @@ impl ModWrites {
     /// Check what the router write `allowed` would change, before the call
     /// goes on: every path it names, and the options a mod may not use.
     /// A router read's paths are checked by [`check_read`](Self::check_read)
-    /// (#1025); topics and mod-only methods pass.
+    /// (#1025); topics and mod-only methods pass. `Some`: the write was
+    /// served here, on the checked paths, through handles (the `fs/*`
+    /// writes, #1072); `None`: it goes on to the router.
     pub async fn check(
         &self,
         allowed: &Allowed,
         params: Option<&Value>,
-    ) -> Result<(), ErrorObject> {
+    ) -> Result<Option<Value>, ErrorObject> {
         if allowed.kind != AllowedKind::Method {
-            return Ok(());
+            return Ok(None);
         }
         if !WRITE_PERMISSIONS.contains(&allowed.permission) {
-            return self.check_read(allowed, params).await;
+            return self.check_read(allowed, params).await.map(|()| None);
         }
         let (name, permission) = (allowed.name, allowed.permission);
         let paths = |root: &Path, base: &Path, list: &[(&str, bool)]| {
@@ -603,23 +636,39 @@ impl ModWrites {
                 .map_err(|e| ErrorObject::internal(format!("the path check failed: {e}")))?
                 .map_err(|reason| refused(name, permission, reason))
         };
+        let acting = |root: &Path, rel: &str, follow: bool| {
+            acting(root, rel, follow).map_err(|reason| refused(name, permission, reason))
+        };
         match name {
             fs::Create::NAME => {
-                let p: fs::CreateParams = parse(name, params)?;
+                let mut p: fs::CreateParams = parse(name, params)?;
                 let root = self.root(&p.workspace, p.root).await?;
-                paths(&root, &root, &[(&p.path, false)])
+                paths(&root, &root, &[(&p.path, false)])?;
+                p.path = acting(&root, &p.path, false)?;
+                let done = self.services()?.workspaces.create_entry_as(p, true).await?;
+                to_value(done).map(Some)
             }
             fs::Rename::NAME => {
-                let p: fs::RenameParams = parse(name, params)?;
+                let mut p: fs::RenameParams = parse(name, params)?;
                 let root = self.root(&p.workspace, p.root).await?;
                 paths(&root, &root, &[(&p.from, false), (&p.to, false)])?;
-                within(root, p.from).await
+                within(root.clone(), p.from.clone()).await?;
+                p.from = acting(&root, &p.from, false)?;
+                p.to = acting(&root, &p.to, false)?;
+                let s = self.services()?;
+                let done =
+                    crate::file_ops::rename(&s.workspaces, &s.buffers, &s.moves, p, true).await?;
+                to_value(done).map(Some)
             }
             fs::CopyEntry::NAME => {
-                let p: fs::CopyParams = parse(name, params)?;
+                let mut p: fs::CopyParams = parse(name, params)?;
                 let root = self.root(&p.workspace, p.root).await?;
                 paths(&root, &root, &[(&p.from, false), (&p.dir, true)])?;
-                within(root, p.from).await
+                within(root.clone(), p.from.clone()).await?;
+                p.from = acting(&root, &p.from, false)?;
+                p.dir = acting(&root, &p.dir, true)?;
+                let done = self.services()?.workspaces.copy_entry_as(p, true).await?;
+                to_value(done).map(Some)
             }
             fs::Delete::NAME => {
                 let p: fs::DeleteParams = parse(name, params)?;
@@ -632,12 +681,23 @@ impl ModWrites {
                 }
                 let root = self.root(&p.workspace, p.root).await?;
                 paths(&root, &root, &[(&p.path, false)])?;
-                within(root, p.path).await
+                within(root.clone(), p.path.clone()).await?;
+                let mut p = p;
+                p.path = acting(&root, &p.path, false)?;
+                let done = self.services()?.workspaces.delete_entry_as(p, true).await?;
+                to_value(done).map(Some)
             }
             fs::Restore::NAME => {
-                let p: fs::RestoreParams = parse(name, params)?;
+                let mut p: fs::RestoreParams = parse(name, params)?;
                 let root = self.root(&p.workspace, p.root).await?;
-                paths(&root, &root, &[(&p.path, false)])
+                paths(&root, &root, &[(&p.path, false)])?;
+                p.path = acting(&root, &p.path, false)?;
+                let done = self
+                    .services()?
+                    .workspaces
+                    .restore_entry_as(p, true)
+                    .await?;
+                to_value(done).map(Some)
             }
             gm::Stage::NAME | gm::Unstage::NAME => {
                 let p: gm::StageParams = parse(name, params)?;
@@ -646,7 +706,7 @@ impl ModWrites {
                 // which may be above the root.
                 let workdir = self.workdir(&p.workspace, p.root).await?;
                 let list: Vec<(&str, bool)> = p.paths.iter().map(|p| (p.as_str(), true)).collect();
-                paths(&root, &workdir, &list)
+                paths(&root, &workdir, &list).map(|()| None)
             }
             gm::Commit::NAME => {
                 let p: gm::CommitParams = parse(name, params)?;
@@ -657,7 +717,7 @@ impl ModWrites {
                         "A mod can't amend a commit (`amend`): it may only commit what is staged",
                     ));
                 }
-                Ok(())
+                Ok(None)
             }
             // A write the table gained without a check here is refused, so
             // nothing unchecked reaches a handler.
@@ -1245,6 +1305,25 @@ mod tests {
         assert!(recent.is_empty(), "a refused raise isn't counted");
         admit_raise(&mut recent, start, &standing, "k3").unwrap();
         admit_raise(&mut recent, start, &standing[1..], "new").unwrap();
+    }
+
+    /// Where an `fs/*` write acts (#1072): its folder's real path, its own
+    /// name not followed.
+    #[cfg(unix)]
+    #[test]
+    fn fs_writes_act_on_the_real_folder_and_the_name_as_given() {
+        let (_dir, root) = tree();
+        std::os::unix::fs::symlink(root.join("src"), root.join("inside")).unwrap();
+        std::os::unix::fs::symlink(root.join("src/a.rs"), root.join("src/link.rs")).unwrap();
+        let at = |rel: &str, follow: bool| acting(&root, rel, follow).unwrap();
+        assert_eq!(at("inside/a.rs", false), "src/a.rs");
+        assert_eq!(at("./inside//new/b.rs", false), "src/new/b.rs");
+        assert_eq!(at("src/link.rs", false), "src/link.rs");
+        assert_eq!(at("inside/link.rs", false), "src/link.rs");
+        assert_eq!(at("a.txt", false), "a.txt");
+        assert_eq!(at("inside", true), "src");
+        assert_eq!(at("", true), "");
+        assert_eq!(at("inside", false), "inside");
     }
 
     #[test]

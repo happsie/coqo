@@ -26,6 +26,11 @@ pub(crate) struct Roots<'a> {
     pub root: &'a Path,
     /// Every root of the workspace (canonical), for confinement.
     pub all: &'a [PathBuf],
+    /// A mod's write (#1072): client paths are real and symlink-free (the
+    /// gate checked them), and are reached with no symlink followed on
+    /// the way; the operations act through the folders' handles
+    /// ([`confined`](crate::confined)).
+    pub confined: bool,
 }
 
 pub(crate) fn mtime(meta: &Metadata) -> Option<i64> {

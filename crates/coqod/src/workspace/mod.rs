@@ -1024,6 +1024,22 @@ impl WorkspaceService {
         T: Send + 'static,
         F: FnOnce(&IgnoreCache, &fs::Roots<'_>) -> Result<T, ErrorObject> + Send + 'static,
     {
+        self.with_root_as(workspace, root, false, f).await
+    }
+
+    /// [`Self::with_root`]; `confined` for a mod's writes
+    /// ([`fs::Roots::confined`], #1072).
+    async fn with_root_as<T, F>(
+        self: &Arc<Self>,
+        workspace: WorkspaceId,
+        root: RootId,
+        confined: bool,
+        f: F,
+    ) -> Result<T, ErrorObject>
+    where
+        T: Send + 'static,
+        F: FnOnce(&IgnoreCache, &fs::Roots<'_>) -> Result<T, ErrorObject> + Send + 'static,
+    {
         self.blocking(move |s| {
             let roots = s.roots_of(&workspace)?;
             let all: Vec<PathBuf> = roots.iter().map(|(_, p)| p.clone()).collect();
@@ -1032,7 +1048,14 @@ impl WorkspaceService {
                 .find(|(id, _)| *id == root)
                 .map(|(_, p)| p.as_path())
                 .ok_or_else(|| error::unknown_root(&workspace, root))?;
-            f(&s.ignores, &fs::Roots { root, all: &all })
+            f(
+                &s.ignores,
+                &fs::Roots {
+                    root,
+                    all: &all,
+                    confined,
+                },
+            )
         })
         .await
     }
@@ -1072,7 +1095,16 @@ impl WorkspaceService {
         self: &Arc<Self>,
         p: fsm::CreateParams,
     ) -> Result<fsm::EntryResult, ErrorObject> {
-        self.with_root(p.workspace, p.root, move |_, roots| {
+        self.create_entry_as(p, false).await
+    }
+
+    /// `fs/create`; `confined`: a mod's, on a path the gate checked (#1072).
+    pub(crate) async fn create_entry_as(
+        self: &Arc<Self>,
+        p: fsm::CreateParams,
+        confined: bool,
+    ) -> Result<fsm::EntryResult, ErrorObject> {
+        self.with_root_as(p.workspace, p.root, confined, move |_, roots| {
             ops::create(roots, &p.path, p.kind).map(|path| fsm::EntryResult { path })
         })
         .await
@@ -1086,8 +1118,9 @@ impl WorkspaceService {
         workspace: WorkspaceId,
         root: RootId,
         rel: String,
+        confined: bool,
     ) -> Result<(PathBuf, String), ErrorObject> {
-        self.with_root(workspace, root, move |_, roots| {
+        self.with_root_as(workspace, root, confined, move |_, roots| {
             ops::entry(roots, &rel).map(|e| {
                 let rel = e.rel();
                 (e.path, rel)
@@ -1100,8 +1133,9 @@ impl WorkspaceService {
     pub(crate) async fn rename_entry(
         self: &Arc<Self>,
         p: fsm::RenameParams,
+        confined: bool,
     ) -> Result<Renamed, ErrorObject> {
-        self.with_root(p.workspace, p.root, move |_, roots| {
+        self.with_root_as(p.workspace, p.root, confined, move |_, roots| {
             ops::rename(roots, &p.from, &p.to)
         })
         .await
@@ -1112,7 +1146,16 @@ impl WorkspaceService {
         self: &Arc<Self>,
         p: fsm::CopyParams,
     ) -> Result<fsm::EntryResult, ErrorObject> {
-        self.with_root(p.workspace, p.root, move |_, roots| {
+        self.copy_entry_as(p, false).await
+    }
+
+    /// `fs/copy`; `confined`: a mod's (#1072).
+    pub(crate) async fn copy_entry_as(
+        self: &Arc<Self>,
+        p: fsm::CopyParams,
+        confined: bool,
+    ) -> Result<fsm::EntryResult, ErrorObject> {
+        self.with_root_as(p.workspace, p.root, confined, move |_, roots| {
             ops::copy(roots, &p.from, &p.dir).map(|path| fsm::EntryResult { path })
         })
         .await
@@ -1123,9 +1166,18 @@ impl WorkspaceService {
         self: &Arc<Self>,
         p: fsm::DeleteParams,
     ) -> Result<fsm::DeleteResult, ErrorObject> {
+        self.delete_entry_as(p, false).await
+    }
+
+    /// `fs/delete`; `confined`: a mod's (#1072).
+    pub(crate) async fn delete_entry_as(
+        self: &Arc<Self>,
+        p: fsm::DeleteParams,
+        confined: bool,
+    ) -> Result<fsm::DeleteResult, ErrorObject> {
         let trash = self.trash.clone();
         let restores = Arc::clone(&self.restores);
-        self.with_root(p.workspace, p.root, move |_, roots| {
+        self.with_root_as(p.workspace, p.root, confined, move |_, roots| {
             restores.delete(roots, &p.path, p.permanent, &trash)
         })
         .await
@@ -1136,8 +1188,17 @@ impl WorkspaceService {
         self: &Arc<Self>,
         p: fsm::RestoreParams,
     ) -> Result<fsm::EntryResult, ErrorObject> {
+        self.restore_entry_as(p, false).await
+    }
+
+    /// `fs/restore`; `confined`: a mod's (#1072).
+    pub(crate) async fn restore_entry_as(
+        self: &Arc<Self>,
+        p: fsm::RestoreParams,
+        confined: bool,
+    ) -> Result<fsm::EntryResult, ErrorObject> {
         let restores = Arc::clone(&self.restores);
-        self.with_root(p.workspace, p.root, move |_, roots| {
+        self.with_root_as(p.workspace, p.root, confined, move |_, roots| {
             restores
                 .restore(roots, &p.path, &p.restore)
                 .map(|path| fsm::EntryResult { path })

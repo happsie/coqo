@@ -733,3 +733,18 @@ async fn a_mod_has_at_most_10_open_proposals_of_50_files_each() {
     assert_eq!(open_list(&d).await.len(), MAX_MOD_PROPOSALS);
     d.stop().await;
 }
+
+/// #1023: no mod can be named like one of Coqo's own alert sources, so the
+/// source a mod's alerts come under never reads as Coqo's in the alert
+/// settings. `coqo-mods` keeps the names; this keeps them in step.
+#[test]
+fn every_core_alert_source_name_is_reserved_for_mods() {
+    for source in coqod::alerts::CORE_SOURCES {
+        assert!(
+            coqo_mods::manifest::reserved_name_problem(source.name).is_some(),
+            "a mod may be called {:?}, the name of the core source {}",
+            source.name,
+            source.id
+        );
+    }
+}

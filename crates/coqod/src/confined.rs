@@ -16,18 +16,20 @@
 //!
 //! Unix only, as the daemon is.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, Permissions};
 use std::io::{self, Write as _};
 use std::os::fd::{AsFd as _, OwnedFd};
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use nix::errno::Errno;
-use nix::fcntl::{AT_FDCWD, AtFlags, OFlag, openat, renameat};
-use nix::sys::stat::{Mode, SFlag, fstatat, mkdirat};
-use nix::unistd::{UnlinkatFlags, unlinkat};
+use nix::fcntl::{AT_FDCWD, AtFlags, OFlag, openat, readlinkat, renameat};
+use nix::sys::stat::{FileStat, Mode, SFlag, fstat, fstatat, mkdirat};
+use nix::unistd::{UnlinkatFlags, symlinkat, unlinkat};
 
 /// A folder opened with no symlink followed on the way to it.
 #[derive(Debug)]
@@ -156,6 +158,96 @@ pub(crate) fn make_dir_all(real: &Path) -> io::Result<(Dir, Vec<PathBuf>)> {
     }
 }
 
+/// Open the folder `path` following symlinks: for Coqo's own folders (its
+/// trash and undo folders), never for a path a mod named.
+pub(crate) fn open_own_dir(path: &Path) -> io::Result<Dir> {
+    let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+    openat(AT_FDCWD, path, flags, Mode::empty())
+        .map(Dir)
+        .map_err(io::Error::from)
+}
+
+/// What [`copy`] may still copy.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Limit {
+    /// Bytes of files.
+    pub bytes: u64,
+    /// Entries: files, folders and links.
+    pub entries: usize,
+}
+
+impl Limit {
+    /// No limit.
+    pub(crate) fn none() -> Self {
+        Self {
+            bytes: u64::MAX,
+            entries: usize::MAX,
+        }
+    }
+}
+
+/// The kind of file `st` describes.
+fn kind(st: &FileStat) -> SFlag {
+    SFlag::from_bits_truncate(st.st_mode) & SFlag::S_IFMT
+}
+
+/// The permission bits of `st`.
+fn permissions(st: &FileStat) -> u32 {
+    #[allow(clippy::useless_conversion)] // `mode_t` is `u16` on macOS.
+    let mode = u32::from(st.st_mode);
+    mode & 0o7777
+}
+
+/// Copy `name` in `from` to `to_name` in `to` (which isn't there): a file,
+/// a folder with everything in it, or a link as a link. Nothing is
+/// followed, so a symlink can't carry the copy's reads elsewhere. `Ok(false)`
+/// when `limit` runs out (what was copied stays: remove it).
+pub(crate) fn copy(
+    from: &Dir,
+    name: &OsStr,
+    to: &Dir,
+    to_name: &OsStr,
+    limit: &mut Limit,
+) -> io::Result<bool> {
+    let Some(entries) = limit.entries.checked_sub(1) else {
+        return Ok(false);
+    };
+    limit.entries = entries;
+    let st = from.stat(name)?;
+    let kind = kind(&st);
+    if kind == SFlag::S_IFLNK {
+        let target = readlinkat(from.0.as_fd(), name).map_err(io::Error::from)?;
+        symlinkat(target.as_os_str(), to.0.as_fd(), to_name).map_err(io::Error::from)?;
+        Ok(true)
+    } else if kind == SFlag::S_IFDIR {
+        mkdirat(to.0.as_fd(), to_name, Mode::from_bits_truncate(0o700)).map_err(io::Error::from)?;
+        let (src, dst) = (from.dir(name)?, to.dir(to_name)?);
+        for child in src.names()? {
+            if !copy(&src, &child, &dst, &child, limit)? {
+                return Ok(false);
+            }
+        }
+        dst.set_permissions(permissions(&st))?;
+        Ok(true)
+    } else if kind == SFlag::S_IFREG {
+        let size = u64::try_from(st.st_size).unwrap_or(u64::MAX);
+        let Some(bytes) = limit.bytes.checked_sub(size) else {
+            return Ok(false);
+        };
+        limit.bytes = bytes;
+        let mut source = from.file(name)?;
+        let mut target = to.create_file(to_name)?;
+        io::copy(&mut source, &mut target)?;
+        target.set_permissions(Permissions::from_mode(permissions(&st)))?;
+        Ok(true)
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a file, a folder or a link",
+        ))
+    }
+}
+
 /// Remove the empty folders `made` (outermost first, from
 /// [`make_dir_all`]), through their parents' handles.
 pub(crate) fn remove_dirs(made: &[PathBuf]) {
@@ -169,6 +261,83 @@ pub(crate) fn remove_dirs(made: &[PathBuf]) {
 }
 
 impl Dir {
+    /// What `name` in this folder is (a symlink itself, not its target).
+    pub(crate) fn stat(&self, name: &OsStr) -> io::Result<FileStat> {
+        fstatat(self.0.as_fd(), name, AtFlags::AT_SYMLINK_NOFOLLOW).map_err(io::Error::from)
+    }
+
+    /// Whether `name` in this folder is a folder (not a link to one).
+    pub(crate) fn is_dir(&self, name: &OsStr) -> io::Result<bool> {
+        self.stat(name).map(|st| kind(&st) == SFlag::S_IFDIR)
+    }
+
+    /// Whether the folder at `path`, as the path resolves now, is still
+    /// this one: the re-check right before an act that takes a path.
+    pub(crate) fn is_at(&self, path: &Path) -> bool {
+        match (fstat(self.0.as_fd()), std::fs::metadata(path)) {
+            (Ok(st), Ok(meta)) => {
+                #[allow(clippy::useless_conversion)] // The types differ by platform.
+                let same = u64::from(st.st_dev) == meta.dev() && u64::from(st.st_ino) == meta.ino();
+                same
+            }
+            _ => false,
+        }
+    }
+
+    /// The names in this folder.
+    pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {
+        let fd = self.0.try_clone()?;
+        let mut dir = nix::dir::Dir::from_fd(fd).map_err(io::Error::from)?;
+        let mut names = Vec::new();
+        for entry in dir.iter() {
+            let entry = entry.map_err(io::Error::from)?;
+            let name = entry.file_name().to_bytes();
+            if name != b"." && name != b".." {
+                names.push(OsStr::from_bytes(name).to_os_string());
+            }
+        }
+        Ok(names)
+    }
+
+    /// Set this folder's permission bits.
+    fn set_permissions(&self, mode: u32) -> io::Result<()> {
+        File::from(self.0.try_clone()?).set_permissions(Permissions::from_mode(mode))
+    }
+
+    /// Make the file `name` in this folder, which must not be there; open
+    /// it to write.
+    pub(crate) fn create_file(&self, name: &OsStr) -> io::Result<File> {
+        let flags =
+            OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+        openat(self.0.as_fd(), name, flags, Mode::from_bits_truncate(0o666))
+            .map(File::from)
+            .map_err(io::Error::from)
+    }
+
+    /// Make the folder `name` in this one, which must not be there.
+    pub(crate) fn create_dir(&self, name: &OsStr) -> io::Result<()> {
+        mkdirat(self.0.as_fd(), name, Mode::from_bits_truncate(0o777)).map_err(io::Error::from)
+    }
+
+    /// Move `name` in this folder to `to_name` in `to` (a link as a link).
+    pub(crate) fn rename(&self, name: &OsStr, to: &Self, to_name: &OsStr) -> io::Result<()> {
+        renameat(self.0.as_fd(), name, to.0.as_fd(), to_name).map_err(error)
+    }
+
+    /// Remove `name` from this folder, with everything in it if it is a
+    /// folder; a link is removed, never followed.
+    pub(crate) fn remove_all(&self, name: &OsStr) -> io::Result<()> {
+        if self.is_dir(name)? {
+            let dir = self.dir(name)?;
+            for child in dir.names()? {
+                dir.remove_all(&child)?;
+            }
+            self.remove_dir(name)
+        } else {
+            self.remove_file(name)
+        }
+    }
+
     /// The folder `name` in this one.
     pub(crate) fn dir(&self, name: &OsStr) -> io::Result<Self> {
         openat(self.0.as_fd(), name, dir_flags(), Mode::empty())

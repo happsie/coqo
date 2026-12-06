@@ -525,6 +525,25 @@ fn alert_screenshots() {
             a.source = "mod.me.reviews".into();
             a
         },
+        // A proposal's alert is a core source's, but carries the mod's
+        // marker and name (#1023).
+        {
+            let mut a = alert(
+                6,
+                1,
+                AlertKind::NeedsYou,
+                "Tickets proposes a change to 2 files",
+                "Link T-412 in the retry policy",
+                1,
+                false,
+            );
+            a.source = "mods.proposal".into();
+            a.target = Some(AlertTarget::ModProposal {
+                mod_id: "acme.tickets".into(),
+                proposal: coqo_protocol::methods::mods::ProposalId("p-1".into()),
+            });
+            a
+        },
     ];
     for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
         let image = render_offscreen(appearance, size(1440., 900.), |window, cx| {
@@ -541,10 +560,12 @@ fn alert_screenshots() {
             center.update(cx, |c, cx| {
                 c.sources
                     .insert("mod.me.reviews".into(), "Review queue".into());
+                c.sources
+                    .insert("mod.acme.tickets".into(), "Tickets".into());
                 c.set_for_tests(alerts.clone(), cx)
             });
             let store = Rc::new(MemoryLayoutStore::default());
-            let toast = alerts[4].clone();
+            let toast = alerts[5].clone();
             cx.new(|cx| {
                 let mut shell = Shell::new(store, DEFAULT_WORKSPACE, window, cx);
                 shell
@@ -844,13 +865,13 @@ fn a_mod_alert_says_which_mod_raised_it() {
     let mut mine = alert_of(AlertKind::NeedsYou, None);
     mine.source = "mod.me.notes".into();
     let core = alert_of(AlertKind::NeedsYou, None);
-    center.update(&mut cx, |c, _| {
+    center.update(&mut cx, |c, cx| {
         c.sources.insert("mod.me.notes".into(), "Notes".into());
-        assert_eq!(c.mod_name(&mine).as_deref(), Some("Notes"));
-        assert_eq!(c.mod_name(&core), None, "core sources are unchanged");
+        assert_eq!(c.mod_name(&mine, cx).as_deref(), Some("Notes"));
+        assert_eq!(c.mod_name(&core, cx), None, "core sources are unchanged");
         // Not listed (any more): the id, never nothing.
         mine.source = "mod.gone".into();
-        assert_eq!(c.mod_name(&mine).as_deref(), Some("gone"));
+        assert_eq!(c.mod_name(&mine, cx).as_deref(), Some("gone"));
     });
     let notice = Notice::from_source(&mine, Some("Notes"));
     assert_eq!(
@@ -858,6 +879,39 @@ fn a_mod_alert_says_which_mod_raised_it() {
         "Mod · Notes: Permission requested: Run cargo test"
     );
     assert_eq!(Notice::from_source(&core, None), Notice::of(&core));
+}
+
+/// #1023: a proposal's alert is raised under the core source "Proposed
+/// changes", but it is the mod's: it carries the mod marker and name like
+/// the alerts a mod raises itself, also when the mod has no alert source.
+#[test]
+fn a_proposal_alert_carries_the_proposing_mods_marker() {
+    use super::notify::Notice;
+    let mut cx = TestAppContext::single();
+    let center = cx.new(AlertCenter::new);
+    let mut proposal = alert_of(AlertKind::NeedsYou, None);
+    proposal.source = "mods.proposal".into();
+    proposal.title = "Notes proposes a change to 2 files".into();
+    proposal.target = Some(AlertTarget::ModProposal {
+        mod_id: "me.notes".into(),
+        proposal: coqo_protocol::methods::mods::ProposalId("p1".into()),
+    });
+    // The same source without a mod's proposal is Coqo's own.
+    let mut bare = proposal.clone();
+    bare.target = None;
+    cx.update(|cx| {
+        center.update(cx, |c, cx| {
+            assert_eq!(c.mod_name(&proposal, cx).as_deref(), Some("me.notes"));
+            c.sources.insert("mod.me.notes".into(), "Notes".into());
+            assert_eq!(c.mod_name(&proposal, cx).as_deref(), Some("Notes"));
+            assert_eq!(c.mod_name(&bare, cx), None);
+        });
+    });
+    let notice = Notice::from_source(&proposal, Some("Notes"));
+    assert_eq!(
+        notice.title,
+        "Mod · Notes: Notes proposes a change to 2 files"
+    );
 }
 
 #[test]

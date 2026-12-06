@@ -11,6 +11,10 @@
 //!   draft, what agents publish (`publish_walkthrough`, PLAN §7.6).
 //! - `protocol/schema/skeleton.schema.json`: JSON Schema of a skeleton draft,
 //!   what agents propose (`propose_skeleton`, PLAN §7.11).
+//! - `protocol/schema/coqo-mod.schema.json`, `protocol/ts/coqo-mod.ts`: what
+//!   a mod sends and receives (ADR 0055).
+//! - `protocol/md/coqo-mod.md`: the same in brief, served to agents as
+//!   `coqo://mods/protocol.md` (`crate::modref`).
 //!
 //! Regenerate with `COQO_BLESS=1 cargo test -p coqo-protocol schema`.
 
@@ -1467,6 +1471,16 @@ fn ts_doc(text: &str) -> String {
 }
 
 fn ts_type(schema: &Value) -> String {
+    ts_render(schema, false)
+}
+
+/// [`ts_type`] with every object on one line and no field docs, the tag
+/// (a field with a constant value) first: for the mod summary.
+fn ts_compact(schema: &Value) -> String {
+    ts_render(schema, true)
+}
+
+fn ts_render(schema: &Value, compact: bool) -> String {
     let Some(obj) = schema.as_object() else {
         return if schema == &Value::Bool(false) {
             "never".into()
@@ -1479,7 +1493,7 @@ fn ts_type(schema: &Value) -> String {
         // A reference with fields of its own: an internally tagged enum's
         // newtype variant (`{ kind: "done" }` beside the struct's fields).
         if obj.contains_key("properties") {
-            return format!("{name} & {}", ts_object(obj));
+            return format!("{name} & {}", ts_object(obj, compact));
         }
         return name;
     }
@@ -1495,10 +1509,14 @@ fn ts_type(schema: &Value) -> String {
     }
     for key in ["oneOf", "anyOf"] {
         if let Some(variants) = obj.get(key).and_then(Value::as_array) {
-            let union = variants.iter().map(ts_type).collect::<Vec<_>>().join(" | ");
+            let union = variants
+                .iter()
+                .map(|v| ts_render(v, compact))
+                .collect::<Vec<_>>()
+                .join(" | ");
             // Fields shared by every variant (a `#[serde(flatten)]` enum).
             if obj.contains_key("properties") {
-                return format!("{} & ({union})", ts_object(obj));
+                return format!("{} & ({union})", ts_object(obj, compact));
             }
             return union;
         }
@@ -1506,15 +1524,15 @@ fn ts_type(schema: &Value) -> String {
     match obj.get("type") {
         Some(Value::Array(types)) => types
             .iter()
-            .map(|t| ts_primitive(t.as_str().unwrap_or(""), obj))
+            .map(|t| ts_primitive(t.as_str().unwrap_or(""), obj, compact))
             .collect::<Vec<_>>()
             .join(" | "),
-        Some(Value::String(t)) => ts_primitive(t, obj),
+        Some(Value::String(t)) => ts_primitive(t, obj, compact),
         _ => "unknown".into(),
     }
 }
 
-fn ts_primitive(t: &str, obj: &Map<String, Value>) -> String {
+fn ts_primitive(t: &str, obj: &Map<String, Value>, compact: bool) -> String {
     match t {
         "string" => "string".into(),
         "integer" | "number" => "number".into(),
@@ -1523,19 +1541,29 @@ fn ts_primitive(t: &str, obj: &Map<String, Value>) -> String {
         "array" => match obj.get("prefixItems").and_then(Value::as_array) {
             Some(items) => format!(
                 "[{}]",
-                items.iter().map(ts_type).collect::<Vec<_>>().join(", ")
+                items
+                    .iter()
+                    .map(|i| ts_render(i, compact))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
-            None => format!(
-                "Array<{}>",
-                obj.get("items").map_or("unknown".into(), ts_type)
-            ),
+            None => {
+                let item = obj
+                    .get("items")
+                    .map_or("unknown".into(), |i| ts_render(i, compact));
+                if compact && item.chars().all(|c| c.is_ascii_alphanumeric()) {
+                    format!("{item}[]")
+                } else {
+                    format!("Array<{item}>")
+                }
+            }
         },
-        "object" => ts_object(obj),
+        "object" => ts_object(obj, compact),
         _ => "unknown".into(),
     }
 }
 
-fn ts_object(obj: &Map<String, Value>) -> String {
+fn ts_object(obj: &Map<String, Value>, compact: bool) -> String {
     let Some(props) = obj.get("properties").and_then(Value::as_object) else {
         return "Record<string, unknown>".into();
     };
@@ -1544,17 +1572,38 @@ fn ts_object(obj: &Map<String, Value>) -> String {
         .and_then(Value::as_array)
         .map(|r| r.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
+    let field = |name: &str, prop: &Value| {
+        let ty = ts_render(prop, compact);
+        if required.contains(&name) {
+            return format!("{name}: {ty}");
+        }
+        // In brief, an optional field may also be null (`serde` takes
+        // either), so `| null` goes without saying.
+        let ty = match ty.strip_suffix(" | null") {
+            Some(t) if compact => t.to_owned(),
+            _ => ty,
+        };
+        format!("{name}?: {ty}")
+    };
+    if compact {
+        if props.is_empty() {
+            return "{}".into();
+        }
+        let (tags, rest): (Vec<_>, Vec<_>) =
+            props.iter().partition(|(_, p)| p.get("const").is_some());
+        let fields: Vec<String> = tags
+            .into_iter()
+            .chain(rest)
+            .map(|(name, prop)| field(name, prop))
+            .collect();
+        return format!("{{ {} }}", fields.join("; "));
+    }
     let mut out = String::from("{\n");
     for (name, prop) in props {
         if let Some(d) = prop.get("description").and_then(Value::as_str) {
             let _ = writeln!(out, "  /** {} */", ts_doc(d));
         }
-        let opt = if required.contains(&name.as_str()) {
-            ""
-        } else {
-            "?"
-        };
-        let _ = writeln!(out, "  {name}{opt}: {};", ts_type(prop));
+        let _ = writeln!(out, "  {};", field(name, prop));
     }
     out.push('}');
     out
@@ -1701,6 +1750,7 @@ fn schema_files_are_up_to_date() {
     let mod_json = serde_json::to_string_pretty(&mod_doc).unwrap() + "\n";
     check_or_bless("protocol/schema/coqo-mod.schema.json", &mod_json);
     check_or_bless("protocol/ts/coqo-mod.ts", &mod_typescript(&mod_defs, &api));
+    check_or_bless("protocol/md/coqo-mod.md", &mod_summary(&mod_defs, &api));
 }
 
 /// One method or topic of the mod API, as the mod schema lists it.
@@ -1949,6 +1999,279 @@ fn mod_typescript(defs: &Map<String, Value>, api: &[ModApiEntry]) -> String {
     }
     out.push_str("}\n");
     out
+}
+
+/// The stdio messages between coqod and a mod (ADR 0055, "coqod ↔ mod:
+/// stdio") and the subscription methods, in the order the summary lists
+/// them.
+fn mod_messages(g: &mut SchemaGenerator) -> Vec<Entry> {
+    use crate::modwire::{
+        CommandRun, EditResolved, Initialize, Log, QuestionAnswered, SettingsChanged, Shutdown,
+        StatusSet, ToolCall, ViewClose, ViewEventCall, ViewOpen, ViewRender,
+    };
+    let (to_mod, to_coqod) = ("coqod→mod", "mod→coqod");
+    vec![
+        request::<Initialize>(
+            g,
+            to_mod,
+            "The first message. Answer `{ api: 1 }` within 10 s, then make your own calls.",
+        ),
+        request::<Shutdown>(
+            g,
+            to_mod,
+            "Answer `{}` within 2 s; then stdin closes and the process group is stopped.",
+        ),
+        notification::<SettingsChanged>(
+            g,
+            to_mod,
+            "The user changed a setting: every setting again, as in `initialize`.",
+        ),
+        notification::<ViewOpen>(
+            g,
+            to_mod,
+            "A window shows one of the mod's views: send `view/render` for `instance`, now and on every change. Sent again after a restart.",
+        ),
+        notification::<ViewClose>(g, to_mod, "No window shows the instance any more."),
+        request::<ViewEventCall>(
+            g,
+            to_mod,
+            "The user clicked, submitted or changed something in a view. Answer within 10 s, with one action or none (never `event` or `command`).",
+        ),
+        request::<CommandRun>(
+            g,
+            to_mod,
+            "The user ran one of the manifest's commands. Answer within 30 s, with one action or none.",
+        ),
+        request::<ToolCall>(
+            g,
+            to_mod,
+            "An agent called one of the manifest's tools; `args` match its `input_schema`. Answer within 120 s.",
+        ),
+        notification::<QuestionAnswered>(
+            g,
+            to_mod,
+            "With `questions.write`: the user answered or dismissed one of the mod's questions.",
+        ),
+        notification::<EditResolved>(
+            g,
+            to_mod,
+            "With `edits.propose`: one of the mod's proposals is no longer open.",
+        ),
+        notification::<builtin::Event>(g, to_mod, "One event of a subscription."),
+        notification::<builtin::SubscriptionEnded>(
+            g,
+            to_mod,
+            "Coqo ended a subscription (a closed workspace, a finished search; `RESUME_GAP` when the mod fell behind: subscribe again with `since`).",
+        ),
+        notification::<ViewRender>(
+            g,
+            to_coqod,
+            "The instance's whole tree, and a tab's title. The latest wins, at most one per 50 ms.",
+        ),
+        notification::<StatusSet>(
+            g,
+            to_coqod,
+            "What one of the manifest's status items shows; `text: \"\"` hides it. Cleared when the process stops.",
+        ),
+        notification::<Log>(g, to_coqod, "A line for the mod's log in Settings → Mods."),
+        request::<builtin::Subscribe>(
+            g,
+            to_coqod,
+            "Subscribe to one of the topics below (with its permission); events arrive as `coqo/event`.",
+        ),
+        request::<builtin::Unsubscribe>(g, to_coqod, "Stop a subscription."),
+    ]
+}
+
+/// The first sentence of `text`, on one line.
+fn first_sentence(text: &str) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match text.find(". ") {
+        Some(end) => text[..=end].to_owned(),
+        None => text,
+    }
+}
+
+/// `protocol/md/coqo-mod.md`, served to agents as `coqo://mods/protocol.md`
+/// (#1027): what a mod sees, small enough to read whole. Each message,
+/// method and topic with its permission, doc and shapes, then every type
+/// they use, one line each and without docs (`coqo-mod.ts` has them); a
+/// type only one shape uses is written in place.
+fn mod_summary(mod_defs: &Map<String, Value>, api: &[ModApiEntry]) -> String {
+    use crate::message::codes::{INVALID_PARAMS, METHOD_NOT_FOUND};
+    use crate::methods::codes::{MOD_BUSY, MOD_FORBIDDEN};
+    use crate::modview::{MAX_DEPTH, MAX_NODES, MAX_TREE_BYTES};
+    use crate::modwire::{MAX_EVENT_ID_BYTES, MAX_LINE_BYTES};
+
+    let mut g = SchemaSettings::draft2020_12().into_generator();
+    let messages = mod_messages(&mut g);
+    let mut defs = mod_defs.clone();
+    for (name, schema) in g.take_definitions(true) {
+        let schema = canonical(schema);
+        match defs.get(&name) {
+            Some(own) => assert_eq!(
+                own, &schema,
+                "`{name}` means two things in the mod summary; rename one"
+            ),
+            None => {
+                defs.insert(name, schema);
+            }
+        }
+    }
+    let defs = canonical(Value::Object(defs));
+    let defs = defs.as_object().unwrap();
+
+    // How often each type is named; one named once, as a whole params or
+    // result, is written there instead of under Types.
+    let mut named = Vec::new();
+    for e in messages.iter().chain(api.iter().map(|a| &a.entry)) {
+        refs(&e.params, &mut named);
+        refs(e.result.as_ref().unwrap_or(&Value::Null), &mut named);
+    }
+    defs.values().for_each(|d| refs(d, &mut named));
+    let mut inlined = std::collections::BTreeSet::new();
+    let mut shape = |schema: &Value| -> String {
+        let only_ref = schema
+            .as_object()
+            .filter(|o| o.len() == 1)
+            .and_then(|o| o.get("$ref"))
+            .and_then(Value::as_str)
+            .and_then(|r| r.strip_prefix("#/$defs/"));
+        if let Some(name) = only_ref {
+            let def = &defs[name];
+            if named.iter().filter(|n| *n == name).count() == 1 && def.get("properties").is_some() {
+                inlined.insert(name.to_owned());
+                return ts_compact(def);
+            }
+        }
+        ts_compact(&canonical(schema.clone()))
+    };
+
+    let mut out = String::new();
+    let _ = write!(
+        out,
+        "# The Coqo mod protocol, in brief\n\n\
+         <!-- Generated from crates/protocol by `COQO_BLESS=1 cargo test -p coqo-protocol schema`. Do not edit. -->\n\n\
+         What a mod and the Coqo this ships with say to each other: every message, every method and topic a mod may use \
+         with the permission it needs, and every type they use. The authoring guide explains them \
+         (`coqo://mods/guide.md`); each field's own doc is in `protocol/ts/coqo-mod.ts` in Coqo's source. \
+         Shapes are TypeScript: a field `x?:` may be absent or null.\n\n\
+         **Wire.** JSON-RPC 2.0 on stdin and stdout, one message per line, at most {} MiB a line; \
+         nothing else on stdout. Answer every request, `{METHOD_NOT_FOUND}` for one you don't handle. \
+         Errors a mod gets: `MOD_FORBIDDEN` ({MOD_FORBIDDEN}: not granted, or a path refused), \
+         `MOD_BUSY` ({MOD_BUSY}: a limit), `INVALID_PARAMS` ({INVALID_PARAMS}), and each method's own. \
+         A view tree is at most {} MiB, {MAX_NODES} nodes and {MAX_DEPTH} levels deep; an event id at most {MAX_EVENT_ID_BYTES} bytes.\n",
+        MAX_LINE_BYTES / (1024 * 1024),
+        MAX_TREE_BYTES / (1024 * 1024),
+    );
+    for (title, direction) in [("Coqo → mod", "coqod→mod"), ("Mod → Coqo", "mod→coqod")] {
+        let _ = write!(out, "\n## {title}\n\n");
+        for e in messages.iter().filter(|e| e.direction == direction) {
+            let _ = write!(out, "- `{}` ({}): {}\n  ", e.name, e.kind, e.doc);
+            match &e.result {
+                Some(r) => {
+                    let (p, r) = (shape(&e.params), shape(r));
+                    let _ = writeln!(out, "`{p}` → `{r}`");
+                }
+                None => {
+                    let _ = writeln!(out, "`{}`", shape(&e.params));
+                }
+            }
+        }
+    }
+    out.push_str(
+        "\n## Methods\n\nRequests a mod sends, each with the permission it needs: `params` → `result`.\n\n",
+    );
+    for a in api.iter().filter(|a| a.entry.kind == "request") {
+        let e = &a.entry;
+        let (p, r) = (shape(&e.params), shape(e.result.as_ref().unwrap()));
+        let _ = writeln!(
+            out,
+            "- `{}` (`{}`): {}\n  `{p}` → `{r}`",
+            e.name,
+            a.permission,
+            first_sentence(e.doc)
+        );
+    }
+    out.push_str(
+        "\n## Topics\n\n`coqo/subscribe { topic, params }`, each with the permission it needs: `params`, then each `coqo/event`'s `event`.\n\n",
+    );
+    for a in api.iter().filter(|a| a.entry.kind == "topic") {
+        let e = &a.entry;
+        let (p, r) = (shape(&e.params), shape(e.result.as_ref().unwrap()));
+        let _ = writeln!(
+            out,
+            "- `{}` (`{}`): {}\n  `{p}`, events `{r}`",
+            e.name,
+            a.permission,
+            first_sentence(e.doc)
+        );
+    }
+    out.push_str("\n## Types\n\n```ts\n");
+    for (name, schema) in defs {
+        if inlined.contains(name) {
+            continue;
+        }
+        // A union of objects (a view node, an action): one variant a line.
+        let variants = ["oneOf", "anyOf"]
+            .iter()
+            .find_map(|k| schema.get(*k).and_then(Value::as_array))
+            .filter(|_| schema.get("properties").is_none());
+        match variants {
+            Some(vs) if vs.len() > 1 && vs.iter().any(|v| v.get("properties").is_some()) => {
+                let _ = writeln!(out, "type {name} =");
+                for v in vs {
+                    let _ = writeln!(out, "  | {}", ts_compact(v));
+                }
+                out.pop();
+                out.push_str(";\n");
+            }
+            _ => {
+                let _ = writeln!(out, "type {name} = {};", ts_compact(schema));
+            }
+        }
+    }
+    out.push_str("```\n");
+    out
+}
+
+#[test]
+fn the_mod_summary_is_whole_and_small() {
+    use crate::modapi::ALLOWLIST;
+    let (_, defs, api) = mod_schema();
+    let summary = mod_summary(&defs, &api);
+    // Small enough for an agent to read whole (#1027).
+    assert!(summary.len() < 30 * 1024, "{} bytes", summary.len());
+    // Every allowlisted method and topic, with its permission.
+    for allowed in ALLOWLIST {
+        let line = format!("- `{}` (`{}`): ", allowed.name, allowed.permission);
+        assert!(summary.contains(&line), "the summary lacks {line}");
+    }
+    // Every stdio message.
+    let mut g = SchemaSettings::draft2020_12().into_generator();
+    for m in mod_messages(&mut g) {
+        let line = format!("- `{}` ({}): ", m.name, m.kind);
+        assert!(summary.contains(&line), "the summary lacks {line}");
+    }
+    // Every type it names is written out.
+    let code: String = summary
+        .lines()
+        .filter(|l| l.starts_with("  `") || l.starts_with("type ") || l.starts_with("  | "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut names: Vec<&str> = code
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| w.starts_with(|c: char| c.is_ascii_uppercase()))
+        .filter(|w| !["Record", "Array"].contains(w))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    for name in names {
+        assert!(
+            summary.contains(&format!("\ntype {name} =")),
+            "`{name}` is named but not written out"
+        );
+    }
 }
 
 #[test]

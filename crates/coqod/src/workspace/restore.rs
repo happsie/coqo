@@ -21,6 +21,7 @@
 //! and the delete's result says why.
 
 use std::collections::VecDeque;
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -33,6 +34,7 @@ use coqo_protocol::methods::codes;
 use super::error;
 use super::fs::Roots;
 use super::ops::{self, Trash};
+use crate::confined::{self, Dir, Limit};
 
 /// The largest entry (all its files) Coqo keeps a copy of.
 pub const COPY_LIMIT: u64 = 16 * 1024 * 1024;
@@ -169,6 +171,26 @@ fn move_back(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// [`move_back`] into `name` of the folder `dir` (a confined entry's,
+/// #1072): moved there by `renameat`, or copied beneath the handle across
+/// file systems. `from` is Coqo's own.
+fn move_back_into(from: &Path, dir: &Dir, name: &OsStr) -> io::Result<()> {
+    let (Some(parent), Some(from_name)) = (from.parent(), from.file_name()) else {
+        return Err(io::Error::other("nothing to restore from"));
+    };
+    let source = confined::open_own_dir(parent)?;
+    match source.rename(from_name, dir, name) {
+        Err(e) if e.raw_os_error() == Some(nix::errno::Errno::EXDEV as i32) => {
+            if !confined::copy(&source, from_name, dir, name, &mut Limit::none())? {
+                let _ = dir.remove_all(name);
+                return Err(io::Error::other("too many entries to copy back"));
+            }
+            source.remove_all(from_name)
+        }
+        other => other,
+    }
+}
+
 impl Restores {
     /// Copies go in `dir` (emptied now), kept when `copies` is set.
     pub fn new(dir: PathBuf, copies: bool) -> Self {
@@ -235,10 +257,21 @@ impl Restores {
         }
         // A copy first, where the trash can't give it back.
         let copy = if self.copies && fs::symlink_metadata(&entry.path).is_ok() {
-            let copy = self.dir.join(token());
+            let name = token();
+            let copy = self.dir.join(&name);
             let (mut budget, mut entries) = (COPY_LIMIT, 0);
-            let made = fs::create_dir_all(&self.dir)
-                .and_then(|()| copy_tree(&entry.path, &copy, &mut budget, &mut entries));
+            let made = fs::create_dir_all(&self.dir).and_then(|()| match &entry.dir {
+                // Read beneath the entry's folder, following nothing.
+                Some(dir) => {
+                    let mut limit = Limit {
+                        bytes: COPY_LIMIT,
+                        entries: COPY_ENTRIES,
+                    };
+                    let undo = confined::open_own_dir(&self.dir)?;
+                    confined::copy(dir, entry.name(), &undo, OsStr::new(&name), &mut limit)
+                }
+                None => copy_tree(&entry.path, &copy, &mut budget, &mut entries),
+            });
             match made {
                 Ok(true) => Some(copy),
                 Ok(false) => {
@@ -320,10 +353,14 @@ impl Restores {
             return Err(error::exists(&entry.rel()));
         }
         let restored = match &entries[i].source {
-            Source::Copy(from) | Source::Folder(from) => {
-                move_back(from, &entry.path).map_err(|e| error::io(entry.rel(), &e))
+            Source::Copy(from) | Source::Folder(from) => match &entry.dir {
+                Some(dir) => move_back_into(from, dir, entry.name()),
+                None => move_back(from, &entry.path),
             }
-            Source::Os { after } => os_restore(&entry.path, *after, &name),
+            .map_err(|e| error::io(entry.rel(), &e)),
+            Source::Os { after } => {
+                ops::still_there(&entry).and_then(|()| os_restore(&entry.path, *after, &name))
+            }
         };
         restored?;
         entries.remove(i);

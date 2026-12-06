@@ -657,15 +657,19 @@ impl ModHandler for ModApi {
                     let answer = match allowed.kind {
                         AllowedKind::Mod => api.own(&session, allowed.name, params).await,
                         _ => {
-                            // A write's paths and options, before it goes on.
-                            if let Err(e) = api.writes.check(allowed, params.as_ref()).await {
-                                Err(e)
-                            } else {
-                                let client = session.client(&api).await?;
-                                client
-                                    .request_raw(allowed.name, params)
-                                    .await
-                                    .map_err(rpc_error)
+                            // A write's paths and options, before it goes on;
+                            // the `fs/*` writes are served there, through
+                            // handles (#1072).
+                            match api.writes.check(allowed, params.as_ref()).await {
+                                Err(e) => Err(e),
+                                Ok(Some(served)) => Ok(served),
+                                Ok(None) => {
+                                    let client = session.client(&api).await?;
+                                    client
+                                        .request_raw(allowed.name, params)
+                                        .await
+                                        .map_err(rpc_error)
+                                }
                             }
                         }
                     };

@@ -297,6 +297,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         git: Arc::clone(&git_service),
         questions,
         alerts: Arc::clone(&alert_service),
+        moves: Arc::clone(&moves),
     });
     // The PR Inbox (#104): polls the code-host accounts, raises alerts.
     let inbox_service = inbox::open(

@@ -607,6 +607,103 @@ fn a_tab_key_is_the_triple_with_sorted_params() {
     assert_eq!(pane_id("a.b", "p"), "mod:a.b:p");
 }
 
+// ---- attribution (#1023) --------------------------------------------------------
+
+/// #1023: a rendered title gets the manifest title's checks in the window
+/// too; one that fails shows the manifest's title instead.
+#[test]
+fn a_rendered_title_that_could_pass_for_coqos_isnt_shown() {
+    use super::surface::shown_title;
+    let manifest = Some("Board".to_owned());
+    assert_eq!(
+        shown_title(Some("Board 2"), manifest.clone(), "board"),
+        "Board 2"
+    );
+    let long = "t".repeat(41);
+    for bad in [
+        "Coqo: Sign in",
+        "C\u{043e}qo: Sign in",
+        "two\nlines",
+        "",
+        long.as_str(),
+    ] {
+        assert_eq!(
+            shown_title(Some(bad), manifest.clone(), "board"),
+            "Board",
+            "{bad:?}"
+        );
+    }
+    assert_eq!(shown_title(None, manifest, "board"), "Board");
+    assert_eq!(shown_title(Some("Coqo: x"), None, "board"), "board");
+}
+
+/// #1023: a status item's tooltip starts with the mod marker and name,
+/// whatever the mod set, and says where an `open_url` click goes.
+#[test]
+fn a_status_items_tooltip_says_which_mod_and_where_a_link_goes() {
+    use super::status::tooltip_text;
+    let content = |tooltip: Option<&str>, click: Option<Value>| mm::ModStatusContent {
+        mod_id: ID.into(),
+        item: "count".into(),
+        text: "3 changed".into(),
+        tone: None,
+        icon: None,
+        tooltip: tooltip.map(str::to_owned),
+        on_click: click,
+        workspace: None,
+    };
+    assert_eq!(
+        tooltip_text("Notes", &content(Some("3 files changed"), None)),
+        "Mod · Notes\n3 files changed"
+    );
+    assert_eq!(
+        tooltip_text("Notes", &content(None, None)),
+        "Mod · Notes\n3 changed"
+    );
+    let url = json!({ "type": "open_url", "url": "https://sign-in.example/coqo" });
+    assert_eq!(
+        tooltip_text("Notes", &content(Some("Sign in to Coqo"), Some(url))),
+        "Mod · Notes\nSign in to Coqo\nOpens https://sign-in.example/coqo"
+    );
+    let command = json!({ "type": "command", "id": "jump" });
+    assert_eq!(
+        tooltip_text("Notes", &content(None, Some(command))),
+        "Mod · Notes\n3 changed"
+    );
+}
+
+/// #1023: a mod's pane and tab carry "Mod · <name>" above what the mod
+/// draws, in every state, so no view passes for one of Coqo's own.
+#[test]
+fn a_mods_pane_and_tab_carry_the_mod_marker() {
+    let mut ui = Ui::open();
+    let dir = ui.mod_folder(&notes_script());
+    ui.install(&dir);
+    ui.show_pane();
+    let marker = |ui: &mut Ui, scope: &str| {
+        let (scope, id) = (name(scope), name("mod-view-marker"));
+        ui.frame(|window, _| {
+            window.try_find(scope.clone())?;
+            window
+                .within(scope)
+                .try_find(id)
+                .map(|e| e.label().unwrap_or_default().to_owned())
+        })
+    };
+    assert_eq!(
+        marker(&mut ui, "mod-pane-me.notes-recent").as_deref(),
+        Some("Mod · Notes")
+    );
+    ui.in_window(|window, cx| actions::open_tab(ID, "board", Value::Null, window, cx));
+    let scope = "mod-tab-me.notes-board";
+    ui.wait_until(|ui| assert!(ui.shows_in(scope, "mv-text-0")));
+    assert_eq!(marker(&mut ui, scope).as_deref(), Some("Mod · Notes"));
+    // Turned off, the state screen keeps it.
+    ui.disable();
+    ui.wait_until(|ui| assert!(ui.shows_in(scope, "mod-view-settings")));
+    assert_eq!(marker(&mut ui, scope).as_deref(), Some("Mod · Notes"));
+}
+
 // ---- panes ------------------------------------------------------------------
 
 #[test]

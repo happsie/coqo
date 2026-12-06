@@ -24,6 +24,7 @@ use futures_util::StreamExt as _;
 use serde_json::{Value, json};
 
 use super::host::{fast_restarts, log_until, scripted, turn_on};
+use super::limits::{fifo, go_ahead};
 use super::{Daemon, Env, MANIFEST, TIMEOUT, code, test_host};
 
 type View = Subscription<mm::View>;
@@ -193,6 +194,42 @@ async fn windows_on_one_view_share_an_instance_and_the_last_one_closes_it() {
         [json!({ "instance": ready.instance })]
     );
     drop(c);
+    d.stop().await;
+}
+
+/// #1023: a rendered title gets the manifest title's checks. One that
+/// starts with "Coqo:", has a line break or is over 40 characters isn't
+/// passed on (the tree still is), and the mod's log says why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rendered_title_that_could_pass_for_coqos_is_refused() {
+    let env = Env::new();
+    let tree = json!({ "type": "text", "text": "hello" });
+    let dir = scripted(
+        &env,
+        "notes",
+        &script(json!({ "tree": tree, "title": "Coqo: Sign in" })),
+    );
+    let d = env.start().await;
+    turn_on(&d, &dir).await;
+    let mut view = open(&d, "me.notes", "notes", ViewKind::Tab, "ws-1", Value::Null)
+        .await
+        .unwrap();
+    let ready = until(&mut view, ViewState::Ready).await;
+    assert_eq!(ready.tree, Some(tree));
+    assert_eq!(ready.title, None, "the title isn't passed on");
+    let log = log_until(&d, "me.notes", |l| {
+        l.iter().any(|l| l.text.starts_with("Refused the title"))
+    })
+    .await;
+    let line = log
+        .iter()
+        .find(|l| l.text.starts_with("Refused the title"))
+        .unwrap();
+    assert_eq!(
+        (line.source, line.level),
+        (ModLogSource::Coqo, Some(LogLevel::Warn))
+    );
+    assert!(line.text.contains("Coqo:"), "{}", line.text);
     d.stop().await;
 }
 
@@ -390,6 +427,40 @@ async fn events_and_commands_reach_the_mod_and_bring_its_action_back() {
         code(&command(&d, "me.acts", "open").await),
         Some(mcodes::MOD_NOT_RUNNING)
     );
+    d.stop().await;
+}
+
+/// The palette and the keys offer a mod's commands from the moment it is
+/// on, so a command for a mod that is still starting waits for its
+/// handshake, and one that stops starting is refused then, not at the
+/// timeout (#1041).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_waits_for_a_mod_that_is_starting() {
+    let env = Env::new();
+    let gate = fifo(&env, "gate");
+    let action = json!({ "type": "open_url", "url": "https://deploys.example/1041" });
+    let late =
+        json!([{ "pauseUntil": gate }, { "initialize": 1 }, { "views": { "action": action } }]);
+    let dir = scripted(&env, "late", &late);
+    let d = env.start().await;
+    turn_on(&d, &dir).await;
+    // Held before its handshake: starting until the go-ahead.
+    assert_eq!(d.only().await.state, ModState::Starting);
+    let (answer, ()) = tokio::join!(command(&d, "me.late", "open"), async {
+        go_ahead(gate.clone());
+    });
+    assert_eq!(answer.unwrap().action, Some(action));
+
+    // Turned off while it starts: the waiting command is refused at once.
+    d.restart("me.late").await.unwrap();
+    assert_eq!(d.only().await.state, ModState::Starting);
+    let (answer, off) = tokio::join!(
+        tokio::time::timeout(TIMEOUT, command(&d, "me.late", "open")),
+        d.disable("me.late"),
+    );
+    off.unwrap();
+    let answer = answer.expect("refused before the command timeout");
+    assert_eq!(code(&answer), Some(mcodes::MOD_NOT_RUNNING));
     d.stop().await;
 }
 

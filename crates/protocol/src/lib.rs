@@ -67,6 +67,7 @@ pub mod message;
 pub mod method;
 pub mod methods;
 pub mod modapi;
+pub mod modref;
 pub mod modview;
 pub mod modwire;
 pub mod secret;

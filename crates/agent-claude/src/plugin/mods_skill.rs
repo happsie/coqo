@@ -272,8 +272,25 @@ fn the_mods_skill_triggers_on_mods_and_teaches_the_loop() {
         assert!(description.contains(words), "{words}: {description}");
     }
 
-    // The reference it points at, and the files it names, ship.
-    assert!(skill.contains("docs/mods/README.md"));
+    // The reference it points at: the resources Coqo serves first (#1027),
+    // then the same files in Coqo's source; and the files it names ship.
+    for uri in [
+        coqo_protocol::modref::GUIDE_URI,
+        coqo_protocol::modref::PROTOCOL_URI,
+    ] {
+        assert!(skill.contains(&format!("**`{uri}`**")), "{uri}");
+    }
+    assert!(
+        skill.find("coqo://mods/guide.md") < skill.find("raw.githubusercontent.com"),
+        "the resources come before the URLs"
+    );
+    for source in ["docs/mods/README.md", "protocol/md/coqo-mod.md"] {
+        assert!(skill.contains(source), "{source}");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(source);
+        assert!(path.is_file(), "{source} doesn't exist");
+    }
     for reference in ["references/starter.js", "references/ticket-mod.md"] {
         assert!(skill.contains(reference), "{reference}");
         let path = format!("skills/{MODS_SKILL}/{reference}");

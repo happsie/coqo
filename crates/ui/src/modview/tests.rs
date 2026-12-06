@@ -1268,3 +1268,19 @@ fn mods_screenshots() {
         }
     }
 }
+
+/// #1023: a button or row whose click opens a URL says where in its
+/// tooltip, so a view's link never hides where it leads.
+#[test]
+fn an_open_url_click_shows_its_url_in_the_tooltip() {
+    use super::draw::link_tip;
+    let url = ViewAction::OpenUrl {
+        url: "https://sign-in.example/coqo".into(),
+    };
+    assert_eq!(
+        link_tip(Some(&url)).as_deref(),
+        Some("Opens https://sign-in.example/coqo")
+    );
+    assert_eq!(link_tip(Some(&ViewAction::Event { id: "e".into() })), None);
+    assert_eq!(link_tip(None), None);
+}

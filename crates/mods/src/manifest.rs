@@ -532,8 +532,6 @@ const TOP_KEYS: &[&str] = &[
     "settings",
 ];
 
-/// Checks every field; `None` when a required one is missing or wrong (the
-/// caller drops the result whenever an error was recorded).
 /// Names a mod may not take (ignoring case, spacing and punctuation), so
 /// its alerts and entries can't pass for Coqo's or an agent's.
 const RESERVED_NAMES: &[&str] = &[
@@ -553,6 +551,139 @@ const RESERVED_NAMES: &[&str] = &[
     "aider",
 ];
 
+/// The names of Coqo's core alert sources (coqod's `alerts::CORE_SOURCES`;
+/// a coqod test keeps the two in step). A mod's alert source is titled with
+/// the mod's name, so a mod can't take one of these (#1023).
+pub const CORE_ALERT_SOURCE_NAMES: &[&str] = &[
+    "Permission requests",
+    "Skeleton reviews",
+    "Questions",
+    "Blocked agents",
+    "Agent errors",
+    "Finished turns",
+    "Proposed changes",
+    "Review requests",
+    "CI failures",
+    "Approvals and change requests",
+    "Comments and reviews",
+];
+
+/// The longest title of a tab or pane, in the manifest or rendered.
+pub const MAX_VIEW_TITLE: usize = 40;
+
+/// How `s` looks, two ways: the UTS #39 confusable skeleton of `s`
+/// lowercased, and of `s`'s skeleton lowercased. The first reads `Сlaude`
+/// (a Cyrillic С), `Gemini CLI` and `C0qo` as `claude`, `gemini cli` and
+/// `coqo`; the second also catches an upper-case look-alike of a lower-case
+/// letter, `CIaude` with a capital I.
+fn looks(s: &str) -> [String; 2] {
+    let skeleton = |s: &str| -> String { unicode_security::skeleton(s).collect() };
+    [
+        skeleton(&s.to_lowercase()),
+        skeleton(&skeleton(s).to_lowercase()),
+    ]
+}
+
+/// The letters and digits of how `s` looks ([`looks`]).
+fn looks_squeezed(s: &str) -> [String; 2] {
+    looks(s).map(|l| l.chars().filter(|c| c.is_alphanumeric()).collect())
+}
+
+/// Whether `a` and `b` look alike ([`looks_squeezed`]).
+fn look_alike(a: &str, b: &str) -> bool {
+    let (a, b) = (looks_squeezed(a), looks_squeezed(b));
+    a.iter().any(|a| !a.is_empty() && b.contains(a))
+}
+
+/// Whether `c` changes how the text around it shows without showing
+/// itself: a bidi control or an invisible character.
+pub fn is_hidden(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+/// Whether `name` mixes scripts (UTS #39 mixed-script detection): one
+/// script is fine (common characters like spaces and digits go with any),
+/// and so is Latin with Han, Kana or Hangul, how such names are written.
+fn mixes_scripts(name: &str) -> bool {
+    use unicode_security::MixedScript as _;
+    use unicode_security::mixed_script::AugmentedScriptSet;
+    if name.is_single_script() {
+        return false;
+    }
+    let latin = AugmentedScriptSet::for_char('a');
+    let rest: String = name
+        .chars()
+        .filter(|&c| {
+            let mut set = AugmentedScriptSet::for_char(c);
+            set.intersect_with(latin);
+            set.is_empty()
+        })
+        .collect();
+    let set = AugmentedScriptSet::for_str(&rest);
+    !(set.hanb || set.jpan || set.kore)
+}
+
+/// Why `name` can't be a mod's name, if it can't: it is, or looks like, a
+/// name of Coqo, an agent or one of Coqo's alert sources (ignoring case,
+/// spacing and punctuation), or it mixes scripts. A mod's name is shown on
+/// its alerts, its views and in the mod list, so it mustn't pass for any of
+/// those (#995, #1023).
+pub fn reserved_name_problem(name: &str) -> Option<String> {
+    if let Some(reserved) = RESERVED_NAMES.iter().find(|r| look_alike(name, r)) {
+        return Some(format!(
+            "must not be `{reserved}` or look like it, a name of Coqo or an agent"
+        ));
+    }
+    if let Some(reserved) = CORE_ALERT_SOURCE_NAMES.iter().find(|r| look_alike(name, r)) {
+        return Some(format!(
+            "must not be `{reserved}` or look like it, the name of Coqo's own alerts"
+        ));
+    }
+    if mixes_scripts(name) {
+        return Some("must be in one script: it mixes scripts, like Latin with Cyrillic".into());
+    }
+    None
+}
+
+/// Why `title` can't be the title of a tab or pane of at most `max`
+/// characters, in the manifest or rendered, if it can't: one line without
+/// hidden characters, 1 to `max` characters, and not starting with `Coqo:`
+/// (or a look-alike of it), which is Coqo's own.
+pub fn title_problem(title: &str, max: usize) -> Option<String> {
+    if title.chars().any(char::is_control) {
+        return Some("must be one line".into());
+    }
+    if title.chars().any(is_hidden) {
+        return Some("must not contain bidi or invisible characters".into());
+    }
+    let n = title.chars().count();
+    if !(1..=max).contains(&n) {
+        return Some(format!("must be 1 to {max} characters"));
+    }
+    let [coqo, _] = looks("coqo:");
+    if looks(title).iter().any(|l| {
+        l.chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .starts_with(&coqo)
+    }) {
+        return Some("must not start with `Coqo:`, which is Coqo's own".into());
+    }
+    None
+}
+
+/// Checks every field; `None` when a required one is missing or wrong (the
+/// caller drops the result whenever an error was recorded).
 fn check(ck: &mut Ck, t: &Table) -> Option<Manifest> {
     let api = check_api(ck, t);
     if api.is_some_and(|api| api > *SUPPORTED_API.end()) {
@@ -672,6 +803,13 @@ fn check_run(ck: &mut Ck, t: &Table) -> Option<Vec<String>> {
                     Value::String(s) if s.contains('\0') => {
                         ck.error(field, "must not contain a NUL character");
                     }
+                    Value::String(s) if s.chars().any(|c| c.is_control() || is_hidden(c)) => {
+                        ck.error(
+                            field,
+                            "must not contain control, bidi or invisible characters, which \
+                             could hide what runs",
+                        );
+                    }
                     Value::String(s) if i == 0 && s.trim().is_empty() => {
                         ck.error(field, "must name a program");
                     }
@@ -746,7 +884,7 @@ fn check_tabs(ck: &mut Ck, t: &Table) -> Vec<Tab> {
     for (path, tab) in ck.tables(t, "tabs") {
         ck.unknown_keys(tab, &path, &["id", "title", "icon"]);
         let id = ck.item_id(tab, &path, &mut ids);
-        let title = ck.title(tab, &path, 40);
+        let title = ck.title(tab, &path, MAX_VIEW_TITLE);
         let icon = ck.icon(tab, &path);
         if let (Some(id), Some(title)) = (id, title) {
             tabs.push(Tab { id, title, icon });
@@ -761,7 +899,7 @@ fn check_panes(ck: &mut Ck, t: &Table) -> Vec<Pane> {
     for (path, pane) in ck.tables(t, "panes") {
         ck.unknown_keys(pane, &path, &["id", "title", "order", "icon"]);
         let id = ck.item_id(pane, &path, &mut ids);
-        let title = ck.title(pane, &path, 40);
+        let title = ck.title(pane, &path, MAX_VIEW_TITLE);
         let order = ck.order(pane, &path);
         let icon = ck.icon(pane, &path);
         if let (Some(id), Some(title)) = (id, title) {
@@ -1060,14 +1198,8 @@ impl Ck {
     fn title(&mut self, t: &Table, path: &str, max: usize) -> Option<String> {
         let field = format!("{path}.title");
         let title = self.string(t, "title", &field, true)?;
-        self.line(&title, &field, 1..=max);
-        let squeezed: String = title
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .flat_map(char::to_lowercase)
-            .collect();
-        if squeezed.starts_with("coqo:") {
-            self.error(&field, "must not start with `Coqo:`, which is Coqo's own");
+        if let Some(problem) = title_problem(&title, max) {
+            self.error(&field, problem);
         }
         Some(title)
     }
@@ -1101,31 +1233,22 @@ impl Ck {
         Some(icon)
     }
 
-    /// A mod's `name` is shown on its alerts and in the mod list, so it
-    /// mustn't pass for Coqo or an agent: an error for one of
-    /// [`RESERVED_NAMES`] (ignoring case, spacing and punctuation), a
-    /// warning for a name that starts with one.
+    /// A mod's `name` is shown on its alerts, its views and in the mod
+    /// list, so it mustn't pass for Coqo, an agent or Coqo's own alerts: an
+    /// error for [`reserved_name_problem`], a warning for a name that
+    /// starts with one of [`RESERVED_NAMES`] (by how it looks).
     fn reserved_name(&mut self, name: &str) {
-        let words: Vec<String> = name
+        if let Some(problem) = reserved_name_problem(name) {
+            self.error("name", problem);
+            return;
+        }
+        let words: Vec<&str> = name
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| !w.is_empty())
-            .map(str::to_lowercase)
             .collect();
-        if words.is_empty() {
-            return;
-        }
-        let joined = words.concat();
-        if let Some(reserved) = RESERVED_NAMES.iter().find(|r| r.replace(' ', "") == joined) {
-            self.error(
-                "name",
-                format!("must not be `{reserved}`, a name of Coqo or an agent"),
-            );
-            return;
-        }
-        let starts = RESERVED_NAMES.iter().find(|r| {
-            let r = r.replace(' ', "");
-            (1..words.len()).any(|n| words[..n].concat() == r)
-        });
+        let starts = RESERVED_NAMES
+            .iter()
+            .find(|r| (1..words.len()).any(|n| look_alike(&words[..n].concat(), r)));
         if let Some(reserved) = starts {
             self.warn(
                 "name",
