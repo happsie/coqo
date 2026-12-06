@@ -357,6 +357,13 @@ impl Navigator {
         self.busy.is_some()
     }
 
+    /// Whether a request is still in flight, whether or not the chip shows
+    /// yet: a test waits for its answer rather than judging the click early.
+    #[cfg(test)]
+    pub fn is_asking(&self) -> bool {
+        self._request.is_some()
+    }
+
     /// Ask where `kind` of the symbol at `origin` is, and go there. A
     /// definition asked on the symbol's own declaration shows its usages
     /// (#1036): the only one is gone to, several are picked from.
