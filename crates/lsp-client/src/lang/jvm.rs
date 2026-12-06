@@ -57,7 +57,9 @@
 //!     Kotlin uses come from kotlin-lsp: at the Kotlin declaration itself,
 //!     or, for a Java declaration, at a Kotlin use of it that kotlin-lsp
 //!     resolves to that declaration. From Kotlin, a Java declaration's uses
-//!     come from JDT LS.
+//!     come from JDT LS. JDT LS's own references in Kotlin class files are
+//!     left out (#1074): a class file names no place in the Kotlin source,
+//!     and kotlin-lsp lists those uses where they are.
 //!   - *Kotlin implementations of Java types and methods,* which JDT LS
 //!     cannot see before a compile, come from kotlin-lsp in the same way,
 //!     and a Java method's Kotlin overrides from those implementations.
@@ -1263,12 +1265,13 @@ fn doc_ref(workspace: &str, path: &Path) -> DocRef {
 }
 
 /// Add `more` to `out`, without places it already has (the same file and
-/// start: two servers' ranges for one place can differ in length).
+/// start: two servers' ranges for one place can differ in length, and
+/// their URIs for one file in spelling).
 fn merge(out: &mut Vec<Location>, more: impl IntoIterator<Item = Location>) {
     for l in more {
         if !out
             .iter()
-            .any(|o| o.uri == l.uri && o.range.start == l.range.start)
+            .any(|o| (o.uri == l.uri || o.target == l.target) && o.range.start == l.range.start)
         {
             out.push(l);
         }
@@ -1768,13 +1771,24 @@ impl Mixed {
         let Some(token) = ident_at(line, at.col as usize).map(str::to_owned) else {
             return result;
         };
-        // Class files of Kotlin classes, as their Kotlin source.
+        // Class files of Kotlin classes, as their Kotlin source: the
+        // declaration the request is about. A reference in one is a use (JDT
+        // LS reads the Kotlin classes as a library and finds every use of a
+        // Java symbol in them), and the class file can't say where in the
+        // source it is; mapped to a declaration it would list `class Cart`
+        // as a use of `Money` (#1074). Kotlin's uses are kotlin-lsp's to
+        // say, below.
+        let references = matches!(route, NavRoute::References { .. });
         let (r2, roots2, token2) = (root.clone(), roots.clone(), token.clone());
         let locations = std::mem::take(&mut result.locations);
         let mapped = tokio::task::spawn_blocking(move || {
             locations
                 .into_iter()
-                .map(|l| class_to_source(&roots2, &r2, &l, &token2).unwrap_or(l))
+                .filter_map(|l| match class_to_source(&roots2, &r2, &l, &token2) {
+                    Some(_) if references => None,
+                    Some(source) => Some(source),
+                    None => Some(l),
+                })
                 .collect::<Vec<_>>()
         })
         .await

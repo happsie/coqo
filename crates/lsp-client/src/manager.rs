@@ -1923,6 +1923,10 @@ impl LspManager {
                     // Servers without declarations are asked for the
                     // definition.
                     Err(e) if e.code == codes::LSP_UNSUPPORTED => definition,
+                    // So is one that knows no declaration there (#1074):
+                    // JDT LS has none for a declaration itself, and the
+                    // definition says that it is one.
+                    Ok(r) if r.locations.is_empty() && r.problems.is_empty() => definition,
                     r => return r,
                 }
             }

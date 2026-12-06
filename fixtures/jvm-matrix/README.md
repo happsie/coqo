@@ -36,8 +36,10 @@ Ctrl/Cmd+click on the character `@n` into the text; `def`,
 lists, `;` between them, texts the screen must show afterwards (a tab and
 line, a read-only tab, a results panel's files). `>` clicks in the read-only
 tab the previous click opened. A click on a declaration shows its usages
-(#1036): `picker=Some` and the files it lists, or the tab and line of the
-only one.
+(#1036), and so does `decl` there (#1074): `picker=Some` and the files it
+lists, or the tab and line of the only one. `picker=Some("11 [` is the
+number of rows, and `Cart.kt:6` one of them: the count and every row
+together say the list is exactly those.
 
 ## Running it
 
