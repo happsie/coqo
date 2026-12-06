@@ -377,15 +377,34 @@ pub fn parse_git_source(text: &str, reference: &str, folder: &str) -> Result<Git
     Ok(source)
 }
 
-/// The command as it is run, verbatim: arguments with spaces quoted.
+/// The command as it is run, verbatim, so that it reads as what runs
+/// (#1023): an argument that is empty or has a space, a quote or a hidden
+/// character is quoted, with `\` and `"` escaped inside, and a control,
+/// bidi or invisible character (the manifest refuses them) shows as
+/// `\u{202e}`. No argument reads as two, and nothing hides.
 pub fn run_line(run: &[String]) -> String {
+    let hidden = |c: char| c.is_control() || coqo_mods::manifest::is_hidden(c);
     run.iter()
         .map(|a| {
-            if a.is_empty() || a.contains(char::is_whitespace) {
-                format!("\"{a}\"")
-            } else {
-                a.clone()
+            let quote = a.is_empty()
+                || a.chars()
+                    .any(|c| c.is_whitespace() || matches!(c, '"' | '\'') || hidden(c));
+            if !quote {
+                return a.clone();
             }
+            let mut out = String::from('"');
+            for c in a.chars() {
+                match c {
+                    '"' | '\\' => {
+                        out.push('\\');
+                        out.push(c);
+                    }
+                    c if hidden(c) => out.extend(c.escape_unicode()),
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+            out
         })
         .collect::<Vec<_>>()
         .join(" ")

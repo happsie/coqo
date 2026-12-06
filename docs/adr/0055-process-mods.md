@@ -167,11 +167,11 @@ input_schema = { type = "object", properties = { limit = { type = "integer" } } 
 |---|---|
 | `api` | Integer. Coqo 1 supports `1`. Higher: "needs a newer Coqo", not loaded. |
 | `id` | `^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$`, at most 64 chars, at least two segments. `coqo.*` is reserved. Unique among installed mods. Never changes across updates. |
-| `name` | 1–40 chars, one line. |
+| `name` | 1–40 chars, one line, in one script. Not the name of Coqo, an agent or one of Coqo's alert sources, nor a look-alike of one (#1023). |
 | `version` | SemVer. Shown only; the pin, not the version, says what is installed. |
 | `description` | Optional, at most 200 chars, one line. |
 | `authors`, `homepage` | Optional. `homepage` must be `https`. |
-| `run` | Non-empty array of strings, `run[0]` resolved as above. No shell: the argv runs as it is. |
+| `run` | Non-empty array of strings, `run[0]` resolved as above. No shell: the argv runs as it is. No control, bidi or invisible characters (#1023). |
 | `permissions.coqo` | Known permission ids only (below). An unknown one is an error, so a mod never believes it has a permission Coqo doesn't know. |
 | `permissions.network`, `processes`, `files` | Optional lists of strings, shown to the user. Not enforced. |
 | `tabs[]` | `id` (`^[a-z0-9][a-z0-9-]*$`, unique per mod), `title` (1–40), optional `icon`. |
@@ -395,6 +395,13 @@ The maintainer decided on 2026-12-05 that api 1 has writes, each its own permiss
 7. what it will ask you for: its settings by title, secrets marked "kept in your keychain".
 
 "Turn on" records the consent hash the dialog showed. If the manifest changed in between, the daemon refuses with `MOD_CONSENT_MISMATCH` and the dialog reloads. Secrets are never shown or stored in the lock, the manifest or the logs.
+
+Details settled while fixing the security review's findings (#1023: no surface of a mod passes for Coqo's own):
+
+- **Names.** `coqo_mods::manifest::reserved_name_problem` compares names by their UTS #39 confusable skeleton, from the `unicode-security` crate (MIT/Apache-2.0, unicode-rs; it is the table rustc's `confusable_idents` lint uses): skeleton, lowercase, skeleton again, letters and digits only. So `Сlaude Code` (Cyrillic С), `Cоqo`, `C0qo`, `CIaude`, fullwidth letters and a zero-width space inside all read as the name they imitate and are refused like it. The reserved names are Coqo's and the agents' (as before) and the names of Coqo's core alert sources ("Permission requests", "Proposed changes", …, `CORE_ALERT_SOURCE_NAMES`; a coqod test checks it against `alerts::CORE_SOURCES`), since a mod's alert source is titled with its name. A name that mixes scripts is refused whatever it spells ("uses more than one script, like Latin with Cyrillic"), except Latin with Han, Kana or Hangul (UTS #39's highly restrictive level), which is how such names are written.
+- **Titles** (`title_problem`): one line, no bidi or invisible characters, 1 to 40 characters, and not starting with `Coqo:` or a look-alike of it. The manifest's tab and pane titles and every `title` a mod renders get it. coqod drops a rendered title that fails (the tree is still drawn) and logs "Refused the title of view instance 3: it must not start with `Coqo:`, which is Coqo's own"; the UI checks again and shows the manifest's title instead.
+- **`run`** refuses control characters (a line break, a tab), bidi controls (U+061C, U+200E/F, U+202A–U+202E, U+2066–U+2069) and invisible characters (zero-width spaces and joiners, U+2060–U+2064, U+FEFF, the soft hyphen) in any argument. The consent dialog quotes an argument that is empty or has a space, a quote or such a character, escaping `\` and `"` inside, and shows a hidden character as `\u{202e}`, so no argument reads as two and nothing hides.
+- **The mod marker everywhere a mod draws.** A proposal's alert is Coqo's core source `mods.proposal`, but its target names the mod (`AlertTarget::ModProposal`), so the alert center, the toast and the OS notification show the marker and the mod's name as for the mod's own alerts. Mod tabs and panes have a header line above the view, "Mod · <name>" (the alert center's `Mod` chip and the name), in every state, so a view drawing a form can't pass for Coqo's own. A status item's tooltip starts with "Mod · <name>", then the mod's tooltip (or its text), and, for an `open_url` click, "Opens <url>".
 
 ### The protocol
 
@@ -716,7 +723,7 @@ This replaces the plan's `{ "list": [ { "row": … } ] }` shape with a `type` fi
   - missing: "The mod acme.deploys isn't installed";
   - crashed or stopped: "Deploys stopped" with the last log lines folded and **Restart**;
   - failed or needs consent: the reason and "Open Mods settings".
-  The tab's title is the manifest's, or the latest `title` the mod rendered.
+  The tab's title is the manifest's, or the latest `title` the mod rendered when it passes the manifest's title checks (#1023). Above the view, tab and pane alike, a header line says "Mod · <name>".
 - **`ModPane`**: one view type, registered per pane as `mod:<id>:<pane>` with order `100 + order`, so mod panes come after Coqo's own. It shows the window's workspace and resubscribes when the window switches workspace. It has the same states as the tab.
 - **Commands**: id `mod.<id>.<command>`, so `keybindings.toml` can bind them. Category is the mod's name. A command with `tab` opens that tab; any other runs `mods/runCommand` and performs the returned action.
 - **Status items**: `Slots::register` in `StatusBarStart` or `StatusBarEnd`, id `mod:<id>:<item>`, order `100 + order`. Text, tone, icon and tooltip from `mods/statusItems`; a click performs `onClick`.

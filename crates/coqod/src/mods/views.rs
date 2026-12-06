@@ -513,6 +513,23 @@ impl ViewRouter {
             }
         };
         let checked = check_tree(&p.tree);
+        // A title gets the manifest's title checks, so it can't pass for
+        // Coqo's own (#1023); the tree is still drawn.
+        let title = p.title.filter(|title| {
+            match coqo_mods::manifest::title_problem(title, coqo_mods::manifest::MAX_VIEW_TITLE) {
+                None => true,
+                Some(why) => {
+                    conn.log(
+                        LogLevel::Warn,
+                        &format!(
+                            "Refused the title of view instance {}: it {why}",
+                            p.instance
+                        ),
+                    );
+                    false
+                }
+            }
+        });
         let mut state = self.state();
         let Some(instance) = state
             .instances
@@ -536,8 +553,8 @@ impl ViewRouter {
                 Drawn::TooLarge
             }
         };
-        if p.title.is_some() {
-            instance.title = p.title;
+        if title.is_some() {
+            instance.title = title;
         }
         instance.publish();
     }

@@ -43,6 +43,18 @@ use crate::daemon::{Daemon, DaemonError, DaemonEvent};
 use crate::settings::widgets::button;
 use crate::workspace::{Workspaces, WorkspacesEvent};
 
+/// The title a view shows: the latest the mod rendered when it passes the
+/// manifest's title checks (#1023), else the manifest's, else the view's
+/// id.
+pub fn shown_title(rendered: Option<&str>, manifest: Option<String>, view: &str) -> String {
+    use coqo_mods::manifest::{MAX_VIEW_TITLE, title_problem};
+    rendered
+        .filter(|t| title_problem(t, MAX_VIEW_TITLE).is_none())
+        .map(str::to_owned)
+        .or(manifest)
+        .unwrap_or_else(|| view.to_owned())
+}
+
 /// Which view of which mod, with what params.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewTarget {
@@ -194,15 +206,15 @@ impl ModSurface {
         self.notice.as_deref()
     }
 
-    /// The title: the latest the mod rendered, else its manifest's.
+    /// The title: the latest the mod rendered, else its manifest's
+    /// ([`shown_title`]).
     pub fn title(&self, cx: &App) -> SharedString {
-        if let Some(title) = self.update.as_ref().and_then(|u| u.title.clone()) {
-            return title.into();
-        }
-        self.manifest(cx).map_or_else(
-            || self.target.view.clone().into(),
-            |(title, _)| title.into(),
+        shown_title(
+            self.update.as_ref().and_then(|u| u.title.as_deref()),
+            self.manifest(cx).map(|(title, _)| title),
+            &self.target.view,
         )
+        .into()
     }
 
     /// The icon its manifest names, if Coqo has it.
@@ -668,6 +680,32 @@ impl ModSurface {
         }
     }
 
+    /// "Mod · <name>" above the view, in every state: Coqo draws it outside
+    /// the mod's tree, so no view passes for one of Coqo's own (#1023).
+    fn marker(&self, cx: &Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let p = &t.palette;
+        let name = name_of(&self.target.mod_id, cx);
+        let tip: SharedString =
+            format!("Drawn by the mod {}, not by Coqo", self.target.mod_id).into();
+        div()
+            .id("mod-view-marker")
+            .test_support()
+            .aria_label(SharedString::from(format!("Mod · {name}")))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .pt(px(8.))
+            .text_size(t.metrics.text_xs)
+            .text_color(p.text_subtle.hsla())
+            .tooltip(move |_, cx| tooltip(tip.clone(), cx))
+            .child(crate::alerts::view::mod_chip("mod-view-marker-chip", cx))
+            .child(div().min_w_0().truncate().child(name))
+            .into_any_element()
+    }
+
     fn loading(&self, cx: &Context<Self>) -> AnyElement {
         let t = cx.tokens();
         div()
@@ -699,6 +737,7 @@ impl Focusable for ModSurface {
 
 impl Render for ModSurface {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let marker = self.marker(cx);
         let body = self.body(cx);
         div()
             .id(self.target.element_id())
@@ -708,6 +747,7 @@ impl Render for ModSurface {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(body)
+            .child(marker)
+            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
     }
 }

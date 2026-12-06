@@ -3,15 +3,16 @@
 //! A mod's status item in the status bar (#934, ADR 0055 "UI
 //! integration"): what the mod last set with `status/set`, from
 //! `mods/statusItems`, drawn like Coqo's own items: one compact line, an
-//! optional icon, the text in its tone, the details in the tooltip. An
-//! item the mod hasn't set (or set to `""`) draws nothing. A value set
-//! for a workspace (#1000) shows only in windows on it and wins there over
-//! the global one. A click performs
-//! its `onClick` in this window, through the same rules as a view's
-//! actions ([`actions`](super::actions)).
+//! optional icon, the text in its tone, the details in the tooltip, which
+//! starts with the mod marker and its name and ends with where an
+//! `open_url` click goes (#1023). An item the mod hasn't set (or set to
+//! `""`) draws nothing. A value set for a workspace (#1000) shows only in
+//! windows on it and wins there over the global one. A click performs its
+//! `onClick` in this window, through the same rules as a view's actions
+//! ([`actions`](super::actions)).
 
-use coqo_protocol::methods::mods::StatusSide;
-use coqo_protocol::modview::Tone;
+use coqo_protocol::methods::mods::{ModStatusContent, StatusSide};
+use coqo_protocol::modview::{Tone, ViewAction};
 use coqo_ui::{
     ActiveTokens as _, Palette, Rgb,
     gpui::{
@@ -55,6 +56,27 @@ fn colour(tone: Option<Tone>, p: &Palette) -> Option<Rgb> {
     }
 }
 
+/// A status item's tooltip: whose it is ("Mod · <name>"), then the mod's
+/// tooltip (or the whole text), then where an `open_url` click goes, so an
+/// item can't pass for one of Coqo's own or hide a link (#1023).
+pub fn tooltip_text(name: &str, content: &ModStatusContent) -> String {
+    let mut lines = vec![
+        format!("Mod · {name}"),
+        content
+            .tooltip
+            .clone()
+            .unwrap_or_else(|| content.text.clone()),
+    ];
+    if let Some(ViewAction::OpenUrl { url }) = content
+        .on_click
+        .clone()
+        .and_then(|a| serde_json::from_value(a).ok())
+    {
+        lines.push(format!("Opens {url}"));
+    }
+    lines.join("\n")
+}
+
 /// Draw item `item` of mod `mod_id` as it was last set.
 pub fn render(mod_id: &str, item: &str, window: &mut Window, cx: &mut App) -> AnyElement {
     // This window's workspace: its own value wins over the global one.
@@ -70,7 +92,7 @@ pub fn render(mod_id: &str, item: &str, window: &mut Window, cx: &mut App) -> An
     let p = cx.tokens().palette.clone();
     let tone = colour(content.tone, &p);
     let text: SharedString = content.text.clone().into();
-    let tip: SharedString = content.tooltip.clone().unwrap_or(content.text).into();
+    let tip: SharedString = tooltip_text(&super::name_of(mod_id, cx), &content).into();
     let glyph = content
         .icon
         .as_deref()

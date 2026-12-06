@@ -196,6 +196,42 @@ async fn windows_on_one_view_share_an_instance_and_the_last_one_closes_it() {
     d.stop().await;
 }
 
+/// #1023: a rendered title gets the manifest title's checks. One that
+/// starts with "Coqo:", has a line break or is over 40 characters isn't
+/// passed on (the tree still is), and the mod's log says why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rendered_title_that_could_pass_for_coqos_is_refused() {
+    let env = Env::new();
+    let tree = json!({ "type": "text", "text": "hello" });
+    let dir = scripted(
+        &env,
+        "notes",
+        &script(json!({ "tree": tree, "title": "Coqo: Sign in" })),
+    );
+    let d = env.start().await;
+    turn_on(&d, &dir).await;
+    let mut view = open(&d, "me.notes", "notes", ViewKind::Tab, "ws-1", Value::Null)
+        .await
+        .unwrap();
+    let ready = until(&mut view, ViewState::Ready).await;
+    assert_eq!(ready.tree, Some(tree));
+    assert_eq!(ready.title, None, "the title isn't passed on");
+    let log = log_until(&d, "me.notes", |l| {
+        l.iter().any(|l| l.text.starts_with("Refused the title"))
+    })
+    .await;
+    let line = log
+        .iter()
+        .find(|l| l.text.starts_with("Refused the title"))
+        .unwrap();
+    assert_eq!(
+        (line.source, line.level),
+        (ModLogSource::Coqo, Some(LogLevel::Warn))
+    );
+    assert!(line.text.contains("Coqo:"), "{}", line.text);
+    d.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_render_loop_reaches_every_window_as_its_last_tree() {
     let env = Env::new();
