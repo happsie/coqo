@@ -1021,7 +1021,7 @@ fn signal_group(pid: u32, signal: Signal) {
 
 /// Resource usage of process `pid`; `Ok(None)` if there is no such process.
 ///
-/// On Linux this reads `/proc/<pid>/statm`; on macOS it asks `ps`.
+/// On Linux this reads `/proc/<pid>/statm`; on macOS it asks libproc.
 pub async fn resource_usage(pid: u32) -> io::Result<Option<ResourceUsage>> {
     Ok(rss_bytes(pid)
         .await?
@@ -1059,29 +1059,7 @@ fn page_size() -> u64 {
 
 #[cfg(target_os = "macos")]
 async fn rss_bytes(pid: u32) -> io::Result<Option<u64>> {
-    let output = Command::new("ps")
-        .args(["-o", "rss=", "-p"])
-        .arg(pid.to_string())
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .await?;
-    // `ps` exits non-zero when the pid doesn't exist.
-    if !output.status.success() {
-        return Ok(None);
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let text = text.trim();
-    if text.is_empty() {
-        return Ok(None);
-    }
-    let kib: u64 = text.parse().map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("unexpected ps output {text:?}"),
-        )
-    })?;
-    Ok(Some(kib * 1024))
+    libproc::rss_bytes(pid)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -1105,7 +1083,7 @@ pub struct TreeUsage {
 /// process, or the platform can't tell.
 ///
 /// On Linux this reads `/proc/<pid>/stat` of every process; on macOS it
-/// asks `ps` once.
+/// asks libproc. Never a child process: its pipe could hang (#1064).
 pub async fn tree_usage(pid: u32) -> io::Result<Option<TreeUsage>> {
     let table = process_table().await?;
     Ok(sum_tree(pid, &table))
@@ -1185,25 +1163,91 @@ fn parse_stat(stat: &str) -> Option<(u32, u64)> {
 
 #[cfg(target_os = "macos")]
 async fn process_table() -> io::Result<Vec<ProcRow>> {
-    let output = Command::new("ps")
-        .args(["-A", "-o", "pid=,ppid=,rss="])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .await?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    Ok(text
-        .lines()
-        .filter_map(|line| {
-            let mut f = line.split_whitespace().map(str::parse::<u64>);
-            let (pid, ppid, kib) = (f.next()?.ok()?, f.next()?.ok()?, f.next()?.ok()?);
-            Some(ProcRow {
-                pid: u32::try_from(pid).ok()?,
-                ppid: u32::try_from(ppid).ok()?,
-                rss_bytes: kib.saturating_mul(1024),
+    tokio::task::spawn_blocking(libproc::table)
+        .await
+        .map_err(io::Error::other)?
+}
+
+/// The process table from libproc, on macOS (#1064). Not from `ps`: macOS
+/// has no `pipe2`, so a child's stdout pipe is made close-on-exec only after
+/// `pipe()` returns, and a process spawned on another thread in between (a
+/// language server starting) inherits its write end and holds it open while
+/// it runs. Reading `ps`'s output to the end then waited for that process
+/// to exit: `lsp/servers` hung for as long as the server ran.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod libproc {
+    use std::ffi::c_int;
+    use std::io;
+    use std::mem::{MaybeUninit, size_of};
+
+    use nix::libc;
+
+    use super::ProcRow;
+
+    /// Every process: its parent and resident set size (0 when it can't
+    /// be read: another user's, a zombie).
+    pub(super) fn table() -> io::Result<Vec<ProcRow>> {
+        Ok(pids()?
+            .into_iter()
+            .filter_map(|pid| {
+                let pid = u32::try_from(pid).ok()?;
+                // Gone meanwhile: skip it.
+                let bsd: libc::proc_bsdinfo = pidinfo(pid, libc::PROC_PIDTBSDINFO).ok()?;
+                let task: Option<libc::proc_taskinfo> = pidinfo(pid, libc::PROC_PIDTASKINFO).ok();
+                Some(ProcRow {
+                    pid,
+                    ppid: bsd.pbi_ppid,
+                    rss_bytes: task.map_or(0, |t| t.pti_resident_size),
+                })
             })
-        })
-        .collect())
+            .collect())
+    }
+
+    /// The resident set size of `pid`; `None` if there is no such process.
+    pub(super) fn rss_bytes(pid: u32) -> io::Result<Option<u64>> {
+        match pidinfo::<libc::proc_taskinfo>(pid, libc::PROC_PIDTASKINFO) {
+            Ok(task) => Ok(Some(task.pti_resident_size)),
+            Err(e) if e.raw_os_error() == Some(libc::ESRCH) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn pids() -> io::Result<Vec<libc::pid_t>> {
+        // SAFETY: a null buffer of size 0 only asks how many there are.
+        let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+        let n = usize::try_from(n).map_err(|_| io::Error::last_os_error())?;
+        // Room for the processes started meanwhile.
+        let mut pids: Vec<libc::pid_t> = vec![0; n + 64];
+        let bytes =
+            c_int::try_from(pids.len() * size_of::<libc::pid_t>()).map_err(io::Error::other)?;
+        // SAFETY: `pids` holds `bytes` bytes, the most the call writes.
+        let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+        let n = usize::try_from(n).map_err(|_| io::Error::last_os_error())?;
+        pids.truncate(n);
+        Ok(pids)
+    }
+
+    /// `proc_pidinfo` of `flavor`, which fills a `T`, for `pid`.
+    fn pidinfo<T: Copy>(pid: u32, flavor: c_int) -> io::Result<T> {
+        let pid = c_int::try_from(pid).map_err(io::Error::other)?;
+        let size = c_int::try_from(size_of::<T>()).map_err(io::Error::other)?;
+        let mut out = MaybeUninit::<T>::zeroed();
+        // SAFETY: `out` is `size` bytes, the most the call writes.
+        let got = unsafe { libc::proc_pidinfo(pid, flavor, 0, out.as_mut_ptr().cast(), size) };
+        if got <= 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if got != size {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("proc_pidinfo wrote {got} of {size} bytes"),
+            ));
+        }
+        // SAFETY: the call filled all of it; `T` (libc's plain C struct of
+        // integers) is valid for any bytes anyway.
+        Ok(unsafe { out.assume_init() })
+    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
