@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Tools for agents developing a mod (#960, ADR 0055, "Agents developing
-//! mods"): `mod_check`, `mod_log` and `mod_restart`, built-in
+//! mods"): `mod_check`, `mod_log`, `mod_restart` and `mod_view`, built-in
 //! [`DaemonTool`]s of the `coqo-editor` MCP server, so an agent can iterate
 //! on a mod the way it runs tests on code.
 //!
@@ -14,14 +14,24 @@
 //! - **`mod_restart { id }`**: `mods/restart`, then waits (at most
 //!   [`RESTART_WAIT`]) until the mod is no longer starting, and answers its
 //!   state, message and the log lines since the restart.
+//! - **`mod_view { id, view, kind?, params? }`** (#1028): opens (or shares)
+//!   the view's instance for the session's workspace, waits (at most
+//!   [`HostConfig::view_wait`](super::HostConfig)) until the mod has
+//!   rendered it and stopped rendering for [`VIEW_SETTLE`], and answers
+//!   the tree, its title, the state and the parts the UI would skip, at
+//!   most [`MAX_VIEW_ANSWER`] bytes of tree. Then it lets the instance go.
+//!   It sends no `view/event`: a click would run the mod's handler, maybe
+//!   in a process the user started with its secrets, and change a view a
+//!   window may be showing.
 //!
-//! **The line they never cross.** `mod_log` and `mod_restart` take only a
-//! local mod (`source = local`) whose folder, symlinks resolved, is inside
-//! one of the calling session's workspace roots: the mod being developed
-//! here. `mod_restart` doesn't start a mod that is off or needs consent;
-//! it tells the agent to ask the user. Nothing here installs, enables,
-//! disables or removes a mod, grants consent, or reads or sets a setting
-//! or a secret: those stay the user's, in Settings → Mods.
+//! **The line they never cross.** `mod_log`, `mod_restart` and `mod_view`
+//! take only a local mod (`source = local`) whose folder, symlinks
+//! resolved, is inside one of the calling session's workspace roots: the
+//! mod being developed here. `mod_restart` and `mod_view` don't start a mod
+//! that is off or needs consent; they tell the agent to ask the user.
+//! Nothing here installs, enables, disables or removes a mod, grants
+//! consent, or reads or sets a setting or a secret: those stay the user's,
+//! in Settings → Mods. A view tree is the mod's own output.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,20 +40,21 @@ use std::time::Duration;
 use coqo_mods::manifest::{self, Manifest};
 use coqo_protocol::methods::mcp::ToolInfo;
 use coqo_protocol::methods::mods::{
-    IdParams, ModInfo, ModLogLine, ModLogSource, ModProblem, ModSource, ModState, ProblemSeverity,
+    IdParams, ModContributions, ModInfo, ModLogLine, ModLogSource, ModProblem, ModSource, ModState,
+    ProblemSeverity, ViewParams, ViewState, ViewUpdate,
 };
 use coqo_protocol::methods::workspace::{WorkspaceId, WorkspaceParams};
 use coqo_protocol::modview;
-use coqo_protocol::modwire::LogLevel;
+use coqo_protocol::modwire::{LogLevel, ViewKind};
 use futures_util::StreamExt as _;
 use serde_json::{Map, Value, json};
 
-use super::{LOG_LINES, Mods};
+use super::{LOG_LINES, Mods, ViewRouter};
 use crate::mcp_tools::{DaemonTool, McpToolService, ToolFuture, ToolOutput};
 use crate::workspace::WorkspaceService;
 
 /// The tools' names.
-pub const TOOL_NAMES: [&str; 3] = ["mod_check", "mod_log", "mod_restart"];
+pub const TOOL_NAMES: [&str; 4] = ["mod_check", "mod_log", "mod_restart", "mod_view"];
 
 /// Log lines `mod_log` answers when it isn't told how many.
 pub const DEFAULT_LOG_LINES: usize = 200;
@@ -52,6 +63,28 @@ pub const DEFAULT_LOG_LINES: usize = 200;
 /// A handshake may take 10 s; a mod still starting after this is reported
 /// as it is.
 pub const RESTART_WAIT: Duration = Duration::from_secs(15);
+
+/// Longest `mod_view` waits for a view to render, by default
+/// ([`HostConfig::view_wait`](super::HostConfig)).
+pub const VIEW_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a rendered view must go without a new render before
+/// `mod_view` answers it, so a mod that draws twice (a first tree, then its
+/// data) is answered with the second.
+pub const VIEW_SETTLE: Duration = Duration::from_millis(500);
+
+/// Most bytes of a tree's JSON `mod_view` answers; past them its text is
+/// cut there and the structured answer has no tree.
+pub const MAX_VIEW_ANSWER: usize = 64 * 1024;
+
+/// Most bytes of `mod_view`'s `params` as JSON.
+pub const MAX_VIEW_PARAMS: usize = 16 * 1024;
+
+/// Most skipped parts `mod_view` lists; the rest are counted.
+const MAX_SKIPPED_LISTED: usize = 50;
+
+/// Most characters of a title `mod_view` answers.
+const MAX_TITLE_CHARS: usize = 200;
 
 /// What `mod_restart` says when the process it started has secrets it
 /// doesn't get (#1019).
@@ -62,9 +95,21 @@ const WITHHELD: &str = "Started by an agent: secrets withheld. Its secret settin
 /// What `mod_restart` adds to an answer it can't act on itself.
 const ASK_THE_USER: &str = "Ask the user to turn it on in Settings → Mods; an agent can't.";
 
-/// Offer the three tools through `mcp`.
-pub fn register(mcp: &McpToolService, mods: Arc<Mods>, workspaces: Arc<WorkspaceService>) {
-    let shared = Arc::new(Shared { mods, workspaces });
+/// Offer the tools through `mcp`. `mod_view` opens views through `views`
+/// and waits at most `view_wait` for one.
+pub fn register(
+    mcp: &McpToolService,
+    mods: Arc<Mods>,
+    workspaces: Arc<WorkspaceService>,
+    views: Arc<ViewRouter>,
+    view_wait: Duration,
+) {
+    let shared = Arc::new(Shared {
+        mods,
+        workspaces,
+        views,
+        view_wait,
+    });
     for kind in Kind::ALL {
         mcp.add_builtin(Arc::new(ModDevTool {
             kind,
@@ -77,6 +122,8 @@ pub fn register(mcp: &McpToolService, mods: Arc<Mods>, workspaces: Arc<Workspace
 struct Shared {
     mods: Arc<Mods>,
     workspaces: Arc<WorkspaceService>,
+    views: Arc<ViewRouter>,
+    view_wait: Duration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,16 +131,18 @@ enum Kind {
     Check,
     Log,
     Restart,
+    View,
 }
 
 impl Kind {
-    const ALL: [Kind; 3] = [Kind::Check, Kind::Log, Kind::Restart];
+    const ALL: [Kind; 4] = [Kind::Check, Kind::Log, Kind::Restart, Kind::View];
 
     fn name(self) -> &'static str {
         match self {
             Kind::Check => TOOL_NAMES[0],
             Kind::Log => TOOL_NAMES[1],
             Kind::Restart => TOOL_NAMES[2],
+            Kind::View => TOOL_NAMES[3],
         }
     }
 
@@ -111,6 +160,11 @@ impl Kind {
             Kind::Restart => {
                 "Restart a local Coqo mod developed in this workspace, its manifest read again, \
                  and return its state and the log lines since."
+            }
+            Kind::View => {
+                "What a running local Coqo mod developed in this workspace renders in one of its \
+                 panes or tabs for this workspace: the view tree, its title, its state and the \
+                 parts Coqo would skip."
             }
         }
     }
@@ -142,6 +196,17 @@ impl Kind {
                 "additionalProperties": false,
                 "properties": { "id": id }
             }),
+            Kind::View => json!({
+                "type": "object",
+                "required": ["id", "view"],
+                "additionalProperties": false,
+                "properties": {
+                    "id": id,
+                    "view": {"type": "string", "minLength": 1, "description": "The pane's or tab's id in its coqo-mod.toml."},
+                    "kind": {"type": "string", "enum": ["pane", "tab"], "description": "Needed only when a pane and a tab have this id."},
+                    "params": {"description": "A tab's params, as `open_tab` passes them (default null; at most 16 KiB of JSON)."}
+                }
+            }),
         };
         match schema {
             Value::Object(o) => o,
@@ -163,6 +228,8 @@ impl DaemonTool for ModDevTool {
             title: None,
             description: self.kind.description().to_owned(),
             input_schema: self.kind.schema(),
+            // `mod_view` changes nothing: a window opening the view does
+            // the same.
             read_only: self.kind != Kind::Restart,
             provider: "coqod".to_owned(),
         }
@@ -175,11 +242,12 @@ impl DaemonTool for ModDevTool {
         args: Map<String, Value>,
     ) -> ToolFuture<'_> {
         Box::pin(async move {
-            let roots = self.shared.roots(WorkspaceId(workspace)).await?;
+            let roots = self.shared.roots(WorkspaceId(workspace.clone())).await?;
             match self.kind {
                 Kind::Check => check(&roots, &args),
                 Kind::Log => self.shared.log(&roots, &args).await,
                 Kind::Restart => self.shared.restart(&roots, &args).await,
+                Kind::View => self.shared.view(&roots, workspace, &args).await,
             }
         })
     }
@@ -386,6 +454,62 @@ impl Shared {
         ))
     }
 
+    async fn view(
+        &self,
+        roots: &Roots,
+        workspace: String,
+        args: &Map<String, Value>,
+    ) -> ToolOutput {
+        let id = str_arg(args, "id")?;
+        let view = str_arg(args, "view")?;
+        let info = self.local_mod(roots, id).await?;
+        match info.state {
+            ModState::Running | ModState::Starting => {}
+            ModState::Off => {
+                return Err(format!("`{id}` is turned off. {ASK_THE_USER}"));
+            }
+            ModState::NeedsConsent => {
+                return Err(format!(
+                    "`{id}` needs the user's consent ({}). {ASK_THE_USER}",
+                    info.message.as_deref().unwrap_or("it isn't granted")
+                ));
+            }
+            ModState::Stopped | ModState::Crashed | ModState::Failed => {
+                return Err(format!(
+                    "`{id}` isn't running: {}. Read mod_log, fix it, then mod_restart.",
+                    state_line(&info)
+                ));
+            }
+        }
+        // Only the views' ids are read: `contributions` also carries the
+        // mod's settings, which never go into an answer.
+        let kind = view_kind(&info.id, &info.contributions, view, args.get("kind"))?;
+        let params = args.get("params").cloned().unwrap_or(Value::Null);
+        if serde_json::to_vec(&params).map_or(usize::MAX, |v| v.len()) > MAX_VIEW_PARAMS {
+            return Err(format!(
+                "`params` is over {} KiB of JSON",
+                MAX_VIEW_PARAMS / 1024
+            ));
+        }
+        // Dropped on every way out of here, which lets the instance go.
+        let feed = self
+            .views
+            .subscribe(ViewParams {
+                mod_id: id.to_owned(),
+                view: view.to_owned(),
+                kind,
+                workspace,
+                params,
+            })
+            .await
+            .map_err(|e| e.message)?;
+        let update = settle(feed.events, self.view_wait).await;
+        let Some(update) = update else {
+            return Err("Coqo is stopping".to_owned());
+        };
+        Ok(view_answer(&info, view, kind, &update, self.view_wait))
+    }
+
     /// The log lines of `id` kept now: all of them, or those after the
     /// sequence number `since` (all of them when those are gone already).
     async fn lines_after(&self, id: &str, since: Option<u64>) -> Result<Vec<ModLogLine>, String> {
@@ -416,6 +540,210 @@ impl Shared {
         }
         Ok(lines)
     }
+}
+
+/// Whether `view` is a pane or a tab of the mod: `kind` when given, else
+/// the one it is; else why not.
+fn view_kind(
+    id: &str,
+    c: &ModContributions,
+    view: &str,
+    kind: Option<&Value>,
+) -> Result<ViewKind, String> {
+    let pane = c.panes.iter().any(|p| p.id == view);
+    let tab = c.tabs.iter().any(|t| t.id == view);
+    match (kind.and_then(Value::as_str), pane, tab) {
+        (Some("pane"), true, _) | (None, true, false) => Ok(ViewKind::Pane),
+        (Some("tab"), _, true) | (None, false, true) => Ok(ViewKind::Tab),
+        (None, true, true) => Err(format!(
+            "`{view}` of `{id}` is a pane and a tab: say which with `kind`"
+        )),
+        (Some("pane"), false, true) => Err(format!("`{view}` of `{id}` is a tab, not a pane")),
+        (Some("tab"), true, false) => Err(format!("`{view}` of `{id}` is a pane, not a tab")),
+        (Some(other), _, _) if other != "pane" && other != "tab" => {
+            Err("`kind` is `pane` or `tab`".to_owned())
+        }
+        _ => {
+            let ids = |ids: Vec<&str>| {
+                if ids.is_empty() {
+                    "none".to_owned()
+                } else {
+                    ids.join(", ")
+                }
+            };
+            Err(format!(
+                "`{id}` has no pane or tab `{view}` (panes: {}; tabs: {})",
+                ids(c.panes.iter().map(|p| p.id.as_str()).collect()),
+                ids(c.tabs.iter().map(|t| t.id.as_str()).collect()),
+            ))
+        }
+    }
+}
+
+/// Follow a view's updates until it has rendered and settled: the first
+/// that isn't `loading`, then each next one until none comes for
+/// [`VIEW_SETTLE`] and the tree shows no indeterminate `progress`. At most
+/// `wait` in all. `None` when the feed ended first (the daemon stopping).
+async fn settle<S>(mut events: S, wait: Duration) -> Option<ViewUpdate>
+where
+    S: futures_util::Stream<
+            Item = Result<coqo_protocol::Sequenced<ViewUpdate>, coqo_protocol::ErrorObject>,
+        > + Unpin,
+{
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut latest: Option<ViewUpdate> = None;
+    loop {
+        let until = match &latest {
+            Some(u) if u.state != ViewState::Loading && !still_loading(u) => {
+                deadline.min(tokio::time::Instant::now() + VIEW_SETTLE)
+            }
+            _ => deadline,
+        };
+        match tokio::time::timeout_at(until, events.next()).await {
+            Ok(Some(Ok(next))) => latest = Some(next.event),
+            // Settled, the wait is over, or the feed ended.
+            Ok(Some(Err(_)) | None) | Err(_) => return latest,
+        }
+    }
+}
+
+/// Whether `update` is drawn but shows it is still loading: an
+/// indeterminate `progress` (no `value`) anywhere in its tree.
+fn still_loading(update: &ViewUpdate) -> bool {
+    fn spins(node: &Value) -> bool {
+        let Some(o) = node.as_object() else {
+            return false;
+        };
+        if o.get("type").and_then(Value::as_str) == Some("progress") && o.get("value").is_none() {
+            return true;
+        }
+        o.get("children")
+            .and_then(Value::as_array)
+            .is_some_and(|c| c.iter().any(spins))
+    }
+    update.tree.as_ref().is_some_and(spins)
+}
+
+/// `mod_view`'s answer for what `update` shows.
+fn view_answer(
+    info: &ModInfo,
+    view: &str,
+    kind: ViewKind,
+    update: &ViewUpdate,
+    wait: Duration,
+) -> (String, Option<Value>) {
+    let what = match kind {
+        ViewKind::Pane => "pane",
+        ViewKind::Tab => "tab",
+    };
+    let title = update.title.as_deref().map(|t| {
+        if t.chars().count() > MAX_TITLE_CHARS {
+            format!("{}…", t.chars().take(MAX_TITLE_CHARS).collect::<String>())
+        } else {
+            t.to_owned()
+        }
+    });
+    let state = serde_json::to_value(update.state).unwrap_or_default();
+    let mut text = format!(
+        "{} {what} `{view}` (instance {}): {}",
+        info.id,
+        update.instance,
+        state.as_str().unwrap_or_default().replace('_', " ")
+    );
+    if let Some(message) = &update.message {
+        text.push_str(&format!(" ({message})"));
+    }
+    if let Some(title) = &title {
+        text.push_str(&format!(", titled \"{title}\""));
+    }
+    text.push('.');
+    let mut out = json!({
+        "id": info.id,
+        "view": view,
+        "kind": what,
+        "instance": update.instance,
+        "state": state,
+        "title": title,
+        "message": update.message,
+    });
+    let secs = wait.as_secs_f32();
+    match update.state {
+        ViewState::Loading => text.push_str(&format!(
+            " The mod hasn't rendered it after {secs} s. A mod answers each `view/open` with a \
+             `view/render` for its instance. Read mod_log."
+        )),
+        ViewState::Failed if update.message.as_deref() == Some(super::views::TOO_LARGE) => {
+            text.push_str(" Coqo dropped its tree for a limit; mod_log says which.");
+        }
+        ViewState::Ready => {}
+        _ => text.push_str(" Read mod_log."),
+    }
+    let Some(tree) = &update.tree else {
+        return (text, Some(out));
+    };
+    if still_loading(update) {
+        text.push_str(&format!(
+            " It was still loading (an indeterminate `progress`) after {secs} s."
+        ));
+    }
+    let (root, skipped) = modview::parse_tree(tree);
+    let nodes = root.count();
+    text.push_str(&format!(" {nodes} node{} drawn", plural(nodes)));
+    if skipped.is_empty() {
+        text.push_str(", nothing skipped.");
+    } else {
+        text.push_str(&format!(
+            ", {} part{} skipped:",
+            skipped.len(),
+            plural(skipped.len())
+        ));
+    }
+    let listed: Vec<Value> = skipped
+        .iter()
+        .take(MAX_SKIPPED_LISTED)
+        .map(|s| json!({ "path": s.path, "reason": s.reason }))
+        .collect();
+    for s in skipped.iter().take(MAX_SKIPPED_LISTED) {
+        let at = if s.path.is_empty() {
+            "(the root)"
+        } else {
+            &s.path
+        };
+        text.push_str(&format!("\n  {at}: {}", s.reason));
+    }
+    if skipped.len() > MAX_SKIPPED_LISTED {
+        text.push_str(&format!(
+            "\n  and {} more",
+            skipped.len() - MAX_SKIPPED_LISTED
+        ));
+    }
+    let json = tree.to_string();
+    let cut = json.len() > MAX_VIEW_ANSWER;
+    out["nodes"] = json!(nodes);
+    out["skipped"] = json!(listed);
+    out["skippedTotal"] = json!(skipped.len());
+    out["bytes"] = json!(json.len());
+    out["cut"] = json!(cut);
+    if cut {
+        let mut end = MAX_VIEW_ANSWER;
+        while !json.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.push_str(&format!(
+            "\nTree, cut at {} KiB of {} KiB:\n{} [cut]",
+            MAX_VIEW_ANSWER / 1024,
+            json.len().div_ceil(1024),
+            &json[..end]
+        ));
+    } else {
+        text.push_str(&format!("\nTree:\n{json}"));
+        out["tree"] = tree.clone();
+    }
+    (text, Some(out))
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
 }
 
 /// `mod_check`.
@@ -722,6 +1050,82 @@ mod tests {
         assert_eq!(verdict(0, 2), "valid, with 2 warnings.");
         assert_eq!(verdict(1, 0), "1 error; the mod can't load.");
         assert_eq!(verdict(2, 1), "2 errors and 1 warning; the mod can't load.");
+    }
+
+    #[test]
+    fn a_view_is_the_pane_or_the_tab_it_names() {
+        use coqo_protocol::methods::mods::{ModPane, ModTab};
+        let pane = |id: &str| ModPane {
+            id: id.into(),
+            title: id.into(),
+            order: 0,
+            icon: None,
+        };
+        let tab = |id: &str| ModTab {
+            id: id.into(),
+            title: id.into(),
+            icon: None,
+        };
+        let c = ModContributions {
+            panes: vec![pane("recent"), pane("both")],
+            tabs: vec![tab("notes"), tab("both")],
+            ..ModContributions::default()
+        };
+        let kind = |view: &str, kind: Option<&str>| {
+            view_kind("me.x", &c, view, kind.map(|k| json!(k)).as_ref())
+        };
+        assert_eq!(kind("recent", None), Ok(ViewKind::Pane));
+        assert_eq!(kind("notes", None), Ok(ViewKind::Tab));
+        assert_eq!(kind("notes", Some("tab")), Ok(ViewKind::Tab));
+        assert_eq!(kind("both", Some("pane")), Ok(ViewKind::Pane));
+        assert_eq!(kind("both", Some("tab")), Ok(ViewKind::Tab));
+        assert!(
+            kind("both", None)
+                .unwrap_err()
+                .contains("say which with `kind`")
+        );
+        assert!(
+            kind("recent", Some("tab"))
+                .unwrap_err()
+                .contains("is a pane, not a tab")
+        );
+        assert!(
+            kind("notes", Some("pane"))
+                .unwrap_err()
+                .contains("is a tab, not a pane")
+        );
+        assert!(
+            kind("recent", Some("view"))
+                .unwrap_err()
+                .contains("`pane` or `tab`")
+        );
+        let e = kind("nope", None).unwrap_err();
+        assert!(
+            e.contains("no pane or tab `nope` (panes: recent, both; tabs: notes, both)"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn only_an_indeterminate_progress_is_still_loading() {
+        let update = |tree: Value| ViewUpdate {
+            instance: 1,
+            state: ViewState::Ready,
+            tree: Some(tree),
+            title: None,
+            message: None,
+        };
+        let spinner = json!({ "type": "progress", "label": "Loading" });
+        assert!(still_loading(&update(spinner.clone())));
+        assert!(still_loading(&update(
+            json!({ "type": "section", "children": [{ "type": "stack", "children": [spinner] }] })
+        )));
+        assert!(!still_loading(&update(
+            json!({ "type": "progress", "value": 0.4 })
+        )));
+        assert!(!still_loading(&update(
+            json!({ "type": "text", "text": "progress" })
+        )));
     }
 
     #[test]

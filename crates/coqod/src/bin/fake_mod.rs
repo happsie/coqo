@@ -34,7 +34,8 @@
 //!
 //! - `view/open`: renders `trees[workspace]`, else `tree`, with `title`;
 //!   with `renders: n`, renders `n` trees `{"type": "text", "text": "<i>"}`
-//!   in a tight loop instead, `i` from 0;
+//!   in a tight loop instead, `i` from 0; with `then: { pauseUntil, tree }`,
+//!   it then reads nothing until that go-ahead and renders `then.tree` too;
 //! - `view/event` and `command/run`: answer `{ action }` (`action`, or
 //!   none); never with `silent: true`; exit with code 1 when the event's
 //!   `id` or the command is `exitOn`. With `propose` (`mod/proposeEdit`'s
@@ -156,6 +157,16 @@ struct Views {
     exit_on: Option<String>,
     #[serde(default)]
     propose: Option<Value>,
+    #[serde(default)]
+    then: Option<Then>,
+}
+
+/// A second render of each opened view, after a go-ahead.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Then {
+    pause_until: PathBuf,
+    tree: Value,
 }
 
 fn main() -> ExitCode {
@@ -484,6 +495,10 @@ fn serve_views(
             let workspace = params["workspace"].as_str().unwrap_or_default();
             if let Some(tree) = views.trees.get(workspace).or(views.tree.as_ref()) {
                 render(instance, tree, views.title.as_ref())?;
+            }
+            if let Some(then) = &views.then {
+                pause(&then.pause_until).map_err(std::io::Error::other)?;
+                render(instance, &then.tree, views.title.as_ref())?;
             }
         }
         "view/event" | "command/run" => {
