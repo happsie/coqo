@@ -641,6 +641,22 @@ ANTHROPIC_MODEL=sonnet nice -n 19 cargo test -p coqod --test it home_real_claude
 
 It needs what the chat needs: `claude` on `PATH`, Node.js 22 or newer, and the Claude ACP adapter in Coqo's data directory (or `COQO_REAL_CLAUDE_ADAPTER`), which it copies to its own data directory. Without the adapter it prints why and passes. It reads nothing of the user's Claude Code configuration. Its deadline is 15 minutes, for two real agents' turns, not for a flake: a run that fails on time prints the daemon's log.
 
+## A Codex chat with the real Codex CLI (#1092)
+
+`real_codex` in coqod's `it` binary runs a Codex chat against the user's own Codex CLI, through a real `coqod`, the Codex ACP adapter and the real `coqo-editor` MCP server ([ADR 0060](adr/0060-codex-integration.md)). It is `#[ignore]`d and opt-in, like the real-server tests. It prints `CHECK <item>: PASS|FAIL|SKIP …` lines and fails on any `FAIL`.
+
+- **Without the model** (`COQO_REAL_CODEX=1`): `codex` is found, the adapter is there, a session starts, and its modes, options, commands and billing source arrive (kind, label and plan only). The adapter is copied from `COQO_REAL_CODEX_ADAPTER` or from Coqo's data directory (the chat's install button); otherwise the test installs it with npm into its own temporary data directory, which needs the network.
+- **Signed out:** `CHECK signed-out: PASS` and `CHECK session: SKIP Codex is signed out. Run `codex login` …`. The test never signs in: run `codex login` yourself.
+- **One small turn** (`COQO_REAL_CODEX_PROMPT=1` too; it uses your plan or API key): in `read-only` mode, a streamed answer, a file edit with its diff behind a permission request, a command with its output, a `coqo-editor` tool call counted as Coqo's; then the daemon restarts and a follow-up shows the session resumed with its context.
+- Without `COQO_REAL_CODEX`, or without `codex`, it passes with a `SKIP` line.
+
+It needs what the chat needs: `codex` on `PATH`, signed in, and Node.js 20 or newer with npm. It reads and changes nothing of your Codex configuration.
+
+```sh
+COQO_REAL_CODEX=1 COQO_REAL_CODEX_PROMPT=1 \
+  nice -n 19 cargo test -p coqod --test it real_codex -- --ignored --nocapture
+```
+
 ## How fast a workspace loads (#608)
 
 `measure_workspace_load` in `crates/coqo/src/workspace_load_tests.rs`

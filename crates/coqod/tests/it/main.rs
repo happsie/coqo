@@ -22,6 +22,7 @@ mod mcp;
 mod mods;
 mod orchestrator_plain;
 mod provenance;
+mod real_codex;
 mod security;
 mod spawn_race;
 mod symbols_lsp;
