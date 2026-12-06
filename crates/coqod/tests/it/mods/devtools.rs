@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Tools for agents developing a mod (#960, ADR 0055 "Agents developing
-//! mods"): `mod_check`, `mod_log` and `mod_restart`, called as an agent
-//! session calls them (`mcp/call` with its session token). A manifest
-//! checked valid and invalid, a tree with a skipped node, a local mod in
-//! the workspace logged and restarted with `coqod-fake-mod`, and the
-//! refusals: a git mod, a local mod outside the workspace, a folder linked
-//! from inside it, a mod that is off or needs consent. No tool can install,
-//! enable, disable or remove a mod, grant consent, or touch settings or
-//! secrets.
+//! mods"): `mod_check`, `mod_log`, `mod_restart` and `mod_view`, called as
+//! an agent session calls them (`mcp/call` with its session token). A
+//! manifest checked valid and invalid, a tree with a skipped node, a local
+//! mod in the workspace logged, restarted and its views read with
+//! `coqod-fake-mod`, and the refusals: a git mod, a local mod outside the
+//! workspace, a folder linked from inside it, a mod that is off, stopped or
+//! needs consent. No tool can install, enable, disable or remove a mod,
+//! grant consent, or touch settings or secrets.
 
 use coqo_git::testing::{Fixture, bare};
 use coqo_protocol::methods::mcp::{self as mcpm, CallParams, CallResult, ToolsParams};
+use coqo_protocol::methods::mods::{ModLogLine, RunCommandParams, ViewParams, ViewState};
 use coqo_protocol::methods::workspace::{self as wsm, OpenParams, WorkspaceInfo};
+use coqo_protocol::modwire::ViewKind;
+use futures_util::StreamExt as _;
 
 use super::host::{log_until, scripted, turn_on};
 use super::*;
@@ -151,7 +154,8 @@ async fn the_mod_tools_are_listed_and_none_is_the_users() {
         [
             ("mod_check", true),
             ("mod_log", true),
-            ("mod_restart", false)
+            ("mod_restart", false),
+            ("mod_view", true)
         ]
     );
     for tool in &tools {
@@ -602,6 +606,322 @@ async fn a_process_an_agent_started_gets_no_secrets_until_the_user_restarts_it()
         json!({ "result": { "value": OWN_CANARY } })
     );
     assert!(!d.list().await.mods[0].secrets_withheld);
+    drop(agent);
+    d.stop().await;
+}
+
+/// A FIFO the fake mod's `then` waits at.
+fn fifo(env: &Env, name: &str) -> PathBuf {
+    let fifo = env.tmp.path().join(format!("{name}.fifo"));
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    fifo
+}
+
+/// The go-ahead: open `fifo` for writing (which waits for the mod to be
+/// at it) and close it. On a plain thread, as it blocks in `open`.
+fn go_ahead(fifo: PathBuf) {
+    std::thread::spawn(move || {
+        drop(std::fs::OpenOptions::new().write(true).open(&fifo).unwrap());
+    });
+}
+
+/// Whether the fake mod heard `got <method>` with params containing each
+/// of `has`.
+fn heard(lines: &[ModLogLine], method: &str, has: &[&str]) -> bool {
+    lines.iter().any(|l| {
+        l.text
+            .strip_prefix(&format!("got {method} "))
+            .is_some_and(|params| has.iter().all(|h| params.contains(h)))
+    })
+}
+
+/// `mods/runCommand` for `id`'s `open`: the fake mod answers it in
+/// order, so everything sent to the mod before it is in its log after.
+async fn barrier(d: &Daemon, id: &str, workspace: &str) {
+    d.client
+        .request::<mm::RunCommand>(RunCommandParams {
+            mod_id: id.into(),
+            command: "open".into(),
+            workspace: Some(workspace.into()),
+        })
+        .await
+        .unwrap();
+}
+
+/// #1028: `mod_view` opens the view for the agent's workspace, waits for
+/// what the mod renders, answers it with its title and skipped parts, and
+/// lets the view go; a window's instance is shared and stays open. Its
+/// answer is bounded, and it refuses what `mod_log` refuses and a mod that
+/// isn't running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mod_view_answers_what_the_mod_rendered_and_lets_the_view_go() {
+    let env = Env::new();
+    let runs: Value = serde_json::from_str(RUNS).unwrap();
+    let dev = scripted(&env, "dev", &runs);
+    let slow = scripted(&env, "slow", &runs);
+    let big = scripted(&env, "big", &runs);
+    let wide = scripted(&env, "wide", &runs);
+    let idle = scripted(&env, "idle", &runs);
+    let gone = scripted(&env, "gone", &json!([{ "initialize": 1 }, { "exit": 0 }]));
+    let far = outside(&env, "far");
+    let gate = fifo(&env, "slow");
+    let d = env.start().await;
+    let agent = Agent::connect(&d, open(&d, &env.tmp.path().join("mods")).await).await;
+    let ws = agent.workspace.id.0.clone();
+
+    // The agent's workspace gets its own tree: one node Coqo skips.
+    let mine = json!({ "type": "stack", "children": [
+        { "type": "text", "text": "hello" },
+        { "type": "blink", "text": "?" },
+    ]});
+    let views = |views: Value| json!([{ "initialize": 1 }, { "views": views }]).to_string();
+    std::fs::write(
+        dev.join("script.json"),
+        views(json!({
+            "trees": { ws.clone(): mine },
+            "tree": { "type": "text", "text": "another workspace" },
+            "title": "Dev notes",
+        })),
+    )
+    .unwrap();
+    // Loading first, then the list.
+    let list = json!({ "type": "list", "children": [{ "type": "row", "title": "ready" }] });
+    std::fs::write(
+        slow.join("script.json"),
+        views(json!({
+            "tree": { "type": "progress", "label": "Loading" },
+            "then": { "pauseUntil": gate, "tree": list },
+        })),
+    )
+    .unwrap();
+    // Over coqod's limit, and under it but over what an answer carries.
+    let mut deep = json!({ "type": "text", "text": "leaf" });
+    for _ in 0..40 {
+        deep = json!({ "type": "stack", "children": [deep] });
+    }
+    std::fs::write(big.join("script.json"), views(json!({ "tree": deep }))).unwrap();
+    let long = "x".repeat(200 * 1024);
+    std::fs::write(
+        wide.join("script.json"),
+        views(json!({ "tree": { "type": "text", "text": long } })),
+    )
+    .unwrap();
+    // The far mod logs what it hears too.
+    std::fs::write(far.join("script.json"), views(json!({}))).unwrap();
+    for dir in [&dev, &slow, &big, &wide, &gone, &far] {
+        turn_on(&d, dir).await;
+    }
+    d.install(&idle, false, None).await.unwrap();
+    install_git(&env, &d).await;
+    for id in ["me.dev", "me.slow", "me.big", "me.wide", "me.far"] {
+        d.wait_state(id, ModState::Running).await;
+    }
+    d.wait_state("me.gone", ModState::Stopped).await;
+
+    // What it rendered for this workspace, and what Coqo skips of it.
+    let (text, out) = agent
+        .ok("mod_view", json!({ "id": "me.dev", "view": "recent" }))
+        .await;
+    assert_eq!(out["state"], "ready", "{text}");
+    assert_eq!(out["kind"], "pane");
+    assert_eq!(out["tree"], mine);
+    assert_eq!(out["title"], "Dev notes");
+    assert_eq!(out["nodes"], 2);
+    assert_eq!(out["skipped"][0]["path"], "/children/1");
+    assert_eq!(out["cut"], false);
+    assert!(text.contains("ready"), "{text}");
+    assert!(text.contains("Dev notes"), "{text}");
+    assert!(text.contains("1 part skipped"), "{text}");
+    assert!(text.contains("/children/1"), "{text}");
+    assert!(text.contains(r#""hello""#), "{text}");
+    // It opened the pane for the agent's workspace, and let it go.
+    let instance = out["instance"].as_u64().unwrap().to_string();
+    let lines = log_until(&d, "me.dev", |l| {
+        heard(l, "view/close", &[&format!(r#""instance":{instance}"#)])
+    })
+    .await;
+    assert!(
+        heard(
+            &lines,
+            "view/open",
+            &[&format!(r#""workspace":"{ws}""#), r#""kind":"pane""#]
+        ),
+        "{lines:#?}"
+    );
+
+    // A tab with params: the mod hears them.
+    let (text, out) = agent
+        .ok(
+            "mod_view",
+            json!({ "id": "me.dev", "view": "notes", "params": { "note": "a" } }),
+        )
+        .await;
+    assert_eq!(out["kind"], "tab", "{text}");
+    log_until(&d, "me.dev", |l| {
+        heard(
+            l,
+            "view/open",
+            &[r#""kind":"tab""#, r#""params":{"note":"a"}"#],
+        )
+    })
+    .await;
+
+    // A window's pane: shared, and still open once the agent is done.
+    let mut window = d
+        .client
+        .subscribe::<mm::View>(
+            ViewParams {
+                mod_id: "me.dev".into(),
+                view: "recent".into(),
+                kind: ViewKind::Pane,
+                workspace: ws.clone(),
+                params: Value::Null,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let shown = loop {
+        let update = tokio::time::timeout(TIMEOUT, window.next())
+            .await
+            .expect("a mods/view event")
+            .expect("the subscription is open")
+            .unwrap()
+            .event;
+        if update.state == ViewState::Ready {
+            break update;
+        }
+    };
+    let (_, out) = agent
+        .ok("mod_view", json!({ "id": "me.dev", "view": "recent" }))
+        .await;
+    assert_eq!(out["instance"], shown.instance);
+    assert_eq!(out["tree"], mine);
+    barrier(&d, "me.dev", &ws).await;
+    let lines = log_until(&d, "me.dev", |l| heard(l, "command/run", &[])).await;
+    assert!(
+        !heard(
+            &lines,
+            "view/close",
+            &[&format!(r#""instance":{}"#, shown.instance)]
+        ),
+        "the window's pane was closed: {lines:#?}"
+    );
+    drop(window);
+
+    // A mod that shows it is loading is waited for.
+    go_ahead(gate);
+    let (text, out) = agent
+        .ok("mod_view", json!({ "id": "me.slow", "view": "recent" }))
+        .await;
+    assert_eq!(out["tree"], list, "{text}");
+
+    // Over coqod's limits: failed, and why is in its log.
+    let (text, out) = agent
+        .ok("mod_view", json!({ "id": "me.big", "view": "recent" }))
+        .await;
+    assert_eq!(out["state"], "failed", "{text}");
+    assert!(text.contains("too large"), "{text}");
+    assert!(text.contains("mod_log"), "{text}");
+    assert_eq!(out.get("tree"), None);
+
+    // A large tree: the answer is cut, not the whole of it.
+    let r = agent
+        .call("mod_view", json!({ "id": "me.wide", "view": "recent" }))
+        .await;
+    assert!(!r.is_error, "{}", r.text);
+    let out = r.structured.unwrap();
+    assert_eq!(out["cut"], true, "{out}");
+    assert!(out["bytes"].as_u64().unwrap() > 200 * 1024, "{out}");
+    assert_eq!(out.get("tree"), None);
+    assert!(r.text.len() < 80 * 1024, "{} bytes", r.text.len());
+    assert!(r.text.contains("cut"), "{}", &r.text[..200]);
+
+    // Refused: a view it doesn't have, the other kind, params too large.
+    let e = agent
+        .refused("mod_view", json!({ "id": "me.dev", "view": "nope" }))
+        .await;
+    assert!(e.contains("no pane or tab `nope`"), "{e}");
+    assert!(e.contains("recent") && e.contains("notes"), "{e}");
+    let e = agent
+        .refused(
+            "mod_view",
+            json!({ "id": "me.dev", "view": "recent", "kind": "tab" }),
+        )
+        .await;
+    assert!(e.contains("is a pane"), "{e}");
+    let e = agent
+        .refused(
+            "mod_view",
+            json!({ "id": "me.dev", "view": "notes", "params": { "x": "y".repeat(20_000) } }),
+        )
+        .await;
+    assert!(e.contains("params"), "{e}");
+
+    // Refused: off, stopped, a git mod, outside the workspace, unknown.
+    let view = |id: &str| json!({ "id": id, "view": "recent" });
+    let e = agent.refused("mod_view", view("me.idle")).await;
+    assert!(e.contains("turned off"), "{e}");
+    assert!(e.contains("Settings → Mods"), "{e}");
+    let e = agent.refused("mod_view", view("me.gone")).await;
+    assert!(e.contains("isn't running"), "{e}");
+    assert!(e.contains("mod_restart"), "{e}");
+    let e = agent.refused("mod_view", view("me.remote")).await;
+    assert!(e.contains("git repository"), "{e}");
+    let e = agent.refused("mod_view", view("me.far")).await;
+    assert!(e.contains("outside this workspace"), "{e}");
+    let e = agent.refused("mod_view", view("me.nobody")).await;
+    assert!(e.contains("No installed mod"), "{e}");
+    // The far mod was never asked for a view.
+    barrier(&d, "me.far", &ws).await;
+    let lines = log_until(&d, "me.far", |l| heard(l, "command/run", &[])).await;
+    assert!(!heard(&lines, "view/open", &[]), "{lines:#?}");
+
+    drop(agent);
+    d.stop().await;
+}
+
+/// #1028: a mod that never renders, or only shows it is loading, is
+/// answered as it is once `mod_view`'s wait is over; the view is let go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mod_view_answers_a_view_that_never_renders_after_its_wait() {
+    let env = Env::new();
+    let views = |views: Value| json!([{ "initialize": 1 }, { "views": views }]);
+    let mute = scripted(&env, "mute", &views(json!({})));
+    let spinner = scripted(
+        &env,
+        "spinner",
+        &views(json!({ "tree": { "type": "progress", "label": "Loading" } })),
+    );
+    let mut config = test_host();
+    config.view_wait = Duration::from_millis(500);
+    let d = env.start_with(config).await;
+    let agent = Agent::connect(&d, open(&d, &env.tmp.path().join("mods")).await).await;
+    for dir in [&mute, &spinner] {
+        turn_on(&d, dir).await;
+    }
+    d.wait_state("me.mute", ModState::Running).await;
+    d.wait_state("me.spinner", ModState::Running).await;
+
+    let (text, out) = agent
+        .ok("mod_view", json!({ "id": "me.mute", "view": "recent" }))
+        .await;
+    assert_eq!(out["state"], "loading", "{text}");
+    assert!(text.contains("hasn't rendered"), "{text}");
+    assert_eq!(out.get("tree"), None);
+    let instance = out["instance"].as_u64().unwrap();
+    log_until(&d, "me.mute", |l| {
+        heard(l, "view/close", &[&format!(r#""instance":{instance}"#)])
+    })
+    .await;
+
+    let (text, out) = agent
+        .ok("mod_view", json!({ "id": "me.spinner", "view": "recent" }))
+        .await;
+    assert_eq!(out["state"], "ready", "{text}");
+    assert_eq!(out["tree"]["type"], "progress");
+    assert!(text.contains("still loading"), "{text}");
+
     drop(agent);
     d.stop().await;
 }

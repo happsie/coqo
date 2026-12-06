@@ -172,7 +172,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     let router = mods::register(router, Arc::clone(&mods));
     // Mods' proposed edits (#939): reviewed and resolved by the user.
     let router = mods::writes::register_proposals(router, Arc::clone(&mod_writes));
-    let router = mods::views::register(router, views);
+    let router = mods::views::register(router, Arc::clone(&views));
     let router = mods::status::register(router, status_items);
     // Browsing mods on GitHub (#936): with the signed-in account's token.
     let router = mods::search::register(
@@ -187,6 +187,8 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         &mcp_tool_service,
         Arc::clone(&mods),
         Arc::clone(&workspaces),
+        views,
+        ctx.mod_host.view_wait,
     );
     // The upstream check of git mods (#932): 60 s after start, then daily,
     // while `mods.check_for_updates` is on. It never updates a mod.

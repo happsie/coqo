@@ -90,14 +90,18 @@ the side menu.
   five crashes in a row it stays **crashed** with its last stderr lines,
   until you restart it. Sixty seconds of running resets the count. A clean
   exit (code 0) that Coqo didn't ask for is **stopped**, not restarted.
-- **Agents can help.** An agent in Coqo has three tools for this:
+- **Agents can help.** An agent in Coqo has four tools for this:
   - `mod_check { path, tree? }` checks a `coqo-mod.toml` in the workspace
     (every problem, the consent hash and its inputs, the contributions)
     and, with `tree`, a view tree as Coqo would draw it, listing the parts
     it would skip and why;
   - `mod_log { id, lines? }` reads the mod's log;
   - `mod_restart { id }` restarts it and answers its state and the log
-    since.
+    since. The process it starts runs without the mod's secrets until you
+    restart it in Settings → Mods;
+  - `mod_view { id, view, params? }` opens a pane or tab for the agent's
+    workspace and answers what the mod rendered there: the tree, its
+    title, its state and the parts Coqo would skip. It clicks nothing.
 
   They work only on a local mod whose folder is inside the agent's
   workspace. An agent can never install a mod, turn one on or off, remove

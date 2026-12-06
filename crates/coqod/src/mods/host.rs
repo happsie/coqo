@@ -119,6 +119,8 @@ pub struct HostConfig {
     pub command_timeout: Duration,
     /// How long a mod may take to answer `tool/call`.
     pub tool_timeout: Duration,
+    /// Longest an agent's `mod_view` waits for a view to render (#1028).
+    pub view_wait: Duration,
     /// Where `run[0]` without a `/` is looked up, and the mod's `PATH`.
     /// `None`: the daemon's `PATH`, the user's login-shell one (#505).
     pub path: Option<OsString>,
@@ -160,6 +162,7 @@ impl Default for HostConfig {
             view_event_timeout: Duration::from_secs(10),
             command_timeout: Duration::from_secs(30),
             tool_timeout: Duration::from_secs(120),
+            view_wait: super::devtools::VIEW_WAIT,
             path: None,
             environment: None,
             managed: None,
@@ -182,6 +185,7 @@ impl fmt::Debug for HostConfig {
             .field("view_event_timeout", &self.view_event_timeout)
             .field("command_timeout", &self.command_timeout)
             .field("tool_timeout", &self.tool_timeout)
+            .field("view_wait", &self.view_wait)
             .field("path", &self.path)
             .field("environment", &self.environment.as_ref().map(Vec::len))
             .field("managed", &self.managed.is_some())

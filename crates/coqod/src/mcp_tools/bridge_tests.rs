@@ -287,6 +287,7 @@ async fn core_tools_end_to_end() {
             "mod_check",
             "mod_log",
             "mod_restart",
+            "mod_view",
             "propose_skeleton",
             "publish_walkthrough",
             "reply_to_review",

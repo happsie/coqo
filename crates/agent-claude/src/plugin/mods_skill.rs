@@ -266,6 +266,7 @@ fn the_mods_skill_triggers_on_mods_and_teaches_the_loop() {
         "Coqo mod",
         "coqo-mod.toml",
         "mod_check",
+        "mod_view",
         "Not for Claude Code plugins",
     ] {
         assert!(description.contains(words), "{words}: {description}");
@@ -303,6 +304,8 @@ fn the_mods_skill_triggers_on_mods_and_teaches_the_loop() {
         "`mod_check { path, tree }`",
         "`mod_restart { id }`",
         "`mod_log { id }`",
+        "`mod_view { id, view }`",
+        "Don't write a fake host",
         "From a local folder (development)",
         "an agent can never install a mod, turn it on, agree to its permissions, or read or set its settings",
         "exist only in Coqo's own agent sessions",
@@ -321,6 +324,13 @@ fn the_mods_skill_triggers_on_mods_and_teaches_the_loop() {
         "type = \"secret\"",
         "Never log `initialize`'s or `settings/changed`'s params",
         "Never ask for a token in the chat",
+        // A process an agent started has no secrets (#1019).
+        "A process you start runs without its secrets",
+        "`mod/secretGet` returns `MOD_FORBIDDEN`",
+        "**Restart** the mod from its `⋯` menu",
+        "don't retry `mod_restart`",
+        "`secretsWithheld: true`",
+        "a log line, stderr,",
         // The pitfalls the sample's author hit (#935).
         "Keep events for ids not yet registered",
         "Table cells hold only text or badges",

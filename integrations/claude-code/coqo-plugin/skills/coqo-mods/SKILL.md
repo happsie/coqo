@@ -1,6 +1,6 @@
 ---
 name: coqo-mods
-description: Make, change or debug a Coqo mod, a program with a coqo-mod.toml that adds panes, tabs, commands, status items, settings or agent tools to Coqo over JSON-RPC. Use when the user asks for a Coqo mod or for something new in Coqo's side menu, tabs or status bar that a mod can add (tickets, CI, deploys, TODOs), when you edit a coqo-mod.toml or a mod's main.js, and when a mod fails, crashes or draws wrong (mod_check, mod_log, mod_restart). Not for Claude Code plugins, skills, hooks or MCP servers, and not for Coqo's own Rust code.
+description: Make, change or debug a Coqo mod, a program with a coqo-mod.toml that adds panes, tabs, commands, status items, settings or agent tools to Coqo over JSON-RPC. Use when the user asks for a Coqo mod or for something new in Coqo's side menu, tabs or status bar that a mod can add (tickets, CI, deploys, TODOs), when you edit a coqo-mod.toml or a mod's main.js, and when a mod fails, crashes or draws wrong (mod_check, mod_log, mod_restart, mod_view). Not for Claude Code plugins, skills, hooks or MCP servers, and not for Coqo's own Rust code.
 ---
 
 # Coqo mods
@@ -15,7 +15,8 @@ This skill is how to work. **The reference is Coqo's authoring guide, `docs/mods
 2. **`mod_check { path }`** until it reports no errors and no warnings. An unknown icon or key is only a warning, but it draws nothing.
 3. **Ask the user to load it**: Settings → Mods → **Install mod** → **From a local folder (development)…**, pick the folder, read what it asks for, **Turn on**. Then, if it has settings, **Settings** in the card's `⋯` menu. Say why you can't: an agent can never install a mod, turn it on, agree to its permissions, or read or set its settings. Those stay the user's. Never ask for a token in the chat.
 4. **After every change**, `mod_restart { id }`: it reads the manifest again, restarts the process and answers the state and the log since. `mod_log { id }` reads more. A change to `api`, `run`, `permissions` or `tools` leaves the mod **needs consent**: ask the user to **Review** it on the card.
-5. **Check what it draws**: pass a tree your code builds to `mod_check { path, tree }`; it lists every part Coqo would skip and why. Fix until nothing is skipped.
+   **A process you start runs without its secrets**: secret settings are absent from `initialize` and `settings/changed` and listed in `missing`, and `mod/secretGet` returns `MOD_FORBIDDEN`. Handle a missing token gracefully (an `empty` state whose button's action is `open_settings`). To test with the real secrets, ask the user to **Restart** the mod from its `⋯` menu in Settings → Mods. You can never obtain them: don't retry `mod_restart` hoping to (its answer says `secretsWithheld: true`).
+5. **Check what it draws**: `mod_view { id, view }` opens a pane or tab (`params` for a tab's) for your workspace and answers what the mod really rendered: the tree, its title, the state, and every part Coqo would skip and why. Fix until nothing is skipped. It clicks nothing. `mod_check { path, tree }` checks a tree you build by hand the same way.
 6. **Smoke-test without Coqo**: `node --check main.js`, then pipe the handshake in and read what it sends back:
    ```sh
    printf '%s\n' \
@@ -23,7 +24,7 @@ This skill is how to work. **The reference is Coqo's authoring guide, `docs/mods
      '{"jsonrpc":"2.0","method":"view/open","params":{"instance":1,"view":"<pane id>","kind":"pane","workspace":"w1","params":null}}' \
      | node main.js
    ```
-   The first `view/render` line is a tree to give `mod_check`. Calls the mod makes go unanswered here, so you see the loading state. To see more, a short fake-host script can answer the mod's calls with sample data; keep it outside the mod's folder and delete it when you are done.
+   The first `view/render` line is a tree to give `mod_check`. Calls the mod makes go unanswered here, so you see the loading state. Don't write a fake host to see more: `mod_view` shows the real thing.
 
 The `mod_*` tools exist only in Coqo's own agent sessions, and only for a local mod whose folder is inside your workspace. Without them, do steps 1 and 6 and tell the user how to load it.
 
@@ -117,7 +118,7 @@ required = true
 ```
 
 - They arrive in `initialize`'s `settings` (value, else default) and `missing` (required keys without a value), and again, whole, in `settings/changed`: re-read and re-render. While something is missing, draw an `empty` state whose button's action is `open_settings`.
-- A `secret` is kept in the keychain and arrives like any value. Never log `initialize`'s or `settings/changed`'s params, and never put a secret in a tree, a log line, an error message, an event id, a tool result, a file, the manifest or the environment. The `keychain` permission is for secrets the mod creates itself, not for settings.
+- A `secret` is kept in the keychain and arrives like any value. Never log `initialize`'s or `settings/changed`'s params, and never put a secret in a tree, a log line, stderr, an error message, an event id, a tool result, a file, the manifest or the environment. The `keychain` permission is for secrets the mod creates itself, not for settings.
 
 ## Tools, status items, commands, proposals
 
