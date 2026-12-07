@@ -65,8 +65,8 @@ use coqo_ui::{
 };
 
 use super::{
-    CancelTurn, ForkChat, KIND, OpenLocation, RenameChat, RetryPrompt, RunInTerminal,
-    StartFromChat, agent_dot, attention_label,
+    CancelTurn, ForkChat, KIND, RenameChat, RetryPrompt, RunInTerminal, StartFromChat, agent_dot,
+    attention_label,
     diff::{DiffLine, DiffPreview, LineKind, file_name},
     list::ChatList,
     rename::{self, Place},
@@ -1922,69 +1922,6 @@ impl ChatTab {
                     .child(div().flex_1().child(entry.content.clone())),
             );
         }
-        let files = tr.changed_files();
-        let mut changes = card().id("chat-changes").test_support().child(
-            div()
-                .flex()
-                .justify_between()
-                .child(section_label("Changes", cx))
-                .child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_size(m.text_label)
-                        .text_color(p.text_subtle.hsla())
-                        .child(match files.len() {
-                            0 => String::new(),
-                            1 => "1 file".into(),
-                            n => format!("{n} files"),
-                        }),
-                ),
-        );
-        if files.is_empty() {
-            changes = changes.child(
-                div()
-                    .px_2()
-                    .text_color(p.text_subtle.hsla())
-                    .child("No changes yet"),
-            );
-        }
-        for (n, (path, added, removed)) in files.iter().enumerate() {
-            let (added, removed) = (*added, *removed);
-            let action = OpenLocation {
-                path: path.clone(),
-                line: None,
-                end: None,
-            };
-            let focus = self.focus.clone();
-            changes = changes.child(
-                div()
-                    .id(("chat-change", n))
-                    .test_support()
-                    .flex()
-                    .justify_between()
-                    .gap_2()
-                    .px_2()
-                    .cursor_pointer()
-                    .child(div().truncate().child(file_name(path).to_owned()))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .flex_none()
-                            .child(div().text_color(p.green.hsla()).child(format!("+{added}")))
-                            .when(removed > 0, |d| {
-                                d.child(
-                                    div().text_color(p.rose.hsla()).child(format!("−{removed}")),
-                                )
-                            }),
-                    )
-                    .on_click(move |_, window, cx| {
-                        window.focus(&focus, cx);
-                        window.dispatch_action(Box::new(action.clone()), cx);
-                    }),
-            );
-        }
         // The cards stack at their own height; when they are taller than
         // the tab, the panel scrolls. (Cards that shrank to fit used to
         // paint over each other in a short window.)
@@ -2009,7 +1946,7 @@ impl ChatTab {
                     .child(plan)
                     .child(self.render_criteria(cx))
                     .child(self.render_walkthroughs(cx))
-                    .child(changes)
+                    .child(self.render_skeleton_area(cx))
                     // Only once there is a rule to show or forget.
                     .when(!self.permissions.rules.is_empty(), |d| {
                         d.child(self.render_rules(cx))
