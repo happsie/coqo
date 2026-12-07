@@ -5448,3 +5448,40 @@ fn a_chat_continues_in_the_terminal_and_comes_back() {
         Entry::User { content } if *content == [ContentBlock::text("typed in the cli")]
     )));
 }
+
+#[test]
+fn the_toggle_hides_tool_calls_and_a_working_agent_breathes() {
+    let never = Arc::new(Notify::new());
+    let provider = ScriptedProvider::new().turn([
+        Step::Update(AgentUpdate::ToolCall(ToolCall {
+            id: ToolCallId("t1".into()),
+            title: "Read src/main.rs".into(),
+            kind: ToolKind::Read,
+            status: ToolCallStatus::Completed,
+            ..Default::default()
+        })),
+        Step::Wait(never.clone()),
+        Step::Stop(StopReason::EndTurn),
+    ]);
+    let fixture = Fixture::new(provider);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.send(&chat, "Look");
+    ui.wait_for("the tool call", |ui| {
+        ui.entries(&chat)
+            .iter()
+            .any(|e| matches!(e, Entry::Tool(_)))
+    });
+    let ix = ui.entry_index(&chat, |e| matches!(e, Entry::Tool(_)));
+    ui.frame(|window, _| {
+        assert!(window.try_find(("chat-tool", ix)).is_some());
+        assert!(
+            window.try_find("chat-working-border").is_some(),
+            "the border breathes while the agent works"
+        );
+    });
+    ui.frame(|window, cx| window.click("chat-hide-tools", cx));
+    ui.cx.run_until_parked();
+    ui.frame(|window, _| assert!(window.try_find(("chat-tool", ix)).is_none()));
+    never.notify_one();
+}

@@ -28,6 +28,9 @@ pub const AUTO_REVEAL: &str = "files.auto_reveal";
 /// `questions.findings_in_gutter`: an agent's `file:line` findings become
 /// gutter notes (ADR 0030).
 pub const FINDINGS_IN_GUTTER: &str = "questions.findings_in_gutter";
+/// `chat.hide_tool_calls`: the chat's transcript leaves out tool calls
+/// (#1114).
+pub const HIDE_TOOL_CALLS: &str = "chat.hide_tool_calls";
 /// `alerts.system_notifications`: a new alert raises an OS notification
 /// while no Coqo window has the focus (#554).
 pub const ALERTS_SYSTEM_NOTIFICATIONS: &str = "alerts.system_notifications";
@@ -147,6 +150,15 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
             "Findings an agent writes in a message (file:line, then the issue) become \
              notes in the gutter of that line, linked to the message.",
         )],
+    )?;
+    cx.register_settings(
+        SettingsSection::new("chat".parse()?, "Chat")
+            .with_description("How the chat transcript reads.")
+            .with_order(26),
+        [
+            Setting::boolean(HIDE_TOOL_CALLS.parse()?, "Hide tool calls", false)
+                .with_description("Leave tool calls out of the chat's transcript."),
+        ],
     )?;
     cx.register_settings(
         SettingsSection::new("alerts".parse()?, "Alerts")

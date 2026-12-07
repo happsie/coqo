@@ -52,11 +52,11 @@ use coqo_ui::{
     ActiveTokens as _,
     dock::TabItem,
     gpui::{
-        AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, ExternalPaths,
-        FocusHandle, Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-        ListAlignment, ListState, ParentElement as _, Render, SharedString,
-        StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, list,
-        prelude::FluentBuilder as _, px, relative,
+        Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, DragMoveEvent,
+        Entity, ExternalPaths, FocusHandle, Focusable as _, FontWeight, Hsla,
+        InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _, Render,
+        SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+        div, list, prelude::FluentBuilder as _, pulsating_between, px, relative,
     },
     input::{PromptInput, PromptInputEvent},
     serde_json::{Value, json},
@@ -90,7 +90,7 @@ enum Setup {
 type Feed = Resumable<SessionSnapshot, SessionUpdate>;
 
 /// Width of the reading column.
-const COLUMN: f32 = 760.;
+const COLUMN: f32 = 960.;
 
 /// Where a menu was painted and how wide the window is.
 type MenuGeometry =
@@ -250,7 +250,11 @@ impl ChatTab {
             }));
         }
         // The context meter follows the provider's "Auto-compact at" (#602).
-        subscriptions.push(cx.observe_global::<crate::settings::Settings>(|_, cx| cx.notify()));
+        subscriptions.push(cx.observe_global::<crate::settings::Settings>(|this, cx| {
+            // "Hide tool calls" changes the rows' heights (#1114).
+            this.list.remeasure_items(0..this.transcript.entries.len());
+            cx.notify()
+        }));
         let mut this = Self {
             session,
             info: None,
@@ -882,6 +886,11 @@ fn format_tokens(n: u64) -> String {
     }
 }
 
+/// Whether the transcript leaves tool calls out (#1114).
+fn hide_tools(cx: &App) -> bool {
+    crate::settings::get(cx).bool(crate::settings::HIDE_TOOL_CALLS, None)
+}
+
 impl ChatTab {
     fn render_entry(&mut self, ix: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         // Rendered from a borrow: an entry can be large (a tool call holds
@@ -902,6 +911,7 @@ impl ChatTab {
             Some(Entry::ChildNote(note)) => this.render_child_note(ix, note, cx),
             Some(Entry::TurnStart { .. }) => this.render_turn_start(ix, cx),
             Some(Entry::Thought { text }) => this.render_thought(ix, text.clone(), cx),
+            Some(Entry::Tool(_)) if hide_tools(cx) => return div().into_any_element(),
             Some(Entry::Tool(tool)) => this.render_tool(ix, tool, cx),
             Some(Entry::Permission {
                 request, outcome, ..
@@ -2251,6 +2261,7 @@ impl Render for ChatTab {
         self.apply_focus(window, cx);
         self.apply_question_focus(window, cx);
         self.fetch_thumbs(cx);
+        let breathing = self.state(cx) == AgentState::Working;
         let banners = self.render_banners(cx);
         let queue = self.render_queue(cx);
         let composer = self.render_composer(cx);
@@ -2309,6 +2320,27 @@ impl Render for ChatTab {
             .flex()
             .bg(p.panel.hsla())
             .child(drop_listener)
+            // While the agent works, the top edge breathes (#1113).
+            .when(breathing, |d| {
+                d.child(
+                    div()
+                        .id("chat-working-border")
+                        .test_support()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(2.))
+                        .bg(p.blue.hsla())
+                        .with_animation(
+                            "chat-working-border-pulse",
+                            Animation::new(std::time::Duration::from_millis(2600))
+                                .repeat()
+                                .with_easing(pulsating_between(0.1, 0.9)),
+                            |d, delta| d.opacity(delta),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex()
