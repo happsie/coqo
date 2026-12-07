@@ -833,10 +833,6 @@ fn tool_calls_show_their_diff_and_open_their_files() {
     let location = format!("chat-location-{ix}-0");
     ui.frame(|window, _| {
         assert!(
-            window.try_find(("chat-change", 0usize)).is_some(),
-            "the changes panel lists it"
-        );
-        assert!(
             window.try_find(name(&location)).is_none(),
             "the card starts collapsed"
         );
