@@ -13,6 +13,10 @@
 use coqo_workspace_hack as _;
 
 pub mod collapse;
+/// The colour picker (gpui-component's), for views to use through here.
+pub mod color_picker {
+    pub use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
+}
 pub mod diff;
 pub mod dismiss;
 pub mod dock;
