@@ -19,8 +19,8 @@ use super::{
     CloseGroup, CloseTab, SplitDown, SplitRight,
     tab::{AnyTab, Built, build_tab, missing_tab},
     tree::{
-        Cluster, ClusterColor, ClusterId, ClusterTarget, Edge, NodeId, PaneNode, PaneTree,
-        SplitAxis, TabGroup, TabId, TabState, TabTarget,
+        CloseWhich, Cluster, ClusterColor, ClusterId, ClusterTarget, Edge, NodeId, PaneNode,
+        PaneTree, SplitAxis, TabGroup, TabId, TabState, TabTarget,
     },
 };
 use crate::{
