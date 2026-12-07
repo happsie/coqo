@@ -315,8 +315,9 @@ fn the_card_shows_the_proposal_with_its_counts_and_review_opens_the_tab() {
     assert!(ui.exists(("chat-skeleton-review", entry)));
     assert!(!ui.review_open(&id));
 
-    // Review opens the review tab.
-    ui.click(("chat-skeleton-review", entry));
+    // The session panel's Skeleton area lists it and opens the review too.
+    assert!(ui.exists("chat-skeleton-area-row"));
+    ui.click("chat-skeleton-area-row");
     ui.wait_for("the review tab", |ui| ui.review_open(&id));
 
     // The counts follow the review.

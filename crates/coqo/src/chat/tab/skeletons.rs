@@ -26,7 +26,7 @@ use coqo_ui::{
         ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
         div, prelude::FluentBuilder as _, px,
     },
-    widgets::{Icon, TestSupportExt as _, icon, primary},
+    widgets::{Icon, TestSupportExt as _, icon, primary, section_label},
 };
 
 use super::ChatTab;
@@ -111,6 +111,82 @@ impl ChatTab {
             .and_then(|store| store.read(cx).get(&recorded.id, recorded.revision))
             .cloned()
             .unwrap_or_else(|| recorded.clone())
+    }
+
+    /// The session panel's "Skeleton" area, like the Walkthroughs one: the
+    /// session's newest skeleton revision, opening its review.
+    pub(super) fn render_skeleton_area(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let latest = self
+            .transcript()
+            .entries
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                super::Entry::Skeleton(s) => Some(self.current_skeleton(s, cx)),
+                _ => None,
+            });
+        let mut card = div()
+            .id("chat-skeleton-area")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .px(px(14.))
+            .py(px(12.))
+            .rounded(px(14.))
+            .bg(p.panel_raised.hsla())
+            .text_size(m.text_sm)
+            .child(section_label("Skeleton", cx));
+        let Some(s) = latest else {
+            return card
+                .child(
+                    div()
+                        .px_2()
+                        .text_color(p.text_subtle.hsla())
+                        .child("None yet: the agent proposes one before a big change"),
+                )
+                .into_any_element();
+        };
+        let action = OpenSkeletonReview { id: s.id.0.clone() };
+        let focus = self.focus.clone();
+        card = card.child(
+            div()
+                .id("chat-skeleton-area-row")
+                .test_support()
+                .flex()
+                .items_start()
+                .gap(px(8.))
+                .px_2()
+                .cursor_pointer()
+                .text_color(p.text.hsla())
+                .child(div().flex_none().pt(px(2.)).child(icon(
+                    Icon::ListTree,
+                    px(13.),
+                    p.blue.hsla(),
+                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().truncate().child(SharedString::from(s.title.clone())))
+                        .child(
+                            div()
+                                .text_size(m.text_label)
+                                .text_color(p.text_subtle.hsla())
+                                .child(SharedString::from(detail_label(&s))),
+                        ),
+                )
+                .on_click(move |_, window, cx| {
+                    window.focus(&focus, cx);
+                    window.dispatch_action(Box::new(action.clone()), cx);
+                }),
+        );
+        card.into_any_element()
     }
 
     /// What each skeleton card says: its entry, headline and second line
