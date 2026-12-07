@@ -35,8 +35,9 @@ toml = "1"
 toml_edit = "0.25"
 # Findings written as text: `file:line` references in a chat message (#345).
 regex = "1"
-# OS notifications for alerts (#554). MIT OR Apache-2.0; gpui already
-# depends on it.
+# OS notifications for alerts on Linux (#554); macOS uses GPUI's
+# UNUserNotificationCenter support instead (#1117). MIT OR Apache-2.0; gpui
+# already depends on it.
 notify-rust = "4"
 # Prompt images (#745) are checked and downscaled before they are sent; and
 # the X11 window icon (#484): GPUI's WindowOptions takes an image::RgbaImage.
