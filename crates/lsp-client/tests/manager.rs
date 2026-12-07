@@ -1108,6 +1108,35 @@ async fn an_idle_server_shuts_down_and_starts_again_for_a_file() {
     assert_eq!(f.mock_text("mock-a", "a.ma").await["text"], "y\n");
 }
 
+/// Released while nothing is attached (#1111): every server stops, even
+/// with a buffer open, and the next request starts it again with the
+/// buffer's text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn released_servers_stop_and_start_again_on_the_next_request() {
+    let f = Fixture::new(
+        vec![mock_def("mock-a", "ma", &[])],
+        &[("a.ma", A), ("mock.root", "")],
+    );
+    f.open("a.ma", A);
+    f.start("mock-a").await;
+    assert!(f.mgr.pid_of(WS, "mock-a", &f.root).is_some());
+
+    f.mgr.release().await;
+    let info = f.mgr.mgr_info().await;
+    assert!(info.instances.is_empty(), "{info:?}");
+    assert!(info.enabled, "released, not turned off");
+    assert!(f.mgr.pid_of(WS, "mock-a", &f.root).is_none());
+
+    let th = f
+        .mgr
+        .prepare_type_hierarchy(&f.doc("a.ma"), Pos::new(0, 8))
+        .await
+        .unwrap();
+    assert!(!th.items.is_empty());
+    assert!(f.mgr.pid_of(WS, "mock-a", &f.root).is_some());
+    assert_eq!(f.mock_text("mock-a", "a.ma").await["text"], A);
+}
+
 /// A root added to the workspace later (coqod sets the roots again): a
 /// document already open in it, outside every root until then, is served.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

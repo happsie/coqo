@@ -936,16 +936,60 @@ impl LspManager {
         Ok(self.server_info(workspace, &def).await)
     }
 
-    /// Stop everything (the daemon is exiting).
+    /// Stop every running server, all at once, and wait until they are
+    /// down (each one's whole process group, #1111). They stay enabled: the
+    /// next request or opened document starts them again, and their open
+    /// documents are opened in them again. The daemon calls it when nothing
+    /// has been attached for a while (`IdlePhase::ServicesStopped`), so a
+    /// JVM server doesn't run on for nobody.
+    pub async fn release(&self) {
+        let instances: Vec<Arc<Instance>> = {
+            let mut st = self.state();
+            let all: Vec<Arc<Instance>> = st.instances.drain().map(|(_, i)| i).collect();
+            for doc in st.docs.values_mut() {
+                doc.open_in.clear();
+            }
+            all
+        };
+        for inst in &instances {
+            inst.status().message = Some("idle".into());
+        }
+        if !instances.is_empty() {
+            tracing::info!(
+                servers = instances.len(),
+                "stopping language servers: nothing is attached"
+            );
+        }
+        self.stop_all(instances).await;
+    }
+
+    /// Cancel `instances` together, then wait for each to be down.
+    async fn stop_all(&self, instances: Vec<Arc<Instance>>) {
+        for inst in &instances {
+            inst.stop.cancel();
+        }
+        let wait = self.config.shutdown_timeout * 3;
+        futures_util::future::join_all(instances.iter().map(|inst| async move {
+            let mut phase = inst.phase.subscribe();
+            let _ =
+                tokio::time::timeout(wait, phase.wait_for(|p| matches!(p, Phase::Down(_)))).await;
+        }))
+        .await;
+    }
+
+    /// Stop everything (the daemon is exiting): every server at once, so
+    /// the daemon's exit doesn't wait for one after another.
     pub async fn shutdown(&self) {
-        let pairs: Vec<(String, String)> = {
+        let instances: Vec<Arc<Instance>> = {
             let mut st = self.state();
             st.closing = true;
-            st.enabled.iter().cloned().collect()
+            st.enabled.clear();
+            for doc in st.docs.values_mut() {
+                doc.open_in.clear();
+            }
+            st.instances.drain().map(|(_, i)| i).collect()
         };
-        for (w, s) in pairs {
-            let _ = self.stop(&w, &s).await;
-        }
+        self.stop_all(instances).await;
         self.supervisor.shutdown().await;
     }
 
