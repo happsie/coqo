@@ -1301,6 +1301,17 @@ impl SettingsPage {
             .iter()
             .map(|f| self.render_field(f, snapshot, file.as_ref(), target.as_ref(), window, cx))
             .collect();
+        // Where macOS keeps notification permission, or why it shows none
+        // (#1117).
+        let macos = cfg!(target_os = "macos");
+        let notifications_note = if section.id == "alerts" {
+            crate::alerts::notify::platform_note(
+                macos,
+                macos && crate::alerts::notify::in_app_bundle(),
+            )
+        } else {
+            None
+        };
         let t = cx.tokens();
         let p = &t.palette;
         panel(p.panel, cx)
@@ -1321,6 +1332,15 @@ impl SettingsPage {
                         d.child(div().mt(px(4.)).text_color(p.text_muted.hsla()).child(desc))
                     }),
             )
+            .when_some(notifications_note, |d, note| {
+                d.child(
+                    div()
+                        .id("settings-notifications-note")
+                        .pb(px(6.))
+                        .text_color(p.sand.hsla())
+                        .child(note),
+                )
+            })
             .children(rows)
             .into_any_element()
     }

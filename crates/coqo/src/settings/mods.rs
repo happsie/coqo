@@ -39,7 +39,7 @@ use coqo_ui::{
         AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight,
         InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
         ScrollAnchor, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-        Task, Window, div, hsla, prelude::FluentBuilder as _, px,
+        Task, Window, deferred, div, hsla, prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
     popup,
@@ -1105,6 +1105,7 @@ impl ModsPage {
                         .py(px(5.))
                         .rounded(px(8.))
                         .cursor_pointer()
+                        .whitespace_nowrap()
                         .text_size(t.metrics.text_sm)
                         .text_color(p.text.hsla())
                         .hover(|d| d.bg(p.surface.hsla()))
@@ -1113,79 +1114,84 @@ impl ModsPage {
                 let (log_id, restart_id) = (m.id.clone(), m.id.clone());
                 let settings_id = m.id.clone();
                 let has_settings = !m.contributions.settings.is_empty();
-                d.child(popup::below(
-                    popup::dropdown(id("more-menu"), cx)
-                        .test_support()
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                            this.more = None;
-                            cx.notify();
-                        }))
-                        .when(has_settings, |menu| {
-                            menu.child(item("settings", "Settings").on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.open_settings(&settings_id, window, cx)
-                                },
-                            )))
-                        })
-                        .when(matches!(m.source, ModSource::Git(_)), |menu| {
-                            let mod_id = m.id.clone();
-                            menu.child(
-                                div()
-                                    .id(id("check"))
-                                    .test_support()
-                                    .px(px(10.))
-                                    .py(px(5.))
-                                    .rounded(px(8.))
-                                    .cursor_pointer()
-                                    .text_size(t.metrics.text_sm)
-                                    .text_color(p.text.hsla())
-                                    .hover(|d| d.bg(p.surface.hsla()))
-                                    .child("Check now")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.more = None;
-                                        this.check_now(mod_id.clone(), cx);
-                                    })),
-                            )
-                        })
-                        .children(self.rollback_item(m, cx))
-                        .child(item("show-log", "Show log").on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.more = None;
-                                cx.notify();
-                                let id = log_id.clone();
-                                window.defer(cx, move |window, cx| {
-                                    crate::mods::actions::open_log(&id, window, cx)
-                                });
-                            },
+                // Right-aligned under the button (which is narrow), at least
+                // as wide as the app's other menus.
+                let card = popup::dropdown(id("more-menu"), cx)
+                    .test_support()
+                    .min_w(px(160.))
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.more = None;
+                        cx.notify();
+                    }))
+                    .when(has_settings, |menu| {
+                        menu.child(item("settings", "Settings").on_click(cx.listener(
+                            move |this, _, window, cx| this.open_settings(&settings_id, window, cx),
                         )))
-                        .child(item("restart", "Restart").on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.more = None;
-                                this.restart(restart_id.clone(), cx);
-                            },
-                        )))
-                        .child(
+                    })
+                    .when(matches!(m.source, ModSource::Git(_)), |menu| {
+                        let mod_id = m.id.clone();
+                        menu.child(
                             div()
-                                .id(id("remove"))
+                                .id(id("check"))
                                 .test_support()
                                 .px(px(10.))
                                 .py(px(5.))
                                 .rounded(px(8.))
                                 .cursor_pointer()
+                                .whitespace_nowrap()
                                 .text_size(t.metrics.text_sm)
-                                .text_color(p.rose.hsla())
+                                .text_color(p.text.hsla())
                                 .hover(|d| d.bg(p.surface.hsla()))
-                                .child("Remove")
+                                .child("Check now")
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.more = None;
-                                    this.removing = Some(Removing {
-                                        id: mod_id.clone(),
-                                        delete_data: false,
-                                    });
-                                    cx.notify();
+                                    this.check_now(mod_id.clone(), cx);
                                 })),
-                        ),
-                ))
+                        )
+                    })
+                    .children(self.rollback_item(m, cx))
+                    .child(item("show-log", "Show log").on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            this.more = None;
+                            cx.notify();
+                            let id = log_id.clone();
+                            window.defer(cx, move |window, cx| {
+                                crate::mods::actions::open_log(&id, window, cx)
+                            });
+                        },
+                    )))
+                    .child(item("restart", "Restart").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.more = None;
+                            this.restart(restart_id.clone(), cx);
+                        },
+                    )))
+                    .child(
+                        div()
+                            .id(id("remove"))
+                            .test_support()
+                            .px(px(10.))
+                            .py(px(5.))
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .whitespace_nowrap()
+                            .text_size(t.metrics.text_sm)
+                            .text_color(p.rose.hsla())
+                            .hover(|d| d.bg(p.surface.hsla()))
+                            .child("Remove")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.more = None;
+                                this.removing = Some(Removing {
+                                    id: mod_id.clone(),
+                                    delete_data: false,
+                                });
+                                cx.notify();
+                            })),
+                    );
+                d.child(
+                    deferred(div().absolute().top_full().right_0().mt(px(4.)).child(card))
+                        .with_priority(4),
+                )
             });
         let title = div()
             .flex()
