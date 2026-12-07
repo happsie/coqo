@@ -47,6 +47,7 @@ use coqo_lsp_client::{
     BoxFuture, Caller, DocRef, EditOrigin, HostEdit, Indent, LspHost, LspManager, ManagerConfig,
     ProvideProgress, ServerDef, registry,
 };
+use coqo_protocol::daemon::IdlePhase;
 use coqo_protocol::methods::buffer::{BufferId, OriginKind};
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::fs::ChangesParams;
@@ -278,6 +279,37 @@ impl LspService {
             manager.shutdown().await;
         });
         svc
+    }
+
+    /// Stop every language server whenever the daemon reaches
+    /// [`IdlePhase::ServicesStopped`] (no client attached and nothing busy
+    /// for a while, PLAN §4.3), until `shutdown`. They stay enabled and
+    /// start again on the next request or opened document (#1111).
+    pub fn release_when_idle(&self, mut idle: tokio::sync::watch::Receiver<IdlePhase>) {
+        let manager = Arc::clone(&self.manager);
+        let shutdown = self.shutdown.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = shutdown.cancelled() => return,
+                    seen = async { idle.wait_for(|p| *p == IdlePhase::ServicesStopped).await.is_ok() } => {
+                        if !seen {
+                            return;
+                        }
+                    }
+                }
+                manager.release().await;
+                // Once per idle stretch: wait for a client before the next.
+                tokio::select! {
+                    () = shutdown.cancelled() => return,
+                    seen = async { idle.wait_for(|p| *p != IdlePhase::ServicesStopped).await.is_ok() } => {
+                        if !seen {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
     }
 
     /// Install what servers need before they start through `provider`
