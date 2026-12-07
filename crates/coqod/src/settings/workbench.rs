@@ -34,6 +34,41 @@ pub const HIDE_TOOL_CALLS: &str = "chat.hide_tool_calls";
 /// `alerts.system_notifications`: a new alert raises an OS notification
 /// while no Coqo window has the focus (#554).
 pub const ALERTS_SYSTEM_NOTIFICATIONS: &str = "alerts.system_notifications";
+/// `alerts.notify_*`: which kinds of alert raise an OS notification (#1116):
+/// key, title and description. The UI maps an alert's source to one
+/// (`coqo::alerts::notify::kind_setting`).
+const NOTIFY_KINDS: [(&str, &str, &str); 6] = [
+    (
+        "alerts.notify_permission",
+        "Permission requests",
+        "An agent asks before it runs a command or edits a file.",
+    ),
+    (
+        "alerts.notify_question",
+        "Questions",
+        "An agent asked you a question.",
+    ),
+    (
+        "alerts.notify_skeleton",
+        "Skeleton reviews",
+        "An agent proposed a skeleton and waits for your review.",
+    ),
+    (
+        "alerts.notify_blocked",
+        "Blocked or failed agents",
+        "An agent can't go on without you, or a turn failed.",
+    ),
+    (
+        "alerts.notify_done",
+        "Finished turns",
+        "An agent finished its turn.",
+    ),
+    (
+        "alerts.notify_other",
+        "Other alerts",
+        "Alerts from mods and other sources, such as CI checks.",
+    ),
+];
 /// `skeleton.mode`: `always`, `auto` or `never` (PLAN §7.11).
 pub const SKELETON_MODE: &str = "skeleton.mode";
 /// `inbox.poll_interval_s`: seconds between the PR Inbox's polls of each
@@ -160,11 +195,8 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
                 .with_description("Leave tool calls out of the chat's transcript."),
         ],
     )?;
-    cx.register_settings(
-        SettingsSection::new("alerts".parse()?, "Alerts")
-            .with_description("What needs you across workspaces.")
-            .with_order(28),
-        [Setting::boolean(
+    let mut alerts = vec![
+        Setting::boolean(
             ALERTS_SYSTEM_NOTIFICATIONS.parse()?,
             "System notifications",
             true,
@@ -173,7 +205,22 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
             "Show a system notification for a new alert while Coqo is in the background. \
              It carries only the alert's title and summary. Do not disturb silences it.",
         )
-        .user_only()],
+        .user_only(),
+    ];
+    for (key, title, description) in NOTIFY_KINDS {
+        alerts.push(
+            Setting::boolean(key.parse()?, title, true)
+                .with_description(description)
+                .user_only(),
+        );
+    }
+    cx.register_settings(
+        SettingsSection::new("alerts".parse()?, "Alerts")
+            .with_description(
+                "What needs you across workspaces, and which alerts send a system notification.",
+            )
+            .with_order(28),
+        alerts,
     )?;
     cx.register_settings(
         SettingsSection::new("skeleton".parse()?, "Skeleton")

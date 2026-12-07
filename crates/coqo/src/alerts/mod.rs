@@ -167,7 +167,7 @@ impl AlertCenter {
             do_not_disturb: false,
             sources: HashMap::new(),
             marking: HashSet::new(),
-            notifier: notify::default_notifier(),
+            notifier: notify::default_notifier(cx),
             shown: HashMap::new(),
             clicks,
             _clicks: click_task,
@@ -320,8 +320,9 @@ impl AlertCenter {
     /// Raise an OS notification for the new `alert` if it should (see
     /// [`notify::should_notify`]). `focused`: a Coqo window has the focus.
     fn notify(&mut self, alert: &Alert, focused: bool, cx: &App) {
-        let enabled =
-            crate::settings::get(cx).bool(crate::settings::ALERTS_SYSTEM_NOTIFICATIONS, None);
+        let settings = crate::settings::get(cx);
+        let enabled = settings.bool(crate::settings::ALERTS_SYSTEM_NOTIFICATIONS, None)
+            && settings.bool(notify::kind_setting(&alert.source), None);
         if !notify::should_notify(alert, focused, enabled, self.do_not_disturb) {
             return;
         }

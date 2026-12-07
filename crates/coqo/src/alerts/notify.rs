@@ -5,14 +5,17 @@
 //! failure doesn't wait unseen. The daemon-side notifications for when the
 //! UI is closed are #77.
 //!
-//! [`Notifier`] is the seam: `Desktop` sends through `notify-rust` (the
-//! desktop's notification service on Linux, the bundle `dev.coqo.Coqo` on
-//! macOS), tests use a fake. A notification carries the alert's title and
-//! a short plain-text summary, nothing else.
+//! [`Notifier`] is the seam: on Linux `Desktop` sends through `notify-rust`
+//! (the desktop's notification service); on macOS `System` sends through
+//! GPUI's `UNUserNotificationCenter` support, which asks the user for
+//! permission the first time and only works from inside `Coqo.app` (#1117);
+//! tests use a fake. A notification carries the alert's title and a short
+//! plain-text summary, nothing else.
 
 use std::sync::Arc;
 
 use coqo_protocol::methods::alerts::{Alert, AlertKind};
+use coqo_ui::gpui::App;
 
 /// The most characters of an alert's body in a notification.
 const SUMMARY_MAX: usize = 160;
@@ -76,15 +79,169 @@ pub fn should_notify(alert: &Alert, focused: bool, enabled: bool, do_not_disturb
     enabled && !do_not_disturb && !focused && alert.kind != AlertKind::Info
 }
 
+/// The setting that turns notifications for alerts of `source` on or off
+/// (#1116): one per kind of agent alert, and one for the rest (mods, CI).
+pub fn kind_setting(source: &str) -> &'static str {
+    use crate::settings as s;
+    match source {
+        "agents.permission" => s::NOTIFY_PERMISSION,
+        "agents.question" => s::NOTIFY_QUESTION,
+        "agents.skeleton" => s::NOTIFY_SKELETON,
+        "agents.blocked" | "agents.error" => s::NOTIFY_BLOCKED,
+        "agents.done" => s::NOTIFY_DONE,
+        _ => s::NOTIFY_OTHER,
+    }
+}
+
 /// The notifier to use: the desktop's, except in tests.
-pub fn default_notifier() -> Arc<dyn Notifier> {
+pub fn default_notifier(cx: &App) -> Arc<dyn Notifier> {
     #[cfg(test)]
     {
+        let _ = cx;
         Arc::new(Silent)
     }
-    #[cfg(not(test))]
+    #[cfg(all(not(test), target_os = "macos"))]
     {
+        Arc::new(system::System::new(cx))
+    }
+    #[cfg(all(not(test), not(target_os = "macos")))]
+    {
+        let _ = cx;
         Arc::new(Desktop::new())
+    }
+}
+
+/// What the settings page says under the notification settings, if
+/// anything: on macOS, where to allow them, or that this copy can't send
+/// any because it doesn't run from `Coqo.app` (#1117).
+pub fn platform_note(macos: bool, in_app_bundle: bool) -> Option<&'static str> {
+    match (macos, in_app_bundle) {
+        (false, _) => None,
+        (true, true) => Some(
+            "macOS asks once, with the first notification. If none arrive, allow Coqo in \
+             System Settings › Notifications.",
+        ),
+        (true, false) => Some(
+            "This copy of Coqo doesn't run from Coqo.app, so macOS shows none of its \
+             notifications. Install Coqo with its install script and open Coqo.app.",
+        ),
+    }
+}
+
+/// Whether this process runs from inside a macOS app bundle.
+pub fn in_app_bundle() -> bool {
+    static IN_BUNDLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IN_BUNDLE.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.canonicalize().ok())
+            .is_some_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"))
+    })
+}
+
+/// macOS: notifications through GPUI's `UNUserNotificationCenter` support,
+/// which requests authorization with the first one. The old `notify-rust`
+/// path used the deprecated `NSUserNotificationCenter`, which never asks,
+/// so Coqo never appeared in System Settings › Notifications and macOS
+/// dropped its notifications (#1117).
+#[cfg(all(not(test), target_os = "macos"))]
+mod system {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use coqo_ui::gpui::{App, SharedString, SystemNotification};
+    use futures::StreamExt as _;
+    use futures::channel::mpsc;
+
+    use super::{Notice, Notifier, Shown};
+
+    type Clicks = Arc<Mutex<HashMap<SharedString, Box<dyn FnOnce() + Send>>>>;
+
+    /// What the main thread does with GPUI's notification center.
+    enum Command {
+        Show(SystemNotification),
+        Dismiss(SharedString),
+    }
+
+    pub(super) struct System {
+        commands: mpsc::UnboundedSender<Command>,
+        clicks: Clicks,
+        next: AtomicU64,
+    }
+
+    impl System {
+        pub(super) fn new(cx: &App) -> Self {
+            let clicks: Clicks = Arc::default();
+            let clicked = clicks.clone();
+            cx.on_system_notification_response(move |response, _| {
+                let on_click = clicked
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&response.tag);
+                if let Some(on_click) = on_click {
+                    on_click();
+                }
+            });
+            let (commands, mut pending) = mpsc::unbounded::<Command>();
+            cx.spawn(async move |cx| {
+                while let Some(command) = pending.next().await {
+                    cx.update(|cx| match command {
+                        Command::Show(notification) => cx.show_system_notification(notification),
+                        Command::Dismiss(tag) => cx.dismiss_system_notification(&tag).detach(),
+                    });
+                }
+            })
+            .detach();
+            Self {
+                commands,
+                clicks,
+                next: AtomicU64::new(1),
+            }
+        }
+    }
+
+    impl Notifier for System {
+        fn notify(&self, notice: Notice, on_click: Box<dyn FnOnce() + Send>) -> Shown {
+            let n = self.next.fetch_add(1, Ordering::Relaxed);
+            let tag = SharedString::from(format!("coqo-alert-{n}"));
+            self.clicks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(tag.clone(), on_click);
+            self.commands
+                .unbounded_send(Command::Show(SystemNotification {
+                    tag: tag.clone(),
+                    title: notice.title.into(),
+                    body: notice.summary.unwrap_or_default().into(),
+                    actions: Vec::new(),
+                }))
+                .ok();
+            Box::new(Dismiss {
+                tag,
+                commands: self.commands.clone(),
+                clicks: self.clicks.clone(),
+            })
+        }
+    }
+
+    /// Removes the notification when dropped.
+    struct Dismiss {
+        tag: SharedString,
+        commands: mpsc::UnboundedSender<Command>,
+        clicks: Clicks,
+    }
+
+    impl Drop for Dismiss {
+        fn drop(&mut self) {
+            self.clicks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.tag);
+            self.commands
+                .unbounded_send(Command::Dismiss(self.tag.clone()))
+                .ok();
+        }
     }
 }
 
@@ -102,16 +259,16 @@ impl Notifier for Silent {
 /// Most notifications a [`Desktop`] keeps open at once; showing one more
 /// closes the oldest. Each open one has a thread waiting for its click (the
 /// notification libraries only offer a blocking wait), so this bounds them.
-#[cfg(not(test))]
+#[cfg(all(not(test), not(target_os = "macos")))]
 const MAX_OPEN: usize = 8;
 
 /// The desktop's notification service, via `notify-rust`.
-#[cfg(not(test))]
+#[cfg(all(not(test), not(target_os = "macos")))]
 struct Desktop {
     open: std::sync::Mutex<std::collections::VecDeque<Arc<Slot>>>,
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), not(target_os = "macos")))]
 impl Desktop {
     fn new() -> Self {
         Self {
@@ -121,7 +278,7 @@ impl Desktop {
 }
 
 /// What a notification's thread and its [`Close`] guard share.
-#[cfg(not(test))]
+#[cfg(all(not(test), not(target_os = "macos")))]
 #[derive(Default)]
 struct Slot {
     /// The notification was closed from our side.
@@ -130,7 +287,7 @@ struct Slot {
     server_id: std::sync::atomic::AtomicU32,
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), not(target_os = "macos")))]
 impl Slot {
     /// Close the notification: replace it with one that expires at once,
     /// which makes the server report it closed and ends the click wait.
@@ -147,7 +304,7 @@ impl Slot {
     }
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), not(target_os = "macos")))]
 fn replace_with_expired(id: u32) {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -164,17 +321,17 @@ fn replace_with_expired(id: u32) {
 }
 
 /// Closes the notification when dropped.
-#[cfg(not(test))]
+#[cfg(all(not(test), not(target_os = "macos")))]
 struct Close(Arc<Slot>);
 
-#[cfg(not(test))]
+#[cfg(all(not(test), not(target_os = "macos")))]
 impl Drop for Close {
     fn drop(&mut self) {
         self.0.close();
     }
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), not(target_os = "macos")))]
 impl Notifier for Desktop {
     fn notify(&self, notice: Notice, on_click: Box<dyn FnOnce() + Send>) -> Shown {
         use std::sync::atomic::Ordering;
@@ -190,27 +347,11 @@ impl Notifier for Desktop {
             open.push_back(slot.clone());
         }
         let thread_slot = slot.clone();
-        // Showing (macOS) and waiting for the click block: a thread per
+        // Waiting for the click blocks: a thread per
         // open notification, ended when it is closed.
         let spawned = std::thread::Builder::new()
             .name("coqo-notification".into())
             .spawn(move || {
-                #[cfg(target_os = "macos")]
-                {
-                    // The installed .app is this bundle; from a bare binary
-                    // this makes the notification Coqo's.
-                    static ONCE: std::sync::Once = std::sync::Once::new();
-                    // It fails when no app with this bundle id is
-                    // installed; then macOS shows nothing, so say so.
-                    ONCE.call_once(|| {
-                        if let Err(err) = notify_rust::set_application(crate::windows::APP_ID) {
-                            eprintln!(
-                                "coqo: notifications need Coqo.app ({}) installed: {err}",
-                                crate::windows::APP_ID
-                            );
-                        }
-                    });
-                }
                 if thread_slot.closed.load(Ordering::SeqCst) {
                     return;
                 }
