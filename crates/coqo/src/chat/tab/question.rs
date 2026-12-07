@@ -100,6 +100,8 @@ struct Form {
     /// The question and option under the cursor; the option index equal to
     /// the number of options is the question's field.
     cursor: (usize, usize),
+    /// The question shown, when the card asks several (a wizard, #1112).
+    step: usize,
     error: Option<String>,
     /// The answer is on its way.
     sent: bool,
@@ -437,7 +439,12 @@ impl ChatTab {
         let Some((_, request)) = self.questions_of(id) else {
             return;
         };
-        let stops = stops(&request.questions);
+        let step = self.questions.forms.get(&id).map_or(0, |f| f.step);
+        let wizard = request.questions.len() > 1;
+        let stops: Vec<(usize, usize)> = stops(&request.questions)
+            .into_iter()
+            .filter(|(qi, _)| !wizard || *qi == step)
+            .collect();
         let questions = request.questions.clone();
         let Some(form) = self.questions.forms.get_mut(&id) else {
             return;
@@ -566,44 +573,94 @@ impl ChatTab {
         self.pick_answer(id, qi, oi, cx);
     }
 
+    /// Question `q`'s answer on card `id`: `None` if it is optional and
+    /// empty, an error naming what is missing or wrong.
+    fn check_question(
+        &self,
+        id: PermissionRequestId,
+        q: &AgentQuestion,
+        cx: &Context<Self>,
+    ) -> Result<Option<QuestionAnswer>, String> {
+        let form = self.questions.forms.get(&id);
+        let picks = form
+            .and_then(|f| f.picks.get(&q.id).cloned())
+            .unwrap_or_default();
+        let text = form
+            .and_then(|f| f.inputs.get(&q.id))
+            .map(|i| i.read(cx).text(cx).trim().to_owned())
+            .filter(|t| !t.is_empty());
+        if q.kind == AgentQuestionKind::Number
+            && let Some(t) = &text
+            && t.parse::<f64>().is_err()
+        {
+            return Err(format!("“{}” takes a number", name_of(q)));
+        }
+        if picks.is_empty() && text.is_none() {
+            if q.required {
+                return Err(format!("Answer “{}” first", name_of(q)));
+            }
+            return Ok(None);
+        }
+        Ok(Some(QuestionAnswer {
+            id: q.id.clone(),
+            picks,
+            text,
+        }))
+    }
+
     /// The answers on card `id`, or what is missing.
     fn collect_answers(
         &self,
         request: &PermissionRequest,
         cx: &Context<Self>,
     ) -> Result<Vec<QuestionAnswer>, String> {
-        let form = self.questions.forms.get(&request.id);
         let mut answers = Vec::new();
         for q in &request.questions {
-            let picks = form
-                .and_then(|f| f.picks.get(&q.id).cloned())
-                .unwrap_or_default();
-            let text = form
-                .and_then(|f| f.inputs.get(&q.id))
-                .map(|i| i.read(cx).text(cx).trim().to_owned())
-                .filter(|t| !t.is_empty());
-            if q.kind == AgentQuestionKind::Number
-                && let Some(t) = &text
-                && t.parse::<f64>().is_err()
-            {
-                return Err(format!("“{}” takes a number", name_of(q)));
-            }
-            if picks.is_empty() && text.is_none() {
-                if q.required {
-                    return Err(format!("Answer “{}” first", name_of(q)));
-                }
-                continue;
-            }
-            answers.push(QuestionAnswer {
-                id: q.id.clone(),
-                picks,
-                text,
-            });
+            answers.extend(self.check_question(request.id, q, cx)?);
         }
         if answers.is_empty() {
             return Err("Pick an answer, or skip the question".into());
         }
         Ok(answers)
+    }
+
+    /// Wizard: show the next (`forward`) or previous question of card `id`.
+    /// Going on checks the answer of the question left.
+    fn go_step(&mut self, id: PermissionRequestId, forward: bool, cx: &mut Context<Self>) {
+        let Some((_, request)) = self.questions_of(id) else {
+            return;
+        };
+        let questions = request.questions.clone();
+        let Some(form) = self.questions.forms.get(&id) else {
+            return;
+        };
+        if form.sent || questions.is_empty() {
+            return;
+        }
+        let from = form.step.min(questions.len() - 1);
+        let to = if forward {
+            (from + 1).min(questions.len() - 1)
+        } else {
+            from.saturating_sub(1)
+        };
+        let error = if forward && to != from {
+            self.check_question(id, &questions[from], cx).err()
+        } else {
+            None
+        };
+        let Some(form) = self.questions.forms.get_mut(&id) else {
+            return;
+        };
+        if error.is_some() {
+            form.error = error;
+        } else {
+            form.error = None;
+            form.step = to;
+            form.cursor = (to, 0);
+            self.questions.focus_next = Some(QuestionFocus::Jump);
+        }
+        self.remeasure_question(id);
+        cx.notify();
     }
 
     /// Send card `id`'s answers: through the request while the agent
@@ -625,6 +682,12 @@ impl ChatTab {
             return;
         };
         let (request, waiting) = (request.clone(), outcome.is_none());
+        // A wizard's Enter goes on to the next question until the last.
+        let step = self.questions.forms.get(&id).map_or(0, |f| f.step);
+        if step + 1 < request.questions.len() {
+            self.go_step(id, true, cx);
+            return;
+        }
         let answers = match self.collect_answers(&request, cx) {
             Ok(answers) => answers,
             Err(e) => {
@@ -744,6 +807,8 @@ impl ChatTab {
             Some(_) => ("Not answered".to_owned(), p.text_subtle),
         };
         let single = request.questions.len() == 1;
+        let step = form.map_or(0, |f| f.step);
+        let last_step = single || step + 1 >= request.questions.len();
         let header = div()
             .flex()
             .flex_wrap()
@@ -833,6 +898,9 @@ impl ChatTab {
         let sent = form.is_some_and(|f| f.sent);
         let cursor = form.map(|f| f.cursor);
         for (qi, q) in request.questions.iter().enumerate() {
+            if !single && qi != step {
+                continue;
+            }
             let picks = form
                 .and_then(|f| f.picks.get(&q.id))
                 .cloned()
@@ -1028,6 +1096,35 @@ impl ChatTab {
                 .text_color(p.text_subtle.hsla())
                 .child(hint),
         );
+        if !single {
+            footer = footer.child(
+                div()
+                    .id(ElementId::Name(
+                        format!("chat-agent-question-{ix}-step").into(),
+                    ))
+                    .test_support()
+                    .text_size(m.text_sm)
+                    .text_color(p.text_muted.hsla())
+                    .child(format!("{} / {}", step + 1, request.questions.len())),
+            );
+        }
+        if !single && step > 0 {
+            footer = footer.child(
+                raised(div(), cx)
+                    .id(ElementId::Name(
+                        format!("chat-agent-question-{ix}-back").into(),
+                    ))
+                    .test_support()
+                    .px(px(14.))
+                    .py(px(7.))
+                    .rounded(m.radius_control)
+                    .text_size(m.text_sm)
+                    .text_color(p.text.hsla())
+                    .when(!sent, |d| d.cursor_pointer())
+                    .child("Back")
+                    .on_click(cx.listener(move |this, _, _, cx| this.go_step(rid, false, cx))),
+            );
+        }
         if waiting {
             footer = footer.child(
                 raised(div(), cx)
@@ -1062,6 +1159,8 @@ impl ChatTab {
                 .when(sent, |d| d.opacity(0.6))
                 .child(if sent {
                     "Sending…"
+                } else if !last_step {
+                    "Next"
                 } else if waiting {
                     "Send answer"
                 } else {

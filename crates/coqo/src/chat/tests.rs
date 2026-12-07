@@ -4206,17 +4206,11 @@ fn a_question_card_is_answered_with_keys_picks_and_typed_text() {
     });
     assert!(ui.shows(&format!("chat-agent-question-{ix}-question_0-Red")));
     assert!(ui.shows(&format!("chat-agent-question-{ix}-question_0-other")));
-    assert!(!ui.shows(&format!("chat-agent-question-{ix}-question_1-other")));
+    // A card with several questions is a wizard: one at a time (#1112).
+    assert!(!ui.shows(&format!("chat-agent-question-{ix}-question_1-Cat")));
+    assert!(ui.shows(&format!("chat-agent-question-{ix}-step")));
+    assert!(!ui.shows(&format!("chat-agent-question-{ix}-back")));
     wait_card_focus(&mut ui, &chat);
-
-    // Enter with nothing picked says what's missing.
-    ui.press("enter");
-    ui.wait_for("the error", |ui| question_error(ui, &chat, id).is_some());
-    assert_eq!(
-        question_error(&mut ui, &chat, id).as_deref(),
-        Some("Pick an answer, or skip the question")
-    );
-    assert!(fixture.provider.outcomes().is_empty());
 
     // A number picks; Down goes on into the "Other" field, where digits are
     // text, not picks (#266).
@@ -4232,8 +4226,24 @@ fn a_question_card_is_answered_with_keys_picks_and_typed_text() {
         .read(|cx| chat.read(cx).question_input(id, "question_0").unwrap());
     assert_eq!(ui.cx.read(|cx| field.read(cx).text(cx)), "Teal 1");
 
-    // Down leaves the field for the next question; Space and numbers tick.
+    // Down leaves the field; Next shows the second question, Back keeps the
+    // first one's answers; Space and numbers tick.
     ui.press("down");
+    wait_card_focus(&mut ui, &chat);
+    ui.click(&format!("chat-agent-question-{ix}-send"));
+    ui.wait_for("the second question", |ui| {
+        ui.shows(&format!("chat-agent-question-{ix}-question_1-Cat"))
+    });
+    assert!(!ui.shows(&format!("chat-agent-question-{ix}-question_0-Red")));
+    ui.click(&format!("chat-agent-question-{ix}-back"));
+    ui.wait_for("the first question again", |ui| {
+        ui.shows(&format!("chat-agent-question-{ix}-question_0-Red"))
+    });
+    assert_eq!(picks(&mut ui, &chat, id, "question_0"), ["Blue"]);
+    ui.click(&format!("chat-agent-question-{ix}-send"));
+    ui.wait_for("the second question", |ui| {
+        ui.shows(&format!("chat-agent-question-{ix}-question_1-Cat"))
+    });
     wait_card_focus(&mut ui, &chat);
     ui.press("space");
     ui.press("3");
@@ -4314,17 +4324,14 @@ fn a_question_card_checks_numbers_and_required_answers() {
         None,
         "an edit clears it"
     );
+
+    // Enter goes on to the second question; its answer is required too.
+    ui.press("enter");
+    wait_card_focus(&mut ui, &chat);
     ui.press("enter");
     ui.wait_for("the required error", |ui| {
-        question_error(ui, &chat, id).is_some()
+        question_error(ui, &chat, id).as_deref() == Some("Answer “Which colour?” first")
     });
-    assert_eq!(
-        question_error(&mut ui, &chat, id).as_deref(),
-        Some("Answer “Which colour?” first")
-    );
-
-    ui.press("down");
-    wait_card_focus(&mut ui, &chat);
     ui.press("1");
     ui.press("enter");
     ui.wait_for("the agent's note", |ui| ui.agent_text(&chat) == "Noted");
