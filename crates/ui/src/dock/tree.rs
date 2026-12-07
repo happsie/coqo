@@ -105,6 +105,31 @@ impl TabGroup {
     pub fn position(&self, tab: TabId) -> Option<usize> {
         self.tabs.iter().position(|t| t.id == tab)
     }
+
+    /// The tabs a "close" menu item on `tab` closes, in strip order: the tab
+    /// itself, those left or right of it, or every tab of the group. Empty
+    /// when `tab` is not in this group.
+    pub fn tabs_to_close(&self, tab: TabId, which: CloseWhich) -> Vec<TabId> {
+        let Some(at) = self.position(tab) else {
+            return Vec::new();
+        };
+        let range = match which {
+            CloseWhich::This => at..at + 1,
+            CloseWhich::Left => 0..at,
+            CloseWhich::Right => at + 1..self.tabs.len(),
+            CloseWhich::All => 0..self.tabs.len(),
+        };
+        self.tabs[range].iter().map(|t| t.id).collect()
+    }
+}
+
+/// Which tabs of a group the tab context menu closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseWhich {
+    This,
+    Left,
+    Right,
+    All,
 }
 
 /// A node of the layout tree.
@@ -634,6 +659,23 @@ mod tests {
 
     fn append(group: NodeId) -> TabTarget {
         TabTarget::Group { group, index: None }
+    }
+
+    #[test]
+    fn close_menu_picks_this_left_right_or_all() {
+        let mut tree = PaneTree::new();
+        let g = root_group(&tree);
+        let a = open(&mut tree, "a", append(g));
+        let b = open(&mut tree, "b", append(g));
+        let c = open(&mut tree, "c", append(g));
+        let group = tree.group(g).unwrap();
+        assert_eq!(group.tabs_to_close(b, CloseWhich::This), vec![b]);
+        assert_eq!(group.tabs_to_close(b, CloseWhich::Left), vec![a]);
+        assert_eq!(group.tabs_to_close(b, CloseWhich::Right), vec![c]);
+        assert_eq!(group.tabs_to_close(b, CloseWhich::All), vec![a, b, c]);
+        assert!(group.tabs_to_close(a, CloseWhich::Left).is_empty());
+        assert!(group.tabs_to_close(c, CloseWhich::Right).is_empty());
+        assert!(group.tabs_to_close(TabId(999), CloseWhich::All).is_empty());
     }
 
     #[test]

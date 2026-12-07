@@ -105,6 +105,18 @@ impl Dock {
         self.changed(cx);
     }
 
+    /// Close `tab` or some of its neighbours, each through [`close_tab`](Self::close_tab).
+    pub fn close_tabs(&mut self, tab: TabId, which: CloseWhich, cx: &mut Context<Self>) {
+        self.menu = None;
+        let Some(group) = self.tree.group_of(tab).and_then(|g| self.tree.group(g)) else {
+            return;
+        };
+        for id in group.tabs_to_close(tab, which) {
+            self.close_tab(id, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn open_tab_menu(&mut self, tab: TabId, at: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(pane) = self.tree.group_of(tab) else {
             return;
@@ -240,6 +252,47 @@ impl Dock {
         match menu.kind {
             MenuKind::Tab(tab) => {
                 let own = pane.cluster_of(tab);
+                let rows = [
+                    ("dock-menu-close-tab", "Close", CloseWhich::This, Icon::X),
+                    (
+                        "dock-menu-close-left",
+                        "Close all to the left",
+                        CloseWhich::Left,
+                        Icon::X,
+                    ),
+                    (
+                        "dock-menu-close-right",
+                        "Close all to the right",
+                        CloseWhich::Right,
+                        Icon::X,
+                    ),
+                    ("dock-menu-close-all", "Close all", CloseWhich::All, Icon::X),
+                ];
+                for (id, label, which, glyph) in rows {
+                    // Nothing on that side: leave the item out.
+                    if pane.tabs_to_close(tab, which).is_empty() {
+                        continue;
+                    }
+                    card = card.child(tested(
+                        menu_item(
+                            id,
+                            icon(glyph, px(14.), p.text.hsla()),
+                            label.into(),
+                            p.text,
+                            &p,
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.close_tabs(tab, which, cx)),
+                        ),
+                    ));
+                }
+                card = card.child(
+                    div()
+                        .h(px(1.))
+                        .mx(px(12.))
+                        .my(px(5.))
+                        .bg(p.border_strong.hsla()),
+                );
                 card = card.child(tested(
                     menu_item(
                         "dock-menu-new-group",
