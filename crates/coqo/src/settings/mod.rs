@@ -67,6 +67,10 @@ pub const AUTO_REVEAL: &str = "files.auto_reveal";
 /// chat message (ADR 0030). On by default.
 pub const FINDINGS_IN_GUTTER: &str = "questions.findings_in_gutter";
 
+/// `chat.hide_tool_calls`: the chat's transcript leaves out tool calls
+/// (#1114). Off by default.
+pub const HIDE_TOOL_CALLS: &str = "chat.hide_tool_calls";
+
 /// `alerts.system_notifications`: a new alert raises an OS notification
 /// while no Coqo window has the focus (#554). On by default.
 pub const ALERTS_SYSTEM_NOTIFICATIONS: &str = "alerts.system_notifications";
@@ -105,6 +109,7 @@ fn ui_default(key: &str) -> Option<Value> {
         THEME => Value::String("system".into()),
         AUTO_REVEAL => Value::Bool(false),
         FINDINGS_IN_GUTTER => Value::Bool(true),
+        HIDE_TOOL_CALLS => Value::Bool(false),
         ALERTS_SYSTEM_NOTIFICATIONS => Value::Bool(true),
         FORMAT_ON_SAVE => Value::Bool(false),
         ORGANIZE_IMPORTS_ON_SAVE => Value::Bool(false),

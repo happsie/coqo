@@ -2855,6 +2855,7 @@ impl ChatTab {
             );
         }
         row = row.child(div().flex_1());
+        row = row.child(self.render_tool_toggle(cx));
         row = row.children(self.render_cli_button(cx));
         let button = div()
             .flex()
