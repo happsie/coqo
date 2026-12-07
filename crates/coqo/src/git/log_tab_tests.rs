@@ -81,6 +81,14 @@ fn long_repo(n: usize) -> (tempfile::TempDir, Repo) {
 }
 
 #[test]
+fn a_wider_graph_makes_a_wider_row_so_the_log_scrolls_sideways() {
+    assert_eq!(
+        log_tab::row_min_width(100.) - log_tab::row_min_width(0.),
+        100.
+    );
+}
+
+#[test]
 fn the_lanes_of_a_fork_and_a_merge() {
     let (tmp, repo, script) = scripted_repo();
     let mut ui = open_ui(repo.path().to_owned(), tmp);
