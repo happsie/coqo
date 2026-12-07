@@ -19,6 +19,7 @@ use std::path::PathBuf;
 
 use coqo_ui::{
     ActiveTokens as _, Appearance, Rgb,
+    color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
     gpui::{
         self, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
         FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
@@ -36,6 +37,13 @@ use crate::settings::page::{segment, segmented};
 
 /// WCAG AA for text.
 const AA: f64 = 4.5;
+
+/// A picked colour as `#RRGGBB`'s number.
+fn rgb_of(color: gpui::Hsla) -> Rgb {
+    let c = color.to_rgb();
+    let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u32;
+    Rgb(byte(c.r) << 16 | byte(c.g) << 8 | byte(c.b))
+}
 
 /// One colour the editor lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +140,8 @@ pub struct ThemeEditor {
     path: PathBuf,
     name: Entity<PromptInput>,
     fields: Vec<(Field, Entity<PromptInput>)>,
+    /// The colour picker of each field's swatch.
+    pickers: Vec<(Field, Entity<ColorPickerState>)>,
     error: Option<String>,
     /// Writes waiting for the batch being written: the latest per key.
     queued: Vec<KeyWrite>,
@@ -173,9 +183,25 @@ impl ThemeEditor {
             }
         }));
         let mut fields = Vec::new();
+        let mut pickers = Vec::new();
         for (_, group) in groups() {
             for field in group {
-                let value = field.value(&entry.theme).map(Rgb::hex).unwrap_or_default();
+                let color = field.value(&entry.theme);
+                let picker = cx.new(|cx| {
+                    let state = ColorPickerState::new(window, cx);
+                    match color {
+                        Some(c) => state.default_value(c.hsla()),
+                        None => state,
+                    }
+                });
+                subscriptions.push(cx.subscribe(&picker, move |this, _, event, cx| {
+                    let ColorPickerEvent::Change(Some(hsla)) = event else {
+                        return;
+                    };
+                    this.typed(field, &rgb_of(*hsla).hex(), cx);
+                }));
+                pickers.push((field, picker));
+                let value = color.map(Rgb::hex).unwrap_or_default();
                 let input = cx.new(|cx| {
                     let mut input = PromptInput::new("#RRGGBB", 1, 1, window, cx);
                     input.set_text(value, window, cx);
@@ -199,6 +225,7 @@ impl ThemeEditor {
             path,
             name,
             fields,
+            pickers,
             error: None,
             queued: Vec::new(),
             writing: Vec::new(),
@@ -347,6 +374,18 @@ impl ThemeEditor {
         let Some(entry) = self.entry(cx) else {
             return;
         };
+        for (field, picker) in &self.pickers {
+            let value = field.value(&entry.theme);
+            let (open, shown) = {
+                let state = picker.read(cx);
+                (state.is_open(), state.value().map(rgb_of))
+            };
+            if let (false, Some(c)) = (open, value)
+                && shown != Some(c)
+            {
+                picker.update(cx, |state, cx| state.set_value(c.hsla(), window, cx));
+            }
+        }
         for (field, input) in &self.fields {
             let focused = input.read(cx).focus_handle(cx).is_focused(window);
             let shown = file::parse_full(&input.read(cx).text(cx));
@@ -362,12 +401,12 @@ impl ThemeEditor {
         &self,
         field: Field,
         input: &Entity<PromptInput>,
+        picker: &Entity<ColorPickerState>,
         entry: &Entry,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let color = field.value(&entry.theme);
         let typed = input.read(cx).text(cx);
         let invalid = !typed.trim().is_empty() && file::parse_full(&typed).is_none();
         let id = field.id();
@@ -408,12 +447,10 @@ impl ThemeEditor {
             .hover(|s| s.bg(p.surface.hsla()))
             .child(
                 div()
-                    .size(px(22.))
+                    .id(SharedString::from(format!("theme-swatch-{id}")))
+                    .test_support()
                     .flex_none()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(p.border_strong.hsla())
-                    .when_some(color, |d, c| d.bg(c.hsla())),
+                    .child(ColorPicker::new(picker).accessibility_label(field.key)),
             )
             .child(
                 div()
@@ -506,7 +543,8 @@ impl Render for ThemeEditor {
                 .iter()
                 .filter_map(|f| {
                     let input = self.fields.iter().find(|(g, _)| g == f)?.1.clone();
-                    Some(self.row(*f, &input, &entry, cx))
+                    let picker = self.pickers.iter().find(|(g, _)| g == f)?.1.clone();
+                    Some(self.row(*f, &input, &picker, &entry, cx))
                 })
                 .collect();
             sections.push(
@@ -570,5 +608,17 @@ impl Render for ThemeEditor {
                 )
             })
             .children(sections)
+    }
+}
+
+#[cfg(test)]
+mod picker_tests {
+    use super::*;
+
+    #[test]
+    fn a_picked_colour_converts_back_to_its_hex() {
+        for c in [0x2E3440, 0xFFFFFF, 0x000000, 0xD08770] {
+            assert_eq!(rgb_of(Rgb(c).hsla()), Rgb(c));
+        }
     }
 }

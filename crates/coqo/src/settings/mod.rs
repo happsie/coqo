@@ -74,6 +74,15 @@ pub const HIDE_TOOL_CALLS: &str = "chat.hide_tool_calls";
 /// `alerts.system_notifications`: a new alert raises an OS notification
 /// while no Coqo window has the focus (#554). On by default.
 pub const ALERTS_SYSTEM_NOTIFICATIONS: &str = "alerts.system_notifications";
+/// `alerts.notify_*`: which kinds of alert raise an OS notification (#1116),
+/// each on by default. [`crate::alerts::notify::kind_setting`] maps an
+/// alert's source to one.
+pub const NOTIFY_PERMISSION: &str = "alerts.notify_permission";
+pub const NOTIFY_QUESTION: &str = "alerts.notify_question";
+pub const NOTIFY_SKELETON: &str = "alerts.notify_skeleton";
+pub const NOTIFY_BLOCKED: &str = "alerts.notify_blocked";
+pub const NOTIFY_DONE: &str = "alerts.notify_done";
+pub const NOTIFY_OTHER: &str = "alerts.notify_other";
 
 /// `editor.format_on_save`: saving formats the file with its language
 /// server first (#50). Off by default.
@@ -110,7 +119,13 @@ fn ui_default(key: &str) -> Option<Value> {
         AUTO_REVEAL => Value::Bool(false),
         FINDINGS_IN_GUTTER => Value::Bool(true),
         HIDE_TOOL_CALLS => Value::Bool(false),
-        ALERTS_SYSTEM_NOTIFICATIONS => Value::Bool(true),
+        ALERTS_SYSTEM_NOTIFICATIONS
+        | NOTIFY_PERMISSION
+        | NOTIFY_QUESTION
+        | NOTIFY_SKELETON
+        | NOTIFY_BLOCKED
+        | NOTIFY_DONE
+        | NOTIFY_OTHER => Value::Bool(true),
         FORMAT_ON_SAVE => Value::Bool(false),
         ORGANIZE_IMPORTS_ON_SAVE => Value::Bool(false),
         TAB_SIZE => Value::from(4),
