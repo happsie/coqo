@@ -749,6 +749,49 @@ fn clicking_a_notification_opens_the_alerts_chat() {
 }
 
 #[test]
+fn each_kind_of_alert_has_its_own_notification_setting() {
+    use super::notify::kind_setting;
+    use crate::settings as s;
+    assert_eq!(kind_setting("agents.permission"), s::NOTIFY_PERMISSION);
+    assert_eq!(kind_setting("agents.question"), s::NOTIFY_QUESTION);
+    assert_eq!(kind_setting("agents.skeleton"), s::NOTIFY_SKELETON);
+    assert_eq!(kind_setting("agents.error"), s::NOTIFY_BLOCKED);
+    assert_eq!(kind_setting("agents.done"), s::NOTIFY_DONE);
+    assert_eq!(kind_setting("mod.me.alerter"), s::NOTIFY_OTHER);
+
+    let mut cx = TestAppContext::single();
+    let center = cx.new(AlertCenter::new);
+    let fake = Arc::new(FakeNotifier::default());
+    center.update(&mut cx, |c, _| c.set_notifier_for_tests(fake.clone()));
+    let permission = alert_of(AlertKind::NeedsYou, None);
+    let done = Alert {
+        source: "agents.done".into(),
+        ..alert_of(AlertKind::Done, None)
+    };
+    // Finished turns off: only the permission request is notified.
+    cx.update(|cx| s::set_local(cx, s::NOTIFY_DONE, false));
+    center.update(&mut cx, |c, cx| {
+        c.notify(&done, false, cx);
+        c.notify(&permission, false, cx);
+    });
+    let sent = fake.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1, "only the kind left on is notified");
+    assert_eq!(sent[0].0.title, permission.title);
+}
+
+#[test]
+fn macos_says_where_to_allow_notifications() {
+    use super::notify::platform_note;
+    assert_eq!(platform_note(false, false), None);
+    assert!(
+        platform_note(true, true)
+            .unwrap()
+            .contains("System Settings")
+    );
+    assert!(platform_note(true, false).unwrap().contains("Coqo.app"));
+}
+
+#[test]
 fn alert_edits_while_disconnected_are_not_applied_locally() {
     use coqo_protocol::methods::alerts::AlertId;
     let mut cx = TestAppContext::single();
