@@ -400,6 +400,17 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         ctx.shutdown.clone(),
     );
     let lsp_manager = Arc::clone(lsp_service.manager());
+    // Idle with nothing attached: no language server runs on (#1111).
+    lsp_service.release_when_idle(ctx.idle.clone());
+    // The daemon waits for its servers to be down before it exits: a
+    // runtime dropped under them would kill only each group's leader.
+    {
+        let manager = Arc::clone(&lsp_manager);
+        ctx.exit_work.on_exit(
+            ctx.shutdown.clone(),
+            async move { manager.shutdown().await },
+        );
+    }
     // Installing missing servers under the data folder (#452, ADR 0045):
     // the bolt's installer and Settings' Language servers page.
     let langservers_service = langservers::LangServers::for_daemon(
