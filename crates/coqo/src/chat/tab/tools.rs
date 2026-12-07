@@ -21,7 +21,7 @@
 
 use std::ops::Range;
 
-use coqo_protocol::methods::agents::{ToolCallContent, ToolCallStatus, ToolKind};
+use coqo_protocol::methods::agents::{ContentBlock, ToolCallContent, ToolCallStatus, ToolKind};
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
@@ -75,6 +75,40 @@ pub(crate) fn live_label(tool: &ToolEntry, now: i64) -> Option<String> {
 }
 
 /// "1 tool call", "3 tool calls".
+/// Web links a tool call's result gives, shown on its row (#1115).
+const MAX_LINKS: usize = 3;
+
+/// The `http(s)` links in a tool call's result, to open in the browser
+/// (#1115): its resource links, and for a tool of kind `other` (MCP tools,
+/// such as an Artifact publish returning its claude.ai page) the URLs in its
+/// text. Reads, searches and fetches quote pages and files, so their text is
+/// not scanned. At most [`MAX_LINKS`], without repeats.
+pub(crate) fn web_links(call: &coqo_protocol::methods::agents::ToolCall) -> Vec<String> {
+    let web = |s: &str| s.starts_with("https://") || s.starts_with("http://");
+    let mut links: Vec<String> = Vec::new();
+    for c in &call.content {
+        let ToolCallContent::Content { content } = c else {
+            continue;
+        };
+        let found: Vec<String> = match content {
+            ContentBlock::ResourceLink { uri, .. } if web(uri) => vec![uri.clone()],
+            ContentBlock::Text { text } if call.kind == ToolKind::Other => text
+                .split(|ch: char| ch.is_whitespace() || "<>\"'`()[]{}".contains(ch))
+                .map(|w| w.trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '_']))
+                .filter(|w| web(w) && w.len() > "https://".len())
+                .map(str::to_owned)
+                .collect(),
+            _ => Vec::new(),
+        };
+        for link in found {
+            if links.len() < MAX_LINKS && !links.contains(&link) {
+                links.push(link);
+            }
+        }
+    }
+    links
+}
+
 fn calls_label(n: usize) -> String {
     if n == 1 {
         "1 tool call".to_owned()
@@ -304,6 +338,38 @@ impl ChatTab {
                                 window.focus(&focus, cx);
                                 window.dispatch_action(Box::new(OpenTerminal { id }), cx);
                             })
+                    })),
+            );
+        }
+        // Web links in its result (an Artifact's page, say): open them in
+        // the browser (#1115). Shown collapsed too: the plain text isn't
+        // clickable.
+        let links = web_links(call);
+        if !links.is_empty() {
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .px(px(14.))
+                    .pb(px(9.))
+                    .children(links.into_iter().enumerate().map(|(n, url)| {
+                        let label = url
+                            .trim_start_matches("https://")
+                            .trim_start_matches("http://")
+                            .to_owned();
+                        div()
+                            .id(ElementId::Name(format!("chat-tool-link-{ix}-{n}").into()))
+                            .test_support()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .min_w_0()
+                            .text_color(p.blue.hsla())
+                            .cursor_pointer()
+                            .child(icon(Icon::Globe, px(12.), p.blue.hsla()))
+                            .child(div().truncate().child(label))
+                            .on_click(move |_, _, cx| cx.open_url(&url))
                     })),
             );
         }
@@ -666,6 +732,48 @@ mod tests {
         assert_eq!(elapsed(12_400), "12s");
         assert_eq!(elapsed(75_000), "1m 15s");
         assert_eq!(elapsed(3_725_000), "1h 02m");
+    }
+
+    #[test]
+    fn a_tools_result_links_open_in_the_browser() {
+        use coqo_protocol::methods::agents::ToolCall;
+        let text = |t: &str| ToolCallContent::Content {
+            content: ContentBlock::text(t),
+        };
+        // An Artifact publish (an MCP tool, kind `other`): its page's link,
+        // once, without the punctuation around it.
+        let publish = ToolCall {
+            title: "claude-artifacts: publish_version".into(),
+            content: vec![
+                text(
+                    "Published (https://claude.ai/artifact/abc-123). \
+                     Open <https://claude.ai/artifact/abc-123> or file:///tmp/x.",
+                ),
+                ToolCallContent::Content {
+                    content: ContentBlock::ResourceLink {
+                        uri: "https://example.com/page".into(),
+                        name: "page".into(),
+                        mime_type: None,
+                        size: None,
+                    },
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            web_links(&publish),
+            [
+                "https://claude.ai/artifact/abc-123",
+                "https://example.com/page"
+            ]
+        );
+        // A fetch quotes a page: its text is not scanned.
+        let fetch = ToolCall {
+            kind: ToolKind::Fetch,
+            content: vec![text("see https://example.com/a")],
+            ..Default::default()
+        };
+        assert!(web_links(&fetch).is_empty());
     }
 
     #[test]
