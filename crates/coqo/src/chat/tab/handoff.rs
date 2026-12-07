@@ -156,6 +156,40 @@ impl ChatTab {
         )
     }
 
+    /// The composer row's wrench: hides or shows the transcript's tool
+    /// calls (#1114). Lit while they are hidden.
+    pub(super) fn render_tool_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.tokens().palette.clone();
+        let hidden = crate::settings::get(cx).bool(crate::settings::HIDE_TOOL_CALLS, None);
+        let tip = if hidden {
+            "Show tool calls"
+        } else {
+            "Hide tool calls"
+        };
+        div()
+            .id("chat-hide-tools")
+            .test_support()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(26.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .when(hidden, |d| d.bg(p.surface_selected.hsla()))
+            .hover(|s| s.bg(p.surface_selected.hsla()))
+            .child(icon(
+                Icon::Wrench,
+                px(15.),
+                (if hidden { p.text } else { p.text_muted }).hsla(),
+            ))
+            .tooltip(move |_, cx| tooltip(tip, cx))
+            .on_click(cx.listener(|_, _, _, cx| {
+                crate::settings::toggle(cx, crate::settings::HIDE_TOOL_CALLS)
+            }))
+            .into_any_element()
+    }
+
     /// In place of the composer while the session runs in the CLI: where it
     /// is, the way to its terminal and the way back.
     pub(super) fn render_in_terminal(
