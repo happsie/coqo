@@ -1087,8 +1087,20 @@ fn pending(ui: &mut Ui, chat: &Entity<ChatTab>) -> Option<usize> {
         .position(|e| matches!(e, Entry::Permission { outcome: None, .. }))
 }
 
+/// The chat's turns have ended: one has shown (a `TurnStart` entry) and
+/// none runs. Right after `send` the prompt is still on its way, so
+/// `running` alone is false before the turn starts (#1139). The daemon
+/// records a prompt and its `TurnStarted` together, and `TurnEnded` comes
+/// after them on the same stream. A later turn needs its own output waited
+/// for first: the earlier `TurnStart` already shows.
 fn turns_ended(ui: &mut Ui, chat: &Entity<ChatTab>) {
-    ui.wait_for("the turn's end", |ui| !running(ui, chat));
+    ui.wait_for("the turn's end", |ui| {
+        let started = ui
+            .entries(chat)
+            .iter()
+            .any(|e| matches!(e, Entry::TurnStart { .. }));
+        started && !running(ui, chat)
+    });
 }
 
 #[test]

@@ -806,6 +806,40 @@ async fn closing_a_session_mid_turn_keeps_its_transcript() {
     assert!(open.sessions.is_empty());
 }
 
+/// A client that sees a turn's `turn_ended` can prompt at once: the turn
+/// stops counting as running before the update goes out, and a prompt
+/// refused as busy means the turn's end hasn't been sent yet (#1139).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_sent_on_turn_ended_is_not_busy() {
+    let provider = ScriptedProvider::new()
+        .turn([chunk("one")])
+        .turn([chunk("two")])
+        .turn([chunk("three")]);
+    let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+    let client = d.connect().await;
+    let id = create(&client).await.id;
+    let mut sub = subscribe(&client, &id, Some(0)).await;
+    for t in ["one", "two", "three"] {
+        prompt(&client, &id, t).await.unwrap();
+        until(&mut sub, turn_ended).await;
+    }
+    // A turn still running refuses a prompt as busy.
+    let wait = Arc::new(Notify::new());
+    let provider = ScriptedProvider::new().turn([
+        Step::Wait(Arc::clone(&wait)),
+        Step::Stop(StopReason::EndTurn),
+    ]);
+    let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+    let client = d.connect().await;
+    let id = create(&client).await.id;
+    let mut sub = subscribe(&client, &id, Some(0)).await;
+    prompt(&client, &id, "go").await.unwrap();
+    let err = prompt(&client, &id, "more").await.unwrap_err();
+    assert_eq!(app_error(err), app_codes::SESSION_BUSY);
+    wait.notify_one();
+    until(&mut sub, turn_ended).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn provider_reported_states_and_failures() {
     let provider = ScriptedProvider::new()
