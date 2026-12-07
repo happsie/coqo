@@ -17,9 +17,10 @@ use coqo_ui::{
     dock::{AnyTab, TabItem},
     gpui::{
         AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, FontWeight, Hsla,
-        InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Render,
-        SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-        UniformListScrollHandle, Window, canvas, div, fill, point, px, size, uniform_list,
+        InteractiveElement as _, IntoElement, ListHorizontalSizingBehavior, ParentElement as _,
+        PathBuilder, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+        Subscription, Task, UniformListScrollHandle, Window, canvas, div, fill, point, px, size,
+        uniform_list,
     },
     input::{PromptInput, PromptInputEvent},
     serde_json::{Value, json},
@@ -42,6 +43,16 @@ pub const PAGE: u32 = 300;
 const AHEAD: usize = 60;
 /// A row's height.
 pub const ROW: f32 = 30.;
+/// The narrowest a commit's summary is laid out, so a wide graph scrolls
+/// sideways instead of squeezing the row (#1118).
+const SUMMARY_MIN: f32 = 240.;
+
+/// The narrowest a row is laid out: the graph, then the fixed columns
+/// (hash, author, age), the summary's minimum, the gaps and the padding.
+pub fn row_min_width(graph_width: f32) -> f32 {
+    graph_width + 64. + SUMMARY_MIN + 160. + 40. + 4. * 12. + 12.
+}
+
 /// A lane's width.
 pub const LANE: f32 = 14.;
 /// Space left of the first lane.
@@ -732,6 +743,7 @@ impl LogTab {
                         .test_support()
                         .h(px(ROW))
                         .w_full()
+                        .min_w(px(row_min_width(graph_width)))
                         .pr_3()
                         .when(graph_width == 0., |d| d.pl_3())
                         .rounded(px(8.))
@@ -852,6 +864,7 @@ impl Render for LogTab {
             self.commits.len(),
             cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
         )
+        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .track_scroll(&self.scroll)
         .px(px(12.))
         .flex_1()
