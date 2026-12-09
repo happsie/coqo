@@ -57,8 +57,8 @@ Each entry lists what changes. Everything not listed stays as it is.
 
 ### Skeleton review ([skeleton.md](skeleton.md)) and diff review ([diff.md](diff.md))
 - One header row: title, file and change counts, the layout toggle, the view's actions.
-- The file list is a flat one-line list (state letter, name, counts, seen mark). It stays, and still folds.
-- The header also steps through files ("2 of 4", previous, next).
+- The header steps through files ("2 of 4", previous, next), so the diff can have the full width.
+- The file list is a flat one-line list (state letter, name, counts, seen mark). **Opened from the Git pane, it starts folded**: the pane beside it already lists the files. Its fold strip opens it, and the user's choice is kept as today. Everywhere else (a pull request's Files tab, a skeleton, a chat's Review diff) it starts as it does today.
 - One action bar. It names what blocks approval and nothing else.
 
 ### Walkthrough ([walkthrough.md](walkthrough.md))
@@ -83,8 +83,9 @@ Each entry lists what changes. Everything not listed stays as it is.
 
 ### Agents ([agents.md](agents.md)) and alerts ([alerts.md](alerts.md))
 - One line per agent: state dot, title, workspace, what it is doing, age. Child agents sit under their parent with a nesting guide.
-- A row that waits for the user is tinted and carries its buttons (Answer, Allow once, Deny). Other rows open on click.
-- The filter is a segmented control in the header row.
+- A row that waits for the user is tinted and carries its buttons (Answer, Allow once, Deny).
+- **A click on a row opens its chat.** There is no Watch or Open chat button: the row is the button. Stop and Close show on hover or when the row is selected.
+- A filter in the header row, a segmented control: All, Needs you, Working, Done.
 - Alerts: one line per alert, with the summary in a tooltip and the action on the row.
 
 ### Settings ([settings.md](settings.md))
@@ -94,6 +95,10 @@ Each entry lists what changes. Everything not listed stays as it is.
 - Scope bar, file path (as a button that opens the file) and file-level problems share the page's one header row. "From your user settings" and "Only in your user settings" stay on their rows.
 - A section's own notice that the user needs (for example that a change applies when `coqod` restarts) stays as a short note in the section's header.
 - The pages of their own follow the rules above: one line per mod, server or shortcut, with detail on hover and a second line only for a problem.
+
+## Keeping the branch current
+
+While this work is on the `declutter` branch, the branch is kept up to date with `main` (a merge of `origin/main`, never a rebase of the shared branch), and each task branch starts from and is rebased onto the latest `origin/declutter`.
 
 ## How to apply this to a new view
 
