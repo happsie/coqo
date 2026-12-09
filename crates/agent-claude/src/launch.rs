@@ -29,17 +29,7 @@ const USER_CONFIG: &[&str] = &[
     "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
     "CLAUDE_CODE_SUBAGENT_MODEL",
     "CLAUDE_CODE_EFFORT_LEVEL",
-    ARTIFACT_SWITCH,
 ];
-
-/// Claude Code offers its Artifacts server (`claude-artifacts`: publishing a
-/// page to claude.ai) in an interactive session only, and in an SDK session,
-/// which is what the adapter starts, when this variable is `1`. Coqo's chat
-/// is the user's own session on their own machine, so [`adapter_command`]
-/// sets it (#1197). A value the user set is theirs and is passed on instead.
-/// Their own off switches still win: `CLAUDE_CODE_DISABLE_ARTIFACT`,
-/// `enableArtifact: false` in settings, or a deny rule on Artifact.
-pub const ARTIFACT_SWITCH: &str = "CLAUDE_CODE_ARTIFACT";
 
 /// Markers outside the `CLAUDE_CODE_` prefix.
 const OTHER_MARKERS: &[&str] = &[
@@ -81,8 +71,7 @@ pub fn session_markers(vars: impl IntoIterator<Item = (OsString, OsString)>) -> 
 /// How the adapter runs for one workspace: `<node> <dir>/node_modules/.bin/
 /// claude-agent-acp`, with `CLAUDE_CODE_EXECUTABLE` set to the user's own,
 /// unmodified `claude` (symlinks resolved) and the daemon's environment
-/// minus Claude Code session markers, and with [`ARTIFACT_SWITCH`] on
-/// unless the user set it. Without plan logins the adapter gets
+/// minus Claude Code session markers. Without plan logins the adapter gets
 /// `--hide-claude-auth`.
 ///
 /// Node runs the adapter explicitly, so a `node` found on `PATH` is used
@@ -98,16 +87,10 @@ pub fn adapter_command(
     if !plan_logins {
         command = command.arg("--hide-claude-auth");
     }
-    let daemon_env: Vec<(OsString, OsString)> = daemon_env.into_iter().collect();
-    let artifacts_set = daemon_env.iter().any(|(k, _)| k == ARTIFACT_SWITCH);
     for key in session_markers(daemon_env) {
         command = command.env_remove(key);
     }
-    command = command.env("CLAUDE_CODE_EXECUTABLE", &claude.real);
-    if !artifacts_set {
-        command = command.env(ARTIFACT_SWITCH, "1");
-    }
-    command
+    command.env("CLAUDE_CODE_EXECUTABLE", &claude.real)
 }
 
 /// The arguments of the user's `claude` continuing session `session` in a
@@ -281,14 +264,10 @@ mod tests {
         );
         assert_eq!(
             command.env,
-            [
-                (
-                    OsString::from("CLAUDE_CODE_EXECUTABLE"),
-                    OsString::from("/home/u/.local/share/claude/versions/2.1.0")
-                ),
-                // Artifacts are on in the SDK session (#1197).
-                (OsString::from("CLAUDE_CODE_ARTIFACT"), OsString::from("1")),
-            ]
+            [(
+                OsString::from("CLAUDE_CODE_EXECUTABLE"),
+                OsString::from("/home/u/.local/share/claude/versions/2.1.0")
+            )]
         );
         assert_eq!(
             command.env_remove,
@@ -300,16 +279,6 @@ mod tests {
 
         let hidden = adapter_command(dir, &node, &claude, false, env);
         assert_eq!(hidden.args[1], "--hide-claude-auth");
-
-        // The user's own value is passed on: neither removed nor replaced.
-        let off = vec![(OsString::from(ARTIFACT_SWITCH), OsString::from("0"))];
-        let command = adapter_command(dir, &node, &claude, true, off);
-        assert!(command.env_remove.is_empty(), "{:?}", command.env_remove);
-        assert!(
-            command.env.iter().all(|(k, _)| k != ARTIFACT_SWITCH),
-            "{:?}",
-            command.env
-        );
     }
 
     #[test]

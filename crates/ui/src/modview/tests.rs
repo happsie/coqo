@@ -212,7 +212,7 @@ fn a_section_shows_its_title_folds_and_keeps_its_buttons() {
         "children": [ { "type": "text", "text": "inside" } ] });
     h.show(tree.clone());
     assert_eq!(h.label("mv-section-0"), "Deploys");
-    assert_eq!(h.label("mv-section-title-0"), "DEPLOYS");
+    assert_eq!(h.label("mv-section-title-0"), "Deploys");
     assert!(h.try_find("mv-text-0.0").is_some());
     h.click("mv-section-head-0");
     assert!(
@@ -446,8 +446,8 @@ fn a_table_draws_columns_rows_and_badge_cells() {
             { "key": "a", "cells": { "name": "alpha", "state": { "text": "ok", "tone": "ok" } },
               "onClick": { "type": "open_file", "path": "a.rs", "line": 3 } },
             { "key": "b", "cells": { "name": "beta" } } ] })]));
-    assert_eq!(h.label("mv-table-col-0.0.0"), "NAME");
-    assert_eq!(h.label("mv-table-col-0.0.1"), "STATE");
+    assert_eq!(h.label("mv-table-col-0.0.0"), "Name");
+    assert_eq!(h.label("mv-table-col-0.0.1"), "State");
     assert_eq!(h.label("mv-table-cell-0.0.0.0"), "alpha");
     assert_eq!(h.label("mv-table-cell-0.0.0.1"), "ok");
     assert_eq!(h.label("mv-table-cell-0.0.1.0"), "beta");

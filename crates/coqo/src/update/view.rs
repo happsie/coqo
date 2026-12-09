@@ -14,7 +14,7 @@ use coqo_ui::{
         StatefulInteractiveElement as _, Styled as _, Subscription, Window, deferred, div,
         prelude::FluentBuilder as _, px,
     },
-    widgets::{Glyph, Icon, TestSupportExt as _, glyph, icon, primary, raised},
+    widgets::{ButtonKind, Glyph, Icon, TestSupportExt as _, button_frame, glyph, icon},
 };
 
 use super::{Busy, Updates};
@@ -227,20 +227,12 @@ fn button(
     go: bool,
     cx: &App,
 ) -> coqo_ui::gpui::Stateful<coqo_ui::gpui::Div> {
-    let t = cx.tokens();
-    let (p, m) = (&t.palette, &t.metrics);
-    let base = div()
-        .px(px(12.))
-        .py(px(7.))
-        .rounded(px(10.))
-        .text_size(m.text_sm)
-        .cursor_pointer();
-    let styled = if go {
-        primary(base, cx)
+    let kind = if go {
+        ButtonKind::Primary
     } else {
-        raised(base, cx).text_color(p.text.hsla())
+        ButtonKind::Raised
     };
-    styled.id(id).child(label.to_owned())
+    button_frame(kind, false, cx).id(id).child(label.to_owned())
 }
 
 /// Release notes as plain lines: headings bold, list items with a bullet.
@@ -255,8 +247,9 @@ fn notes(text: &str, cx: &App) -> AnyElement {
         .gap(px(3.))
         .max_h(px(240.))
         .overflow_y_scroll()
-        .p(px(12.))
-        .rounded(px(12.))
+        .px(px(10.))
+        .py(px(8.))
+        .rounded(px(9.))
         .bg(p.panel.hsla())
         .text_size(m.text_sm)
         .text_color(p.text_muted.hsla());
@@ -331,8 +324,8 @@ fn card(updates: &Entity<Updates>, cx: &App) -> AnyElement {
         .test_support()
         .bg(p.panel_raised.hsla())
         .w(px(380.))
-        .p(px(16.))
-        .gap(px(10.))
+        .p(px(14.))
+        .gap(px(8.))
         .text_size(m.text_md)
         .text_color(p.text.hsla());
 
@@ -357,8 +350,9 @@ fn card(updates: &Entity<Updates>, cx: &App) -> AnyElement {
                     div()
                         .id("update-restart-warning")
                         .test_support()
-                        .p(px(10.))
-                        .rounded(px(10.))
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(9.))
                         .bg(p.ground.mix(p.sand, 0.14).hsla())
                         .text_size(m.text_sm)
                         .text_color(p.text.hsla())
@@ -539,8 +533,9 @@ fn card(updates: &Entity<Updates>, cx: &App) -> AnyElement {
                 .flex()
                 .flex_col()
                 .gap(px(6.))
-                .p(px(10.))
-                .rounded(px(10.))
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(9.))
                 .bg(p.ground.mix(p.rose, 0.14).hsla())
                 .text_size(m.text_sm)
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(

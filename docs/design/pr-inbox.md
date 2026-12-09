@@ -114,7 +114,7 @@ Everything the user writes goes into their **pending review** on the host. Nothi
 
 - **Reply:** the card's "Reply" field opens a text field with **Add to my review** (primary) and *Cancel*. The reply shows at once with the `sand` **PENDING** pill and no "on GitHub" time.
 - **New threads:** the diff's `+` beside a line, or a selection, opens the composer under the last line. It is a card with a `sand` hairline at 45 % and a `sand` tint on the lines. It shows "New comment · lines 14–15", the field, **Add to my review**, *Suggest a change* (raised) and *Cancel*. **Comment on file** in the diff's header opens it on the whole file. A selection across both sides comments on the last line.
-- **Suggest a change** appears only on lines of the head, and only on hosts with suggestions. It adds a mono field titled "SUGGESTED CHANGE", pre-filled with those lines as they are at the head. The daemon turns it into the host's suggestion block (`coqo_githost::suggestion`).
+- **Suggest a change** appears only on lines of the head, and only on hosts with suggestions. It adds a mono field titled "Suggested change", pre-filled with those lines as they are at the head. The daemon turns it into the host's suggestion block (`coqo_githost::suggestion`).
 - **Your pending comments** have *Edit* (in place, with **Save** and *Cancel*) and *Delete*. Others' comments, and your posted ones, have neither.
 - **Resolve / Unresolve** are enabled. The tooltip says they take effect on GitHub right away, not when you submit, because hosts apply them at once.
 - **The footer** is one row on `panel_raised` (radius 16) under the diff (it wraps only in a narrow tab):

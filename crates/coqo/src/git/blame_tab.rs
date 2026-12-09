@@ -16,7 +16,7 @@ use coqo_ui::{
         StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
     },
     serde_json::{Value, json},
-    widgets::{Icon, TestSupportExt as _, icon, raised},
+    widgets::{ButtonKind, Icon, TestSupportExt as _, button_frame, icon},
 };
 
 use super::{
@@ -177,12 +177,12 @@ impl BlameTab {
             .flex_none()
             .items_center()
             .gap_3()
-            .mx(px(12.))
-            .mt(px(10.))
-            .mb(px(6.))
-            .px_4()
-            .py(px(10.))
-            .rounded(m.radius_panel)
+            .mx(px(8.))
+            .mt(px(8.))
+            .mb(px(4.))
+            .px(px(12.))
+            .py(px(6.))
+            .rounded(m.radius_control)
             .bg(p.panel_raised.hsla())
             .child(icon(Icon::History, px(14.), p.text_muted.hsla()))
             .child(
@@ -209,15 +209,9 @@ impl BlameTab {
                     ),
             )
             .child(
-                raised(div(), cx)
+                button_frame(ButtonKind::Raised, false, cx)
                     .id("blame-tab-show-commit")
                     .test_support()
-                    .px(px(10.))
-                    .py(px(5.))
-                    .rounded(px(9.))
-                    .text_size(px(12.))
-                    .text_color(p.text.hsla())
-                    .cursor_pointer()
                     .child("Show commit")
                     .on_click(move |_, window, cx| {
                         window.dispatch_action(Box::new(action.clone()), cx)

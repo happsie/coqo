@@ -269,11 +269,11 @@ impl ModsPage {
                 .id(id)
                 .test_support()
                 .flex_none()
-                .px(px(7.))
+                .px(px(6.))
                 .py(px(1.))
-                .rounded(px(7.))
+                .rounded(px(6.))
                 .text_size(t.metrics.text_label)
-                .font_weight(FontWeight::BOLD)
+                .font_weight(FontWeight::SEMIBOLD)
                 .bg(p.surface.mix(tone, 0.16).hsla())
                 .text_color(tone.hsla())
                 .child(text)
@@ -299,10 +299,11 @@ impl ModsPage {
             .flex()
             .items_center()
             .gap(px(8.))
-            .px(px(12.))
-            .py(px(7.))
-            .rounded(px(10.))
-            .bg(p.surface.hsla())
+            .min_h(t.metrics.row_height)
+            .px(t.metrics.row_pad_x)
+            .py(px(2.))
+            .border_b_1()
+            .border_color(p.border.hsla())
             .text_size(t.metrics.text_sm)
             .tooltip(move |_, cx| tooltip(tip.clone(), cx))
             .child(
@@ -357,12 +358,12 @@ impl ModsPage {
                 },
             )
             .child(
-                button(id("open"), "Open on GitHub", false, cx)
+                small_button(id("open"), "Open on GitHub", false, cx)
                     .on_click(move |_, _, cx| cx.open_url(&open_url)),
             )
             .when(hit.installed.is_none(), |d| {
                 d.child(
-                    button(id("install"), "Install…", true, cx).on_click(cx.listener(
+                    small_button(id("install"), "Install…", true, cx).on_click(cx.listener(
                         move |this, _, window, cx| this.install_result(&install_name, window, cx),
                     )),
                 )
@@ -392,17 +393,10 @@ impl ModsPage {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        div()
+                        field_frame(cx)
                             .id("mod-browse-field")
                             .test_support()
                             .flex_1()
-                            .px(px(10.))
-                            .py(px(6.))
-                            .rounded(px(9.))
-                            .bg(p.ground.hsla())
-                            .border_1()
-                            .border_color(p.border.hsla())
-                            .text_size(t.metrics.text_sm)
                             .child(self.browse_input.clone()),
                     )
                     .when(b.loading, |d| {

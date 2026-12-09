@@ -21,11 +21,12 @@ use coqo_ui::{
     gpui::{
         AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
         FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-        StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-        prelude::FluentBuilder as _, px,
+        StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
     },
     input::{PromptInput, PromptInputEvent},
-    widgets::{Icon, TestSupportExt as _, icon, popover, primary, raised},
+    widgets::{
+        ButtonKind, Icon, TestSupportExt as _, button_frame, button_frame_enabled, icon, popover,
+    },
 };
 
 use super::WorkspaceQuestions;
@@ -285,8 +286,10 @@ impl AskPopover {
             let d = div()
                 .id((id, ix))
                 .test_support()
-                .px(px(10.))
-                .py(px(4.))
+                .flex()
+                .items_center()
+                .h(px(24.))
+                .px(px(8.))
                 .rounded(px(999.))
                 .text_size(m.text_sm)
                 .cursor_pointer()
@@ -308,7 +311,7 @@ impl AskPopover {
             .flex_wrap()
             .items_center()
             .gap(px(6.))
-            .px(px(18.))
+            .px(px(14.))
             .pt(px(10.))
             .child(
                 div()
@@ -414,7 +417,7 @@ impl Render for AskPopover {
             div()
                 .id("ask-error")
                 .test_support()
-                .px(px(18.))
+                .px(px(14.))
                 .pt(px(10.))
                 .text_size(m.text_sm)
                 .text_color(p.rose.hsla())
@@ -425,7 +428,7 @@ impl Render for AskPopover {
             .id("ask-popover")
             .test_support()
             .track_focus(&self.focus)
-            .rounded(px(18.))
+            .rounded(px(12.))
             .w_full()
             .font_family(m.font_ui.clone())
             .text_size(m.text_md)
@@ -435,8 +438,8 @@ impl Render for AskPopover {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .px(px(18.))
-                    .pt(px(16.))
+                    .px(px(14.))
+                    .pt(px(12.))
                     .child(icon(Icon::MessageCircle, px(14.), p.blue.hsla()))
                     .child(
                         div()
@@ -452,14 +455,15 @@ impl Render for AskPopover {
             )
             .child(targets)
             .child(
-                div().px(px(18.)).pt(px(12.)).child(
+                div().px(px(14.)).pt(px(10.)).child(
                     div()
                         .id("ask-input")
                         .test_support()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .rounded(px(12.))
-                        .bg(p.panel.hsla())
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(8.))
+                        .bg(p.ground.hsla())
+                        .text_size(m.text_sm)
                         .border_1()
                         .border_color(p.border.hsla())
                         .child(self.input.clone()),
@@ -468,9 +472,9 @@ impl Render for AskPopover {
             .children(error)
             .child(
                 div()
-                    .px(px(18.))
-                    .pt(px(12.))
-                    .pb(px(16.))
+                    .px(px(14.))
+                    .pt(px(10.))
+                    .pb(px(12.))
                     .flex()
                     .items_center()
                     .gap(px(10.))
@@ -482,29 +486,23 @@ impl Render for AskPopover {
                     )
                     .child(div().flex_1())
                     .child(
-                        raised(div(), cx)
+                        button_frame(ButtonKind::Raised, false, cx)
                             .id("ask-cancel")
                             .test_support()
-                            .px(px(14.))
-                            .py(px(8.))
-                            .rounded(px(10.))
-                            .text_size(m.text_sm)
-                            .cursor_pointer()
                             .child("Cancel")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(AskEvent::Cancel))),
                     )
                     .child(
-                        primary(div(), cx)
-                            .id("ask-send")
-                            .test_support()
-                            .px(px(18.))
-                            .py(px(8.))
-                            .rounded(px(10.))
-                            .text_size(m.text_sm)
-                            .cursor_pointer()
-                            .when(empty || self.sending, |d| d.opacity(0.55))
-                            .child(if self.sending { "Asking…" } else { "Ask" })
-                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                        button_frame_enabled(
+                            ButtonKind::Primary,
+                            false,
+                            !(empty || self.sending),
+                            cx,
+                        )
+                        .id("ask-send")
+                        .test_support()
+                        .child(if self.sending { "Asking…" } else { "Ask" })
+                        .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                     ),
             )
     }

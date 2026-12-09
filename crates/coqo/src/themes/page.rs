@@ -17,7 +17,7 @@ use coqo_ui::{
         Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
     },
     theme::Theme,
-    widgets::{TestSupportExt as _, panel, primary, tooltip},
+    widgets::{ButtonKind, TestSupportExt as _, button_frame, field_frame, panel, tooltip},
 };
 
 use super::editor::{EditorEvent, ThemeEditor};
@@ -27,7 +27,7 @@ use crate::settings::Settings;
 use crate::settings::page::{CustomPage, OpenSettingsAt, register_page};
 use coqo_ui::gpui::{ClipboardItem, Focusable as _, Task};
 use coqo_ui::input::{PromptInput, PromptInputEvent};
-use coqo_ui::widgets::{raised, spinner};
+use coqo_ui::widgets::spinner;
 
 /// The page's id in the section list.
 pub const PAGE: &str = "themes";
@@ -290,22 +290,23 @@ impl ThemesPage {
 fn preview(theme: &Theme) -> gpui::Div {
     let p = &theme.palette;
     div()
-        .w(px(56.))
-        .h(px(34.))
+        .w(px(40.))
+        .h(px(22.))
         .flex_none()
-        .rounded(px(8.))
+        .rounded(px(6.))
         .bg(p.panel.hsla())
         .border_1()
         .border_color(p.border_strong.hsla())
-        .p(px(6.))
+        .px(px(4.))
+        .py(px(3.))
         .flex()
         .flex_col()
         .justify_between()
-        .child(div().w(px(26.)).h(px(4.)).rounded(px(2.)).bg(p.text.hsla()))
+        .child(div().w(px(18.)).h(px(3.)).rounded(px(2.)).bg(p.text.hsla()))
         .child(
             div()
                 .flex()
-                .gap(px(3.))
+                .gap(px(2.))
                 .children(super::swatches(theme).into_iter().map(dot)),
         )
 }
@@ -321,9 +322,11 @@ fn action(
     let p = &t.palette;
     div()
         .id(SharedString::from(id))
+        .flex()
+        .items_center()
+        .h(t.metrics.control_height_sm)
         .px(px(8.))
-        .py(px(3.))
-        .rounded(px(8.))
+        .rounded(px(6.))
         .text_size(t.metrics.text_xs)
         .cursor_pointer()
         .text_color(p.text_muted.hsla())
@@ -333,7 +336,7 @@ fn action(
 }
 
 fn dot(color: Rgb) -> gpui::Div {
-    div().size(px(7.)).rounded_full().bg(color.hsla())
+    div().size(px(6.)).rounded_full().bg(color.hsla())
 }
 
 impl ThemesPage {
@@ -360,9 +363,11 @@ impl ThemesPage {
             div()
                 .id(SharedString::from(format!("theme-delete-{id}")))
                 .test_support()
+                .flex()
+                .items_center()
+                .h(m.control_height_sm)
                 .px(px(8.))
-                .py(px(3.))
-                .rounded(px(8.))
+                .rounded(px(6.))
                 .text_size(m.text_xs)
                 .cursor_pointer()
                 .text_color(if confirming {
@@ -456,10 +461,12 @@ impl ThemesPage {
             .test_support()
             .flex()
             .items_center()
-            .gap(px(12.))
-            .px(px(10.))
-            .py(px(5.))
-            .rounded(px(12.))
+            .gap(px(8.))
+            .min_h(m.row_height + px(2.))
+            .px(m.row_pad_x)
+            .py(px(2.))
+            .rounded(px(7.))
+            .text_size(m.text_sm)
             .cursor_pointer()
             .when(chosen, |d| d.bg(p.surface_selected.hsla()))
             .when(!chosen, |d| d.hover(|s| s.bg(p.surface.hsla())))
@@ -529,7 +536,8 @@ impl Render for ThemesPage {
                 .id("settings-themes")
                 .test_support()
                 .size_full()
-                .p(px(18.))
+                .px(px(16.))
+                .py(px(12.))
                 .overflow_y_scroll()
                 .child(editor);
         }
@@ -546,23 +554,23 @@ impl Render for ThemesPage {
                 "System".into(),
                 "Zen dark or zen light, following your operating system".into(),
                 div()
-                    .w(px(56.))
-                    .h(px(34.))
+                    .w(px(40.))
+                    .h(px(22.))
                     .flex_none()
                     .flex()
-                    .rounded(px(8.))
+                    .rounded(px(6.))
                     .border_1()
                     .border_color(p.border_strong.hsla())
                     .child(
                         div()
                             .flex_1()
-                            .rounded_l(px(7.))
+                            .rounded_l(px(5.))
                             .bg(coqo_ui::Palette::DARK.panel.hsla()),
                     )
                     .child(
                         div()
                             .flex_1()
-                            .rounded_r(px(7.))
+                            .rounded_r(px(5.))
                             .bg(coqo_ui::Palette::LIGHT.panel.hsla()),
                     ),
                 chosen == SYSTEM || !known,
@@ -599,36 +607,19 @@ impl Render for ThemesPage {
             notes.push(e.clone());
         }
 
-        let new = primary(
-            div()
-                .px(px(12.))
-                .py(px(5.))
-                .rounded(px(10.))
-                .text_size(m.text_sm)
-                .cursor_pointer()
-                .child("New theme"),
-            cx,
-        )
-        .id("themes-new")
-        .test_support()
-        .tooltip(|_, cx| tooltip("A copy of the theme in use, as a file of your own", cx))
-        .on_click(cx.listener(|this, _, window, cx| this.create(window, cx)));
-        let install_button = self.install.is_none().then(|| {
-            raised(
-                div()
-                    .px(px(12.))
-                    .py(px(5.))
-                    .rounded(px(10.))
-                    .text_size(m.text_sm)
-                    .cursor_pointer()
-                    .child("Install from URL…"),
-                cx,
-            )
-            .text_color(p.text.hsla())
-            .id("themes-install")
+        let new = button_frame(ButtonKind::Primary, false, cx)
+            .child("New theme")
+            .id("themes-new")
             .test_support()
-            .tooltip(|_, cx| tooltip("A theme someone shared: a file on GitHub, or a gist", cx))
-            .on_click(cx.listener(|this, _, window, cx| this.open_install(window, cx)))
+            .tooltip(|_, cx| tooltip("A copy of the theme in use, as a file of your own", cx))
+            .on_click(cx.listener(|this, _, window, cx| this.create(window, cx)));
+        let install_button = self.install.is_none().then(|| {
+            button_frame(ButtonKind::Raised, false, cx)
+                .child("Install from URL…")
+                .id("themes-install")
+                .test_support()
+                .tooltip(|_, cx| tooltip("A theme someone shared: a file on GitHub, or a gist", cx))
+                .on_click(cx.listener(|this, _, window, cx| this.open_install(window, cx)))
         });
         let installing = self.busy.as_deref() == Some(INSTALLING);
         let form = self.install.as_ref().map(|form| {
@@ -648,19 +639,11 @@ impl Render for ThemesPage {
                     ))
                     .child("Installing…")
             } else {
-                primary(
-                    div()
-                        .px(px(12.))
-                        .py(px(5.))
-                        .rounded(px(10.))
-                        .text_size(m.text_sm)
-                        .cursor_pointer()
-                        .child("Install"),
-                    cx,
-                )
-                .id("themes-install-go")
-                .test_support()
-                .on_click(cx.listener(|this, _, _, cx| this.start_install(cx)))
+                button_frame(ButtonKind::Primary, false, cx)
+                    .child("Install")
+                    .id("themes-install-go")
+                    .test_support()
+                    .on_click(cx.listener(|this, _, _, cx| this.start_install(cx)))
             };
             div()
                 .flex()
@@ -670,18 +653,13 @@ impl Render for ThemesPage {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(10.))
+                        .gap(px(8.))
                         .child(
-                            div()
+                            field_frame(cx)
                                 .id("themes-install-url")
                                 .test_support()
                                 .flex_1()
-                                .min_w(px(240.))
-                                .px(px(10.))
-                                .py(px(5.))
-                                .rounded(px(9.))
-                                .bg(p.ground.hsla())
-                                .text_size(m.text_sm)
+                                .min_w(px(220.))
                                 .child(form.input.clone()),
                         )
                         .child(go)
@@ -714,14 +692,15 @@ impl Render for ThemesPage {
             .id("settings-themes")
             .test_support()
             .size_full()
-            .p(px(18.))
-            .gap(px(12.))
+            .px(px(16.))
+            .py(px(12.))
+            .gap(px(8.))
             .overflow_y_scroll()
             .child(
                 div()
                     .id("themes-title")
                     .test_support()
-                    .text_size(px(16.))
+                    .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text.hsla())
                     .tooltip(|_, cx| {
@@ -740,9 +719,9 @@ impl Render for ThemesPage {
                         .flex()
                         .flex_col()
                         .gap(px(4.))
-                        .px(px(14.))
-                        .py(px(10.))
-                        .rounded(px(12.))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded(px(9.))
                         .bg(p.surface.mix(p.rose, 0.14).hsla())
                         .border_1()
                         .border_color(p.rose.alpha(0.35))
@@ -751,14 +730,14 @@ impl Render for ThemesPage {
                         .children(notes.into_iter().map(|n| div().child(n))),
                 )
             })
-            .child(div().flex().flex_col().gap(px(2.)).children(rows))
+            .child(div().flex().flex_col().gap(px(1.)).children(rows))
             .children(form)
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(12.))
+                    .gap(px(8.))
                     .child(new)
                     .children(install_button)
                     .child(div().flex_1())

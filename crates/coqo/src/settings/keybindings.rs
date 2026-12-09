@@ -25,11 +25,11 @@ use coqo_ui::{
         prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
-    widgets::{TestSupportExt as _, kbd, panel, section_label, tooltip},
+    widgets::{TestSupportExt as _, field_frame, kbd, panel, section_label, tooltip},
 };
 
 use super::page::{CustomPage, KEYBOARD_PAGE, OpenSettingsAt, register_page};
-use super::widgets::{button, page_warn, warn};
+use super::widgets::{button, page_warn, small_button, warn};
 use crate::commands::{
     self, Command,
     keyfile::{self},
@@ -366,20 +366,21 @@ impl Render for KeybindingsEditor {
             .track_focus(&focus)
             .test_support()
             .size_full()
-            .px(px(18.))
-            .py(px(18.))
-            .gap(px(12.))
+            .px(px(16.))
+            .py(px(12.))
+            .gap(px(8.))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(12.))
+                    .min_h(t.metrics.control_height)
+                    .gap(px(8.))
                     .child(
                         div()
                             .id("kb-title")
                             .test_support()
                             .flex_1()
-                            .text_size(px(16.))
+                            .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .tooltip(|_, cx| {
                                 tooltip(
@@ -405,7 +406,7 @@ impl Render for KeybindingsEditor {
                         .test_support()
                         .flex()
                         .items_center()
-                        .gap(px(10.))
+                        .gap(px(8.))
                         .child(
                             div()
                                 .flex_1()
@@ -434,14 +435,10 @@ impl Render for KeybindingsEditor {
                 )
             })
             .child(
-                div()
+                field_frame(cx)
                     .id("kb-search")
                     .test_support()
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(10.))
-                    .bg(p.ground.hsla())
-                    .text_size(t.metrics.text_sm)
+                    .w_full()
                     .child(self.query.clone()),
             )
             // Only the rows scroll: the header and search stay put.
@@ -454,22 +451,22 @@ impl Render for KeybindingsEditor {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(px(1.))
                     .children(rows)
                     .when(empty, |d| {
                         d.child(
                             div()
                                 .id("kb-empty")
                                 .test_support()
-                                .py(px(10.))
+                                .py(px(8.))
                                 .text_color(p.text_muted.hsla())
                                 .child("No command or key matches"),
                         )
                     })
                     .child(
                         div()
-                            .pt(px(10.))
-                            .text_size(t.metrics.text_sm)
+                            .pt(px(8.))
+                            .text_size(t.metrics.text_xs)
                             .font_family(t.metrics.font_mono.clone())
                             .text_color(p.text_subtle.hsla())
                             .child(path),
@@ -495,13 +492,13 @@ impl KeybindingsEditor {
         let tag = |label: &'static str, mine: bool| {
             div()
                 .flex_none()
-                .w(px(68.))
+                .w(px(64.))
                 .flex()
                 .justify_center()
-                .py(px(2.))
+                .py(px(1.))
                 .rounded(px(6.))
                 .text_size(t.metrics.text_label)
-                .font_weight(FontWeight::BOLD)
+                .font_weight(FontWeight::SEMIBOLD)
                 .when(mine, |d| {
                     d.bg(p.surface.mix(p.sage, 0.25).hsla())
                         .text_color(p.text.hsla())
@@ -550,11 +547,11 @@ impl KeybindingsEditor {
         let actions = match recording {
             Some(r) if r.conflicts.is_empty() => actions
                 .child(
-                    button(format!("kb-save-{id}"), "Save", true, cx)
+                    small_button(format!("kb-save-{id}"), "Save", true, cx)
                         .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                 )
                 .child(
-                    button(format!("kb-cancel-{id}"), "Cancel", false, cx)
+                    small_button(format!("kb-cancel-{id}"), "Cancel", false, cx)
                         .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
                 ),
             Some(_) => actions,
@@ -583,7 +580,7 @@ impl KeybindingsEditor {
                         )
                     })
                     .child(
-                        button(format!("kb-change-{id}"), "Change", false, cx).on_click(
+                        small_button(format!("kb-change-{id}"), "Change", false, cx).on_click(
                             cx.listener(move |this, _, window, cx| {
                                 this.record(change_id.clone(), window, cx)
                             }),
@@ -603,18 +600,18 @@ impl KeybindingsEditor {
                 .test_support()
                 .flex()
                 .items_center()
-                .gap(px(10.))
+                .gap(px(8.))
                 .child(div().flex_1().child(format!(
                     "{} is already used by {}",
                     keyfile::display(&r.strokes.join(" "), mac()),
                     titles.join(", ")
                 )))
                 .child(
-                    button(format!("kb-replace-{id}"), "Replace", true, cx)
+                    small_button(format!("kb-replace-{id}"), "Replace", true, cx)
                         .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
                 )
                 .child(
-                    button(format!("kb-cancel-{id}"), "Cancel", false, cx)
+                    small_button(format!("kb-cancel-{id}"), "Cancel", false, cx)
                         .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
                 )
         });
@@ -651,9 +648,10 @@ impl KeybindingsEditor {
             .flex()
             .flex_col()
             .gap(px(4.))
-            .px(px(12.))
-            .py(px(4.))
-            .rounded(px(10.))
+            .px(t.metrics.row_pad_x)
+            .py(px(1.))
+            .rounded(px(7.))
+            .text_size(t.metrics.text_sm)
             .when(selected && recording.is_none(), |d| d.bg(p.surface.hsla()))
             .when(recording.is_some(), |d| {
                 d.bg(p.panel_raised.hsla())
@@ -664,7 +662,8 @@ impl KeybindingsEditor {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(12.))
+                    .min_h(t.metrics.row_height)
+                    .gap(px(8.))
                     .child(
                         div()
                             .id(SharedString::from(format!("kb-title-{id}")))

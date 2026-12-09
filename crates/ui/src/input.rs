@@ -31,10 +31,11 @@ use gpui_kit::component::input::{
     Enter, Escape, IndentInline, InlineToken, Input, InputContent, InputEvent, InputState,
     MoveDown, MoveLeft, MoveRight, MoveUp, Paste, Textarea, TextareaState,
 };
+use gpui_kit::component::{Sizable as _, Size};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Edges, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::ActiveTokens as _;
@@ -117,6 +118,8 @@ pub struct PromptInput {
     submit_on_enter: bool,
     /// Pasted URLs become clickable links.
     links: bool,
+    /// The text size; `None` is the theme's `text_sm`.
+    text_size: Option<Pixels>,
     _events: Subscription,
 }
 
@@ -242,8 +245,15 @@ impl PromptInput {
             paste_images: false,
             submit_on_enter: true,
             links: false,
+            text_size: None,
             _events: events,
         }
+    }
+
+    /// Set the text in `size` instead of the theme's `text_sm` (the chat
+    /// composer's 13.5 px).
+    pub fn set_text_size(&mut self, size: Pixels) {
+        self.text_size = Some(size);
     }
 
     /// The text. Mentions appear as their [`Mention::text`].
@@ -544,6 +554,13 @@ impl Render for PromptInput {
             .child(
                 Textarea::new(&self.state)
                     .appearance(false)
+                    // The thin scale: the framing view pads the field, and
+                    // the text is `text_sm` (gpui-component sets a custom
+                    // size's text at 0.875 of it).
+                    .with_size(Size::Size(
+                        self.text_size.unwrap_or(cx.tokens().metrics.text_sm) / 0.875,
+                    ))
+                    .editor_padding(Edges::default())
                     // Only with links: a click listener makes every token a
                     // button to assistive tech.
                     .when(self.links, |field| {
@@ -681,8 +698,17 @@ impl Focusable for SecretInput {
 }
 
 impl Render for SecretInput {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().w_full().child(Input::new(&self.state))
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The thin scale: no chrome of its own (the view frames it, as it
+        // does a `PromptInput`), 24 px high, `text_sm`.
+        let size = Size::Size(cx.tokens().metrics.text_sm / 0.875);
+        div().w_full().child(
+            Input::new(&self.state)
+                .appearance(false)
+                .with_size(size)
+                .px_0()
+                .py_0(),
+        )
     }
 }
 

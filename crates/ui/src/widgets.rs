@@ -494,7 +494,7 @@ pub fn panel(fill: Rgb, cx: &App) -> Div {
 }
 
 /// A popover card (menus, completions): `surface` fill, a `border_strong`
-/// hairline, a 14 px radius and a deep drop shadow, as the bolt popover on
+/// hairline, a 12 px radius and a deep drop shadow, as the bolt popover on
 /// board 1.
 pub fn popover(cx: &App) -> Div {
     let t = cx.tokens();
@@ -506,7 +506,7 @@ pub fn popover(cx: &App) -> Div {
         .bg(p.surface.hsla())
         .border_1()
         .border_color(p.border_strong.hsla())
-        .rounded(px(14.))
+        .rounded(px(12.))
         .shadow(vec![shadow(hsla(0., 0., 0., shadow_alpha), 18., 48.)])
         .overflow_hidden()
 }
@@ -519,8 +519,8 @@ pub fn tooltip(text: impl Into<SharedString>, cx: &mut App) -> AnyView {
 }
 
 /// A tooltip's padding, and the widest it gets before its text wraps.
-const TIP_PAD_X: f32 = 10.;
-const TIP_PAD_Y: f32 = 6.;
+const TIP_PAD_X: f32 = 8.;
+const TIP_PAD_Y: f32 = 5.;
 const TIP_MAX_W: f32 = 360.;
 
 struct Tip(SharedString);
@@ -643,8 +643,8 @@ pub fn tab_frame(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful
         .flex_none()
         .items_center()
         .gap_2()
-        .px_3()
-        .py(px(6.))
+        .h(t.metrics.tab_height)
+        .px(px(11.))
         .rounded(t.metrics.radius_control)
         .text_size(t.metrics.text_sm)
         .whitespace_nowrap();
@@ -692,17 +692,327 @@ pub fn status_dot(color: Rgb, halo: bool) -> Div {
         })
 }
 
-/// An upper-case section label (`CHATS`, `PLAN`, …).
+/// A section caption (`Chats`, `Plan`, …): 11.5 px in `text_subtle`, in
+/// the case it is given (sentence case), never upper-cased.
 pub fn section_label(text: impl Into<SharedString>, cx: &App) -> Div {
     let t = cx.tokens();
     let text: SharedString = text.into();
     div()
         .px_2()
-        .py_1()
+        .py(px(3.))
         .text_size(t.metrics.text_label)
-        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        .font_weight(gpui_kit::FontWeight::MEDIUM)
         .text_color(t.palette.text_subtle.hsla())
-        .child(SharedString::from(text.to_uppercase()))
+        .child(text)
+}
+
+// ---- the thin scale's controls ----------------------------------------------
+//
+// Every surface builds its buttons, fields, switches, segmented choices,
+// chips and rows from these, so their sizes come from [`Metrics`] in one
+// place (docs/design/declutter.md, "The thin scale").
+//
+// [`Metrics`]: crate::theme::Metrics
+
+/// How a [`button`] looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonKind {
+    /// The raised ("tactile") button.
+    Raised,
+    /// The primary ("go") button.
+    Primary,
+    /// A hairline outline with muted text.
+    Quiet,
+    /// No frame until hovered.
+    Ghost,
+}
+
+/// A button's frame without an id or content, for buttons with their own
+/// content (an icon beside the label): 28 px high (22 px when `small`),
+/// 12 px (8 px) sideways, radius 9, 12.5 px (12 px) text.
+pub fn button_frame(kind: ButtonKind, small: bool, cx: &App) -> Div {
+    let t = cx.tokens();
+    let (m, p) = (&t.metrics, &t.palette);
+    let base = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .h(if small {
+            m.control_height_sm
+        } else {
+            m.control_height
+        })
+        .px(if small { px(8.) } else { px(12.) })
+        .rounded(if small { px(7.) } else { m.radius_control })
+        .text_size(if small { px(12.) } else { m.text_sm })
+        .whitespace_nowrap()
+        .cursor_pointer();
+    match kind {
+        ButtonKind::Raised => raised(base, cx).text_color(p.text.hsla()),
+        ButtonKind::Primary => primary(base, cx),
+        ButtonKind::Quiet => base
+            .border_1()
+            .border_color(p.border.hsla())
+            .text_color(p.text_muted.hsla()),
+        ButtonKind::Ghost => {
+            let hover = p.surface_strong.hsla();
+            base.border_1()
+                .border_color(gpui_kit::transparent_black())
+                .text_color(p.text_muted.hsla())
+                .hover(move |d| d.bg(hover))
+        }
+    }
+}
+
+/// A [`button_frame`] that can be disabled: dimmed, with the default
+/// cursor, while `enabled` is false. The caller still skips its click.
+pub fn button_frame_enabled(kind: ButtonKind, small: bool, enabled: bool, cx: &App) -> Div {
+    button_frame(kind, small, cx).when(!enabled, |d| d.opacity(0.5).cursor_default())
+}
+
+/// A multi-line field's frame (commit message, comments, the composer):
+/// the [`field_frame`]'s fill, hairline, radius and padding, its height
+/// from its content (at least one field high).
+pub fn field_frame_multiline(cx: &App) -> Div {
+    let t = cx.tokens();
+    let (m, p) = (&t.metrics, &t.palette);
+    div()
+        .flex()
+        .flex_col()
+        .min_h(m.field_height)
+        .px(px(8.))
+        .py(px(3.))
+        .rounded(m.radius_field)
+        .border_1()
+        .border_color(p.border.hsla())
+        .bg(p.ground.hsla())
+        .text_size(m.text_sm)
+}
+
+/// A button with a word on it (see [`button_frame`]).
+pub fn button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    kind: ButtonKind,
+    cx: &App,
+) -> Stateful<Div> {
+    button_frame(kind, false, cx).id(id).child(label.into())
+}
+
+/// A small button inside a row: 22 px high.
+pub fn small_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    kind: ButtonKind,
+    cx: &App,
+) -> Stateful<Div> {
+    button_frame(kind, true, cx).id(id).child(label.into())
+}
+
+/// An icon button: a 26 px square (22 px inside a row when `small`) with a
+/// 14 px (13 px) icon in `text_muted`, flat until hovered.
+pub fn icon_button(id: impl Into<ElementId>, glyph: Icon, small: bool, cx: &App) -> Stateful<Div> {
+    let t = cx.tokens();
+    let (m, p) = (&t.metrics, &t.palette);
+    let hover = p.surface_strong.hsla();
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(if small {
+            m.icon_button_sm
+        } else {
+            m.icon_button
+        })
+        .rounded(if small { px(6.) } else { px(7.) })
+        .cursor_pointer()
+        .hover(move |d| d.bg(hover))
+        .child(icon(
+            glyph,
+            if small { px(13.) } else { px(14.) },
+            p.text_muted.hsla(),
+        ))
+}
+
+/// A switch: a 30 × 18 track, the knob right and sage when on. The clickable
+/// box is 22 px high so it stays easy to hit.
+pub fn switch(id: impl Into<ElementId>, on: bool, cx: &App) -> Stateful<Div> {
+    let p = &cx.tokens().palette;
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .w(px(30.))
+        .h(px(22.))
+        .cursor_pointer()
+        .child(
+            div()
+                .relative()
+                .w(px(30.))
+                .h(px(18.))
+                .rounded(px(9.))
+                .bg(if on {
+                    p.sage.hsla()
+                } else {
+                    p.border_strong.hsla()
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(2.))
+                        .when(on, |k| k.right(px(2.)))
+                        .when(!on, |k| k.left(px(2.)))
+                        .size(px(14.))
+                        .rounded_full()
+                        .bg(if on {
+                            p.ground.hsla()
+                        } else {
+                            p.text_muted.hsla()
+                        }),
+                ),
+        )
+}
+
+/// A segmented choice's track on `fill`: 2 px padding round its
+/// [`segment`]s, which stay on one line.
+pub fn segmented(fill: Rgb, cx: &App) -> Div {
+    let _ = cx;
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .p(px(2.))
+        .gap(px(2.))
+        .rounded(px(9.))
+        .bg(fill.hsla())
+}
+
+/// One segment of a [`segmented`] choice: 22 px high, 12 px text; the
+/// selected one is raised.
+pub fn segment(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = cx.tokens();
+    let p = &t.palette;
+    let base = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(t.metrics.control_height_sm)
+        .px(px(10.))
+        .rounded(px(7.))
+        .text_size(px(12.))
+        .whitespace_nowrap()
+        .cursor_pointer();
+    let base = if selected {
+        raised(base, cx).text_color(p.text.hsla())
+    } else {
+        base.border_1()
+            .border_color(gpui_kit::transparent_black())
+            .text_color(p.text_muted.hsla())
+    };
+    base.id(id).child(label.into())
+}
+
+/// A chip or badge: 11.5 px text in `color` on a tint of it, 1 px above
+/// and below, fully rounded.
+pub fn chip(label: impl Into<SharedString>, color: Rgb, cx: &App) -> Div {
+    let t = cx.tokens();
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .px(px(6.))
+        .py(px(1.))
+        .rounded_full()
+        .bg(color.alpha(0.14))
+        .text_color(color.hsla())
+        .text_size(t.metrics.text_label)
+        .whitespace_nowrap()
+        .child(label.into())
+}
+
+/// A single-line field's frame (text or number): 26 px high, radius 8,
+/// 8 px sideways, 12.5 px text, the quiet `ground` fill with a hairline. Set the width at the
+/// call site: about 56 px for a number, 160 to 220 px for text.
+pub fn field_frame(cx: &App) -> Div {
+    let t = cx.tokens();
+    let (m, p) = (&t.metrics, &t.palette);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(m.field_height)
+        .px(px(8.))
+        .rounded(m.radius_field)
+        .border_1()
+        .border_color(p.border.hsla())
+        .bg(p.ground.hsla())
+        .text_size(m.text_sm)
+        .overflow_hidden()
+}
+
+/// A one-line list row: 28 px high, 8 px sideways, 12.5 px text.
+pub fn list_row(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    let t = cx.tokens();
+    let m = &t.metrics;
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .h(m.row_height)
+        .px(m.row_pad_x)
+        .text_size(m.text_sm)
+        .overflow_hidden()
+}
+
+/// A row of a popup menu: 26 px high, inset 4 px from the menu's edge, a
+/// highlight on hover. The caller adds the lead icon, label and colour.
+pub fn menu_item(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    let t = cx.tokens();
+    let (m, p) = (&t.metrics, &t.palette);
+    let hover = p.surface_selected.hsla();
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .h(px(26.))
+        .mx(px(4.))
+        .px(px(8.))
+        .rounded(px(6.))
+        .text_size(m.text_sm)
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .hover(move |d| d.bg(hover))
+}
+
+/// A view's header row: 38 px high, 12 px sideways, a hairline under it.
+pub fn header_row(cx: &App) -> Div {
+    let t = cx.tokens();
+    let (m, p) = (&t.metrics, &t.palette);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .h(m.header_height)
+        .px(px(12.))
+        .border_b_1()
+        .border_color(p.border.hsla())
+        .text_size(m.text_sm)
 }
 
 /// Re-export so views can build elements without naming GPUI's prelude.

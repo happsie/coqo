@@ -1149,11 +1149,11 @@ impl ChangeMapTab {
             .iter()
             .map(|&(d, x)| {
                 let label = match d {
-                    0 => "CHANGED".to_owned(),
-                    -1 => "CALLERS".to_owned(),
-                    1 => "CALLS".to_owned(),
-                    d if d < 0 => format!("CALLERS · {} STEPS", -d),
-                    d => format!("CALLS · {d} STEPS"),
+                    0 => "Changed".to_owned(),
+                    -1 => "Callers".to_owned(),
+                    1 => "Calls".to_owned(),
+                    d if d < 0 => format!("Callers · {} steps", -d),
+                    d => format!("Calls · {d} steps"),
                 };
                 div()
                     .absolute()
@@ -1161,7 +1161,7 @@ impl ChangeMapTab {
                     .top(px(PAD))
                     .w(px(col_w))
                     .text_size(m.text_label)
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(p.text_subtle.hsla())
                     .child(label)
                     .into_any_element()

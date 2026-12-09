@@ -355,14 +355,14 @@ impl StepPopover {
                 div()
                     .id("step-kind")
                     .test_support()
-                    .px(px(8.))
-                    .py(px(3.))
-                    .rounded(px(8.))
+                    .px(px(6.))
+                    .py(px(1.))
+                    .rounded(px(6.))
                     .bg(p.sage.hsla())
                     .text_color(p.panel.hsla())
                     .text_size(m.text_label)
-                    .font_weight(FontWeight::BOLD)
-                    .child(SharedString::from(kind_label(d.step.kind).to_uppercase())),
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(SharedString::from(kind_label(d.step.kind))),
             )
             .child(
                 div()
@@ -383,9 +383,9 @@ impl StepPopover {
         if let Some(a) = d.step.anchors.get(d.anchor).filter(|_| self.in_file_tab) {
             place = place.child(
                 div()
-                    .px(px(8.))
-                    .py(px(2.))
-                    .rounded(px(8.))
+                    .px(px(6.))
+                    .py(px(1.))
+                    .rounded(px(6.))
                     .bg(p.panel.hsla())
                     .font_family(m.font_mono.clone())
                     .text_size(m.text_xs)
@@ -398,7 +398,10 @@ impl StepPopover {
                 div()
                     .id(id)
                     .test_support()
-                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(m.icon_button_sm)
                     .rounded(px(6.))
                     .cursor_pointer()
                     .text_color(p.text_muted.hsla())
@@ -448,7 +451,7 @@ impl StepPopover {
             .child(
                 div()
                     .text_size(m.text_label)
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(p.text_subtle.hsla())
                     .child(label),
             )
@@ -474,9 +477,9 @@ impl StepPopover {
             .child(
                 div()
                     .text_size(m.text_label)
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(p.text_subtle.hsla())
-                    .child("RISKS"),
+                    .child("Risks"),
             );
         for (ix, risk) in d.step.risks.iter().enumerate() {
             let color = severity_color(risk.severity, cx).hsla();
@@ -486,20 +489,20 @@ impl StepPopover {
                     .test_support()
                     .flex()
                     .items_start()
-                    .gap(px(10.))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(10.))
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(8.))
                     .bg(p.panel_raised.hsla())
                     .child(
                         div()
                             .flex_none()
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded(px(7.))
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(px(6.))
                             .bg(color.opacity(0.22))
                             .text_color(color)
-                            .text_size(px(10.5))
+                            .text_size(m.text_label)
                             .font_weight(FontWeight::BOLD)
                             .child(severity_label(risk.severity)),
                     )
@@ -533,9 +536,9 @@ impl StepPopover {
                 .child(
                     div()
                         .text_size(m.text_label)
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(p.text_subtle.hsla())
-                        .child("MEETS"),
+                        .child("Meets"),
                 );
             for c in &d.criteria {
                 let (glyph, color) = match c.status {
@@ -579,9 +582,9 @@ impl StepPopover {
                 .child(
                     div()
                         .text_size(m.text_label)
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(p.text_subtle.hsla())
-                        .child("READ FIRST"),
+                        .child("Read first"),
                 );
             for (ix, title) in &d.depends {
                 let ix = *ix;
@@ -621,8 +624,8 @@ impl StepPopover {
         let mut block = div()
             .id("step-moved")
             .test_support()
-            .py(px(8.))
-            .rounded(px(12.))
+            .py(px(6.))
+            .rounded(px(9.))
             .bg(p.panel.hsla())
             .flex()
             .flex_col()
@@ -700,12 +703,14 @@ impl StepPopover {
                     .gap(px(8.))
                     .child(
                         div()
-                            .px(px(12.))
-                            .py(px(8.))
-                            .rounded(px(12.))
-                            .bg(p.panel_raised.hsla())
+                            .min_h(m.field_height)
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(m.radius_field)
+                            .bg(p.ground.hsla())
                             .border_1()
                             .border_color(p.border.hsla())
+                            .text_size(m.text_sm)
                             .child(field.clone()),
                     )
                     .child(
@@ -734,9 +739,11 @@ impl StepPopover {
                                 primary(div(), cx)
                                     .id("step-question-send")
                                     .test_support()
-                                    .px(px(14.))
-                                    .py(px(6.))
-                                    .rounded(px(10.))
+                                    .flex()
+                                    .items_center()
+                                    .h(m.control_height)
+                                    .px(px(12.))
+                                    .rounded(m.radius_control)
                                     .cursor_pointer()
                                     .when(self.sending, |d| d.opacity(0.55))
                                     .child(if self.sending { "Sending…" } else { "Ask" })
@@ -793,9 +800,11 @@ impl StepPopover {
             raised(div(), cx)
                 .id(id)
                 .test_support()
+                .flex()
+                .items_center()
+                .h(m.control_height)
                 .px(px(12.))
-                .py(px(5.))
-                .rounded(px(9.))
+                .rounded(m.radius_control)
                 .text_size(m.text_sm)
                 .cursor_pointer()
         };
@@ -813,9 +822,11 @@ impl StepPopover {
                 div()
                     .id("step-close")
                     .test_support()
+                    .flex()
+                    .items_center()
+                    .h(m.control_height)
                     .px(px(10.))
-                    .py(px(5.))
-                    .rounded(px(9.))
+                    .rounded(m.radius_control)
                     .text_size(m.text_sm)
                     .text_color(p.text_muted.hsla())
                     .cursor_pointer()
@@ -828,9 +839,11 @@ impl StepPopover {
                 primary(div(), cx)
                     .id("step-understood")
                     .test_support()
-                    .px(px(16.))
-                    .py(px(5.))
-                    .rounded(px(9.))
+                    .flex()
+                    .items_center()
+                    .h(m.control_height)
+                    .px(px(14.))
+                    .rounded(m.radius_control)
                     .text_size(m.text_sm)
                     .cursor_pointer()
                     .child(if understood {
@@ -858,9 +871,11 @@ impl StepPopover {
             raised(div(), cx)
                 .id(id)
                 .test_support()
+                .flex()
+                .items_center()
+                .h(m.control_height)
                 .px(px(12.))
-                .py(px(5.))
-                .rounded(px(9.))
+                .rounded(m.radius_control)
                 .text_size(m.text_sm)
                 .cursor_pointer()
         };
@@ -898,9 +913,11 @@ impl StepPopover {
                 primary(div(), cx)
                     .id("step-next")
                     .test_support()
-                    .px(px(16.))
-                    .py(px(5.))
-                    .rounded(px(9.))
+                    .flex()
+                    .items_center()
+                    .h(m.control_height)
+                    .px(px(14.))
+                    .rounded(m.radius_control)
                     .text_size(m.text_sm)
                     .cursor_pointer()
                     .when(at_end, |d| d.opacity(0.45))
@@ -932,11 +949,11 @@ impl Render for StepPopover {
                         cx.emit(StepEvent::ToggleUnderstood)
                     }))
             })
-            .rounded(px(14.))
+            .rounded(px(12.))
             .w_full()
-            .px(px(16.))
-            .py(px(12.))
-            .gap(px(10.))
+            .px(px(14.))
+            .py(px(10.))
+            .gap(px(8.))
             .font_family(m.font_ui.clone())
             .text_size(m.text_md)
             .text_color(p.text.hsla());
@@ -949,7 +966,7 @@ impl Render for StepPopover {
         let title = div()
             .id("step-title")
             .test_support()
-            .text_size(px(16.))
+            .text_size(px(14.))
             .font_weight(FontWeight::SEMIBOLD)
             .child(SharedString::from(d.step.title.clone()));
         let ix = d.ix;
@@ -959,14 +976,14 @@ impl Render for StepPopover {
             .gap(px(14.))
             .child(Self::column(
                 "step-what",
-                "WHAT IT DOES",
+                "What it does",
                 &d.step.what,
                 ix,
                 cx,
             ))
             .child(Self::column(
                 "step-why",
-                "WHY IT'S DONE THIS WAY",
+                "Why it's done this way",
                 &d.step.why,
                 ix,
                 cx,

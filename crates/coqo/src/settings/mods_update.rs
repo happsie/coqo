@@ -394,9 +394,11 @@ impl ModsPage {
             div()
                 .id(SharedString::from(format!("mod-rollback-{}", m.id)))
                 .test_support()
-                .px(px(10.))
-                .py(px(5.))
-                .rounded(px(8.))
+                .flex()
+                .items_center()
+                .h(px(26.))
+                .px(px(8.))
+                .rounded(px(6.))
                 .cursor_pointer()
                 .text_size(t.metrics.text_sm)
                 .text_color(p.text.hsla())
@@ -430,9 +432,9 @@ impl ModsPage {
             .flex()
             .items_center()
             .gap(px(8.))
-            .px(px(10.))
-            .py(px(3.))
-            .rounded(px(7.))
+            .px(px(8.))
+            .py(px(2.))
+            .rounded(px(6.))
             .bg(p.surface.mix(color, 0.10).hsla())
             .text_size(t.metrics.text_sm)
             .child(
@@ -469,14 +471,7 @@ impl ModsPage {
         let t = cx.tokens();
         let p = &t.palette;
         let plan = &d.plan;
-        let heading = |text: &'static str| {
-            div()
-                .mt(px(6.))
-                .text_size(t.metrics.text_label)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.text_subtle.hsla())
-                .child(text.to_uppercase())
-        };
+        let heading = |text: &'static str| section_label(text, cx).px_0().mt(px(4.));
         let title = if plan.rollback {
             format!("Roll back {}?", d.name)
         } else {
@@ -489,9 +484,9 @@ impl ModsPage {
             .flex()
             .items_center()
             .gap(px(8.))
-            .px(px(10.))
-            .py(px(6.))
-            .rounded(px(9.))
+            .min_h(t.metrics.field_height)
+            .px(px(8.))
+            .rounded(t.metrics.radius_field)
             .bg(p.ground.hsla())
             .text_size(t.metrics.text_sm)
             .child(
@@ -571,9 +566,9 @@ impl ModsPage {
                     div()
                         .id("mod-update-run")
                         .test_support()
-                        .px(px(10.))
-                        .py(px(8.))
-                        .rounded(px(9.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(t.metrics.radius_field)
                         .bg(p.ground.hsla())
                         .font_family(t.metrics.font_mono.clone())
                         .text_size(t.metrics.text_sm)
@@ -645,12 +640,12 @@ impl ModsPage {
             .max_w(relative_full())
             .max_h(relative_full())
             .overflow_y_scroll()
-            .gap(px(8.))
-            .px(px(20.))
-            .py(px(18.))
+            .gap(px(6.))
+            .px(px(16.))
+            .py(px(14.))
             .child(
                 div()
-                    .text_size(px(16.))
+                    .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )

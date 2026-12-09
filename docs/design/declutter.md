@@ -28,7 +28,24 @@ Decluttering moves, shortens and folds. It never deletes.
 9. **Use the width.** Content fills the tab. No narrow centred column in a wide tab, except running prose (the chat transcript).
 10. **Standing rules still hold:** no key hints in UI text ([README.md](README.md)), dropdowns float over content, folds stay inline, tokens only from [tokens.md](tokens.md).
 
-Sizes: list rows 26 to 30 px, header rows 36 to 40 px, icon buttons 26 px (22 px inside a row), row text `text_sm`, meta text `text_xs`.
+Sizes follow [the thin scale](#the-thin-scale) below.
+
+## The thin scale
+
+The first pass changed structure but kept older, larger sizes in places, so thin and fat parts sat side by side. These numbers, from the design boards, are the rule for all UI work. **Sizes come from the shared tokens and widgets ([tokens.md](tokens.md), `crates/ui/src/widgets.rs`) and are never hard-coded in a surface.** A size the scale lacks is added there first.
+
+- **Text:** 13 px base; rows and controls 12.5 px; meta, captions and the status bar 11.5 px. Section captions are 11.5 px in `text_subtle`, sentence case, not upper-case letter-spaced labels. The editor's code, the terminal and the diff's code lines follow the user's font settings; the chat transcript's prose stays 13 to 13.5 px.
+- **Window:** 8 px padding around the content, 8 px gaps between rail, sidebar and dock panels. Panels have radius 14.
+- **Rail:** 44 px wide; project tiles 36 px, radius 11; rail icon buttons 30 px.
+- **Tabs** (dock and sidebar): 28 px high (11 px sideways), radius 9; the tab strip pads them 6 × 8 px.
+- **Header row** of a view: 36 to 40 px (38). **List rows:** 26 to 30 px (28), 12.5 px text, 8 px sideways.
+- **Buttons:** 28 px high, 12 px sideways, radius 9, 12.5 px text; small buttons in rows 22 to 24 px. **Icon buttons** 26 px, 22 px inside a row. Nothing clickable is under 22 px.
+- **Fields:** single-line 24 to 28 px high (26), radius 7 to 9 (8), 12 to 12.5 px text, 8 px sideways, the quiet `ground` fill with a hairline. A number field is about 56 px wide, a text field 160 to 220 px. Multi-line fields (commit message, comments, the composer) start about two lines high and grow with their text, with the same padding; the composer's text stays 13 to 13.5 px.
+- **Switch** 30 × 18. **Segmented choice:** 2 px track padding, segments 22 px high, 12 px text, on one line.
+- **Chips and badges:** 11 to 11.5 px text, 1 to 2 px vertical padding.
+- **Menus:** rows 26 px. **Popovers:** radius 12.
+- **Status bar:** 20 px, 11.5 px text.
+- **Cards** are for things that float or need a decision. Regions are divided by 1 px hairlines and spacing, not by nested filled cards.
 
 ## The frame
 

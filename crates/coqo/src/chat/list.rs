@@ -18,7 +18,7 @@ use coqo_ui::{
         StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div,
         prelude::FluentBuilder as _, px,
     },
-    widgets::{Icon, TestSupportExt as _, icon, primary, section_label, tooltip},
+    widgets::{ButtonKind, Icon, TestSupportExt as _, button_frame, icon, section_label, tooltip},
 };
 
 use super::{
@@ -480,8 +480,8 @@ pub fn render_section(dock: WeakEntity<Dock>, window: &Window, cx: &App) -> AnyE
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .h(px(28.))
-                .px(px(8.))
+                .h(m.row_height)
+                .px(m.row_pad_x)
                 .rounded(px(9.))
                 .cursor_pointer()
                 .group(group.clone())
@@ -615,21 +615,13 @@ pub fn render_section(dock: WeakEntity<Dock>, window: &Window, cx: &App) -> AnyE
             let dock = dock.clone();
             let label = action.label.clone();
             row = row.child(
-                primary(
-                    div()
-                        .px(px(10.))
-                        .py(px(4.))
-                        .rounded(px(8.))
-                        .text_size(m.text_sm),
-                    cx,
-                )
-                .id(ElementId::Name(format!("chat-action-{}", action.id).into()))
-                .test_support()
-                .cursor_pointer()
-                .child(label)
-                .on_click(move |_, window, cx| {
-                    press_action(dock.clone(), provider.clone(), action.clone(), window, cx)
-                }),
+                button_frame(ButtonKind::Primary, true, cx)
+                    .id(ElementId::Name(format!("chat-action-{}", action.id).into()))
+                    .test_support()
+                    .child(label)
+                    .on_click(move |_, window, cx| {
+                        press_action(dock.clone(), provider.clone(), action.clone(), window, cx)
+                    }),
             );
         }
         section = section.child(row);

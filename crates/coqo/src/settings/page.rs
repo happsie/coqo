@@ -1081,8 +1081,8 @@ impl SettingsPage {
                 }))
                 .child(
                     div()
-                        .px(px(10.))
-                        .py(px(5.))
+                        .px(px(8.))
+                        .py(px(3.))
                         .rounded(px(8.))
                         .bg(p.ground.hsla())
                         .child(pick.query.clone()),
@@ -1284,7 +1284,8 @@ impl SettingsPage {
                     .h(px(FIELD_HEIGHT))
                     .flex()
                     .items_center()
-                    // The input insets its text itself.
+                    // The input has no inset of its own: the frame pads it.
+                    .px(px(8.))
                     .rounded(t.metrics.radius_control)
                     .bg(t.palette.ground.hsla())
                     .text_size(t.metrics.text_sm)

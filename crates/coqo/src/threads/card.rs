@@ -27,7 +27,10 @@ use coqo_ui::{
         IntoElement, ParentElement as _, SharedString, Stateful, Styled as _, div, px,
     },
     input::PromptInput,
-    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, primary, raised},
+    widgets::{
+        ButtonKind, Icon, TestSupportExt as _, button_frame, button_frame_enabled,
+        field_frame_multiline, icon,
+    },
 };
 
 /// Whether `diff` has line `line` (1-based) of `side`.
@@ -79,66 +82,39 @@ pub fn first_line(body: &str) -> String {
     out
 }
 
-/// A small flat button.
+/// A small flat button: the shared quiet button, 28 px high.
 pub fn flat(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
     let p = &cx.tokens().palette;
-    div()
-        .id(id)
-        .flex_none()
-        .px(px(12.))
-        .py(px(6.))
-        .rounded(px(9.))
-        .border_1()
-        .border_color(p.border.hsla())
+    button_frame(ButtonKind::Quiet, false, cx)
         .text_size(px(12.))
-        .text_color(p.text_muted.hsla())
-        .cursor_pointer()
         .hover(|d| d.bg(p.surface_strong.hsla()))
+        .id(id)
         .child(label.into())
 }
 
-/// A small raised button.
+/// A small raised button: the shared raised button, 28 px high.
 pub fn raised_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     cx: &App,
 ) -> Stateful<Div> {
-    let p = &cx.tokens().palette;
-    raised(
-        div()
-            .flex_none()
-            .px(px(12.))
-            .py(px(6.))
-            .rounded(px(9.))
-            .text_size(px(12.))
-            .text_color(p.text.hsla())
-            .cursor_pointer(),
-        cx,
-    )
-    .id(id)
-    .child(label.into())
+    button_frame(ButtonKind::Raised, false, cx)
+        .text_size(px(12.))
+        .id(id)
+        .child(label.into())
 }
 
-/// The primary ("go") button, small.
+/// The primary ("go") button, small: the shared primary button.
 pub fn go_button(
     id: ElementId,
     label: impl Into<SharedString>,
     enabled: bool,
     cx: &App,
 ) -> Stateful<Div> {
-    primary(
-        div()
-            .flex_none()
-            .px(px(14.))
-            .py(px(6.))
-            .rounded(px(9.))
-            .text_size(px(12.)),
-        cx,
-    )
-    .when(!enabled, |d| d.opacity(0.5))
-    .when(enabled, |d| d.cursor_pointer())
-    .id(id)
-    .child(label.into())
+    button_frame_enabled(ButtonKind::Primary, false, enabled, cx)
+        .text_size(px(12.))
+        .id(id)
+        .child(label.into())
 }
 
 /// A failed write's error, on a card.
@@ -168,22 +144,10 @@ pub enum FieldLook {
 pub fn field_box(input: &Entity<PromptInput>, look: FieldLook, cx: &App) -> Div {
     let p = &cx.tokens().palette;
     let field = match look {
-        FieldLook::Plain => div()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(p.border.hsla())
-            .bg(p.panel.hsla())
-            .px(px(10.))
-            .py(px(6.)),
-        FieldLook::Strong => div()
+        FieldLook::Plain => field_frame_multiline(cx),
+        FieldLook::Strong => field_frame_multiline(cx)
             .w_full()
-            .px(px(10.))
-            .py(px(7.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(p.border_strong.hsla())
-            .bg(p.panel.hsla())
-            .text_size(px(12.5)),
+            .border_color(p.border_strong.hsla()),
     };
     field.child(input.clone())
 }
@@ -266,11 +230,12 @@ pub fn resolved_row_marked(
     };
     div()
         .id(id)
-        .mx(px(14.))
-        .my(px(6.))
-        .px(px(14.))
-        .py(px(10.))
-        .rounded(px(12.))
+        .mx(px(12.))
+        .my(px(4.))
+        .px(px(10.))
+        .py(px(4.))
+        .min_h(px(28.))
+        .rounded(px(9.))
         .bg(p.surface.hsla())
         .flex()
         .items_center()

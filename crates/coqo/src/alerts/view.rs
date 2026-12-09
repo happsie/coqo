@@ -15,7 +15,7 @@ use coqo_ui::{
         SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
         prelude::FluentBuilder as _, px,
     },
-    widgets::{Icon, TestSupportExt as _, icon, popover, raised},
+    widgets::{ButtonKind, Icon, TestSupportExt as _, button_frame, icon, popover},
 };
 
 use super::{AlertCenter, BellBadge, age, now_ms};
@@ -98,38 +98,11 @@ pub fn bell_badge(badge: BellBadge, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The do-not-disturb switch (board 6): a 38 × 22 track, the knob left
-/// when off and right, in sage, when on.
+/// The do-not-disturb switch (board 6): the shared 30 × 18 switch, the
+/// knob right and sage when on.
 fn switch(on: bool, toggle: OnClick, cx: &App) -> AnyElement {
-    let p = &cx.tokens().palette;
-    div()
-        .id("alerts-dnd")
+    coqo_ui::widgets::switch("alerts-dnd", on, cx)
         .test_support()
-        .relative()
-        .w(px(38.))
-        .h(px(22.))
-        .flex_none()
-        .rounded(px(11.))
-        .cursor_pointer()
-        .bg(if on {
-            p.ground.mix(p.sage, 0.45).hsla()
-        } else {
-            p.border_strong.hsla()
-        })
-        .child(
-            div()
-                .absolute()
-                .top(px(3.))
-                .when(on, |k| k.right(px(3.)))
-                .when(!on, |k| k.left(px(3.)))
-                .size(px(16.))
-                .rounded_full()
-                .bg(if on {
-                    p.sage.hsla()
-                } else {
-                    p.text_muted.hsla()
-                }),
-        )
         .on_click(move |_, window, cx| toggle(window, cx))
         .into_any_element()
 }
@@ -192,8 +165,8 @@ fn row(
         .flex()
         .items_center()
         .gap(px(8.))
-        .h(px(28.))
-        .px(px(10.))
+        .h(m.row_height)
+        .px(m.row_pad_x)
         .rounded(px(8.))
         .cursor_pointer()
         .when(unread, |r| r.bg(p.surface.hsla()))
@@ -284,9 +257,9 @@ pub fn center(center: &AlertCenter, actions: &CenterActions, cx: &App) -> AnyEle
                 .pt(px(4.))
                 .pb(px(2.))
                 .text_size(m.text_label)
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(p.text_subtle.hsla())
-                .child(label.to_uppercase()),
+                .child(label),
         );
         for alert in group {
             list = list.child(row(ix, alert, center.mod_name(alert, cx), now, actions, cx));
@@ -311,8 +284,8 @@ pub fn center(center: &AlertCenter, actions: &CenterActions, cx: &App) -> AnyEle
         // Board 6's column: `panel_raised`, unread rows on `surface`.
         .bg(p.panel_raised.hsla())
         .w(px(340.))
-        .p(px(16.))
-        .gap(px(10.))
+        .p(px(12.))
+        .gap(px(8.))
         .text_size(m.text_md)
         .text_color(p.text.hsla())
         .child(
@@ -323,7 +296,7 @@ pub fn center(center: &AlertCenter, actions: &CenterActions, cx: &App) -> AnyEle
                 .child(
                     div()
                         .flex_1()
-                        .text_size(px(15.))
+                        .text_size(m.text_md)
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Alerts"),
                 )
@@ -346,9 +319,11 @@ pub fn center(center: &AlertCenter, actions: &CenterActions, cx: &App) -> AnyEle
                     div()
                         .id("alerts-dismiss-all")
                         .test_support()
+                        .flex()
+                        .items_center()
+                        .h(m.control_height_sm)
                         .px(px(8.))
-                        .py(px(4.))
-                        .rounded(px(8.))
+                        .rounded(px(7.))
                         .cursor_pointer()
                         .text_size(m.text_xs)
                         .text_color(p.text_subtle.hsla())
@@ -366,17 +341,9 @@ fn button(
     label: &'static str,
     cx: &App,
 ) -> coqo_ui::gpui::Stateful<coqo_ui::gpui::Div> {
-    let t = cx.tokens();
-    raised(div(), cx)
+    button_frame(ButtonKind::Raised, false, cx)
         .id(id)
         .flex_1()
-        .flex()
-        .justify_center()
-        .py(px(6.))
-        .rounded(px(9.))
-        .cursor_pointer()
-        .text_size(px(12.))
-        .text_color(t.palette.text.hsla())
         .child(label)
 }
 
@@ -399,9 +366,9 @@ pub fn toast(alert: &Alert, open: OnAlert, later: OnClick, cx: &App) -> AnyEleme
         .occlude()
         .test_support()
         .w(px(340.))
-        .px(px(14.))
-        .py(px(12.))
-        .gap(px(8.))
+        .px(px(12.))
+        .py(px(10.))
+        .gap(px(6.))
         .text_size(m.text_md)
         .text_color(p.text.hsla())
         .cursor_pointer()

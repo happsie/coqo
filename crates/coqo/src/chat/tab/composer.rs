@@ -60,8 +60,8 @@ use coqo_ui::{
     },
     input::{Mention, MentionSpan, PromptKey},
     widgets::{
-        Icon, TestSupportExt as _, icon, primary, primary_text, raised, section_label, spinner,
-        tooltip,
+        ButtonKind, Icon, TestSupportExt as _, button_frame, icon, primary, primary_text,
+        section_label, spinner, tooltip,
     },
 };
 use futures_util::future::join_all;
@@ -320,7 +320,7 @@ fn labels_through(rows: &[MenuRow], ix: usize) -> usize {
 }
 
 /// The composer's corner radius.
-const COMPOSER_RADIUS: f32 = 18.;
+const COMPOSER_RADIUS: f32 = 14.;
 
 /// The skeleton modes the chip offers, with what each does.
 const SKELETON_MODES: [(SkeletonMode, &str, &str); 3] = [
@@ -1744,36 +1744,29 @@ impl ChatTab {
         };
         let session = self.session.0.clone();
         let draft = self.composer.read(cx).text(cx).trim().to_owned();
-        let button = primary(
-            div()
-                .px(px(12.))
-                .py(px(5.))
-                .rounded(px(8.))
-                .text_size(m.text_sm),
-            cx,
-        )
-        .id(if ended {
-            "chat-continue"
-        } else {
-            "chat-reopen"
-        })
-        .test_support()
-        .cursor_pointer()
-        .child(label)
-        .on_click(cx.listener(move |this, _, window, cx| {
-            if ended {
-                window.dispatch_action(
-                    Box::new(StartFromChat {
-                        session: session.clone(),
-                        through: None,
-                        prompt: (!draft.is_empty()).then(|| draft.clone()),
-                    }),
-                    cx,
-                );
+        let button = button_frame(ButtonKind::Primary, false, cx)
+            .id(if ended {
+                "chat-continue"
             } else {
-                this.reopen(cx);
-            }
-        }));
+                "chat-reopen"
+            })
+            .test_support()
+            .cursor_pointer()
+            .child(label)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if ended {
+                    window.dispatch_action(
+                        Box::new(StartFromChat {
+                            session: session.clone(),
+                            through: None,
+                            prompt: (!draft.is_empty()).then(|| draft.clone()),
+                        }),
+                        cx,
+                    );
+                } else {
+                    this.reopen(cx);
+                }
+            }));
         div()
             .id(id)
             .test_support()
@@ -2179,10 +2172,11 @@ impl ChatTab {
             .test_support()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .px(px(10.))
-            .py(px(6.))
-            .rounded(px(10.))
+            .gap(px(8.))
+            .min_h(px(26.))
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(px(6.))
             .cursor_pointer()
             .when(selected, |d| d.bg(p.surface_selected.hsla()))
             .on_click(cx.listener(move |this, _, window, cx| this.pick(ix, window, cx)))
@@ -2191,9 +2185,9 @@ impl ChatTab {
     fn render_hint(&self, text: impl Into<SharedString>, cx: &App) -> AnyElement {
         let t = cx.tokens();
         div()
-            .px(px(16.))
+            .px(px(12.))
             .pt(px(4.))
-            .pb(px(10.))
+            .pb(px(8.))
             .text_size(t.metrics.text_label)
             .text_color(t.palette.text_subtle.hsla())
             .child(text.into())
@@ -2252,9 +2246,9 @@ impl ChatTab {
                 };
                 card.child(
                     div()
-                        .px(px(16.))
-                        .pt(px(12.))
-                        .pb(px(6.))
+                        .px(px(12.))
+                        .pt(px(8.))
+                        .pb(px(2.))
                         .child(section_label("Files", cx)),
                 )
                 .child(list)
@@ -2262,8 +2256,8 @@ impl ChatTab {
                     div()
                         .id("chat-completion-empty")
                         .test_support()
-                        .px(px(16.))
-                        .pb(px(10.))
+                        .px(px(12.))
+                        .pb(px(8.))
                         .text_color(p.text_subtle.hsla())
                         .child(s)
                 }))
@@ -2309,9 +2303,9 @@ impl ChatTab {
                 }
                 card.child(
                     div()
-                        .px(px(16.))
-                        .pt(px(12.))
-                        .pb(px(6.))
+                        .px(px(12.))
+                        .pt(px(8.))
+                        .pb(px(2.))
                         .child(section_label("Commands and skills", cx)),
                 )
                 .child(list)
@@ -2320,8 +2314,8 @@ impl ChatTab {
                         div()
                             .id("chat-completion-empty")
                             .test_support()
-                            .px(px(16.))
-                            .pb(px(10.))
+                            .px(px(12.))
+                            .pb(px(8.))
                             .text_color(p.text_subtle.hsla())
                             .child("No command matches"),
                     )
@@ -2433,7 +2427,7 @@ impl ChatTab {
             .when_some(coqo_ui::popup::room(110., cx), |d, h| d.max_h(h))
             .test_support()
             .w(px(300.))
-            .py(px(6.))
+            .py(px(4.))
             .text_size(m.text_sm);
         // The open submenu, beside the card.
         let mut sub_el: Option<AnyElement> = None;
@@ -2630,10 +2624,10 @@ impl ChatTab {
                                 .test_support()
                                 .flex()
                                 .items_start()
-                                .gap(px(10.))
-                                .px(px(10.))
-                                .py(px(6.))
-                                .rounded(px(10.))
+                                .gap(px(8.))
+                                .px(px(8.))
+                                .py(px(4.))
+                                .rounded(px(6.))
                                 .cursor_pointer()
                                 .when(Some(opt) == Some(at), |d| d.bg(p.surface_selected.hsla()))
                                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -2677,7 +2671,7 @@ impl ChatTab {
                             .test_support()
                             .flex_none()
                             .w(px(SUBMENU_W))
-                            .py(px(6.))
+                            .py(px(4.))
                             .text_size(m.text_sm)
                             .child(values)
                             .into_any_element(),
@@ -2768,8 +2762,8 @@ impl ChatTab {
             .items_center()
             .gap(px(6.))
             .min_w_0()
+            .h(px(24.))
             .px(px(8.))
-            .py(px(4.))
             .rounded(px(7.))
             .text_size(m.text_sm)
             .text_color(p.text.hsla())
@@ -2996,20 +2990,10 @@ impl ChatTab {
         row = row.child(div().flex_1());
         row = row.child(self.render_tool_toggle(cx));
         row = row.children(self.render_cli_button(cx));
-        let button = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.))
-            .px(px(18.))
-            .py(px(7.))
-            .rounded(m.radius_control)
-            .text_size(m.text_sm)
-            .cursor_pointer();
         row = if tr.running {
             row.child(
-                raised(button, cx)
-                    .text_color(p.text.hsla())
+                button_frame(ButtonKind::Raised, false, cx)
+                    .px(px(14.))
                     .id("chat-stop")
                     .test_support()
                     .child(icon(Icon::Square, px(11.), p.text.hsla()))
@@ -3018,7 +3002,8 @@ impl ChatTab {
             )
         } else if self.sending {
             row.child(
-                primary(button, cx)
+                button_frame(ButtonKind::Primary, false, cx)
+                    .px(px(14.))
                     .id("chat-sending")
                     .test_support()
                     .cursor_default()
@@ -3028,7 +3013,8 @@ impl ChatTab {
             )
         } else {
             row.child(
-                primary(button, cx)
+                button_frame(ButtonKind::Primary, false, cx)
+                    .px(px(14.))
                     .id("chat-send")
                     .test_support()
                     .child("Send")
@@ -3042,9 +3028,9 @@ impl ChatTab {
             .relative()
             .flex()
             .flex_col()
-            .gap(px(10.))
-            .px(px(14.))
-            .py(px(12.))
+            .gap(px(8.))
+            .px(px(12.))
+            .py(px(10.))
             .rounded(px(COMPOSER_RADIUS))
             .bg(p.surface.hsla())
             .text_size(px(13.5))

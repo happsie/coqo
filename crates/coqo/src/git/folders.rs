@@ -366,8 +366,10 @@ impl GitPane {
             let button =
                 |id: &'static str, label: &'static str, danger: bool, cx: &coqo_ui::gpui::App| {
                     let el = div()
+                        .flex()
+                        .items_center()
+                        .h(m.control_height)
                         .px(px(12.))
-                        .py(px(5.))
                         .rounded(m.radius_control)
                         .text_size(m.text_sm)
                         .font_weight(FontWeight::SEMIBOLD);

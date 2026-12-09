@@ -47,7 +47,7 @@ use coqo_ui::{
     },
     input::{PromptInput, PromptInputEvent, PromptKey},
     text::{markdown, markdown_label},
-    widgets::{Icon, TestSupportExt as _, icon, primary, raised},
+    widgets::{ButtonKind, Icon, TestSupportExt as _, button_frame, icon, raised},
 };
 
 use super::ChatTab;
@@ -885,14 +885,14 @@ impl ChatTab {
             .gap(px(10.))
             .child(
                 div()
-                    .px(px(8.))
-                    .py(px(3.))
-                    .rounded(px(8.))
+                    .px(px(7.))
+                    .py(px(1.))
+                    .rounded(px(7.))
                     .bg(p.sand.hsla())
                     .text_color(p.ground.hsla())
                     .text_size(m.text_label)
-                    .font_weight(FontWeight::BOLD)
-                    .child(if single { "QUESTION" } else { "QUESTIONS" }),
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(if single { "Question" } else { "Questions" }),
             )
             .child(
                 div()
@@ -921,10 +921,10 @@ impl ChatTab {
             .test_support()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .px(px(18.))
-            .py(px(16.))
-            .rounded(px(18.))
+            .gap(px(10.))
+            .px(px(14.))
+            .py(px(12.))
+            .rounded(px(12.))
             .when(live, |d| {
                 d.bg(p.sand.alpha(0.06))
                     .border_1()
@@ -992,9 +992,9 @@ impl ChatTab {
                 section = section.child(
                     div()
                         .text_size(m.text_label)
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(p.sand.hsla())
-                        .child(coqo_protocol::text::plain(h).to_uppercase()),
+                        .child(coqo_protocol::text::plain(h)),
                 );
             }
             // The agent writes Markdown: rendered as in the transcript.
@@ -1004,9 +1004,9 @@ impl ChatTab {
                         format!("chat-agent-question-{ix}-{}-text", q.id).into(),
                     ))
                     .test_support()
-                    .text_size(px(15.))
+                    .text_size(px(13.5))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(px(21.))
+                    .line_height(px(20.))
                     .child(markdown(
                         ElementId::Name(format!("chat-agent-question-{ix}-{}-md", q.id).into()),
                         q.question.clone(),
@@ -1069,10 +1069,10 @@ impl ChatTab {
                     .test_support()
                     .flex()
                     .items_start()
-                    .gap(px(12.))
-                    .px(px(14.))
-                    .py(px(10.))
-                    .rounded(px(12.))
+                    .gap(px(10.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(9.))
                     .when(!sent, |d| d.cursor_pointer())
                     .when(picked, |d| {
                         d.border_color(p.sage.hsla()).bg(p.sage.alpha(0.10))
@@ -1126,9 +1126,9 @@ impl ChatTab {
                             format!("chat-agent-question-{ix}-{}-preview", q.id).into(),
                         ))
                         .test_support()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .rounded(px(10.))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(7.))
                         .bg(p.panel.hsla())
                         .font_family(m.font_mono.clone())
                         .text_size(px(12.))
@@ -1159,10 +1159,12 @@ impl ChatTab {
                                 format!("chat-agent-question-{ix}-{}-other", q.id).into(),
                             ))
                             .test_support()
-                            .px(px(12.))
-                            .py(px(8.))
-                            .rounded(px(12.))
-                            .bg(p.panel.hsla())
+                            .min_h(m.field_height)
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(m.radius_field)
+                            .bg(p.ground.hsla())
+                            .text_size(m.text_sm)
                             .border_1()
                             .border_color(if under {
                                 p.blue.hsla()
@@ -1212,34 +1214,24 @@ impl ChatTab {
         }
         if !single && step > 0 {
             footer = footer.child(
-                raised(div(), cx)
+                button_frame(ButtonKind::Raised, false, cx)
                     .id(ElementId::Name(
                         format!("chat-agent-question-{ix}-back").into(),
                     ))
                     .test_support()
-                    .px(px(14.))
-                    .py(px(7.))
-                    .rounded(m.radius_control)
-                    .text_size(m.text_sm)
-                    .text_color(p.text.hsla())
-                    .when(!sent, |d| d.cursor_pointer())
+                    .when(sent, |d| d.cursor_default())
                     .child("Back")
                     .on_click(cx.listener(move |this, _, _, cx| this.go_step(rid, false, cx))),
             );
         }
         if waiting {
             footer = footer.child(
-                raised(div(), cx)
+                button_frame(ButtonKind::Raised, false, cx)
                     .id(ElementId::Name(
                         format!("chat-agent-question-{ix}-skip").into(),
                     ))
                     .test_support()
-                    .px(px(14.))
-                    .py(px(7.))
-                    .rounded(m.radius_control)
-                    .text_size(m.text_sm)
-                    .text_color(p.text.hsla())
-                    .when(!sent, |d| d.cursor_pointer())
+                    .when(sent, |d| d.cursor_default())
                     .child("Skip")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.skip_questions(rid, cx);
@@ -1247,17 +1239,13 @@ impl ChatTab {
             );
         }
         footer = footer.child(
-            primary(div(), cx)
+            button_frame(ButtonKind::Primary, false, cx)
                 .id(ElementId::Name(
                     format!("chat-agent-question-{ix}-send").into(),
                 ))
                 .test_support()
-                .px(px(16.))
-                .py(px(7.))
-                .rounded(m.radius_control)
-                .text_size(m.text_sm)
-                .font_weight(FontWeight::SEMIBOLD)
-                .when(!sent, |d| d.cursor_pointer())
+                .px(px(14.))
+                .when(sent, |d| d.cursor_default())
                 .when(sent, |d| d.opacity(0.6))
                 .child(if sent {
                     "Sending…"

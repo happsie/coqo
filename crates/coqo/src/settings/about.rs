@@ -14,7 +14,7 @@ use coqo_ui::{
         IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
         Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
     },
-    widgets::{TestSupportExt as _, logo_mark, panel, raised, tooltip},
+    widgets::{ButtonKind, TestSupportExt as _, button_frame, logo_mark, panel, tooltip},
 };
 
 use super::page::{CustomPage, OpenSettingsAt, register_page};
@@ -139,43 +139,34 @@ impl Render for AboutPage {
         let daemon = self.daemon(cx);
         let note = mismatch(BUILD, daemon.as_deref());
         let daemon_text = daemon_text(daemon.as_deref());
-        let copy = raised(
-            div()
-                .px(px(12.))
-                .py(px(5.))
-                .rounded(px(10.))
-                .text_size(t.metrics.text_sm)
-                .cursor_pointer()
-                .child("Copy version info"),
-            cx,
-        )
-        .text_color(p.text.hsla())
-        .id("about-copy")
-        .test_support()
-        .on_click(cx.listener(|this, _, _, cx| {
-            let line = this.info(cx);
-            cx.write_to_clipboard(ClipboardItem::new_string(line));
-        }));
+        let copy = button_frame(ButtonKind::Raised, false, cx)
+            .child("Copy version info")
+            .id("about-copy")
+            .test_support()
+            .on_click(cx.listener(|this, _, _, cx| {
+                let line = this.info(cx);
+                cx.write_to_clipboard(ClipboardItem::new_string(line));
+            }));
         panel(p.panel, cx)
             .id("settings-about")
             .test_support()
             .size_full()
-            .px(px(18.))
-            .py(px(18.))
-            .gap(px(12.))
+            .px(px(16.))
+            .py(px(12.))
+            .gap(px(8.))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(14.))
-                    .child(logo_mark(px(44.), cx).id("about-mark").test_support())
+                    .gap(px(12.))
+                    .child(logo_mark(px(36.), cx).id("about-mark").test_support())
                     .child(
                         div()
                             .id("about-app")
                             .test_support()
                             .flex_1()
-                            .text_size(px(16.))
+                            .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             // The daemon's version is the secondary fact.
                             .tooltip(move |_, cx| tooltip(daemon_text.clone(), cx))
@@ -188,9 +179,9 @@ impl Render for AboutPage {
                     div()
                         .id("about-mismatch")
                         .test_support()
-                        .px(px(14.))
-                        .py(px(10.))
-                        .rounded(px(12.))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded(px(9.))
                         .bg(p.surface.mix(p.rose, 0.14).hsla())
                         .border_1()
                         .border_color(p.rose.alpha(0.35))

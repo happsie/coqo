@@ -40,8 +40,8 @@ use coqo_ui::{
     },
     input::{PromptInput, PromptInputEvent},
     widgets::{
-        FluentBuilder as _, Icon, TestSupportExt as _, icon, popover, primary, raised,
-        section_label, spinner,
+        ButtonKind, FluentBuilder as _, Icon, TestSupportExt as _, button_frame, field_frame,
+        field_frame_multiline, icon, menu_item, popover, primary, raised, section_label, spinner,
     },
 };
 
@@ -537,7 +537,7 @@ impl GitPane {
         let root = repo.root;
         raised(
             div()
-                .size(px(28.))
+                .size(m.control_height)
                 .flex()
                 .flex_none()
                 .items_center()
@@ -656,9 +656,11 @@ impl GitPane {
                 .children(repos.into_iter().map(|(root, name)| {
                     let selected = root == shown;
                     let chip = div()
+                        .flex()
+                        .items_center()
+                        .h(m.control_height_sm)
                         .px_2()
-                        .py(px(3.))
-                        .rounded(m.radius_control)
+                        .rounded(px(7.))
                         .text_size(m.text_xs);
                     let chip = if selected {
                         raised(chip, cx).text_color(p.text.hsla())
@@ -689,8 +691,8 @@ impl GitPane {
                 .min_w_0()
                 .items_center()
                 .gap_2()
+                .h(m.control_height)
                 .px(px(10.))
-                .py(px(5.))
                 .rounded(m.radius_control)
                 .text_size(m.text_sm),
             cx,
@@ -738,7 +740,7 @@ impl GitPane {
                             .absolute()
                             .left(px(0.))
                             .right(px(0.))
-                            .top(px(34.))
+                            .top(m.control_height + px(4.))
                             .child(self.render_picker(repo, cx)),
                     )
                     .with_priority(3),
@@ -775,19 +777,9 @@ impl GitPane {
             .collect();
         let rows = locals.into_iter().enumerate().map(|(ix, b)| {
             let name = b.name.clone();
-            div()
-                .id(("git-branch-item", ix))
+            menu_item(("git-branch-item", ix), cx)
                 .test_support()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .mx(px(6.))
-                .px(px(10.))
-                .h(px(ROW_HEIGHT + 4.))
-                .rounded(px(8.))
-                .cursor_pointer()
                 .when(b.current, |d| d.bg(p.surface_selected.hsla()))
-                .hover(|s| s.bg(p.surface_selected.hsla()))
                 .child(
                     div()
                         .w(px(14.))
@@ -815,19 +807,9 @@ impl GitPane {
         let rows: Vec<_> = rows.collect();
         let new = match &self.new_branch {
             Some(form) => self.render_new_branch(form, cx),
-            None => div()
-                .id("git-new-branch")
+            None => menu_item("git-new-branch", cx)
                 .test_support()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .mx(px(6.))
-                .px(px(10.))
-                .py(px(7.))
-                .rounded(px(8.))
-                .cursor_pointer()
                 .text_color(p.text.hsla())
-                .hover(|s| s.bg(p.surface_selected.hsla()))
                 .child(icon(Icon::Plus, px(14.), p.text.hsla()))
                 .child("New branch…")
                 .on_click(cx.listener(|this, _, window, cx| this.start_new_branch(window, cx)))
@@ -838,7 +820,7 @@ impl GitPane {
             .test_support()
             .w_full()
             .min_w(px(220.))
-            .py(px(6.))
+            .py(px(4.))
             .text_size(m.text_sm)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 if this.picker_open {
@@ -846,22 +828,13 @@ impl GitPane {
                     this.close_picker(cx);
                 }
             }))
-            .child(
-                div()
-                    .px(px(16.))
-                    .pt(px(6.))
-                    .pb(px(6.))
-                    .text_size(m.text_label)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text_subtle.hsla())
-                    .child("BRANCHES"),
-            )
+            .child(section_label("Branches", cx).px(px(12.)))
             .children(rows)
             .child(
                 div()
                     .h(px(1.))
-                    .mx(px(12.))
-                    .my(px(5.))
+                    .mx(px(8.))
+                    .my(px(4.))
                     .bg(p.border_strong.hsla()),
             )
             .child(new)
@@ -878,16 +851,10 @@ impl GitPane {
             .test_support()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .px(px(14.))
-            .py(px(6.))
-            .child(
-                div()
-                    .text_size(m.text_label)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text_subtle.hsla())
-                    .child("NEW BRANCH"),
-            )
+            .gap(px(6.))
+            .px(px(12.))
+            .py(px(4.))
+            .child(section_label("New branch", cx).px_0())
             .child(
                 div()
                     .flex()
@@ -900,25 +867,18 @@ impl GitPane {
                             .child("Branch, from HEAD"),
                     )
                     .child(
-                        div()
+                        field_frame(cx)
                             .id("git-new-branch-name")
                             .test_support()
-                            .px(px(10.))
-                            .py(px(6.))
-                            .rounded(m.radius_control)
-                            .bg(p.panel_raised.hsla())
-                            .border_1()
-                            .border_color(p.border_strong.hsla())
+                            .w_full()
                             .child(form.name.clone()),
                     ),
             )
             .child(
                 div().flex().items_center().child(div().flex_1()).child(
-                    primary(div().px(px(12.)).py(px(4.)).rounded(px(8.)), cx)
+                    button_frame(ButtonKind::Primary, false, cx)
                         .id("git-new-branch-create")
                         .test_support()
-                        .cursor_pointer()
-                        .font_weight(FontWeight::SEMIBOLD)
                         .child(if busy { "Creating…" } else { "Create" })
                         .on_click(cx.listener(|this, _, _, cx| this.create_branch(cx))),
                 ),
@@ -943,7 +903,7 @@ impl GitPane {
             .items_center()
             .justify_center()
             .gap_2()
-            .py(px(6.))
+            .h(m.control_height)
             .rounded(m.radius_control)
             .text_size(m.text_sm);
         let button = if enabled {
@@ -974,16 +934,9 @@ impl GitPane {
             .gap_1()
             .px_2()
             .child(
-                div()
+                field_frame_multiline(cx)
                     .id("git-message")
                     .test_support()
-                    .px_2()
-                    .py_1()
-                    .rounded(m.radius_field)
-                    .bg(p.surface.hsla())
-                    .border_1()
-                    .border_color(p.border.hsla())
-                    .text_size(m.text_sm)
                     .child(self.message.clone()),
             )
             .child(
@@ -1028,8 +981,8 @@ impl GitPane {
                 .flex_none()
                 .items_center()
                 .gap(px(6.))
+                .h(m.control_height)
                 .px(px(10.))
-                .py(px(6.))
                 .rounded(m.radius_control)
                 .text_size(m.text_sm),
             cx,
@@ -1340,7 +1293,7 @@ impl GitPane {
             div()
                 .id(("git-discard", ix))
                 .test_support()
-                .size(px(20.))
+                .size(m.icon_button_sm)
                 .flex_none()
                 .flex()
                 .items_center()
@@ -1365,7 +1318,7 @@ impl GitPane {
         let action = div()
             .id((button_id, ix))
             .test_support()
-            .size(px(20.))
+            .size(m.icon_button_sm)
             .flex_none()
             .flex()
             .items_center()
@@ -1594,19 +1547,9 @@ impl GitPane {
         let root = self.root(cx);
         let staged = menu.group == Group::Staged;
         let item = |id: &'static str, glyph: Icon, label: SharedString, color: Rgb| {
-            div()
-                .id(id)
+            menu_item(id, cx)
                 .test_support()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .mx(px(6.))
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(8.))
-                .cursor_pointer()
                 .text_color(color.hsla())
-                .hover(|s| s.bg(p.surface_selected.hsla()))
                 .child(icon(glyph, px(14.), p.text_muted.hsla()))
                 .child(label)
         };
@@ -1693,7 +1636,7 @@ impl GitPane {
                     .occlude()
                     .test_support()
                     .min_w(px(180.))
-                    .py(px(6.))
+                    .py(px(4.))
                     .text_size(m.text_sm)
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                         this.row_menu = None;
@@ -1732,6 +1675,9 @@ impl GitPane {
             div()
                 .id((id, ix))
                 .test_support()
+                .flex()
+                .items_center()
+                .h(m.control_height_sm)
                 .px(px(6.))
                 .rounded(px(6.))
                 .text_size(m.text_xs)

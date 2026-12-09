@@ -220,7 +220,17 @@ fn a_mouse_down_outside_closes_the_palette() {
     ] {
         ui.press(OPEN_SEARCH_KEY);
         assert!(ui.palette_open(), "open before {target}");
-        ui.frame(|window, cx| window.click(gpui::ElementId::Name(target.into()), cx));
+        ui.frame(|window, cx| {
+            let id = gpui::ElementId::Name(target.into());
+            if target == "main" {
+                // The palette hangs over the middle of the main area: press
+                // near its bottom, outside the palette.
+                let size = window.find(target).bounds().size;
+                window.click_at(id, point(size.width / 2., size.height - px(20.)), cx);
+            } else {
+                window.click(id, cx);
+            }
+        });
         ui.settle();
         assert!(!ui.palette_open(), "{target}");
     }

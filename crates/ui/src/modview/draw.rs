@@ -28,7 +28,7 @@ pub(super) const ROW_H: f32 = 26.;
 const VIRTUAL_MIN: usize = 120;
 /// A single-line field's height (an `input` and a `select`), border
 /// included, so the two line up in a row.
-const FIELD_H: f32 = 32.;
+const FIELD_H: f32 = 26.;
 /// A row's height with the 1 px between rows.
 const ITEM_H: f32 = ROW_H + 1.;
 /// Rows built above and below the viewport.
@@ -68,7 +68,7 @@ impl Look {
             label: t.metrics.text_label,
             mono: t.metrics.font_mono.clone(),
             ui: t.metrics.font_ui.clone(),
-            field_radius: px(9.),
+            field_radius: t.metrics.radius_field,
         }
     }
 
@@ -268,7 +268,7 @@ impl ModView {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .p(px(10.))
+            .p(px(8.))
             .overflow_y_scroll()
             .text_size(look.md)
             .text_color(look.p.text.hsla())
@@ -566,7 +566,7 @@ impl ModView {
                     .w_full()
                     .min_w(px(60.))
                     .when(!secret, |d| {
-                        d.px(px(10.))
+                        d.px(px(8.))
                             .rounded(look.field_radius)
                             .bg(look.p.ground.hsla())
                             .border_1()
@@ -579,7 +579,7 @@ impl ModView {
                     .when(single, |d| {
                         d.h(px(FIELD_H)).flex().items_center().overflow_hidden()
                     })
-                    .when(!secret && !single, |d| d.py(px(5.)))
+                    .when(!secret && !single, |d| d.py(px(3.)))
                     .aria_label(SharedString::from(id.clone()))
                     .test_support()
                     .child(field)
@@ -772,15 +772,11 @@ impl ModView {
                 look.p.text_subtle.hsla(),
             ))
             .child(
-                line(
-                    eid("section-title", path),
-                    &title.to_uppercase(),
-                    Some(title),
-                )
-                .flex_1()
-                .text_size(look.label)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(look.p.text_subtle.hsla()),
+                line(eid("section-title", path), title, Some(title))
+                    .flex_1()
+                    .text_size(look.label)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(look.p.text_subtle.hsla()),
             )
             .children(buttons);
         let body = (!folded).then(|| {
@@ -1021,13 +1017,13 @@ impl ModView {
                 .border_b_1()
                 .border_color(look.p.border.hsla())
                 .text_size(look.label)
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(look.p.text_subtle.hsla())
                 .test_support()
                 .children(columns.iter().enumerate().map(|(i, c)| {
                     cell_box(c.align).child(line(
                         eid("table-col", &format!("{path}.{i}")),
-                        &c.title.clone().unwrap_or_default().to_uppercase(),
+                        &c.title.clone().unwrap_or_default(),
                         c.title.as_deref(),
                     ))
                 }))
@@ -1152,9 +1148,9 @@ impl ModView {
         let base = div()
             .flex_none()
             .max_w(px(220.))
+            .h(cx.tokens().metrics.control_height)
             .px(px(12.))
-            .py(px(4.))
-            .rounded(px(10.))
+            .rounded(cx.tokens().metrics.radius_control)
             .flex()
             .items_center()
             .gap(px(6.))
@@ -1225,7 +1221,7 @@ impl ModView {
             .w_full()
             .min_w(px(60.))
             .h(px(FIELD_H))
-            .px(px(10.))
+            .px(px(8.))
             .flex()
             .items_center()
             .gap(px(6.))

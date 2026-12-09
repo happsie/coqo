@@ -78,7 +78,7 @@ use coqo_ui::{
     },
     serde_json::{Value, json},
     text::{MarkdownHost, markdown_document},
-    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, raised},
+    widgets::{ButtonKind, FluentBuilder as _, Icon, TestSupportExt as _, button_frame, icon},
 };
 
 use super::navigation::{
@@ -1957,15 +1957,9 @@ impl FileEditor {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let button = |id: &'static str, label: &'static str, cx: &App| {
-            raised(div(), cx)
+            button_frame(ButtonKind::Raised, true, cx)
                 .id(id)
                 .test_support()
-                .px(px(12.))
-                .py(px(5.))
-                .rounded(m.radius_control)
-                .text_size(m.text_sm)
-                .text_color(p.text.hsla())
-                .cursor_pointer()
                 .child(label)
         };
         let (color, text) = match notice {
@@ -1991,11 +1985,11 @@ impl FileEditor {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(10.))
-            .mx(px(12.))
+            .gap(px(8.))
+            .mx(px(8.))
             .mt(px(6.))
-            .px(px(14.))
-            .py(px(8.))
+            .px(px(10.))
+            .py(px(4.))
             .rounded(m.radius_field)
             .bg(p.surface.hsla())
             .text_size(m.text_sm)

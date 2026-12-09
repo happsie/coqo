@@ -566,7 +566,10 @@ fn the_header_folds_to_one_line() {
         assert!(!h.shows(name(id)), "{id} hides on the folded header");
     }
     let short = h.frame(|w, _| w.find(name("pr-header")).bounds().size.height);
-    assert!(short < tall, "{short:?} < {tall:?}");
+    // The thin header (#1163) is one row unfolded too when the tab is wide:
+    // folded, it is never taller, and it is one header row.
+    assert!(short <= tall, "{short:?} <= {tall:?}");
+    assert!(short <= px(40.), "one row: {short:?}");
     // The tabs still switch, and it unfolds.
     h.click(name("pr-tab-conversation"));
     assert_eq!(h.tab(), PrTab::Conversation);

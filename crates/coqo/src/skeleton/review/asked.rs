@@ -96,8 +96,8 @@ impl SkeletonReview {
         let mut list = div().flex().flex_col().gap(px(6.)).child(
             div()
                 .px(px(8.))
-                .pt(px(16.))
-                .pb(px(6.))
+                .pt(px(12.))
+                .pb(px(4.))
                 .child(section_label("Questions", cx).px_0()),
         );
         for (k, (id, text, place)) in open.into_iter().enumerate() {
@@ -108,9 +108,9 @@ impl SkeletonReview {
                     .flex()
                     .gap(px(10.))
                     .items_start()
-                    .px(px(10.))
-                    .py(px(9.))
-                    .rounded(px(12.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(9.))
                     .cursor_pointer()
                     .text_size(px(12.5))
                     .bg(p.sand.alpha(0.08))
