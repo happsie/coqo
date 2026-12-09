@@ -175,6 +175,21 @@ struct Loading {
     compare: Compare,
 }
 
+/// What the review's header shows of its diff: the place, the layout, the
+/// totals and the viewed count.
+type HeaderKey = (Option<usize>, usize, (usize, u32, u32), bool, usize);
+
+fn header_key(view: &DiffView, cx: &App) -> HeaderKey {
+    let (at, total) = view.position();
+    (
+        at,
+        total,
+        view.totals(),
+        view.viewer().mode(cx) == DiffMode::Unified,
+        view.viewed_count().0,
+    )
+}
+
 /// The review of one skeleton.
 pub struct SkeletonReview {
     id: SkeletonId,
@@ -214,6 +229,8 @@ pub struct SkeletonReview {
     notice: Option<String>,
     busy: Option<Busy>,
     side_scroll: ScrollHandle,
+    /// What the header last showed of the diff ([`header_key`]).
+    header_key: HeaderKey,
     /// Whether the side panel is folded away (#871).
     side_fold: SharedCollapse,
     side_width: PanelSize,
@@ -264,6 +281,8 @@ impl SkeletonReview {
                 let mut view = DiffView::new(source, None, window, cx);
                 view.add_overlay(overlay, cx);
                 view.set_external_viewed(HashSet::new(), cx);
+                // The review's header has the diff's (#1170).
+                view.set_own_header(false, cx);
                 // Unified, so a decision's card has the code's width.
                 view.set_mode(DiffMode::Unified, cx);
                 view
@@ -277,6 +296,16 @@ impl SkeletonReview {
         // The overlay draws from the review: the diff redraws with it.
         subscriptions.push(cx.observe_self(|this, cx| {
             this.view.update(cx, |_, cx| cx.notify());
+        }));
+        // The header shows the diff's place, layout and counts (#1170): it
+        // redraws when they change, and only then, as the diff redraws with
+        // the review.
+        subscriptions.push(cx.observe(&view, |this, view, cx| {
+            let key = header_key(view.read(cx), cx);
+            if this.header_key != key {
+                this.header_key = key;
+                cx.notify();
+            }
         }));
         let mut this = Self {
             id,
@@ -303,6 +332,7 @@ impl SkeletonReview {
             notice: None,
             busy: None,
             side_scroll: ScrollHandle::new(),
+            header_key: HeaderKey::default(),
             side_fold: SharedCollapse::default(),
             side_width: PanelSize::load(&SIDE_WIDTH, window, cx),
             seen_time: HashMap::new(),
@@ -1999,6 +2029,22 @@ impl SkeletonReview {
                     cx,
                 ))
         });
+        // One header row (#1170): the diff's own header is folded into it,
+        // with its counts, file stepper and layout toggle.
+        let (files, adds, dels, versions) = {
+            let v = self.view.read(cx);
+            let (n, adds, dels) = v.totals();
+            let source = v.source();
+            (
+                n,
+                adds,
+                dels,
+                format!("{} vs {}", source.head_label(), source.base_label()),
+            )
+        };
+        let stepper = crate::diff::stepper(&self.view, cx);
+        let toggle = crate::diff::mode_toggle(&self.view, cx);
+        let full_facts: SharedString = facts.clone().into();
         div()
             .id("skeleton-header")
             .test_support()
@@ -2006,18 +2052,28 @@ impl SkeletonReview {
             .flex_wrap()
             .items_center()
             .gap(px(12.))
+            .min_h(px(40.))
             .px(px(16.))
-            .pt(px(10.))
-            .pb(px(12.))
+            .py(px(6.))
+            .mb(px(10.))
+            .border_b_1()
+            .border_color(p.border.hsla())
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(320.))
+                    .min_w(px(240.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .overflow_hidden()
                     .child(
                         div()
                             .id("skeleton-title")
                             .test_support()
-                            .text_size(px(15.))
+                            .flex_none()
+                            .max_w(px(360.))
+                            .truncate()
+                            .text_size(m.text_md)
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("Skeleton review · {}", s.title)),
                     )
@@ -2025,13 +2081,32 @@ impl SkeletonReview {
                         div()
                             .id("skeleton-facts")
                             .test_support()
-                            .mt(px(2.))
-                            .text_size(px(12.))
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(m.text_xs)
                             .text_color(p.text_muted.hsla())
                             .truncate()
+                            .tooltip(move |_, cx| coqo_ui::widgets::tooltip(full_facts.clone(), cx))
                             .child(facts),
                     ),
             )
+            .child(
+                div()
+                    .id("skeleton-diff-summary")
+                    .test_support()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(m.text_xs)
+                    .text_color(p.text_muted.hsla())
+                    .tooltip(move |_, cx| coqo_ui::widgets::tooltip(versions.clone(), cx))
+                    .child(super::count(files, "file", "files"))
+                    .child(div().text_color(p.green.hsla()).child(format!("+{adds}")))
+                    .child(div().text_color(p.rose.hsla()).child(format!("−{dels}"))),
+            )
+            .child(stepper)
+            .child(toggle)
             .children(plan)
             .children(questions)
             .children(compare)
@@ -2525,17 +2600,20 @@ impl SkeletonReview {
                     Icon::Check,
                 ),
             };
+            let tip: SharedString = text.clone().into();
             div()
                 .id("skeleton-reason")
                 .test_support()
-                .flex_none()
+                .flex_1()
+                .min_w(px(120.))
                 .flex()
                 .items_center()
                 .gap(px(8.))
                 .text_size(px(12.5))
                 .text_color(color)
+                .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
                 .child(icon(glyph, px(14.), color))
-                .child(text)
+                .child(div().min_w_0().truncate().child(text))
         });
         let sending = self.busy == Some(Busy::SendingBack);
         let note = self.note.clone().filter(|_| open);
@@ -2550,16 +2628,17 @@ impl SkeletonReview {
                 .cursor_pointer()
                 .child(label)
         };
+        // One action bar (#1170): what blocks approval, and the actions.
+        // What sending back or approving does is in their tooltips; a
+        // closed revision's state stays on the bar.
         let mut footer = div()
             .id("skeleton-footer")
             .test_support()
-            .mx(px(12.))
-            .mb(px(12.))
-            .mt(px(10.))
-            .px(px(14.))
-            .py(px(12.))
-            .rounded(px(14.))
-            .bg(p.panel_raised.hsla())
+            .mt(px(8.))
+            .px(px(16.))
+            .py(px(8.))
+            .border_t_1()
+            .border_color(p.border.hsla())
             .flex()
             .flex_col()
             .gap(px(10.));
@@ -2627,6 +2706,10 @@ impl SkeletonReview {
             );
         }
         let disabled = blocked.is_some();
+        let approve_tip: SharedString = match &blocked {
+            Some(reason) => format!("Approve once nothing blocks it: {reason}").into(),
+            None => "Approving writes this code, with your edits, to the working tree.".into(),
+        };
         footer
             .child(
                 div()
@@ -2634,20 +2717,22 @@ impl SkeletonReview {
                     .flex_wrap()
                     .items_center()
                     .gap(px(12.))
-                    .child({
+                    .when(!open, |d| {
                         // One line, the whole of it in the tooltip, so the
                         // actions stay on one row (#752).
                         let tip = summary.clone();
-                        div()
-                            .id("skeleton-changes")
-                            .test_support()
-                            .flex_1()
-                            .min_w(px(120.))
-                            .truncate()
-                            .text_size(px(12.5))
-                            .text_color(p.text_muted.hsla())
-                            .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
-                            .child(summary)
+                        d.child(
+                            div()
+                                .id("skeleton-changes")
+                                .test_support()
+                                .flex_1()
+                                .min_w(px(120.))
+                                .truncate()
+                                .text_size(px(12.5))
+                                .text_color(p.text_muted.hsla())
+                                .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
+                                .child(summary.clone()),
+                        )
                     })
                     .children(reason)
                     .when(open && !self.gaps().unseen.is_empty(), |d| {
@@ -2656,15 +2741,28 @@ impl SkeletonReview {
                         ))
                     })
                     .when(open && self.note.is_none(), |d| {
-                        d.child(button("skeleton-send-back", "Send back", cx).on_click(
-                            cx.listener(|this, _, window, cx| this.start_send_back("", window, cx)),
-                        ))
+                        let tip: SharedString = format!(
+                            "Your changes so far: {}. Sending back gives them to {agent} with your answers, and {agent} proposes r{}.",
+                            self.changes_text(),
+                            s.revision + 1
+                        )
+                        .into();
+                        d.child(
+                            button("skeleton-send-back", "Send back", cx)
+                                .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.start_send_back("", window, cx)
+                                })),
+                        )
                     })
                     .when(open, |d| {
                         d.child(
                             primary(div(), cx)
                                 .id("skeleton-approve")
                                 .test_support()
+                                .tooltip(move |_, cx| {
+                                    coqo_ui::widgets::tooltip(approve_tip.clone(), cx)
+                                })
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
