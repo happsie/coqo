@@ -28,7 +28,10 @@ use coqo_ui::{
         store::{MemoryLayoutStore, WorkbenchLayout},
         tree::PaneTree,
     },
-    gpui::{AnyWindowHandle, App, AppContext as _, ElementId, Entity, Keystroke, Window},
+    gpui::{
+        AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, Keystroke, Pixels,
+        ScrollDelta, Window, point, px, size,
+    },
     test::{TestAppContext, TestWindowExt as _},
 };
 use tempfile::TempDir;
@@ -207,7 +210,7 @@ impl Ui {
     /// How many workspace buttons the rail draws.
     fn rail_buttons(&mut self, ix: usize) -> usize {
         self.frame(ix, |window, _| {
-            (0..16usize)
+            (0..64usize)
                 .take_while(|i| window.try_find(("workspace", *i)).is_some())
                 .count()
         })
@@ -342,10 +345,15 @@ fn lists_every_workspace_and_switches_with_clicks_and_keys() {
     ui.frame(0, |window, _| {
         for ix in 0..3usize {
             let button = window.find(("workspace", ix)).bounds();
-            assert_eq!(button.size.width.as_f32(), 42.);
-            assert_eq!(button.size.height.as_f32(), 42.);
+            assert_eq!(button.size.width.as_f32(), 36.);
+            assert_eq!(button.size.height.as_f32(), 36.);
         }
     });
+    // Three projects fit: no fade, and + follows the last project.
+    assert!(!ui.shows(0, "rail-fade-top") && !ui.shows(0, "rail-fade-bottom"));
+    let last = ui.bounds(0, ("workspace", 2usize));
+    let add = ui.bounds(0, "add-workspace");
+    assert_eq!((add.top() - last.bottom()).as_f32(), 8.);
     ui.open_welcome_tab(0);
     assert_eq!(ui.tab_kinds(0), ["welcome"]);
 
@@ -739,12 +747,12 @@ fn the_home_button_is_first_apart_and_shows_home() {
         let first = window.find(("workspace", 0usize)).bounds();
         assert_eq!(
             (home.size.width.as_f32(), home.size.height.as_f32()),
-            (42., 42.)
+            (36., 36.)
         );
         assert!(home.bottom() < first.top(), "Home is above the projects");
         let line = window.find("rail-home-separator").bounds();
         assert!(home.bottom() < line.top() && line.bottom() < first.top());
-        assert_eq!(line.size.width.as_f32(), 24.);
+        assert_eq!(line.size.width.as_f32(), 20.);
         // 8 px round the hairline.
         assert_eq!((line.top() - home.bottom()).as_f32(), 8.);
         assert_eq!((first.top() - line.bottom()).as_f32(), 8.);
@@ -835,4 +843,150 @@ fn a_stored_icon_is_an_icon_or_the_initials() {
     for icon in Icon::PROJECT {
         assert_eq!(of(Some(icon.name())), RailGlyph::Icon(icon));
     }
+}
+
+impl Ui {
+    /// The wheel over `id`; a positive `dy` scrolls towards the top.
+    fn wheel(&mut self, ix: usize, id: &'static str, dy: f32) {
+        self.frame(ix, |window, cx| {
+            window.scroll(id, ScrollDelta::Pixels(point(px(0.), px(dy))), cx)
+        });
+    }
+
+    fn bounds(&mut self, ix: usize, id: impl Into<ElementId>) -> Bounds<Pixels> {
+        let id = id.into();
+        self.frame(ix, |window, _| window.find(id).bounds())
+    }
+}
+
+/// Whether `inner` lies inside `outer` (a pixel of slack for rounding).
+fn within(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
+    let slack = px(1.);
+    inner.left() >= outer.left() - slack
+        && inner.right() <= outer.right() + slack
+        && inner.top() >= outer.top() - slack
+        && inner.bottom() <= outer.bottom() + slack
+}
+
+/// With twenty projects in a window 600 px high the project list scrolls
+/// and the core buttons below it stay whole and clickable; the lit project
+/// is scrolled into view, a hidden project that waits shows at the cut edge,
+/// a drag reorders, and `Ctrl/Cmd+9` still switches and reveals (#1163).
+#[test]
+fn a_short_window_scrolls_the_projects_and_keeps_the_core_buttons() {
+    let release = Arc::new(Notify::new());
+    let provider =
+        ScriptedProvider::new().turn([Step::Wait(release.clone()), Step::Permission(ask())]);
+    let fixture = Fixture::new(&provider);
+    for n in 0..19 {
+        fixture.open_in_daemon(&fixture.folder(&format!("proj-{n:02}")));
+    }
+    let mut ui = start_ui(&fixture, Some(fixture.project.clone()));
+    ui.wait_for("twenty projects", |ui| {
+        ui.current_name(0).as_deref() == Some("demo-project") && ui.rail_buttons(0) == 20
+    });
+    ui.frame(0, |window, _| window.resize(size(px(1100.), px(600.))));
+    ui.wait_for("the short window", |ui| ui.shows(0, "rail-projects"));
+
+    // The lit project (the last one) is scrolled into view.
+    ui.wait_for("the lit project in view", |ui| {
+        let list = ui.bounds(0, "rail-projects");
+        within(ui.bounds(0, ("workspace", 19usize)), list)
+    });
+
+    // Every core button is whole, inside the window, in order and clear of
+    // the list and of the + under it.
+    let core = [
+        "rail-sidebar",
+        "rail-inbox",
+        "rail-agents",
+        "alerts",
+        "settings",
+    ];
+    let window = ui.frame(0, |window, _| window.viewport_size());
+    let list = ui.bounds(0, "rail-projects");
+    let add = ui.bounds(0, "add-workspace");
+    assert!(
+        list.size.height < px(20. * 44.),
+        "the list does not fit: {list:?}"
+    );
+    assert!(add.top() >= list.bottom() - px(1.), "+ is under the list");
+    let mut above = add.bottom();
+    for id in core {
+        let b = ui.bounds(0, id);
+        assert_eq!((b.size.width.as_f32(), b.size.height.as_f32()), (30., 30.));
+        assert!(b.top() >= above, "{id} overlaps the one above: {b:?}");
+        assert!(b.bottom() <= window.height, "{id} leaves the window: {b:?}");
+        above = b.bottom();
+    }
+    // They are clickable: the settings button asks the window for Settings.
+    ui.click(0, "settings");
+    ui.wait_for("Settings", |ui| {
+        ui.tab_kinds(0).iter().any(|k| k == "settings")
+    });
+
+    // A badge on a project beside the cut edge is not clipped at the sides.
+    let eighteen = ui.rail_names(0)[18].clone();
+    let id = ui
+        .cx
+        .read(|cx| KnownWorkspaces::global(cx).unwrap().read(cx).all().to_vec())
+        .into_iter()
+        .find(|w| w.name == eighteen)
+        .unwrap()
+        .id;
+    fixture.start_turn(&id, &fixture.project);
+    release.notify_one();
+    ui.wait_for("a waiting project", |ui| {
+        ui.shows(0, ("workspace-badge-waiting", 18usize))
+    });
+    let badge = ui.bounds(0, ("workspace-badge-waiting", 18usize));
+    let list = ui.bounds(0, "rail-projects");
+    assert!(
+        badge.left() >= list.left() && badge.right() <= list.right(),
+        "the badge {badge:?} is clipped by {list:?}"
+    );
+    assert!(!ui.shows(0, ("rail-more-waiting", 0usize)));
+
+    // Scrolled to the top: more below, and the waiting project is told at
+    // the bottom edge; nothing above.
+    ui.wheel(0, "rail-projects", 5000.);
+    ui.wait_for("the top of the list", |ui| {
+        let list = ui.bounds(0, "rail-projects");
+        within(ui.bounds(0, ("workspace", 0usize)), list)
+            && ui.shows(0, "rail-fade-bottom")
+            && !ui.shows(0, "rail-fade-top")
+    });
+    assert!(ui.shows(0, ("rail-more-waiting", 0usize)));
+    assert!(!ui.shows(0, ("rail-more-error", 0usize)));
+    let list = ui.bounds(0, "rail-projects");
+    assert!(!within(ui.bounds(0, ("workspace", 19usize)), list));
+
+    // Dragging a button onto another reorders, scrolled or not.
+    let names = ui.rail_names(0);
+    ui.frame(0, |window, cx| {
+        window.drag_to(("workspace", 0usize), ("workspace", 2usize), cx)
+    });
+    let moved = ui.rail_names(0);
+    assert_eq!(moved[2], names[0]);
+    assert_eq!(moved[0], names[1]);
+    // Held near the list's bottom edge, a drag scrolls the list.
+    let from = ui.bounds(0, ("workspace", 0usize)).center();
+    ui.frame(0, |window, cx| {
+        window.drag(from, point(from.x, list.bottom() - px(6.)), cx)
+    });
+    ui.wait_for("the list to scroll under the drag", |ui| {
+        ui.shows(0, "rail-fade-top")
+    });
+    ui.wheel(0, "rail-projects", 5000.);
+
+    // Ctrl/Cmd+9 switches to the ninth project, and scrolls it into view.
+    let ninth = ui.rail_names(0)[8].clone();
+    ui.press(0, &format!("{MOD}-9"));
+    ui.wait_for("the ninth project", |ui| {
+        ui.current_name(0).as_deref() == Some(ninth.as_str())
+    });
+    ui.wait_for("it in view", |ui| {
+        let list = ui.bounds(0, "rail-projects");
+        within(ui.bounds(0, ("workspace", 8usize)), list)
+    });
 }

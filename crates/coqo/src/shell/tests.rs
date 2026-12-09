@@ -198,18 +198,18 @@ fn renders_board_one_chrome() {
         let panel = window.find(("group", group.0)).bounds();
         let status = window.find("status-bar").bounds();
 
-        // Rail, sidebar and main sit left to right, 10 px apart.
-        assert_eq!(sidebar.left() - rail.right(), px(10.));
-        assert_eq!(main.left() - sidebar.right(), px(10.));
+        // Rail, sidebar and main sit left to right, 8 px apart.
+        assert_eq!(sidebar.left() - rail.right(), px(8.));
+        assert_eq!(main.left() - sidebar.right(), px(8.));
         // The top bar is above the panels and the status bar below them.
-        assert_eq!(rail.top() - top.bottom(), px(10.));
-        assert_eq!(status.top() - main.bottom(), px(10.));
-        // 10 px window padding, fixed rail and sidebar widths, main takes the rest.
-        assert_eq!(rail.left(), px(10.));
-        assert_eq!(rail.size.width, px(52.));
+        assert_eq!(rail.top() - top.bottom(), px(8.));
+        assert_eq!(status.top() - main.bottom(), px(8.));
+        // 8 px window padding, fixed rail and sidebar widths, main takes the rest.
+        assert_eq!(rail.left(), px(8.));
+        assert_eq!(rail.size.width, px(44.));
         // The default, widened to what the tab strip needs.
         assert!(sidebar.size.width >= px(250.));
-        assert_eq!(main.right(), px(1430.));
+        assert_eq!(main.right(), px(1432.));
         assert!(main.size.width > px(1000.));
         // One group fills the tab area as one floating panel.
         assert_eq!(panel, main);
@@ -229,7 +229,7 @@ fn explicit_appearance_selects_its_palette() {
 }
 
 #[test]
-fn splits_right_and_down_into_panels_ten_px_apart() {
+fn splits_right_and_down_into_panels_eight_px_apart() {
     let mut h = open(Appearance::Dark);
     h.dock(|d, window, cx| d.open_tab(welcome::new(cx), window, cx));
     let main = h.bounds("main");
@@ -238,7 +238,7 @@ fn splits_right_and_down_into_panels_ten_px_apart() {
     let groups = h.groups();
     assert_eq!(groups.len(), 2);
     let (left, right) = (h.group_bounds(groups[0]), h.group_bounds(groups[1]));
-    assert_eq!(right.left() - left.right(), px(10.));
+    assert_eq!(right.left() - left.right(), px(8.));
     assert_eq!(left.left(), main.left());
     assert_eq!(right.right(), main.right());
     assert!((left.size.width - right.size.width).abs() <= px(1.));
@@ -250,7 +250,7 @@ fn splits_right_and_down_into_panels_ten_px_apart() {
     let groups = h.groups();
     assert_eq!(groups.len(), 3);
     let (top, bottom) = (h.group_bounds(groups[1]), h.group_bounds(groups[2]));
-    assert_eq!(bottom.top() - top.bottom(), px(10.));
+    assert_eq!(bottom.top() - top.bottom(), px(8.));
     assert_eq!(top.left(), bottom.left());
     let shape = h.dock(|d, _, _| match d.tree().root() {
         PaneNode::Split { axis, children, .. } => (
@@ -287,7 +287,7 @@ fn shift_clicking_the_split_button_splits_down() {
     let groups = h.groups();
     assert_eq!(groups.len(), 2);
     let (a, b) = (h.group_bounds(groups[0]), h.group_bounds(groups[1]));
-    assert_eq!(b.left() - a.right(), px(10.));
+    assert_eq!(b.left() - a.right(), px(8.));
 }
 
 #[test]
@@ -308,7 +308,7 @@ fn any_tab_kind_drags_onto_the_edge_of_any_group() {
     let groups = h.groups();
     assert_eq!(
         h.group_bounds(groups[1]).left() - h.group_bounds(groups[0]).right(),
-        px(10.)
+        px(8.)
     );
 
     // Drag the welcome tab onto the bottom edge of the note group.
@@ -321,7 +321,7 @@ fn any_tab_kind_drags_onto_the_edge_of_any_group() {
     assert_eq!(h.tab_kinds(), [["note"], ["welcome"]]);
     let groups = h.groups();
     let (top, bottom) = (h.group_bounds(groups[0]), h.group_bounds(groups[1]));
-    assert_eq!(bottom.top() - top.bottom(), px(10.));
+    assert_eq!(bottom.top() - top.bottom(), px(8.));
 
     // Drag the welcome tab back onto the note tab: one group again.
     let from = h.bounds(("tab", welcome_tab.0)).center();
@@ -389,7 +389,7 @@ fn dragging_the_gap_between_groups_resizes_the_split() {
     let handle = h.bounds(ElementId::Name(
         format!("split-handle-{}-0", split.0).into(),
     ));
-    assert_eq!(handle.size.width, px(10.));
+    assert_eq!(handle.size.width, px(8.));
     let from = handle.center();
     h.drag(from, point(from.x + px(200.), from.y));
     let after = h.group_bounds(groups[0]).size.width;
@@ -397,10 +397,10 @@ fn dragging_the_gap_between_groups_resizes_the_split() {
         (after - before - px(200.)).abs() <= px(1.),
         "{before:?} -> {after:?}"
     );
-    // The gap stays 10 px.
+    // The gap stays 8 px.
     assert_eq!(
         h.group_bounds(groups[1]).left() - h.group_bounds(groups[0]).right(),
-        px(10.)
+        px(8.)
     );
 }
 
@@ -488,7 +488,7 @@ fn layout_restores_after_restart() {
     let groups = second.groups();
     assert_eq!(
         second.group_bounds(groups[1]).left() - second.group_bounds(groups[0]).right(),
-        px(10.)
+        px(8.)
     );
 }
 
@@ -801,7 +801,7 @@ fn the_sidebar_closes_by_its_cross_and_the_choice_is_saved() {
     let rail = h.bounds("workspace-rail");
     assert_eq!(
         h.bounds("main").left(),
-        rail.right() + px(10.),
+        rail.right() + px(8.),
         "the dock takes the room, up to the rail"
     );
     assert!(h.bounds("main").left() < open);
