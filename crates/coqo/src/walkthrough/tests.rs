@@ -647,6 +647,35 @@ fn the_header_and_the_step_list_fold() {
 }
 
 #[test]
+fn steps_are_one_line_with_a_risk_dot_and_the_header_is_one_row() {
+    let provider = ScriptedProvider::new();
+    let (_tmp, project, daemon) = agent_fixture(&provider);
+    let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
+    let (_, id) = published(&mut ui, &daemon, &project);
+    ui.wait_for("the row", |ui| ui.exists(("chat-walkthrough-row", 0usize)));
+    ui.click(("chat-walkthrough-row", 0usize));
+    ui.wait_for("the player", |ui| ui.exists("walkthrough-steps"));
+    assert!(ui.player(&id).is_some());
+    ui.frame(|window, _| {
+        for ix in 0..3usize {
+            let row = window.find(("walkthrough-step", ix)).bounds();
+            assert!(row.size.height <= px(30.), "step {ix} is one line: {row:?}");
+        }
+        // Steps 1 and 2 carry a medium and a high risk: a dot each.
+        assert!(window.try_find(("walkthrough-step-risk", 0usize)).is_some());
+        assert!(window.try_find(("walkthrough-step-risk", 1usize)).is_some());
+        // The title, the storage chip and the progress share one row.
+        let title = window.find("walkthrough-title").bounds();
+        let storage = window.find("walkthrough-storage").bounds();
+        let progress = window.find("walkthrough-progress").bounds();
+        assert!(title.top() < storage.bottom() && storage.top() < title.bottom());
+        assert!(title.top() < progress.bottom() && progress.top() < title.bottom());
+    });
+    drop(ui);
+    drop(daemon);
+}
+
+#[test]
 fn publishing_again_refreshes_the_open_player_and_updates_the_card() {
     let provider = ScriptedProvider::new();
     let (_tmp, project, daemon) = agent_fixture(&provider);
@@ -786,10 +815,16 @@ fn the_player_shows_the_coverage_banner_with_links_and_the_ask_button() {
 
     // Board 3's banner under the header: the counts, each uncovered hunk
     // and the ask button.
-    ui.wait_for("the banner", |ui| {
-        ui.exists("walkthrough-coverage") && ui.exists(("walkthrough-coverage-hunk", 1usize))
+    // The header's chip and "Explain the rest" are there; the hunks are one
+    // click away, in a list that hangs under the chip.
+    ui.wait_for("the chip", |ui| {
+        ui.exists("walkthrough-coverage") && ui.exists("walkthrough-coverage-ask")
     });
-    assert!(ui.exists("walkthrough-coverage-ask"));
+    assert!(!ui.exists(("walkthrough-coverage-hunk", 0usize)));
+    ui.click("walkthrough-coverage");
+    ui.wait_for("the list", |ui| {
+        ui.exists(("walkthrough-coverage-hunk", 1usize))
+    });
     assert!(!ui.exists(("walkthrough-coverage-hunk", 2usize)));
     let paths: Vec<String> = ui.cx.read(|cx| {
         let c = player
@@ -838,6 +873,10 @@ fn the_player_shows_the_coverage_banner_with_links_and_the_ask_button() {
                 .diff()
                 .is_some_and(|(v, _)| !v.read(cx).files().is_empty())
         })
+    });
+    ui.click("walkthrough-coverage");
+    ui.wait_for("the list", |ui| {
+        ui.exists(("walkthrough-coverage-hunk", 1usize))
     });
     ui.click(link("README.md"));
     ui.wait_for("the hunk in the diff", |ui| {
