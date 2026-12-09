@@ -907,6 +907,9 @@ impl Ui {
 
 #[test]
 fn a_team_shows_in_the_parents_panel_and_nests_in_the_overview() {
+    // About the panel's cards: the panel is shown, as for a user who
+    // keeps it open.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     let fixture = Fixture::new(&ScriptedProvider::new());
     let a = fixture.open_workspace(&fixture.a);
     let b = fixture.open_workspace(&fixture.b);

@@ -300,6 +300,9 @@ impl Ui {
 
 #[test]
 fn the_card_shows_the_proposal_with_its_counts_and_review_opens_the_tab() {
+    // About the panel's cards: the panel is shown, as for a user who
+    // keeps it open.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     let mut ui = open_ui();
     let session = ui.session();
     let id = ui.propose(&session, "Partial refunds");

@@ -97,6 +97,9 @@ pub enum Icon {
     PanelLeftClose,
     /// A panel with an arrow out: expand a collapsed side panel.
     PanelLeftOpen,
+    /// A panel on the right: show or hide a side panel on the right (the
+    /// chat's session panel).
+    PanelRight,
     /// Two stacked pages: the sidebar button in the rail.
     Files,
     /// A house: the Home button in the rail and the Home window's sidebar.
@@ -189,7 +192,7 @@ impl Icon {
     ];
 
     /// Every variant, for tests that check the bundle.
-    pub const ALL: [Icon; 86] = [
+    pub const ALL: [Icon; 87] = [
         Icon::Search,
         Icon::Zap,
         Icon::Bell,
@@ -250,6 +253,7 @@ impl Icon {
         Icon::ChevronUp,
         Icon::PanelLeftClose,
         Icon::PanelLeftOpen,
+        Icon::PanelRight,
         Icon::Files,
         Icon::Home,
         Icon::Rocket,
@@ -340,6 +344,7 @@ impl Icon {
             Icon::ChevronUp => "icons/chevron-up.svg",
             Icon::PanelLeftClose => "icons/panel-left-close.svg",
             Icon::PanelLeftOpen => "icons/panel-left-open.svg",
+            Icon::PanelRight => "icons/panel-right.svg",
             Icon::Files => "icons/files.svg",
             Icon::Home => "icons/house.svg",
             Icon::Rocket => "icons/rocket.svg",

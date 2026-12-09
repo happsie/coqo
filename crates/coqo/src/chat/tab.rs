@@ -33,7 +33,7 @@ mod tools;
 mod walkthroughs;
 
 #[cfg(test)]
-pub(crate) use summary::PANEL_OPEN;
+pub(crate) use summary::{PANEL_OPEN, PanelShownByDefault};
 #[cfg(test)]
 pub(crate) use walkthroughs::{coverage_label, published_label};
 
@@ -1989,35 +1989,45 @@ impl ChatTab {
         // The cards stack at their own height; when they are taller than
         // the tab, the panel scrolls. (Cards that shrank to fit used to
         // paint over each other in a short window.)
+        // The cards are the scroller's own children, so the summary row can
+        // open the panel at one of them.
+        let team = self.render_team(cx);
+        let plan_ix = 1 + usize::from(team.is_some());
+        if let Some(card) = self.panel_open.target.take() {
+            let ix = match card {
+                summary::PanelCard::Status => 0,
+                summary::PanelCard::Plan => plan_ix,
+                summary::PanelCard::Criteria => plan_ix + 1,
+            };
+            self.panel_open.scroll.scroll_to_top_of_item(ix);
+        }
         let scroller = div()
-            .id("chat-session-panel")
+            .id("chat-session-cards")
             .test_support()
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.panel_open.scroll)
             .border_l_1()
             .border_color(p.surface.hsla())
-            .child(
-                div()
-                    .id("chat-session-cards")
-                    .test_support()
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.))
-                    .px(px(16.))
-                    .py(px(14.))
-                    .child(self.render_status(cx))
-                    .children(self.render_team(cx))
-                    .child(plan)
-                    .child(self.render_criteria(cx))
-                    .child(self.render_walkthroughs(cx))
-                    .child(self.render_skeleton_area(cx))
-                    // Only once there is a rule to show or forget.
-                    .when(!self.permissions.rules.is_empty(), |d| {
-                        d.child(self.render_rules(cx))
-                    }),
-            );
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .px(px(16.))
+            .py(px(14.))
+            .child(self.render_status(cx))
+            .children(team)
+            .child(plan)
+            .child(self.render_criteria(cx))
+            .child(self.render_walkthroughs(cx))
+            .child(self.render_skeleton_area(cx))
+            // Only once there is a rule to show or forget.
+            .when(!self.permissions.rules.is_empty(), |d| {
+                d.child(self.render_rules(cx))
+            });
         // The left edge drags; the handle straddles the border.
         div()
+            .id("chat-session-panel")
+            .test_support()
             .relative()
             .flex_shrink(1.)
             .w(self.panel_width.get())

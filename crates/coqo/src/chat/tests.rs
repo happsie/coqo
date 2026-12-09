@@ -440,6 +440,9 @@ fn the_plus_beside_chats_opens_the_chat_it_starts() {
 
 #[test]
 fn streams_the_agent_reply_into_the_tab_and_the_sidebar() {
+    // About the panel's cards: the panel is shown, as for a user who
+    // keeps it open.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     let next = Arc::new(Notify::new());
     let provider = ScriptedProvider::new().turn([
         Step::Update(AgentUpdate::AgentThoughtChunk(ContentBlock::text(
@@ -541,6 +544,9 @@ fn send_spins_while_the_prompt_is_on_its_way() {
 
 #[test]
 fn the_session_panel_says_whether_the_editor_tools_are_connected() {
+    // About the panel's cards: the panel is shown, as for a user who
+    // keeps it open.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     // The test daemon gives agents no coqo-editor server, as with
     // `COQO_EDITOR_MCP=0`: once the agent runs, the tools show as off.
     let fixture = Fixture::new(ScriptedProvider::new().turn([Step::Stop(StopReason::EndTurn)]));
@@ -587,6 +593,9 @@ fn fixture_info() -> SessionInfo {
 
 #[test]
 fn the_session_panel_counts_the_coqo_tools_the_agent_used() {
+    // About the panel's cards: the panel is shown, as for a user who
+    // keeps it open.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     // `mcp`: the provider says which `coqo-editor` tool it is, as Claude's
     // hook does (#1051).
     let call = |id: &str, name: &str, mcp: Option<&str>| {
@@ -859,6 +868,9 @@ fn tool_calls_show_their_diff_and_open_their_files() {
 
 #[test]
 fn the_agents_status_shows_in_the_panel_the_list_and_the_tab() {
+    // About the panel's cards: the panel is shown, as for a user who
+    // keeps it open.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     let next = Arc::new(Notify::new());
     let provider =
         ScriptedProvider::new().turn([Step::Wait(next.clone()), Step::Stop(StopReason::EndTurn)]);
@@ -1057,11 +1069,18 @@ fn permission_buttons_answer_with_the_chosen_option() {
             window.try_find("chat-tab-badge").is_some(),
             "the tab says it needs you"
         );
+        // With the session panel closed, the summary row says it too.
+        assert!(window.try_find("chat-session-panel").is_none());
+        assert!(
+            window.try_find("chat-summary-state").is_some(),
+            "the row's state chip"
+        );
     });
     let ix = ui.entry_index(&chat, |e| matches!(e, Entry::Permission { .. }));
     let button = format!("chat-permission-{ix}-allow-once");
     ui.frame(|window, cx| window.click(name(&button), cx));
     ui.wait_for("the answer", |ui| ui.agent_text(&chat) == "Tests pass");
+    assert!(!ui.shows("chat-summary-state"), "answered: no chip");
     assert_eq!(
         fixture.provider.outcomes(),
         [PermissionOutcome::Selected {
@@ -1180,6 +1199,9 @@ fn focus_jumps_to_a_permission_request_and_enter_or_esc_answer_it() {
 
 #[test]
 fn a_remembered_rule_answers_the_next_matching_request_without_a_card() {
+    // About the panel's cards: the panel is shown, as for a user who
+    // keeps it open.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     let provider = ScriptedProvider::new()
         .turn([run("t1", "cargo test -p shop"), chunk("one")])
         .turn([run("t2", "cargo test"), chunk("two")])
@@ -3374,6 +3396,9 @@ fn images_screenshots() {
 
 #[test]
 fn acceptance_criteria_show_in_the_panel_and_the_user_can_mark_them() {
+    // About the panel's cards: the panel is shown, as for a user who
+    // keeps it open.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     use coqo_agents::model::{
         CriterionAuthor, CriterionEvidence, CriterionInput, CriterionStatus, SetCriteriaParams,
     };
@@ -3499,6 +3524,9 @@ fn acceptance_criteria_show_in_the_panel_and_the_user_can_mark_them() {
 
 #[test]
 fn dragging_the_panel_edge_resizes_the_session_panel_within_limits() {
+    // About the panel's cards: the panel is shown, as for a user who
+    // keeps it open.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     let fixture = Fixture::new(ScriptedProvider::new());
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
     let chat = ui.new_chat();
@@ -3532,6 +3560,9 @@ fn dragging_the_panel_edge_resizes_the_session_panel_within_limits() {
 
 #[test]
 fn uncovered_hunks_are_flagged_and_open_their_lines() {
+    // About the panel's cards: the panel is shown, as for a user who
+    // keeps it open.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     use coqo_ui::gpui::SharedString;
 
     let next = Arc::new(Notify::new());
@@ -3834,6 +3865,9 @@ fn incomplete_coverage(path: &str) -> coqo_protocol::methods::walkthroughs::Walk
 
 #[test]
 fn a_published_walkthrough_shows_as_a_card_and_opens_its_player() {
+    // About the panel's cards: the panel is shown, as for a user who
+    // keeps it open.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     let next = Arc::new(Notify::new());
     let provider =
         ScriptedProvider::new().turn([Step::Wait(next.clone()), Step::Stop(StopReason::EndTurn)]);
@@ -5433,6 +5467,8 @@ fn a_file_or_folder_dragged_from_the_tree_is_mentioned() {
 #[test]
 #[ignore = "needs a GPU; run manually"]
 fn team_screenshots() {
+    // The team card is in the session panel: shown.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     use coqo_agents::model::{
         AcceptanceCriterion, AgentStatus, CriterionAuthor, CriterionStatus, SessionId,
     };
@@ -5825,11 +5861,17 @@ fn the_toggle_hides_tool_calls_and_a_working_agent_breathes() {
 
 #[test]
 fn the_summary_bar_counts_the_session_and_folds_the_panel() {
+    use coqo_protocol::methods::agents::Usage;
     use coqo_ui::gpui::size;
     let provider = ScriptedProvider::new();
     let fixture = Fixture::new(provider);
     let main = fixture.path("src/main.rs");
     fixture.provider.push_turn([
+        Step::Update(AgentUpdate::Usage(Usage {
+            used_tokens: Some(48_000),
+            context_size: Some(200_000),
+            ..Default::default()
+        })),
         Step::Update(AgentUpdate::Plan(vec![
             PlanEntry {
                 content: "Say hi".into(),
@@ -5860,48 +5902,90 @@ fn the_summary_bar_counts_the_session_and_folds_the_panel() {
     let chat = ui.new_chat();
     ui.send(&chat, "Print hi");
     ui.wait_for("the edit", |ui| {
-        !running(ui, &chat) && ui.shows("chat-summary-changes")
+        !running(ui, &chat) && ui.shows("chat-summary-changes") && ui.shows("chat-usage")
     });
     let summary = ui.cx.read(|cx| chat.read(cx).summary(cx));
     assert_eq!(summary.plan, Some((1, 2)));
     assert_eq!(summary.changes, Some((1, 3, 1)));
     assert_eq!(summary.criteria, None, "no criteria, no count");
     assert!(ui.shows("chat-summary-plan"));
-    assert!(!ui.shows("chat-summary-criteria"));
+    assert!(
+        !ui.shows("chat-summary-criteria"),
+        "nothing to show, left out"
+    );
 
-    // One line across the top, above the transcript and the panel, at both
-    // sizes; the composer's controls stay on one row inside the window.
-    for (w, h) in [(1440., 900.), (900., 600.)] {
+    // The panel starts closed in a workspace that has not chosen.
+    let stored = |ui: &mut Ui| {
+        ui.cx.read(|cx| {
+            Workspaces::global(cx)
+                .unwrap()
+                .read(cx)
+                .state(super::tab::PANEL_OPEN)
+                .cloned()
+        })
+    };
+    assert_eq!(stored(&mut ui), None);
+    assert!(!ui.cx.read(|cx| chat.read(cx).panel_open()));
+    assert!(!ui.shows("chat-session-panel"), "closed by default");
+
+    // One row across the top, above the transcript: the facts on the left,
+    // the meter, Review diff and the panel button at the right end. The
+    // meter is in the row, not in the composer. At a narrow tab the row
+    // sheds the plan's bar, then its labels, and never wraps or clips.
+    // (Tab widths: about 1130, 590 and 450 px.)
+    for (w, h) in [(1440., 900.), (900., 600.), (760., 600.)] {
         ui.frame(|window, _| window.resize(size(px(w), px(h))));
         ui.cx.run_until_parked();
+        ui.frame(|_, _| {});
+        let width = ui.cx.read(|cx| chat.read(cx).summary_width());
         ui.frame(|window, _| {
             let bar = window.find("chat-summary").bounds();
             let transcript = window.find("chat-transcript").bounds();
-            let panel = window.find("chat-session-panel").bounds();
-            assert!(bar.size.height <= px(40.), "one line at {w}: {bar:?}");
+            assert!(bar.size.height <= px(40.), "one row at {w}: {bar:?}");
             assert!(
                 bar.bottom() <= transcript.top() + px(0.5),
                 "above the transcript"
             );
-            assert!(bar.bottom() <= panel.top() + px(0.5), "above the panel");
+            assert!(
+                (bar.size.width / px(1.) - width).abs() <= 1.,
+                "measured at {w}"
+            );
+            let mut right_of = bar.left();
             for id in [
-                "chat-panel-toggle",
                 "chat-summary-plan",
                 "chat-summary-changes",
+                "chat-usage",
                 "chat-review-diff",
+                "chat-panel-toggle",
             ] {
                 let b = window.find(id).bounds();
                 assert!(
-                    b.top() >= bar.top() && b.bottom() <= bar.bottom() && b.right() <= bar.right(),
-                    "{id} leaves the bar at {w}: {b:?} in {bar:?}"
+                    b.top() >= bar.top()
+                        && b.bottom() <= bar.bottom()
+                        && b.left() >= right_of
+                        && b.right() <= bar.right() - px(8.),
+                    "{id} is not in line in the row at {w}: {b:?} in {bar:?}"
                 );
+                right_of = b.right();
             }
+            let toggle = window.find("chat-panel-toggle").bounds();
+            assert!(
+                bar.right() - toggle.right() <= px(20.),
+                "the panel button ends the row"
+            );
+            // The plan's bar is the first to go.
+            assert_eq!(
+                window.try_find("chat-summary-plan-bar").is_some(),
+                width >= 700.,
+                "plan bar at a {width} px row"
+            );
             let composer = window.find("chat-composer").bounds();
             let send = window.find("chat-send").bounds();
+            let usage = window.find("chat-usage").bounds();
+            assert!(usage.bottom() <= bar.bottom(), "the meter is in the row");
             for id in [
                 "chat-provider",
                 "chat-session",
-                "chat-usage",
                 "chat-hide-tools",
                 "chat-send",
             ] {
@@ -5921,22 +6005,29 @@ fn the_summary_bar_counts_the_session_and_folds_the_panel() {
             assert!(composer.right() <= view.width && composer.bottom() <= view.height);
         });
     }
+    ui.frame(|window, _| window.resize(size(px(1440.), px(900.))));
+    ui.cx.run_until_parked();
 
-    // The bar folds the panel, and the workspace keeps the choice.
-    let stored = |ui: &mut Ui| {
-        ui.cx.read(|cx| {
-            Workspaces::global(cx)
-                .unwrap()
-                .read(cx)
-                .state(super::tab::PANEL_OPEN)
-                .cloned()
-        })
-    };
-    assert_eq!(stored(&mut ui), None, "open until the user folds it");
+    // The right-hand button shows and hides the panel; the workspace keeps
+    // the choice.
     ui.frame(|window, cx| window.click("chat-panel-toggle", cx));
     ui.cx.run_until_parked();
-    assert!(!ui.shows("chat-session-panel"), "folded");
-    assert!(!ui.cx.read(|cx| chat.read(cx).panel_open()));
+    assert!(ui.shows("chat-session-panel"), "shown");
+    assert_eq!(
+        stored(&mut ui),
+        Some(coqo_ui::serde_json::Value::Bool(true))
+    );
+    ui.frame(|window, _| {
+        let bar = window.find("chat-summary").bounds();
+        let panel = window.find("chat-session-panel").bounds();
+        assert!(
+            bar.bottom() <= panel.top() + px(0.5),
+            "the row is above the panel"
+        );
+    });
+    ui.frame(|window, cx| window.click("chat-panel-toggle", cx));
+    ui.cx.run_until_parked();
+    assert!(!ui.shows("chat-session-panel"), "hidden");
     assert_eq!(
         stored(&mut ui),
         Some(coqo_ui::serde_json::Value::Bool(false))
@@ -5947,14 +6038,19 @@ fn the_summary_bar_counts_the_session_and_folds_the_panel() {
         let bar = window.find("chat-summary").bounds();
         assert!((transcript.right() - bar.right()).abs() <= px(1.));
     });
-    // Any part of the bar opens it again.
+    // Plan opens the panel at the plan.
     ui.frame(|window, cx| window.click("chat-summary-plan", cx));
     ui.cx.run_until_parked();
-    assert!(ui.shows("chat-session-panel"), "open again");
-    assert_eq!(
-        stored(&mut ui),
-        Some(coqo_ui::serde_json::Value::Bool(true))
-    );
+    ui.frame(|_, _| {});
+    assert!(ui.shows("chat-session-panel"), "open at the plan");
+    ui.frame(|window, _| {
+        let panel = window.find("chat-session-panel").bounds();
+        let plan = window.find("chat-plan").bounds();
+        assert!(
+            plan.top() >= panel.top() && plan.top() < panel.bottom(),
+            "the plan is in view: {plan:?} in {panel:?}"
+        );
+    });
 
     // Review diff opens the unstaged diff of the repository.
     ui.frame(|window, cx| window.click("chat-review-diff", cx));

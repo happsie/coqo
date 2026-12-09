@@ -528,6 +528,9 @@ fn the_chat_card_opens_the_player_with_the_step_popover_at_the_code() {
 
 #[test]
 fn the_session_panel_row_opens_the_player_at_the_first_unread_step() {
+    // About the panel's cards: the panel is shown, as for a user who
+    // keeps it open.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     let provider = ScriptedProvider::new();
     let (_tmp, project, daemon) = agent_fixture(&provider);
     let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
@@ -578,6 +581,9 @@ fn the_session_panel_row_opens_the_player_at_the_first_unread_step() {
 
 #[test]
 fn dragging_the_step_list_edge_resizes_it_within_limits() {
+    // About the panel's cards: the panel is shown, as for a user who
+    // keeps it open.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     let provider = ScriptedProvider::new();
     let (_tmp, project, daemon) = agent_fixture(&provider);
     let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
@@ -606,6 +612,9 @@ fn dragging_the_step_list_edge_resizes_it_within_limits() {
 
 #[test]
 fn the_header_and_the_step_list_fold() {
+    // About the panel's cards: the panel is shown, as for a user who
+    // keeps it open.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     let provider = ScriptedProvider::new();
     let (_tmp, project, daemon) = agent_fixture(&provider);
     let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
@@ -648,6 +657,9 @@ fn the_header_and_the_step_list_fold() {
 
 #[test]
 fn the_coverage_list_closes_on_esc_outside_click_and_the_chip() {
+    // About the panel's cards: the panel is shown, as for a user who
+    // keeps it open.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     let provider = ScriptedProvider::new();
     let (_tmp, project, daemon) = git_fixture(&provider);
     let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
@@ -685,6 +697,9 @@ fn the_coverage_list_closes_on_esc_outside_click_and_the_chip() {
 
 #[test]
 fn the_summary_is_folded_by_default_and_the_choice_is_kept() {
+    // About the panel's cards: the panel is shown, as for a user who
+    // keeps it open.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     let provider = ScriptedProvider::new();
     let (_tmp, project, daemon) = agent_fixture(&provider);
     let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
@@ -715,6 +730,9 @@ fn the_summary_is_folded_by_default_and_the_choice_is_kept() {
 
 #[test]
 fn steps_are_one_line_with_a_risk_dot_and_the_header_is_one_row() {
+    // About the panel's cards: the panel is shown, as for a user who
+    // keeps it open.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     let provider = ScriptedProvider::new();
     let (_tmp, project, daemon) = agent_fixture(&provider);
     let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
@@ -744,6 +762,9 @@ fn steps_are_one_line_with_a_risk_dot_and_the_header_is_one_row() {
 
 #[test]
 fn publishing_again_refreshes_the_open_player_and_updates_the_card() {
+    // About the panel's cards: the panel is shown, as for a user who
+    // keeps it open.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     let provider = ScriptedProvider::new();
     let (_tmp, project, daemon) = agent_fixture(&provider);
     let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
@@ -870,6 +891,9 @@ fn git_fixture(provider: &ScriptedProvider) -> (tempfile::TempDir, PathBuf, Agen
 
 #[test]
 fn the_player_shows_the_coverage_banner_with_links_and_the_ask_button() {
+    // About the panel's cards: the panel is shown, as for a user who
+    // keeps it open.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     let provider = ScriptedProvider::new().turn(say("I'll add them."));
     let (_tmp, project, daemon) = git_fixture(&provider);
     let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
@@ -1010,6 +1034,9 @@ fn the_player_shows_the_coverage_banner_with_links_and_the_ask_button() {
 
 #[test]
 fn typing_a_question_never_fires_the_player_keys() {
+    // About the panel's cards: the panel is shown, as for a user who
+    // keeps it open.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     let provider = ScriptedProvider::new();
     let (_tmp, project, daemon) = agent_fixture(&provider);
     let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
@@ -1905,6 +1932,9 @@ fn assert_stacked(window: &mut Window, ids: &[ElementId], what: &str) {
 
 #[test]
 fn small_windows_stack_the_panel_cards_and_the_player_nav_instead_of_overlapping() {
+    // About the panel's cards: the panel is shown, as for a user who
+    // keeps it open.
+    let _panel = crate::chat::tab::PanelShownByDefault::new();
     let provider = ScriptedProvider::new().turn(say("Because AC1 counts units."));
     let (_tmp, project, daemon) = agent_fixture(&provider);
     let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
