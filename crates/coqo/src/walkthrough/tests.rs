@@ -647,6 +647,43 @@ fn the_header_and_the_step_list_fold() {
 }
 
 #[test]
+fn the_coverage_list_closes_on_esc_outside_click_and_the_chip() {
+    let provider = ScriptedProvider::new();
+    let (_tmp, project, daemon) = git_fixture(&provider);
+    let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
+    let (_, id) = published(&mut ui, &daemon, &project);
+    ui.wait_for("the row", |ui| ui.exists(("chat-walkthrough-row", 0usize)));
+    ui.click(("chat-walkthrough-row", 0usize));
+    ui.wait_for("the chip", |ui| {
+        ui.player(&id).is_some() && ui.exists("walkthrough-coverage-ask")
+    });
+    let list = |ui: &mut Ui| ui.exists("walkthrough-coverage-list");
+
+    ui.click("walkthrough-coverage");
+    ui.frame(|_, _| ());
+    assert!(list(&mut ui), "the chip opens it");
+    ui.press("escape");
+    ui.frame(|_, _| ());
+    assert!(!list(&mut ui), "Esc closes it");
+
+    ui.click("walkthrough-coverage");
+    ui.frame(|_, _| ());
+    assert!(list(&mut ui));
+    ui.click("walkthrough-coverage");
+    ui.frame(|_, _| ());
+    assert!(!list(&mut ui), "the chip closes it and does not reopen it");
+
+    ui.click("walkthrough-coverage");
+    ui.frame(|_, _| ());
+    assert!(list(&mut ui));
+    ui.click("walkthrough-steps");
+    ui.frame(|_, _| ());
+    assert!(!list(&mut ui), "a click outside closes it");
+    drop(ui);
+    drop(daemon);
+}
+
+#[test]
 fn steps_are_one_line_with_a_risk_dot_and_the_header_is_one_row() {
     let provider = ScriptedProvider::new();
     let (_tmp, project, daemon) = agent_fixture(&provider);

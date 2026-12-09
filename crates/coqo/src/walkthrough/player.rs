@@ -34,9 +34,10 @@ use coqo_ui::{
     dock::{AnyTab, TabItem},
     gpui::{
         AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, FocusHandle,
-        Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-        Pixels, Render, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
-        Subscription, Task, Window, deferred, div, prelude::FluentBuilder as _, px,
+        Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
+        MouseButton, ParentElement as _, Pixels, Render, SharedString, Size,
+        StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, deferred, div,
+        prelude::FluentBuilder as _, px,
     },
     popup::popup,
     resize::{Axis, edge},
@@ -172,6 +173,9 @@ pub struct WalkthroughPlayer {
     attach_dismissed: bool,
     /// The coverage chip's list of uncovered hunks is open.
     coverage_open: bool,
+    /// A mouse-down outside the list just closed it: the chip's own
+    /// mouse-down in the same click must not open it again.
+    coverage_out_closed: bool,
     /// The acceptance criteria are listed (else only their summary shows).
     criteria_open: bool,
     /// The comment is being posted.
@@ -233,6 +237,12 @@ impl WalkthroughPlayer {
                 store.update(cx, |store, cx| store.player_closed(&held, cx));
             }));
         }
+        coqo_ui::dismiss::on_window_deactivated(cx, |this: &mut Self, cx| {
+            if this.coverage_open {
+                this.coverage_open = false;
+                cx.notify();
+            }
+        });
         let mut this = Self {
             workspace,
             id,
@@ -255,6 +265,7 @@ impl WalkthroughPlayer {
             _saving: None,
             attach_dismissed: false,
             coverage_open: false,
+            coverage_out_closed: false,
             header_fold: SharedCollapse::default(),
             nav_fold: SharedCollapse::default(),
             nav_width: PanelSize::load(&NAV_WIDTH, window, cx),
@@ -1355,10 +1366,18 @@ impl WalkthroughPlayer {
                     cx.new(|_| Tip(head)).into()
                 }
             })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.coverage_open = !this.coverage_open;
-                cx.notify();
-            }));
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    // The list's own outside-click handler ran first and
+                    // closed it: a click on the chip closes, never reopens.
+                    if std::mem::take(&mut this.coverage_out_closed) {
+                        return;
+                    }
+                    this.coverage_open = !this.coverage_open;
+                    cx.notify();
+                }),
+            );
         let ask = div()
             .id("walkthrough-coverage-ask")
             .test_support()
@@ -1427,6 +1446,7 @@ impl WalkthroughPlayer {
                 );
             }
             let card = popup("walkthrough-coverage-list", cx)
+                .test_support()
                 .w(px(420.))
                 .max_w_full()
                 .flex()
@@ -1435,6 +1455,16 @@ impl WalkthroughPlayer {
                 .px(px(14.))
                 .py(px(10.))
                 .text_size(m.text_sm)
+                .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                    this.coverage_open = false;
+                    this.coverage_out_closed = true;
+                    let me = cx.entity();
+                    // The click is over once this event is: forget it.
+                    window.defer(cx, move |_, cx| {
+                        me.update(cx, |this, _| this.coverage_out_closed = false)
+                    });
+                    cx.notify();
+                }))
                 .child(
                     div()
                         .flex()
@@ -1977,6 +2007,13 @@ impl Render for WalkthroughPlayer {
             .on_action(cx.listener(|this, _: &ToggleUnderstood, _, cx| this.toggle_understood(cx)))
             .on_action(cx.listener(|this, _: &ToggleDiff, window, cx| this.toggle_mode(window, cx)))
             .relative()
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                if this.coverage_open && e.keystroke.key == "escape" {
+                    this.coverage_open = false;
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
             .child(collapse::probe(
                 self.header_fold.clone(),
                 cx.entity_id(),
