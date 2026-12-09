@@ -85,6 +85,10 @@ pub const NOTIFY_BLOCKED: &str = "alerts.notify_blocked";
 pub const NOTIFY_DONE: &str = "alerts.notify_done";
 pub const NOTIFY_OTHER: &str = "alerts.notify_other";
 
+/// `appearance.suggest_shortcuts`: after a click on something that has a
+/// keyboard shortcut, the status bar shows it. On by default.
+pub const SUGGEST_SHORTCUTS: &str = "appearance.suggest_shortcuts";
+
 /// `editor.copy_on_select`: selecting text anywhere copies it to the
 /// clipboard (#1148). On by default.
 pub const COPY_ON_SELECT: &str = "editor.copy_on_select";
@@ -133,6 +137,7 @@ fn ui_default(key: &str) -> Option<Value> {
         | NOTIFY_BLOCKED
         | NOTIFY_DONE
         | NOTIFY_OTHER => Value::Bool(true),
+        SUGGEST_SHORTCUTS => Value::Bool(true),
         COPY_ON_SELECT => Value::Bool(true),
         FORMAT_ON_SAVE => Value::Bool(false),
         ORGANIZE_IMPORTS_ON_SAVE => Value::Bool(false),

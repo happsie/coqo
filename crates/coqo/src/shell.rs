@@ -82,7 +82,6 @@ mod pane_strip;
 pub mod questions_badge;
 pub mod rail;
 mod routing;
-mod status_agents;
 pub mod window_actions;
 
 use rail::{Rail, RailEvent};
@@ -421,8 +420,14 @@ impl Shell {
             window,
             |this, _, event: &RailEvent, window, cx| match event {
                 RailEvent::OpenAlert(alert) => this.open_alert((**alert).clone(), window, cx),
-                RailEvent::ShowAgents => this.show_agents(window, cx),
-                RailEvent::ShowSettings => this.show_settings(None, window, cx),
+                RailEvent::ShowAgents => {
+                    commands::hint::clicked("agents.show", window, cx);
+                    this.show_agents(window, cx)
+                }
+                RailEvent::ShowSettings => {
+                    commands::hint::clicked("settings.open", window, cx);
+                    this.show_settings(None, window, cx)
+                }
                 RailEvent::ShowInbox => this.show_inbox(window, cx),
                 RailEvent::ToggleSidebar => this.toggle_sidebar(cx),
             },
@@ -1679,6 +1684,7 @@ fn top_bar(
                     if shell.palette.is_none() && just_closed {
                         return;
                     }
+                    commands::hint::clicked(commands::OPEN_SEARCH, window, cx);
                     shell.toggle_palette("", window, cx)
                 });
             }
@@ -1791,10 +1797,17 @@ fn status_bar(window: &mut Window, cx: &mut App) -> AnyElement {
     )
 }
 
-/// The chrome items that exist before any mod does. The agent item is replaced by its mod as it lands; the problems count is `problems`; the git module registers
-/// the status bar's `branch`, the intellisense module the ⚡ bolt.
+/// The chrome items that exist before any mod does: the shortcut suggestion
+/// (`commands::hint`). The problems count is `problems`; the git module
+/// registers the status bar's `branch`, the intellisense module the ⚡ bolt.
 fn register_builtin_slots(cx: &mut App) {
-    Slots::register(cx, Slot::StatusBarEnd, "agents", 0, status_agents::render);
+    Slots::register(
+        cx,
+        Slot::StatusBarEnd,
+        "shortcut-hint",
+        0,
+        commands::hint::status_item,
+    );
 }
 
 /// What an empty tab area shows: with a folder open, a button that starts
@@ -1856,6 +1869,7 @@ fn empty_state(window: &mut Window, cx: &mut App) -> AnyElement {
                     .child(icon(Icon::Plus, px(13.), primary_text(cx)))
                     .child("New chat")
                     .on_click(|_, window, cx| {
+                        commands::hint::dispatched(&chat::NewChat, window, cx);
                         window.dispatch_action(Box::new(chat::NewChat), cx);
                     }),
             )

@@ -411,6 +411,78 @@ fn the_header_search_opens_the_default_mode_and_arrows_move() {
     assert!(!ui.palette_open());
 }
 
+#[test]
+fn a_click_suggests_the_shortcut_in_the_status_bar_and_a_key_does_not() {
+    use super::hint::{self, Hint};
+    let mut ui = open_ui();
+    let mac = cfg!(target_os = "macos");
+    let shown = |ui: &mut Ui| {
+        let hint = ui.cx.read(hint::shown);
+        let drawn = ui.frame(|window, _| window.try_find("shortcut-hint").is_some());
+        assert_eq!(hint.is_some(), drawn);
+        hint
+    };
+    let search = Hint {
+        title: "Search".into(),
+        keys: super::keyfile::display(OPEN_SEARCH_KEY, mac).into(),
+    };
+
+    // A click on what the shortcut does: the status bar names it.
+    ui.frame(|window, cx| window.click("command-search", cx));
+    ui.settle();
+    assert!(ui.palette_open());
+    assert_eq!(shown(&mut ui), Some(search));
+
+    // It goes away after a while.
+    ui.cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(11));
+    ui.settle();
+    assert_eq!(shown(&mut ui), None);
+
+    // The shortcut itself suggests nothing.
+    ui.press(OPEN_SEARCH_KEY);
+    assert!(!ui.palette_open());
+    ui.press(OPEN_SEARCH_KEY);
+    assert!(ui.palette_open());
+    ui.press(OPEN_SEARCH_KEY);
+    assert_eq!(shown(&mut ui), None);
+
+    // A command picked in the palette with the mouse: suggested too.
+    ui.press(OPEN_COMMANDS_KEY);
+    ui.type_text("s a y s m");
+    assert_eq!(ui.listed().first().map(String::as_str), Some("test.say"));
+    ui.frame(|window, cx| window.click(("palette-item", 0usize), cx));
+    ui.settle();
+    assert_eq!(*ui.counts.say.borrow(), 1);
+    assert_eq!(
+        shown(&mut ui),
+        Some(Hint {
+            title: "Say something".into(),
+            keys: super::keyfile::display("ctrl-alt-s", mac).into(),
+        })
+    );
+    // Picked with Enter, a command leaves the last suggestion as it is.
+    ui.press(OPEN_COMMANDS_KEY);
+    ui.type_text("p l a i n");
+    assert_eq!(ui.listed().first().map(String::as_str), Some("test.plain"));
+    ui.press("enter");
+    assert_eq!(*ui.counts.plain.borrow(), 1);
+    assert_eq!(shown(&mut ui).unwrap().title, "Say something");
+
+    // Off in the settings: nothing.
+    ui.cx.update(|cx| {
+        crate::settings::set_local(cx, crate::settings::SUGGEST_SHORTCUTS, false);
+    });
+    assert_eq!(shown(&mut ui), None);
+    ui.press(OPEN_COMMANDS_KEY);
+    ui.type_text("s a y s m");
+    ui.frame(|window, cx| window.click(("palette-item", 0usize), cx));
+    ui.settle();
+    assert_eq!(*ui.counts.say.borrow(), 2);
+    assert_eq!(shown(&mut ui), None);
+}
+
 /// A mode whose search answers when the test says so.
 struct SlowMode {
     answer: Rc<RefCell<Option<futures::channel::oneshot::Sender<Vec<super::PaletteItem>>>>>,

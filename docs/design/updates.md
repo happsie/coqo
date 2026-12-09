@@ -7,7 +7,7 @@ The status-bar item and popover for the in-app updater (issue #349, [ADR 0031](.
 
 ## Status-bar item
 
-At the right end of the status bar (`StatusBarEnd`, after the agents count). A 12 px icon and a label in the status bar's text size, coloured by what it says; hover brightens it to `text`. It is **hidden when there is nothing to do** (up to date, development build, updates off), unless its popover is open.
+At the right end of the status bar (`StatusBarEnd`, after the shortcut suggestion). A 12 px icon and a label in the status bar's text size, coloured by what it says; hover brightens it to `text`. It is **hidden when there is nothing to do** (up to date, development build, updates off), unless its popover is open.
 
 | State | Icon | Colour | Label |
 |---|---|---|---|
