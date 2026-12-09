@@ -14314,6 +14314,11 @@
             "child"
           ],
           "type": "object"
+        },
+        {
+          "const": "walkthrough_reminder",
+          "description": "The daemon asks for the walkthrough that walkthrough mode `always`\nwants (ADR 0062): the turn ended with files changed since the\nsession's last walkthrough. Its turn is a normal one. The chat\nshows a row saying so instead of the user's words, and it isn't\nwhat `sessions/retry` sends.",
+          "type": "string"
         }
       ]
     },
@@ -18325,6 +18330,17 @@
           "format": "int64",
           "type": "integer"
         },
+        "walkthroughMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WalkthroughMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session's own walkthrough mode (`sessions/setWalkthroughMode`);\nabsent means the `walkthrough.mode` setting applies."
+        },
         "workspace": {
           "description": "The workspace it belongs to, if any.",
           "type": [
@@ -19384,6 +19400,30 @@
         "provider",
         "host",
         "token"
+      ],
+      "type": "object"
+    },
+    "SetWalkthroughModeParams": {
+      "description": "Params of `sessions/setWalkthroughMode`.",
+      "properties": {
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WalkthroughMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its own walkthrough mode; absent clears it, so the\n`walkthrough.mode` setting applies again."
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session."
+        }
+      },
+      "required": [
+        "session"
       ],
       "type": "object"
     },
@@ -24402,6 +24442,56 @@
       ],
       "type": "object"
     },
+    "WalkthroughMode": {
+      "description": "The `walkthrough.mode` setting and a session's own choice: when the\nagent publishes a walkthrough (ADR 0062).",
+      "oneOf": [
+        {
+          "const": "always",
+          "description": "Every change gets a walkthrough: a turn that ends with files changed\nsince the session's last walkthrough is followed by one reminder\n([`PromptSource::WalkthroughReminder`](super::agents::PromptSource)).\nNothing is refused.",
+          "type": "string"
+        },
+        {
+          "const": "auto",
+          "description": "The agent decides.",
+          "type": "string"
+        },
+        {
+          "const": "never",
+          "description": "No walkthroughs: `publish_walkthrough` is not offered.",
+          "type": "string"
+        }
+      ]
+    },
+    "WalkthroughModeChanged": {
+      "description": "Event of [`ModeChanged`]: some session's mode, or the setting, may have\nchanged; ask again.",
+      "type": "object"
+    },
+    "WalkthroughModeParams": {
+      "description": "Params of [`GetMode`].",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The agent session."
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "type": "object"
+    },
+    "WalkthroughModeResult": {
+      "description": "Result of [`GetMode`].",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/WalkthroughMode",
+          "description": "The mode in effect: the session's own choice, else the setting's."
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "type": "object"
+    },
     "WalkthroughParams": {
       "description": "Params of [`Get`].",
       "properties": {
@@ -27838,6 +27928,17 @@
         "$ref": "#/$defs/SessionInfo"
       }
     },
+    "sessions/setWalkthroughMode": {
+      "description": "Set (or clear) a session's own walkthrough mode: always, auto or never.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/SetWalkthroughModeParams"
+      },
+      "result": {
+        "type": "null"
+      }
+    },
     "sessions/updates": {
       "description": "One session's persisted transcript (resumable with since; seqs per session).",
       "direction": "server→client",
@@ -28378,6 +28479,28 @@
       },
       "result": {
         "$ref": "#/$defs/WalkthroughList"
+      }
+    },
+    "walkthroughs/mode": {
+      "description": "The walkthrough mode in effect for a session: its own choice, else the walkthrough.mode setting.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/WalkthroughModeParams"
+      },
+      "result": {
+        "$ref": "#/$defs/WalkthroughModeResult"
+      }
+    },
+    "walkthroughs/modeChanged": {
+      "description": "A session's walkthrough mode or the setting changed; ask again (live only).",
+      "direction": "server→client",
+      "event": {
+        "$ref": "#/$defs/WalkthroughModeChanged"
+      },
+      "kind": "topic",
+      "params": {
+        "$ref": "#/$defs/WalkthroughModeParams"
       }
     },
     "walkthroughs/setStepState": {

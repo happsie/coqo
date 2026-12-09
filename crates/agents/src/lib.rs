@@ -71,7 +71,7 @@ pub use effort::{EffortDefault, effort_setting};
 pub use error::AgentError;
 pub use manager::{
     CliRun, CliTerminals, ManagerOptions, McpServerSource, PromptNote, PromptNotes, SKELETON_FIRST,
-    SessionManager, SkeletonDefault, UpdateObserver,
+    SessionManager, SkeletonDefault, UpdateObserver, WALKTHROUGH_REMINDER, WalkthroughDefault,
 };
 pub use provider::{
     ActionRequest, AgentProvider, AgentUpdate, CliCommand, CliRequest, KeepAlive, McpServer,

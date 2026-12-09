@@ -1640,6 +1640,83 @@ async fn never_leaves_the_skeleton_tools_out_of_the_list() {
     );
 }
 
+/// `walkthrough.mode = never` for a session takes `publish_walkthrough` out
+/// of its `tools/list` (#1152), and choosing another mode brings it back
+/// with `tools/list_changed`. The setting decides for a session with no
+/// choice of its own.
+#[tokio::test]
+async fn never_leaves_publish_walkthrough_out_of_the_list() {
+    use coqo_protocol::methods::walkthroughs::{GetMode, WalkthroughMode, WalkthroughModeParams};
+    let h = Harness::start();
+    let ui = h.ui().await;
+    let (dir, ws) = project(&ui).await;
+    let create = || CreateSessionParams {
+        provider: "fake".into(),
+        cwd: dir.path().to_str().unwrap().to_owned(),
+        workspace: Some(ws.id.0.clone()),
+        title: None,
+        mode: None,
+        from: None,
+        parent: None,
+    };
+    let session = ui.request::<agm::Create>(create()).await.unwrap().id;
+    let set = |mode: Option<WalkthroughMode>| {
+        ui.request::<agm::SetWalkthroughMode>(agm::SetWalkthroughModeParams {
+            session: session.clone(),
+            mode,
+        })
+    };
+    let published = |names: &[String]| names.iter().filter(|n| *n == "publish_walkthrough").count();
+
+    // The bridge starts after the choice: the tool is never listed.
+    set(Some(WalkthroughMode::Never)).await.unwrap();
+    let token = h
+        .ctx
+        .auth
+        .issue_ticket(ws.id.0.clone(), session.0.clone(), crate::auth::TICKET_TTL)
+        .unwrap();
+    let mut agent = Agent::start_as(h.connect(token).await, &ws, &session.0).await;
+    let names = agent.names().await;
+    assert_eq!(published(&names), 0, "{names:?}");
+    assert!(names.iter().any(|n| n == "propose_skeleton"), "{names:?}");
+
+    // Back to the default (auto): it returns, and the agent is told.
+    set(None).await.unwrap();
+    agent.notification("notifications/tools/list_changed").await;
+    let names = agent.names().await;
+    assert_eq!(published(&names), 1, "{names:?}");
+
+    // And away again.
+    set(Some(WalkthroughMode::Never)).await.unwrap();
+    agent.notification("notifications/tools/list_changed").await;
+    let names = agent.names().await;
+    assert_eq!(published(&names), 0, "{names:?}");
+
+    // A session token reads only its own session's mode.
+    let other = ui.request::<agm::Create>(create()).await.unwrap().id;
+    let token = h
+        .ctx
+        .auth
+        .issue_ticket(ws.id.0.clone(), session.0.clone(), crate::auth::TICKET_TTL)
+        .unwrap();
+    let bridge = h.connect(token).await;
+    let own = bridge
+        .request::<GetMode>(WalkthroughModeParams {
+            session: session.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(own.mode, WalkthroughMode::Never);
+    let err = bridge
+        .request::<GetMode>(WalkthroughModeParams { session: other })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.rpc().map(|e| e.code),
+        Some(coqo_protocol::codes::FORBIDDEN)
+    );
+}
+
 /// A mixed Java and Kotlin project, opened as a workspace.
 async fn jvm_project(ui: &Client) -> (TempDir, WorkspaceInfo) {
     let dir = tempfile::tempdir().unwrap();

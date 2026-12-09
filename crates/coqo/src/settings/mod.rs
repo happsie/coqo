@@ -41,6 +41,7 @@ use std::path::{Path, PathBuf};
 
 use coqo_protocol::methods::settings::{self as setm, ChangesParams, GetParams, GetResult};
 use coqo_protocol::methods::skeletons::SkeletonMode;
+use coqo_protocol::methods::walkthroughs::WalkthroughMode;
 use coqo_protocol::methods::workspace::WorkspaceId;
 use coqo_ui::{
     ActiveTokens as _, Appearance,
@@ -109,6 +110,9 @@ pub const TERMINAL_FONT_FAMILY: &str = "terminal.font_family";
 /// `skeleton.mode`: `always`, `auto` or `never` (PLAN §7.11).
 pub const SKELETON_MODE: &str = "skeleton.mode";
 
+/// `walkthrough.mode`: `always`, `auto` or `never` (ADR 0062).
+pub const WALKTHROUGH_MODE: &str = "walkthrough.mode";
+
 /// `git.pull_mode`: `ff-only`, `rebase` or `merge` (ADR 0034).
 pub const PULL_MODE: &str = "git.pull_mode";
 /// `git.auto_fetch_minutes`: fetch every n minutes; 0 is off.
@@ -136,7 +140,7 @@ fn ui_default(key: &str) -> Option<Value> {
         INSERT_SPACES => Value::Bool(true),
         TERMINAL_FONT_SIZE => Value::from(14),
         TERMINAL_FONT_FAMILY => Value::String(String::new()),
-        SKELETON_MODE => Value::String("auto".into()),
+        SKELETON_MODE | WALKTHROUGH_MODE => Value::String("auto".into()),
         PULL_MODE => Value::String("ff-only".into()),
         AUTO_FETCH_MINUTES => Value::from(0),
         _ => return None,
@@ -217,6 +221,15 @@ impl Settings {
             .as_ref()
             .and_then(Value::as_str)
             .and_then(SkeletonMode::parse)
+            .unwrap_or_default()
+    }
+
+    /// The walkthrough mode the settings give `workspace`'s new chats.
+    pub fn walkthrough_mode(&self, workspace: Option<&WorkspaceId>) -> WalkthroughMode {
+        self.value(WALKTHROUGH_MODE, workspace)
+            .as_ref()
+            .and_then(Value::as_str)
+            .and_then(WalkthroughMode::parse)
             .unwrap_or_default()
     }
 

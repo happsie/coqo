@@ -41,11 +41,12 @@ use coqo_protocol::methods::{
         CreateSessionParams, Prompt, PromptParams, ProviderAction, ProviderActionRun, ProviderInfo,
         Reopen, Retry, RunAction, RunActionParams, SessionConfigOption, SessionInfo, SessionParams,
         SetConfigOption, SetConfigOptionParams, SetMode, SetModeParams, SetSkeletonMode,
-        SetSkeletonModeParams, config_category,
+        SetSkeletonModeParams, SetWalkthroughMode, SetWalkthroughModeParams, config_category,
     },
     codes as app_codes,
     fs::{self, EntryKind, PathParams, ReadParams},
     skeletons::SkeletonMode,
+    walkthroughs::WalkthroughMode,
     workspace::{RootId, WorkspaceId, WorkspaceInfo},
 };
 use coqo_ui::{
@@ -238,14 +239,16 @@ enum RowKind {
     Mode(String),
     /// Choose the chat's skeleton mode.
     Skeleton(SkeletonMode),
+    /// Choose the chat's walkthrough mode.
+    Walkthrough(WalkthroughMode),
 }
 
 /// One row of the model or session menu: a value of an option, or a toggle.
 #[derive(Clone, Debug)]
 struct MenuRow {
     kind: RowKind,
-    /// The option it belongs to (its config id, `mode`, `skeleton`), or the
-    /// toggle's config id.
+    /// The option it belongs to (its config id, `mode`, `skeleton`,
+    /// `walkthrough`), or the toggle's config id.
     key: String,
     /// The option's name ("Model", "Effort"), or the toggle's name.
     title: String,
@@ -336,6 +339,26 @@ const SKELETON_MODES: [(SkeletonMode, &str, &str); 3] = [
         SkeletonMode::Never,
         "Never",
         "The skeleton tool isn't offered in this chat.",
+    ),
+];
+
+/// The walkthrough modes the session menu offers, with what each does.
+const WALKTHROUGH_MODES: [(WalkthroughMode, &str, &str); 3] = [
+    (
+        WalkthroughMode::Always,
+        "Always",
+        "Every change gets a walkthrough. An agent that ends a turn without one is asked \
+         for it.",
+    ),
+    (
+        WalkthroughMode::Auto,
+        "Auto",
+        "The agent publishes one when it finishes a change.",
+    ),
+    (
+        WalkthroughMode::Never,
+        "Never",
+        "The walkthrough tool isn't offered in this chat.",
     ),
 ];
 
@@ -995,6 +1018,18 @@ impl ChatTab {
                         key: "skeleton".into(),
                         title: "Skeleton".into(),
                         section: "Skeleton".into(),
+                        name: name.into(),
+                        detail: Some(detail.into()),
+                        current: mode == current,
+                    });
+                }
+                let (current, _) = self.walkthrough_mode(cx);
+                for (mode, name, detail) in WALKTHROUGH_MODES {
+                    rows.push(MenuRow {
+                        kind: RowKind::Walkthrough(mode),
+                        key: "walkthrough".into(),
+                        title: "Walkthrough".into(),
+                        section: "Walkthrough".into(),
                         name: name.into(),
                         detail: Some(detail.into()),
                         current: mode == current,
@@ -1769,6 +1804,7 @@ impl ChatTab {
             }
             RowKind::Mode(mode) => self.set_mode(mode, cx),
             RowKind::Skeleton(mode) => self.set_skeleton_mode(mode, cx),
+            RowKind::Walkthrough(mode) => self.set_walkthrough_mode(mode, cx),
         }
     }
 
@@ -1813,27 +1849,62 @@ impl ChatTab {
         (own.unwrap_or(default), own.is_some())
     }
 
-    /// Where the settings' skeleton mode comes from, for the dropdown's
-    /// last line.
-    fn skeleton_default_line(&self, cx: &App) -> String {
+    /// Choose the session's own walkthrough mode; as for the skeleton mode,
+    /// choosing what the settings already give stores it all the same.
+    pub(super) fn set_walkthrough_mode(&mut self, mode: WalkthroughMode, cx: &mut Context<Self>) {
+        if let Some(daemon) = Self::daemon(cx) {
+            let call = daemon
+                .read(cx)
+                .request::<SetWalkthroughMode>(SetWalkthroughModeParams {
+                    session: self.session.clone(),
+                    mode: Some(mode),
+                });
+            self.spawn_request(call, "Couldn't change the walkthrough mode", cx);
+        }
+    }
+
+    /// The walkthrough mode in effect for this chat and whether the chat
+    /// chose it: its own choice, else what the settings give its workspace.
+    pub(super) fn walkthrough_mode(&self, cx: &App) -> (WalkthroughMode, bool) {
+        let own = self.latest_info(cx).and_then(|i| i.walkthrough_mode);
+        let workspace = self
+            .info
+            .as_ref()
+            .and_then(|i| i.workspace.clone())
+            .map(WorkspaceId);
+        let default = crate::settings::get(cx).walkthrough_mode(workspace.as_ref());
+        (own.unwrap_or(default), own.is_some())
+    }
+
+    /// What the settings give this chat's workspace for the skeleton and
+    /// walkthrough modes, and where each comes from: the dropdown's last
+    /// line.
+    fn mode_defaults_line(&self, cx: &App) -> String {
         let workspace = self
             .info
             .as_ref()
             .and_then(|i| i.workspace.clone())
             .map(WorkspaceId);
         let settings = crate::settings::get(cx);
-        let mode = settings.skeleton_mode(workspace.as_ref());
-        let name = SKELETON_MODES
-            .iter()
-            .find(|(m, ..)| *m == mode)
-            .map_or("Auto", |(_, name, _)| name);
-        let source = match &workspace {
-            Some(w) if settings.workspace_sets(crate::settings::SKELETON_MODE, w) => {
-                "from this workspace"
-            }
-            _ => "from Settings",
+        let source = |key: &str| match &workspace {
+            Some(w) if settings.workspace_sets(key, w) => "this workspace",
+            _ => "Settings",
         };
-        format!("Default {name} {source}")
+        let skeleton = settings.skeleton_mode(workspace.as_ref());
+        let skeleton = SKELETON_MODES
+            .iter()
+            .find(|(m, ..)| *m == skeleton)
+            .map_or("Auto", |(_, name, _)| name);
+        let walkthrough = settings.walkthrough_mode(workspace.as_ref());
+        let walkthrough = WALKTHROUGH_MODES
+            .iter()
+            .find(|(m, ..)| *m == walkthrough)
+            .map_or("Auto", |(_, name, _)| name);
+        format!(
+            "Defaults: skeleton {skeleton} from {}, walkthrough {walkthrough} from {}",
+            source(crate::settings::SKELETON_MODE),
+            source(crate::settings::WALKTHROUGH_MODE),
+        )
     }
 
     /// Change one of the session's config options (model, effort, …).
@@ -1940,6 +2011,7 @@ impl ChatTab {
         self.switching = true;
         self.error = None;
         let carry = self.latest_info(cx).and_then(|i| i.skeleton_mode);
+        let carry_walkthrough = self.latest_info(cx).and_then(|i| i.walkthrough_mode);
         let create = daemon.read(cx).request::<Create>(CreateSessionParams {
             provider,
             cwd: info.cwd,
@@ -1959,6 +2031,9 @@ impl ChatTab {
                         // The chat's own skeleton choice goes with it.
                         if let Some(mode) = carry {
                             this.set_skeleton_mode(mode, cx);
+                        }
+                        if let Some(mode) = carry_walkthrough {
+                            this.set_walkthrough_mode(mode, cx);
                         }
                     }
                     Err(e) if e.code() == Some(app_codes::AUTH_REQUIRED) => {
@@ -2545,6 +2620,9 @@ impl ChatTab {
                             RowKind::Skeleton(mode) => {
                                 format!("chat-skeleton-option-{}", mode.as_str())
                             }
+                            RowKind::Walkthrough(mode) => {
+                                format!("chat-walkthrough-option-{}", mode.as_str())
+                            }
                         };
                         values = values.child(
                             div()
@@ -2618,7 +2696,7 @@ impl ChatTab {
                     .size_full(),
                 );
                 if session {
-                    card = card.child(self.render_hint(self.skeleton_default_line(cx), cx));
+                    card = card.child(self.render_hint(self.mode_defaults_line(cx), cx));
                 }
             }
             _ => return None,

@@ -1458,6 +1458,8 @@ export type SessionInfo = {
   toolUse?: Array<ToolUse>;
   /** Last change to this info, Unix milliseconds. */
   updatedAt: number;
+  /** The session's own walkthrough mode (`sessions/setWalkthroughMode`); absent means the `walkthrough.mode` setting applies. */
+  walkthroughMode?: WalkthroughMode | null;
   /** The workspace it belongs to, if any. */
   workspace?: string | null;
   /** Other worktrees of its project its tool calls touched lately, the one it went to last first. Each goes when the turn ends or after a quiet spell there. Not stored: a restarted daemon starts with none. */
@@ -1985,6 +1987,9 @@ export type ViewRenderParams = {
   /** The whole tree. At most 1 MiB of JSON, 5,000 nodes and 32 levels; a bigger one is dropped and the view says it is too large. */
   tree: ViewNode;
 };
+
+/** The `walkthrough.mode` setting and a session's own choice: when the agent publishes a walkthrough (ADR 0062). */
+export type WalkthroughMode = "always" | "auto" | "never";
 
 /** A window's context as the daemon keeps it. */
 export type WindowState = {

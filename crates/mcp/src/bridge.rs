@@ -87,6 +87,10 @@ where
     // `skeleton.mode = never` takes the skeleton tools away.
     let mode = tools::skeleton_mode::sync(daemon.clone(), &options.session, registry.clone()).await;
     let mode = AbortOnDrop(tokio::spawn(mode));
+    // `walkthrough.mode = never` takes `publish_walkthrough` away.
+    let walkthrough_mode =
+        tools::walkthrough_mode::sync(daemon.clone(), &options.session, registry.clone()).await;
+    let walkthrough_mode = AbortOnDrop(tokio::spawn(walkthrough_mode));
     let server = EditorServer::new(
         registry,
         daemon.clone(),
@@ -111,6 +115,7 @@ where
     };
     drop(follow);
     drop(mode);
+    drop(walkthrough_mode);
     exit
 }
 

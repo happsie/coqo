@@ -2480,6 +2480,7 @@ fn chat_screenshots() {
         editor_tools_reason: None,
         terminal: None,
         skeleton_mode: None,
+        walkthrough_mode: None,
         mode: Some("default".into()),
         closed: false,
         created_at: at,
@@ -4700,6 +4701,34 @@ fn a_plan_approval_shows_the_plan_and_is_answered_like_a_permission() {
     assert_eq!(fixture.provider.outcomes(), [selected("reject")]);
 }
 
+/// The session menu's Walkthrough (#1152): a pick is the session's own
+/// choice, stored in the daemon.
+#[test]
+fn the_session_menu_sets_the_chats_own_walkthrough_mode() {
+    use coqo_protocol::methods::walkthroughs::WalkthroughMode;
+    let fixture = Fixture::new(ScriptedProvider::new());
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let _chat = ui.new_chat();
+    ui.wait_for("the session menu", |ui| ui.shows("chat-session"));
+    // The setting's default shows until the chat chooses.
+    assert_eq!(ui.listed()[0].walkthrough_mode, None);
+    ui.frame(|window, cx| window.click("chat-session", cx));
+    ui.frame(|window, cx| window.click("chat-menu-item-walkthrough", cx));
+    for mode in ["always", "auto", "never"] {
+        assert!(
+            ui.shows(&format!("chat-walkthrough-option-{mode}")),
+            "{mode}"
+        );
+    }
+    ui.frame(|window, cx| window.click(name("chat-walkthrough-option-always"), cx));
+    ui.wait_for("the choice in the daemon", |ui| {
+        ui.listed()[0].walkthrough_mode == Some(WalkthroughMode::Always)
+    });
+    assert!(!ui.shows("chat-menu"));
+    // The skeleton mode is its own choice.
+    assert_eq!(ui.listed()[0].skeleton_mode, None);
+}
+
 /// The "Skeleton" chip (#280): a pick is the session's own choice, stored
 /// in the daemon, and `always` starts a fresh chat in the agent's plan mode.
 #[test]
@@ -5191,6 +5220,7 @@ fn team_screenshots() {
                 editor_tools_reason: None,
                 terminal: None,
                 skeleton_mode: None,
+                walkthrough_mode: None,
                 mode: Some("default".into()),
                 closed: false,
                 created_at: 1,

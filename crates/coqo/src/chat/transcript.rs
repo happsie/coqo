@@ -305,6 +305,10 @@ pub enum Entry {
     /// state dot and a link to its chat, not the user's words. The agent's
     /// reply follows as usual.
     ChildNote(Box<ChildNote>),
+    /// The daemon asked for the walkthrough that walkthrough mode Always
+    /// wants (#1152): a system row, not the user's words. The agent's reply
+    /// follows as usual.
+    WalkthroughAsked,
     /// Where an agent turn starts: the provider and model line.
     TurnStart {
         turn: u64,
@@ -476,6 +480,11 @@ impl Transcript {
                     self.push(Entry::ChildNote(Box::new(note)), changes);
                 }
             }
+            // The daemon asked for the walkthrough `always` wants: one line.
+            SessionUpdate::UserMessage {
+                from: Some(PromptSource::WalkthroughReminder),
+                ..
+            } => self.push(Entry::WalkthroughAsked, changes),
             SessionUpdate::UserMessageChunk { content } => {
                 if let Some(Entry::User { content: blocks }) = self.entries.last_mut() {
                     blocks.push(content);
@@ -831,6 +840,7 @@ impl Transcript {
                     Entry::User { .. }
                         | Entry::Command { .. }
                         | Entry::ChildNote(_)
+                        | Entry::WalkthroughAsked
                         | Entry::TurnStart { .. }
                 )
             })
@@ -1139,6 +1149,27 @@ mod tests {
                 Entry::ChildNote(Box::new(notes[1].clone())),
             ]
         );
+        assert!(
+            !t.entries.iter().any(|e| matches!(e, Entry::User { .. })),
+            "no user bubble"
+        );
+        assert!(t.prompt_seqs.is_empty(), "not a prompt to fork or retry");
+    }
+
+    #[test]
+    fn a_walkthrough_reminder_is_a_row_not_a_prompt() {
+        let mut t = Transcript::default();
+        t.apply_all([
+            (
+                1,
+                SessionUpdate::UserMessage {
+                    content: vec![text("Coqo: walkthrough mode is Always…")],
+                    from: Some(PromptSource::WalkthroughReminder),
+                },
+            ),
+            (2, SessionUpdate::TurnStarted { turn: 1 }),
+        ]);
+        assert_eq!(t.entries[0], Entry::WalkthroughAsked);
         assert!(
             !t.entries.iter().any(|e| matches!(e, Entry::User { .. })),
             "no user bubble"

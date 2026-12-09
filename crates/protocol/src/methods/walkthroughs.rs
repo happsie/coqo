@@ -1047,6 +1047,89 @@ impl Topic for Changes {
     type Event = WalkthroughChange;
 }
 
+/// The `walkthrough.mode` setting and a session's own choice: when the
+/// agent publishes a walkthrough (ADR 0062).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum WalkthroughMode {
+    /// Every change gets a walkthrough: a turn that ends with files changed
+    /// since the session's last walkthrough is followed by one reminder
+    /// ([`PromptSource::WalkthroughReminder`](super::agents::PromptSource)).
+    /// Nothing is refused.
+    Always,
+    /// The agent decides.
+    #[default]
+    Auto,
+    /// No walkthroughs: `publish_walkthrough` is not offered.
+    Never,
+}
+
+impl WalkthroughMode {
+    /// Its name on the wire and in `settings.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::Auto => "auto",
+            Self::Never => "never",
+        }
+    }
+
+    /// The mode named `s`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "always" => Some(Self::Always),
+            "auto" => Some(Self::Auto),
+            "never" => Some(Self::Never),
+            _ => None,
+        }
+    }
+}
+
+/// Params of [`GetMode`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct WalkthroughModeParams {
+    /// The agent session.
+    pub session: SessionId,
+}
+
+/// Result of [`GetMode`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct WalkthroughModeResult {
+    /// The mode in effect: the session's own choice, else the setting's.
+    pub mode: WalkthroughMode,
+}
+
+/// `walkthroughs/mode`: the walkthrough mode in effect for a session. The
+/// `coqod mcp` bridge reads it to leave out `publish_walkthrough` under
+/// `never`.
+#[derive(Debug)]
+pub enum GetMode {}
+impl Method for GetMode {
+    const NAME: &'static str = "walkthroughs/mode";
+    type Params = WalkthroughModeParams;
+    type Result = WalkthroughModeResult;
+}
+
+/// Event of [`ModeChanged`]: some session's mode, or the setting, may have
+/// changed; ask again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct WalkthroughModeChanged {}
+
+/// `walkthroughs/modeChanged`: a session's walkthrough mode or the setting
+/// changed. Live only.
+#[derive(Debug)]
+pub enum ModeChanged {}
+impl Topic for ModeChanged {
+    const NAME: &'static str = "walkthroughs/modeChanged";
+    type Params = WalkthroughModeParams;
+    type Event = WalkthroughModeChanged;
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

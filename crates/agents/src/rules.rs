@@ -213,6 +213,12 @@ impl ToolFacts {
     }
 
     /// Fields the update has replace this call's.
+    /// Whether the call changes files: an edit, or anything that reports a
+    /// diff (a command that wrote files, #1106).
+    pub fn edits(&self) -> bool {
+        self.kind == Some(ToolKind::Edit) || !self.diff_paths.is_empty()
+    }
+
     pub fn apply(&mut self, update: &ToolCallUpdate) {
         if let Some(kind) = update.kind {
             self.kind = Some(kind);

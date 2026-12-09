@@ -4741,7 +4741,7 @@ export type PromptSource = "settings" | {
   /** One note per child, oldest first. */
   notes: Array<ChildNote>;
 };
-};
+} | "walkthrough_reminder";
 
 /** Result of `mods/proposal` and `mods/resolveProposal`. */
 export type ProposalDetail = {
@@ -6140,6 +6140,8 @@ export type SessionInfo = {
   toolUse?: Array<ToolUse>;
   /** Last change to this info, Unix milliseconds. */
   updatedAt: number;
+  /** The session's own walkthrough mode (`sessions/setWalkthroughMode`); absent means the `walkthrough.mode` setting applies. */
+  walkthroughMode?: WalkthroughMode | null;
   /** The workspace it belongs to, if any. */
   workspace?: string | null;
   /** Other worktrees of its project its tool calls touched lately, the one it went to last first. Each goes when the turn ends or after a quiet spell there. Not stored: a restarted daemon starts with none. */
@@ -6442,6 +6444,14 @@ export type SetTokenParams = {
   provider: string;
   /** The personal access token. */
   token: Secret;
+};
+
+/** Params of `sessions/setWalkthroughMode`. */
+export type SetWalkthroughModeParams = {
+  /** Its own walkthrough mode; absent clears it, so the `walkthrough.mode` setting applies again. */
+  mode?: WalkthroughMode | null;
+  /** The session. */
+  session: SessionId;
 };
 
 /** Params of `mods/clearSecretSetting`. */
@@ -7940,6 +7950,24 @@ export type WalkthroughLocation = {
   root: RootId;
 };
 
+/** The `walkthrough.mode` setting and a session's own choice: when the agent publishes a walkthrough (ADR 0062). */
+export type WalkthroughMode = "always" | "auto" | "never";
+
+/** Event of [`ModeChanged`]: some session's mode, or the setting, may have changed; ask again. */
+export type WalkthroughModeChanged = Record<string, unknown>;
+
+/** Params of [`GetMode`]. */
+export type WalkthroughModeParams = {
+  /** The agent session. */
+  session: SessionId;
+};
+
+/** Result of [`GetMode`]. */
+export type WalkthroughModeResult = {
+  /** The mode in effect: the session's own choice, else the setting's. */
+  mode: WalkthroughMode;
+};
+
 /** Params of [`Get`]. */
 export type WalkthroughParams = {
   /** The walkthrough. */
@@ -8384,6 +8412,8 @@ export interface Requests {
   "sessions/setMode": { params: SetModeParams; result: null };
   /** Set (or clear) a session's own skeleton mode: always, auto or never. (client→server) */
   "sessions/setSkeletonMode": { params: SetSkeletonModeParams; result: null };
+  /** Set (or clear) a session's own walkthrough mode: always, auto or never. (client→server) */
+  "sessions/setWalkthroughMode": { params: SetWalkthroughModeParams; result: null };
   /** Change one of a session's config options (model, effort, a toggle, …). (client→server) */
   "sessions/setConfigOption": { params: SetConfigOptionParams; result: null };
   /** The agent's status line, progress and claimed state (session tokens: own session). (client→server) */
@@ -8616,6 +8646,8 @@ export interface Requests {
   "walkthroughs/setStepState": { params: SetStepStateParams; result: WalkthroughSummary };
   /** An agent publishes a walkthrough; every problem of a bad draft is reported at once. (client→server) */
   "walkthroughs/create": { params: CreateParams3; result: Walkthrough };
+  /** The walkthrough mode in effect for a session: its own choice, else the walkthrough.mode setting. (client→server) */
+  "walkthroughs/mode": { params: WalkthroughModeParams; result: WalkthroughModeResult };
   /** A workspace's comment threads, anchors resolved now, with the changes seq. (client→server) */
   "threads/list": { params: ListParams6; result: ThreadList };
   /** One thread, anchors resolved now. (client→server) */
@@ -8828,6 +8860,8 @@ export interface Topics {
   "alerts/changes": { params: ChangesParams6; event: Alert };
   /** Walkthroughs published, updated or deleted (live only). */
   "walkthroughs/changes": { params: ChangesParams7; event: WalkthroughChange };
+  /** A session's walkthrough mode or the setting changed; ask again (live only). */
+  "walkthroughs/modeChanged": { params: WalkthroughModeParams; event: WalkthroughModeChanged };
   /** Threads whose state changed, as their latest state, and deleted ones (resumable). */
   "threads/changes": { params: ChangesParams8; event: ThreadEvent };
   /** Search a workspace: batches of files with matches as they are searched, then a summary; unsubscribe to cancel. */

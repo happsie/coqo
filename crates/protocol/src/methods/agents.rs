@@ -59,6 +59,7 @@ use serde_json::Value;
 use crate::method::{Method, Topic};
 use crate::methods::skeletons::SkeletonMode;
 use crate::methods::terminal::{TermSize, TerminalId};
+use crate::methods::walkthroughs::WalkthroughMode;
 
 // ---- ids ---------------------------------------------------------------------
 
@@ -1924,6 +1925,12 @@ pub enum PromptSource {
         /// One note per child, oldest first.
         notes: Vec<ChildNote>,
     },
+    /// The daemon asks for the walkthrough that walkthrough mode `always`
+    /// wants (ADR 0062): the turn ended with files changed since the
+    /// session's last walkthrough. Its turn is a normal one. The chat
+    /// shows a row saying so instead of the user's words, and it isn't
+    /// what `sessions/retry` sends.
+    WalkthroughReminder,
 }
 
 /// What the daemon tells a parent about one of its children
@@ -2014,6 +2021,10 @@ pub struct SessionInfo {
     /// means the `skeleton.mode` setting applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skeleton_mode: Option<SkeletonMode>,
+    /// The session's own walkthrough mode (`sessions/setWalkthroughMode`);
+    /// absent means the `walkthrough.mode` setting applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub walkthrough_mode: Option<WalkthroughMode>,
     /// Other worktrees of its project its tool calls touched lately, the
     /// one it went to last first. Each goes when the turn ends or after a quiet
     /// spell there. Not stored: a restarted daemon starts with none.
@@ -2459,6 +2470,29 @@ pub enum SetSkeletonMode {}
 impl Method for SetSkeletonMode {
     const NAME: &'static str = "sessions/setSkeletonMode";
     type Params = SetSkeletonModeParams;
+    type Result = ();
+}
+
+/// Params of `sessions/setWalkthroughMode`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SetWalkthroughModeParams {
+    /// The session.
+    pub session: SessionId,
+    /// Its own walkthrough mode; absent clears it, so the
+    /// `walkthrough.mode` setting applies again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<WalkthroughMode>,
+}
+
+/// `sessions/setWalkthroughMode`: the session's own walkthrough mode (the
+/// composer's Session menu), stored with the session.
+#[derive(Debug)]
+pub enum SetWalkthroughMode {}
+impl Method for SetWalkthroughMode {
+    const NAME: &'static str = "sessions/setWalkthroughMode";
+    type Params = SetWalkthroughModeParams;
     type Result = ();
 }
 

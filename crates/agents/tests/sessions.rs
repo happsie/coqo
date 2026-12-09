@@ -64,6 +64,15 @@ fn daemon_with(
     provider: &ScriptedProvider,
     skeleton_default: Option<coqo_agents::SkeletonDefault>,
 ) -> Daemon {
+    daemon_with_modes(store, provider, skeleton_default, None)
+}
+
+fn daemon_with_modes(
+    store: SessionStore,
+    provider: &ScriptedProvider,
+    skeleton_default: Option<coqo_agents::SkeletonDefault>,
+    walkthrough_default: Option<coqo_agents::WalkthroughDefault>,
+) -> Daemon {
     let info = AgentProviderInfo {
         id: "fake".parse().unwrap(),
         name: "Fake".into(),
@@ -77,6 +86,7 @@ fn daemon_with(
         effort_default: None,
         observer: None,
         skeleton_default,
+        walkthrough_default,
         mcp_servers: Some(Arc::new(|_: &SessionInfo| {
             vec![McpServer {
                 name: "coqo-editor".into(),
@@ -4213,5 +4223,235 @@ mod default_effort {
         assert_eq!(current(&snap, "effort"), ConfigValue::Value("low".into()));
         assert!(effort_sets(&second).is_empty());
         assert!(asked.lock().unwrap().is_empty(), "the setting is not read");
+    }
+}
+
+mod walkthrough_mode {
+    use super::*;
+    use coqo_agents::WALKTHROUGH_REMINDER;
+    use coqo_protocol::methods::walkthroughs::{
+        ScopeKind, StorageMode, WalkthroughId, WalkthroughMode, WalkthroughSummary,
+    };
+
+    fn setting(mode: WalkthroughMode) -> Option<coqo_agents::WalkthroughDefault> {
+        Some(Arc::new(move |_| mode))
+    }
+
+    fn memory() -> SessionStore {
+        SessionStore::open_in_memory().unwrap()
+    }
+
+    /// A finished edit of a file.
+    fn edited(id: &str) -> Step {
+        Step::Update(AgentUpdate::ToolCall(ToolCall {
+            id: ToolCallId(id.into()),
+            title: "Edit src/lib.rs".into(),
+            kind: ToolKind::Edit,
+            status: ToolCallStatus::Completed,
+            ..Default::default()
+        }))
+    }
+
+    fn stop() -> Step {
+        Step::Stop(StopReason::EndTurn)
+    }
+
+    fn reminder(u: &SessionUpdate) -> bool {
+        matches!(
+            u,
+            SessionUpdate::UserMessage {
+                from: Some(PromptSource::WalkthroughReminder),
+                ..
+            }
+        )
+    }
+
+    fn reminders(updates: &[Sequenced<SessionUpdate>]) -> usize {
+        updates.iter().filter(|u| reminder(&u.event)).count()
+    }
+
+    /// What the agent was prompted with, in order.
+    fn prompts(provider: &ScriptedProvider) -> Vec<Vec<ContentBlock>> {
+        provider
+            .calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                Call::Prompt(content) => Some(content),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn summary(session: &SessionId) -> WalkthroughSummary {
+        WalkthroughSummary {
+            id: WalkthroughId("a-change-0001".into()),
+            workspace: coqo_protocol::methods::workspace::WorkspaceId("ws-1".into()),
+            session: session.clone(),
+            title: "A change".into(),
+            scope: ScopeKind::Worktree,
+            steps: 2,
+            understood: 0,
+            questions: 0,
+            start: None,
+            storage: StorageMode::Local,
+            coverage: None,
+            created_at: 1,
+            revision: 0,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn always_asks_for_the_walkthrough_of_a_change_once() {
+        let provider = ScriptedProvider::new()
+            .turn([edited("t1"), chunk("Done"), stop()])
+            .turn([chunk("Nothing to walk through"), stop()])
+            .turn([chunk("ok"), stop()])
+            .turn([chunk("ok"), stop()]);
+        // The setting decides for a session with no choice of its own.
+        let d = daemon_with_modes(memory(), &provider, None, setting(WalkthroughMode::Always));
+        let client = d.connect().await;
+        let id = create(&client).await.id;
+        let mut sub = subscribe(&client, &id, Some(0)).await;
+
+        // The turn changed a file and published nothing: Coqo asks, as the
+        // session's next turn.
+        prompt(&client, &id, "Change it").await.unwrap();
+        until(&mut sub, reminder).await;
+        until(&mut sub, turn_ended).await;
+        assert_eq!(
+            prompts(&provider),
+            [vec![text("Change it")], vec![text(WALKTHROUGH_REMINDER)]]
+        );
+
+        // It asked about that change: turns that change nothing more are
+        // not followed by another reminder.
+        prompt(&client, &id, "More").await.unwrap();
+        let more = until(&mut sub, turn_ended).await;
+        prompt(&client, &id, "Last").await.unwrap();
+        let last = until(&mut sub, turn_ended).await;
+        assert_eq!(reminders(&more) + reminders(&last), 0);
+        assert_eq!(prompts(&provider).len(), 4);
+        // The reminder is not what Retry sends.
+        d.manager.retry(&id).await.unwrap();
+        until(&mut sub, turn_ended).await;
+        assert_eq!(prompts(&provider).last(), Some(&vec![text("Last")]));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_published_walkthrough_or_another_mode_needs_no_reminder() {
+        // `auto` (the default) never asks.
+        let provider = ScriptedProvider::new()
+            .turn([edited("t1"), stop()])
+            .turn([chunk("ok"), stop()]);
+        let d = daemon(memory(), &provider);
+        let client = d.connect().await;
+        let id = create(&client).await.id;
+        let mut sub = subscribe(&client, &id, Some(0)).await;
+        prompt(&client, &id, "Change it").await.unwrap();
+        let first = until(&mut sub, turn_ended).await;
+        prompt(&client, &id, "Next").await.unwrap();
+        let second = until(&mut sub, turn_ended).await;
+        assert_eq!(reminders(&first) + reminders(&second), 0);
+        assert_eq!(prompts(&provider).len(), 2);
+
+        // `always`, and the agent published its walkthrough in the turn.
+        let gate = Arc::new(Notify::new());
+        let provider = ScriptedProvider::new()
+            .turn([edited("t1"), Step::Wait(gate.clone()), stop()])
+            .turn([chunk("ok"), stop()]);
+        let d = daemon(memory(), &provider);
+        let client = d.connect().await;
+        let id = create(&client).await.id;
+        client
+            .request::<SetWalkthroughMode>(SetWalkthroughModeParams {
+                session: id.clone(),
+                mode: Some(WalkthroughMode::Always),
+            })
+            .await
+            .unwrap();
+        let mut sub = subscribe(&client, &id, Some(0)).await;
+        prompt(&client, &id, "Change it").await.unwrap();
+        until(&mut sub, |u| matches!(u, SessionUpdate::ToolCall(_))).await;
+        d.manager.record_walkthrough(&id, summary(&id)).unwrap();
+        gate.notify_one();
+        let first = until(&mut sub, turn_ended).await;
+        prompt(&client, &id, "Next").await.unwrap();
+        let second = until(&mut sub, turn_ended).await;
+        assert_eq!(reminders(&first) + reminders(&second), 0);
+        assert_eq!(prompts(&provider).len(), 2);
+
+        // `always`, and the turn changed nothing.
+        let provider = ScriptedProvider::new()
+            .turn([chunk("Just an answer"), stop()])
+            .turn([chunk("ok"), stop()]);
+        let d = daemon_with_modes(memory(), &provider, None, setting(WalkthroughMode::Always));
+        let client = d.connect().await;
+        let id = create(&client).await.id;
+        let mut sub = subscribe(&client, &id, Some(0)).await;
+        prompt(&client, &id, "Why?").await.unwrap();
+        let first = until(&mut sub, turn_ended).await;
+        prompt(&client, &id, "Next").await.unwrap();
+        let second = until(&mut sub, turn_ended).await;
+        assert_eq!(reminders(&first) + reminders(&second), 0);
+        assert_eq!(prompts(&provider).len(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_mode_is_the_sessions_own_else_the_settings_and_is_stored() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("coqo.db");
+        let provider = ScriptedProvider::new();
+        let id = {
+            let d = daemon_with_modes(
+                SessionStore::open(&db).unwrap(),
+                &provider,
+                None,
+                setting(WalkthroughMode::Never),
+            );
+            let client = d.connect().await;
+            let info = create(&client).await;
+            assert_eq!(info.walkthrough_mode, None);
+            assert_eq!(
+                d.manager.walkthrough_mode(&info.id).unwrap(),
+                WalkthroughMode::Never,
+                "the setting's"
+            );
+            let set = |mode| {
+                client.request::<SetWalkthroughMode>(SetWalkthroughModeParams {
+                    session: info.id.clone(),
+                    mode,
+                })
+            };
+            set(Some(WalkthroughMode::Always)).await.unwrap();
+            assert_eq!(
+                snapshot(&client, &info.id).await.info.walkthrough_mode,
+                Some(WalkthroughMode::Always)
+            );
+            assert_eq!(
+                d.manager.walkthrough_mode(&info.id).unwrap(),
+                WalkthroughMode::Always
+            );
+            // Clearing it gives the setting back.
+            set(None).await.unwrap();
+            assert_eq!(
+                d.manager.walkthrough_mode(&info.id).unwrap(),
+                WalkthroughMode::Never
+            );
+            set(Some(WalkthroughMode::Always)).await.unwrap();
+            info.id
+        };
+
+        // The session's own choice survives a restart; without a setting,
+        // other sessions are `auto`.
+        let d = daemon(SessionStore::open(&db).unwrap(), &provider);
+        assert_eq!(
+            d.manager.walkthrough_mode(&id).unwrap(),
+            WalkthroughMode::Always
+        );
+        let other = create(&d.connect().await).await.id;
+        assert_eq!(
+            d.manager.walkthrough_mode(&other).unwrap(),
+            WalkthroughMode::Auto
+        );
     }
 }

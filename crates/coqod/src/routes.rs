@@ -36,6 +36,7 @@ use crate::skeletons::{self, SkeletonService};
 use crate::symbols::{self, SymbolService};
 use crate::syntax::{self, SyntaxService};
 use crate::threads::{self, ThreadService};
+use crate::walkthrough_mode::{self, WalkthroughModes};
 use crate::walkthroughs::{self, WalkthroughService};
 use crate::workspace::{self, WorkspaceService};
 use crate::{
@@ -223,11 +224,16 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         &signals,
         skeleton_mode::default_source(Arc::clone(&settings_service)),
         agents::effort_source(Arc::clone(&settings_service)),
+        walkthrough_mode::default_source(Arc::clone(&settings_service)),
     )?;
     let router = agents::register(router, sessions.clone());
     let router = skeleton_mode::register(
         router,
         SkeletonModes::new(sessions.clone(), &settings_service, ctx.shutdown.clone()),
+    );
+    let router = walkthrough_mode::register(
+        router,
+        WalkthroughModes::new(sessions.clone(), &settings_service, ctx.shutdown.clone()),
     );
     let git_service = GitService::new(Arc::clone(&workspaces), ctx.registries.clone());
     let router = git::register(router, Arc::clone(&git_service));
