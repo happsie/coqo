@@ -70,6 +70,8 @@ const SESSION_ROUTES: &[(&str, AccessKind)] = &[
     ("syntax/outline", AccessKind::Check),
     ("syntax/symbols", AccessKind::Check),
     ("walkthroughs/create", AccessKind::Check),
+    ("walkthroughs/mode", AccessKind::Check),
+    ("walkthroughs/modeChanged", AccessKind::Check),
     ("workspace/events", AccessKind::Check),
     ("workspace/get", AccessKind::Workspace),
     ("workspace/getState", AccessKind::Workspace),
@@ -439,6 +441,16 @@ fn probes(
         ),
         (
             "skeletons/modeChanged",
+            RouteKind::Topic,
+            json!({ "session": session }),
+        ),
+        (
+            "walkthroughs/mode",
+            RouteKind::Method,
+            json!({ "session": session }),
+        ),
+        (
+            "walkthroughs/modeChanged",
             RouteKind::Topic,
             json!({ "session": session }),
         ),
