@@ -1168,6 +1168,7 @@ impl CardBackend for ReviewState {
             .any(|c| c.pending && c.author == Author::User);
         ThreadView {
             folded,
+            outdated_fold: false,
             stale,
             border: if has_pending {
                 p.sand.alpha(0.5)

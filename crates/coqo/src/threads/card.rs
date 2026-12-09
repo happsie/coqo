@@ -11,7 +11,7 @@
 //! - **Labels:** "line 19", "lines 3–4", "file" ([`lines_label`]); a
 //!   comment's first line, cut short ([`first_line`]).
 //! - **Elements:** the gutter marker ([`marker`], [`marker_color`]), a
-//!   resolved thread folded to one line ([`resolved_row`]), the code an
+//!   resolved thread folded to one line ([`resolved_row_marked`]), the code an
 //!   outdated thread was written on ([`stale_code`]), the cards' small
 //!   buttons ([`flat`], [`raised_button`], [`go_button`]), text fields
 //!   ([`field_box`]), avatars ([`avatar`]) and errors ([`error_line`]).
@@ -235,16 +235,35 @@ pub fn marker(id: ElementId, color: Hsla, cx: &App) -> Stateful<Div> {
         .child(icon(Icon::MessageCircle, px(12.), color))
 }
 
-/// A resolved thread folded to one line: a check, `summary` ("Resolved ·
-/// \"…\""), and `show`, the button that opens it. The caller adds
-/// `test_support`.
-pub fn resolved_row(
+/// What marks a folded thread's line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FoldMark {
+    /// An outdated thread: a sand dot instead of the resolved check.
+    Outdated,
+}
+
+/// A folded thread on one line: a mark (`None`: the resolved check),
+/// `summary` ("Resolved · \"…\""), and `show`, the button that opens it. The
+/// caller adds `test_support`.
+pub fn resolved_row_marked(
     id: impl Into<ElementId>,
     summary: String,
     show: impl IntoElement,
+    mark: Option<FoldMark>,
     cx: &App,
 ) -> Stateful<Div> {
     let p = &cx.tokens().palette;
+    let mark = match mark {
+        None => div()
+            .font_weight(FontWeight::BOLD)
+            .text_color(p.sage.hsla())
+            .child("✓"),
+        Some(FoldMark::Outdated) => div()
+            .size(px(7.))
+            .flex_none()
+            .rounded_full()
+            .bg(p.sand.hsla()),
+    };
     div()
         .id(id)
         .mx(px(14.))
@@ -258,12 +277,7 @@ pub fn resolved_row(
         .gap(px(10.))
         .text_size(px(12.5))
         .text_color(p.text_muted.hsla())
-        .child(
-            div()
-                .font_weight(FontWeight::BOLD)
-                .text_color(p.sage.hsla())
-                .child("✓"),
-        )
+        .child(mark)
         .child(div().flex_1().min_w_0().truncate().child(summary))
         .child(show)
 }
