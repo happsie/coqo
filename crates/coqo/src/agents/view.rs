@@ -19,7 +19,7 @@ use coqo_protocol::{
     },
 };
 use coqo_ui::{
-    ActiveTokens as _, Appearance, Rgb,
+    ActiveTokens as _, Rgb,
     dock::{AnyTab, TabItem},
     gpui::{
         AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, FocusHandle,
@@ -642,23 +642,15 @@ impl TabItem for AgentsTab {
 
 // ---- rendering --------------------------------------------------------------------
 
-/// The colours of a state's badge: fill and text.
-fn badge_colors(state: AgentState, cx: &App) -> (Rgb, Rgb) {
-    let t = cx.tokens();
-    let p = &t.palette;
-    let on_accent = if t.appearance == Appearance::Light {
-        p.panel_raised
-    } else {
-        p.ground
-    };
+/// The colour of a state's dot. The state's name is in the row's tooltip.
+fn dot_color(state: AgentState, cx: &App) -> Rgb {
+    let p = &cx.tokens().palette;
     match group(state) {
-        Group::NeedsYou => (p.sand, on_accent),
-        Group::Error => (p.rose, on_accent),
-        Group::Working => (p.surface.mix(p.blue, 0.16), p.text.mix(p.blue, 0.45)),
-        Group::Done if state == AgentState::Done => {
-            (p.surface.mix(p.sage, 0.16), p.text.mix(p.sage, 0.45))
-        }
-        Group::Done => (p.surface_strong, p.text_muted),
+        Group::NeedsYou => p.sand,
+        Group::Error => p.rose,
+        Group::Working => p.blue,
+        Group::Done if state == AgentState::Done => p.sage,
+        Group::Done => p.text_subtle,
     }
 }
 
@@ -666,11 +658,11 @@ fn button(id: (&'static str, usize), label: &'static str, cx: &App) -> Stateful<
     raised(div(), cx)
         .id(id)
         .flex_none()
-        .px(px(14.))
-        .py(px(7.))
-        .rounded(px(10.))
+        .px(px(10.))
+        .py(px(2.))
+        .rounded(px(7.))
         .cursor_pointer()
-        .text_size(px(12.5))
+        .text_size(cx.tokens().metrics.text_xs)
         .text_color(cx.tokens().palette.text.hsla())
         .child(label)
 }
@@ -682,9 +674,9 @@ fn sand_button(id: (&'static str, usize), label: &'static str, cx: &App) -> Stat
     div()
         .id(id)
         .flex_none()
-        .px(px(14.))
-        .py(px(7.))
-        .rounded(px(10.))
+        .px(px(10.))
+        .py(px(2.))
+        .rounded(px(7.))
         .cursor_pointer()
         .bg(coqo_ui::gpui::linear_gradient(
             180.,
@@ -695,7 +687,7 @@ fn sand_button(id: (&'static str, usize), label: &'static str, cx: &App) -> Stat
         .border_color(base.mix(p.sand, 0.3).hsla())
         .text_color(p.sand.mix(p.text, 0.45).hsla())
         .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(12.5))
+        .text_size(cx.tokens().metrics.text_xs)
         .child(label)
 }
 
@@ -710,14 +702,14 @@ fn icon_button(
     div()
         .id(id)
         .flex_none()
-        .p(px(6.))
-        .rounded(px(8.))
+        .p(px(4.))
+        .rounded(px(6.))
         .cursor_pointer()
         .when(!selected, |b| {
             b.invisible().group_hover(group_name, |s| s.visible())
         })
         .hover(|s| s.bg(p.surface_selected.hsla()))
-        .child(icon(glyph, px(13.), p.text_subtle.hsla()))
+        .child(icon(glyph, px(12.), p.text_subtle.hsla()))
 }
 
 impl AgentsTab {
@@ -785,6 +777,9 @@ impl AgentsTab {
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let selected = self.selected.as_ref() == Some(&info.id);
         let g = group(info.state);
+        // Only a row that needs the user (or failed) is tinted; the rest
+        // sit on the panel with a hover.
+        let tinted = matches!(g, Group::NeedsYou | Group::Error);
         let (fill, ring) = match g {
             Group::NeedsYou => (
                 p.panel_raised.mix(p.sand, 0.06),
@@ -796,7 +791,7 @@ impl AgentsTab {
             ),
             _ => (p.surface, p.surface),
         };
-        let (badge_bg, badge_fg) = badge_colors(info.state, cx);
+        let dot = dot_color(info.state, cx);
         let question = info.workspace.clone().and_then(|w| {
             let store = self.stores.get(&WorkspaceId(w))?;
             questions_of(store.read(cx), &info.id)
@@ -827,7 +822,7 @@ impl AgentsTab {
         }
         let group_name: SharedString = format!("agents-row-{ix}").into();
 
-        let mut actions = div().flex().items_center().gap(px(6.));
+        let mut actions = div().flex().flex_none().items_center().gap(px(4.));
         let id = info.id.clone();
         match info.state {
             AgentState::NeedsInput => {
@@ -859,11 +854,11 @@ impl AgentsTab {
                             .id(("agents-primary", ix))
                             .test_support()
                             .flex_none()
-                            .px(px(14.))
-                            .py(px(7.))
-                            .rounded(px(10.))
+                            .px(px(10.))
+                            .py(px(2.))
+                            .rounded(px(7.))
                             .cursor_pointer()
-                            .text_size(px(12.5))
+                            .text_size(m.text_xs)
                             .child("Allow once")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -898,6 +893,7 @@ impl AgentsTab {
                     "Open chat"
                 };
                 let row = info.clone();
+                // The row's primary action stays visible (never hover-only).
                 actions = actions.child(
                     button(("agents-primary", ix), label, cx)
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -973,115 +969,115 @@ impl AgentsTab {
             }
             _ => meta(info, &self.provider(&info.provider), now),
         };
+        // Everything the line has no room for.
+        let mut tip = vec![
+            format!("{} · {}{}", badge(info.state), title(info), place),
+            format!("{}{}", text, code.clone().unwrap_or_default()),
+        ];
+        tip.extend(chips);
+        tip.push(meta.clone());
+        let tip = SharedString::from(
+            tip.into_iter()
+                .filter(|l| !l.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
         div()
             .id(("agents-row", ix))
             .test_support()
             .group(group_name)
             .flex()
-            .flex_wrap()
             .items_center()
-            .gap(px(14.))
-            .px(px(16.))
-            .py(px(14.))
-            .rounded(px(14.))
-            .bg(fill.hsla())
+            .gap(px(10.))
+            .h(px(30.))
+            .px(px(10.))
+            .rounded(px(8.))
+            .when(tinted, |d| d.bg(fill.hsla()))
             .border_1()
-            .border_color(if selected { p.blue } else { ring }.hsla())
+            .border_color(
+                if selected {
+                    p.blue
+                } else if tinted {
+                    ring
+                } else {
+                    p.panel
+                }
+                .hsla(),
+            )
+            .when(!tinted, |d| d.hover(|s| s.bg(p.surface_selected.hsla())))
             .cursor_pointer()
+            .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open(&row, AgentTarget::Chat(row.id.clone()), window, cx);
             }))
+            .child(div().size(px(8.)).flex_none().rounded_full().bg(dot.hsla()))
             .child(
                 div()
+                    .flex()
                     .flex_none()
-                    .px(px(9.))
-                    .py(px(4.))
-                    .rounded(px(8.))
-                    .bg(badge_bg.hsla())
-                    .text_color(badge_fg.hsla())
-                    .text_size(px(10.5))
-                    .font_weight(FontWeight::BOLD)
-                    .child(badge(info.state)),
+                    .max_w(px(300.))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(title(info)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .truncate()
+                            .text_color(p.text_muted.hsla())
+                            .child(place),
+                    ),
             )
             .child(
                 div()
+                    .id(("agents-detail", ix))
+                    .test_support()
                     .flex_1()
-                    .min_w(px(280.))
                     .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .flex()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate()
-                                    .child(title(info)),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_color(p.text_muted.hsla())
-                                    .child(place),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id(("agents-detail", ix))
-                            .test_support()
-                            .flex()
-                            .min_w_0()
-                            .text_size(px(12.5))
-                            .text_color(p.text_muted.hsla())
-                            .when(!text.is_empty() && skeleton.is_none(), |d| {
-                                d.child(div().truncate().child(text.clone()))
-                            })
-                            .when_some(skeleton.as_ref(), |d, s| {
-                                let id = s.id.clone();
-                                let row = info.clone();
-                                d.child(
-                                    div()
-                                        .id(("agents-skeleton-link", ix))
-                                        .test_support()
-                                        .truncate()
-                                        .cursor_pointer()
-                                        .text_color(p.blue.hsla())
-                                        .hover(|d| d.underline())
-                                        .child(text.clone())
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            let target = AgentTarget::Skeleton {
-                                                session: row.id.clone(),
-                                                skeleton: id.clone(),
-                                            };
-                                            this.open(&row, target, window, cx);
-                                        })),
-                                )
-                            })
-                            .children(code.map(|code| {
-                                div()
-                                    .truncate()
-                                    .font_family(m.font_mono.clone())
-                                    .text_size(px(12.))
-                                    .text_color(p.text.hsla())
-                                    .child(code)
-                            })),
-                    )
-                    .when(!chips.is_empty(), |d| {
+                    .min_w_0()
+                    .text_size(m.text_sm)
+                    .text_color(p.text_muted.hsla())
+                    .when(!text.is_empty() && skeleton.is_none(), |d| {
+                        d.child(div().truncate().child(text.clone()))
+                    })
+                    .when_some(skeleton.as_ref(), |d, s| {
+                        let id = s.id.clone();
+                        let row = info.clone();
                         d.child(
                             div()
-                                .text_size(m.text_xs)
-                                .text_color(p.text_subtle.hsla())
-                                .child(chips.join(" · ")),
+                                .id(("agents-skeleton-link", ix))
+                                .test_support()
+                                .truncate()
+                                .cursor_pointer()
+                                .text_color(p.blue.hsla())
+                                .hover(|d| d.underline())
+                                .child(text.clone())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    let target = AgentTarget::Skeleton {
+                                        session: row.id.clone(),
+                                        skeleton: id.clone(),
+                                    };
+                                    this.open(&row, target, window, cx);
+                                })),
                         )
-                    }),
+                    })
+                    .children(code.map(|code| {
+                        div()
+                            .truncate()
+                            .font_family(m.font_mono.clone())
+                            .text_size(m.text_xs)
+                            .text_color(p.text.hsla())
+                            .child(code)
+                    })),
             )
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(12.))
+                    .text_size(m.text_xs)
                     .text_color(p.text_muted.hsla())
                     .child(meta),
             )
@@ -1185,15 +1181,15 @@ impl Render for AgentsTab {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(6.))
             .p(px(16.))
             .text_size(m.text_md)
             .text_color(p.text.hsla())
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .items_end()
+                    .items_center()
+                    .h(px(36.))
                     .gap(px(12.))
                     .child(
                         div()
@@ -1218,7 +1214,7 @@ impl Render for AgentsTab {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .gap(px(10.))
+                    .gap(px(2.))
                     .overflow_y_scroll()
                     .children(cards)
                     .children(empty),
