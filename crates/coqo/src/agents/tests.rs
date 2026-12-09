@@ -47,7 +47,7 @@ use tokio::sync::Notify;
 use super::{
     KIND,
     away::{self, Away, MemoryLastSeen, Presence},
-    view::AgentsTab,
+    view::{AgentsTab, Filter},
 };
 use crate::{
     alerts::now_ms,
@@ -492,6 +492,57 @@ fn the_overview_groups_sessions_of_every_workspace_and_leads_to_them() {
         let height = ui.frame(|window, _| window.find(("agents-row", ix)).bounds().size.height);
         assert!(height <= px(32.), "row {ix} is {height:?} high");
     }
+    // The header's filter: every session is in exactly one of the three
+    // groups, failed ones under Needs you; the filter is view state only.
+    let tab = ui.overview().unwrap();
+    for (segment, filter, want) in [
+        (1usize, Filter::NeedsYou, vec![&perm, &asks, &fail]),
+        (2, Filter::Working, vec![&work]),
+        (3, Filter::Done, vec![&done]),
+        (0, Filter::All, vec![&perm, &asks, &fail, &work, &done]),
+    ] {
+        ui.click(("agents-filter", segment));
+        ui.wait_for("the filter", |ui| {
+            ui.cx.read(|cx| tab.read(cx).filter()) == filter
+        });
+        let want: Vec<SessionId> = want.into_iter().cloned().collect();
+        ui.wait_for("the filtered rows", |ui| ui.rows() == want);
+    }
+
+    // At 900x600 the header row and the rows stay inside the tab.
+    ui.frame(|window, _| window.resize(size(px(900.), px(600.))));
+    ui.wait_for("the small window", |ui| ui.shows(("agents-row", 4usize)));
+    ui.frame(|window, _| {
+        let tab = window
+            .find(ElementId::Name("agents-overview".into()))
+            .bounds();
+        let filter = window
+            .find(ElementId::Name("agents-filter".into()))
+            .bounds();
+        let facts = window.find(ElementId::Name("agents-facts".into())).bounds();
+        assert!(
+            filter.right() <= facts.left() + px(1.),
+            "{filter:?} / {facts:?}"
+        );
+        assert!(filter.left() >= tab.left() && facts.right() <= tab.right() + px(1.));
+        assert_eq!(
+            filter.top(),
+            filter.top().min(facts.top()),
+            "one header row"
+        );
+        let mut above = tab.top();
+        for ix in 0..5usize {
+            let row = window.find(("agents-row", ix)).bounds();
+            assert!(
+                row.left() >= tab.left() && row.right() <= tab.right() + px(1.),
+                "row {ix} {row:?} leaves the tab {tab:?}"
+            );
+            assert!(row.top() >= above, "row {ix} overlaps the one above");
+            above = row.bottom();
+        }
+        assert!(above <= tab.bottom(), "the rows leave the window");
+    });
+    ui.frame(|window, _| window.resize(size(px(1440.), px(900.))));
     // The question is counted, and the permission request offers Allow.
     let tab = ui.overview().unwrap();
     ui.wait_for("the permission request", |ui| {
@@ -812,7 +863,7 @@ fn a_done_session_that_published_a_walkthrough_offers_it() {
     );
 
     // Without a walkthrough: **Open chat**.
-    ui.click(("agents-primary", 1usize));
+    ui.click(("agents-row", 1usize));
     ui.wait_for("its chat", |ui| ui.chat_sessions() == [plain.clone()]);
 
     // **Walkthrough**: the window switches to B and opens the player.
