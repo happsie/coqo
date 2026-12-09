@@ -48,6 +48,9 @@ Each entry lists what changes. Everything not listed stays as it is.
 - The session panel gets a one-line summary bar across the top of the chat: plan progress, criteria met, changed files with their counts, and **Review diff**. The bar opens and closes the panel; every card in the panel stays.
 - A tool call is one line (what, and its result on the right) and opens in place as today.
 - A walkthrough in the transcript is one line: title, step count, coverage, and it opens the walkthrough.
+- Uncovered hunks never get a standing banner, in the transcript or in the player. The coverage chip turns rose and opens a floating list of the uncovered hunks with the action that asks the agent to explain them.
+- The session panel starts open, as before; the summary bar's toggle and the saved choice decide after that.
+- A charge on an API key stays visible beside the context meter.
 - A permission request stays a card (it needs a decision), with the tool and target on one line, the preview, and one row of buttons.
 - Composer footer: one row. Agent, model and effort read as one compact control group; mode, walkthrough mode and skeleton mode keep their controls; context use is the ring with the numbers in its tooltip; plan and billing text move to tooltips.
 
