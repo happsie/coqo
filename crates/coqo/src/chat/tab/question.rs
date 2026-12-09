@@ -29,10 +29,13 @@
 
 use std::collections::HashMap;
 
-use coqo_protocol::methods::agents::{
-    AgentQuestion, AgentQuestionKind, ContentBlock, PermissionOutcome, PermissionRequest,
-    PermissionRequestId, Prompt, PromptParams, QuestionAnswer, RespondPermission,
-    RespondPermissionParams,
+use coqo_protocol::methods::{
+    agents::{
+        AgentQuestion, AgentQuestionKind, ContentBlock, PermissionOutcome, PermissionRequest,
+        PermissionRequestId, Prompt, PromptParams, QuestionAnswer, RespondPermission,
+        RespondPermissionParams,
+    },
+    questions::QuestionId,
 };
 use coqo_ui::{
     ActiveTokens as _,
@@ -47,9 +50,12 @@ use coqo_ui::{
 };
 
 use super::ChatTab;
-use crate::chat::{
-    NextAnswer, PickAnswer, PreviousAnswer, SendAnswers, SkipQuestions, ToggleAnswer,
-    transcript::Entry,
+use crate::{
+    chat::{
+        NextAnswer, PickAnswer, PreviousAnswer, SendAnswers, SkipQuestions, ToggleAnswer,
+        transcript::Entry,
+    },
+    questions::{OpenQuestion, questions_for},
 };
 
 /// Lines of an option's preview shown at most.
@@ -671,7 +677,6 @@ impl ChatTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let _ = window;
         let Some(ix) = self.transcript.permission_index(id) else {
             return;
         };
@@ -735,9 +740,45 @@ impl ChatTab {
         if let Some(form) = self.questions.forms.get_mut(&id) {
             form.sent = true;
         }
-        self.questions.focus_next = Some(QuestionFocus::Composer);
+        // The last chat question: the agent may still wait on questions it
+        // pinned to code, so show the first of those (#1146).
+        match self.code_question_after(id, cx) {
+            Some(question) => {
+                self.questions.focus_next = None;
+                window.dispatch_action(Box::new(OpenQuestion { id: question.0 }), cx);
+            }
+            None => self.questions.focus_next = Some(QuestionFocus::Composer),
+        }
         self.remeasure_question(id);
         cx.notify();
+    }
+
+    /// The first question this session's agent pinned to code and still
+    /// waits on (in F8's order), once chat question `answered` was the last
+    /// one waiting in the chat.
+    fn code_question_after(
+        &self,
+        answered: PermissionRequestId,
+        cx: &mut Context<Self>,
+    ) -> Option<QuestionId> {
+        let another = self.transcript.entries.iter().any(|e| {
+            matches!(
+                e,
+                Entry::Permission { request, outcome: None, .. }
+                    if request.is_question() && request.id != answered
+            )
+        });
+        if another {
+            return None;
+        }
+        let workspace = self.workspace(cx)?.id;
+        let store = questions_for(&workspace, cx)?;
+        let store = store.read(cx);
+        store.navigation().into_iter().map(|n| n.id).find(|id| {
+            store.get(*id).is_some_and(|q| {
+                q.session == self.session && q.author.is_agent() && q.kind.is_question()
+            })
+        })
     }
 
     /// Sending card `id`'s answer failed: let it be answered again.

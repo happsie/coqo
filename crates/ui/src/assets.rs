@@ -65,6 +65,7 @@ icons!(
     "lock",
     "pin",
     "list-tree",
+    "list-end",
     "git-pull-request",
     "box",
     "square-function",
