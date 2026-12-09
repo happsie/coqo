@@ -2718,6 +2718,8 @@ fn chat_screenshots() {
         ("question-light", Appearance::Light, false),
         ("plan-dark", Appearance::Dark, false),
         ("plan-light", Appearance::Light, false),
+        ("coverage-dark", Appearance::Dark, false),
+        ("coverage-light", Appearance::Light, false),
     ];
     // A chat where the agent asks with its own tool (AskUserQuestion), or
     // asks to approve its plan (ExitPlanMode).
@@ -2891,6 +2893,7 @@ fn chat_screenshots() {
         }
         let settings = name.starts_with("settings");
         let session_menu = name.starts_with("session");
+        let coverage = name.starts_with("coverage");
         let (ended, history) = (name == "ended-dark", name == "history-light");
         if ended || history {
             updates = short(ended);
@@ -2995,6 +2998,9 @@ fn chat_screenshots() {
                     }
                     if session_menu {
                         chat.set_preview_session_menu();
+                    }
+                    if coverage {
+                        chat.set_preview_coverage_open();
                     }
                     if composing {
                         // An @-mention chip, and the popover for `@ship`.
@@ -3537,24 +3543,76 @@ fn uncovered_hunks_are_flagged_and_open_their_lines() {
         .unwrap();
     assert_eq!(super::tab::coverage_label(&coverage), "Coverage 7/9 hunks");
     let hunk = |k: usize| SharedString::from(format!("chat-walkthrough-hunk-{card}-{k}"));
+    let chip = ("chat-walkthrough-coverage-chip", card);
+    // No standing banner: the rose chip holds the uncovered hunks.
     ui.frame(|window, _| {
+        assert!(window.try_find(chip).is_some(), "the rose chip");
         assert!(
             window
                 .try_find(("chat-walkthrough-coverage", card))
-                .is_some()
+                .is_none(),
+            "no banner until the chip is opened"
         );
+        assert!(window.try_find(hunk(0)).is_none());
         assert!(
             window
                 .try_find(("chat-walkthrough-coverage-row", 0usize))
                 .is_some()
         );
-        assert!(window.try_find(hunk(1)).is_some());
         assert!(window.try_find("chat-walkthrough-row-hunk-0-0").is_some());
+    });
+    let open_list = |ui: &mut Ui| {
+        ui.frame(|window, cx| window.click(chip, cx));
+        ui.cx.run_until_parked();
+    };
+    open_list(&mut ui);
+    ui.frame(|window, _| {
+        let list = window.find(("chat-walkthrough-coverage", card)).bounds();
+        let under = window.find(chip).bounds();
+        assert!(list.top() >= under.bottom(), "it floats under the chip");
+        assert!(
+            list.right() <= under.right() + px(1.),
+            "aligned to the chip"
+        );
+        assert!(window.try_find(hunk(0)).is_some());
+        assert!(window.try_find(hunk(1)).is_some());
+        assert!(window.try_find(("chat-walkthrough-ask", card)).is_some());
+    });
+    // The chip did not open the player.
+    let dock = ui.cx.read(|cx| ui.shell.read(cx).dock().clone());
+    let player = crate::walkthrough::player::key(&summary.id);
+    let player_open = |ui: &mut Ui| {
+        ui.cx.read(|cx| {
+            dock.read(cx)
+                .find_tab(crate::walkthrough::player::KIND, &player, cx)
+                .is_some()
+        })
+    };
+    assert!(
+        !player_open(&mut ui),
+        "the chip opens its list, not the player"
+    );
+    // The chip closes it again, and so does a click elsewhere.
+    open_list(&mut ui);
+    assert!(ui.cx.read(|cx| chat.read(cx).coverage_open()).is_none());
+    open_list(&mut ui);
+    assert_eq!(ui.cx.read(|cx| chat.read(cx).coverage_open()), Some(card));
+    ui.frame(|window, cx| window.click("chat-composer", cx));
+    ui.cx.run_until_parked();
+    assert!(ui.cx.read(|cx| chat.read(cx).coverage_open()).is_none());
+    ui.frame(|window, _| {
+        assert!(
+            window
+                .try_find(("chat-walkthrough-coverage", card))
+                .is_none()
+        );
     });
 
     // "Ask … to explain it" during a turn: the request waits in the
-    // composer for the user to send.
+    // composer for the user to send, and the list closes.
+    open_list(&mut ui);
     ui.frame(|window, cx| window.click(("chat-walkthrough-ask", card), cx));
+    ui.cx.run_until_parked();
     let text = ui.composer_text(&chat);
     assert!(
         text.starts_with("Your walkthrough \"Volume discount\""),
@@ -3565,22 +3623,23 @@ fn uncovered_hunks_are_flagged_and_open_their_lines() {
         text.contains("\n- src/main.rs:3-4 (+2 \u{2212}1)"),
         "{text}"
     );
+    assert!(ui.cx.read(|cx| chat.read(cx).coverage_open()).is_none());
 
+    open_list(&mut ui);
     // A hunk opens its lines (not the walkthrough's start).
     ui.frame(|window, cx| window.click(hunk(0), cx));
     let key = editor::key(&ws.id, ws.roots[0].id, "src/main.rs");
-    let dock = ui.cx.read(|cx| ui.shell.read(cx).dock().clone());
     ui.wait_for("the hunk's file", |ui| {
         ui.cx
             .read(|cx| dock.read(cx).find_tab(editor::KIND, &key, cx).is_some())
     });
-    let player = crate::walkthrough::player::key(&summary.id);
     assert!(
-        ui.cx.read(|cx| dock
-            .read(cx)
-            .find_tab(crate::walkthrough::player::KIND, &player, cx)
-            .is_none()),
+        !player_open(&mut ui),
         "the card did not open the player too"
+    );
+    assert!(
+        ui.cx.read(|cx| chat.read(cx).coverage_open()).is_none(),
+        "the list closed after the link"
     );
     next.notify_one();
     ui.wait_for("the end of the turn", |ui| !running(ui, &chat));

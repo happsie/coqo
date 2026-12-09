@@ -133,6 +133,11 @@ pub struct ChatTab {
     dismissed: Option<usize>,
     /// Where the click that closed a dropdown was, so it doesn't reopen it.
     closed_by: Option<coqo_ui::gpui::Point<coqo_ui::gpui::Pixels>>,
+    /// The walkthrough entry whose uncovered-hunks list is open.
+    coverage_open: Option<usize>,
+    /// Where the click that closed that list was, so its chip doesn't
+    /// reopen it.
+    coverage_closed_by: Option<coqo_ui::gpui::Point<coqo_ui::gpui::Pixels>>,
     /// Scrolls a long dropdown (Claude offers a dozen models).
     menu_scroll: coqo_ui::gpui::ScrollHandle,
     /// Scrolls the open submenu.
@@ -210,6 +215,7 @@ impl ChatTab {
             if this.popover.is_some() {
                 this.close_popover(false, cx);
             }
+            this.close_coverage(None, cx);
         });
         let composer = cx.new(|cx| {
             let mut input = PromptInput::new(
@@ -279,6 +285,8 @@ impl ChatTab {
             popover: None,
             dismissed: None,
             closed_by: None,
+            coverage_open: None,
+            coverage_closed_by: None,
             menu_scroll: coqo_ui::gpui::ScrollHandle::new(),
             sub_scroll: coqo_ui::gpui::ScrollHandle::new(),
             menu_geometry: std::rc::Rc::default(),
@@ -411,6 +419,7 @@ impl ChatTab {
                     self.pending.clear();
                     self.transcript = Transcript::default();
                     self.expanded.clear();
+                    self.coverage_open = None;
                     self.list.reset(0);
                 }
                 self.on_snapshot(snapshot.clone(), cx);
