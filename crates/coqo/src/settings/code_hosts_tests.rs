@@ -173,7 +173,19 @@ fn a_host_is_added_signed_in_with_a_pasted_token_and_signed_out() {
     assert_eq!(status.missing_scopes, ["read:org"]);
     assert!(ui.shows(&format!("ch-scopes-{host}")));
 
+    // With a problem the main button is Paste token; Sign out and Remove are
+    // in the `⋯` menu.
+    assert!(ui.shows(&format!("ch-paste-{host}")));
+    assert!(!ui.shows(&format!("ch-sign-out-{host}")), "menu is closed");
+    assert_eq!(super::main_action(&status), Some("paste"));
+    assert_eq!(
+        super::host_actions(&status),
+        ["paste", "sign-out", "remove"]
+    );
+
     // Sign out: Coqo's token is gone.
+    ui.click(&format!("ch-more-{host}"));
+    ui.wait_for("the menu", |ui| ui.shows(&format!("ch-sign-out-{host}")));
     ui.click(&format!("ch-sign-out-{host}"));
     ui.wait_for("signed out", |ui| {
         ui.host(&host).is_some_and(|h| h.origin.is_none())
@@ -181,6 +193,96 @@ fn a_host_is_added_signed_in_with_a_pasted_token_and_signed_out() {
     assert!(!ui.shows(&format!("ch-sign-out-{host}")));
 
     // And the host can go.
+    ui.click(&format!("ch-more-{host}"));
+    ui.wait_for("the menu", |ui| ui.shows(&format!("ch-remove-{host}")));
     ui.click(&format!("ch-remove-{host}"));
     ui.wait_for("the host removed", |ui| ui.host(&host).is_none());
+}
+
+fn status(origin: Option<TokenOrigin>, user: Option<&str>, device_flow: bool) -> HostStatus {
+    HostStatus {
+        provider: "github".into(),
+        provider_name: "GitHub".into(),
+        host: "github.com".into(),
+        origin,
+        user: user.map(Into::into),
+        gh: GhState::LoggedIn,
+        device_flow,
+        removable: false,
+        web_url: String::new(),
+        api_url: String::new(),
+        scopes: None,
+        missing_scopes: vec![],
+        problem: None,
+        use_gh: false,
+        sign_in: None,
+        sign_in_error: None,
+    }
+}
+
+#[test]
+fn the_main_action_is_what_the_hosts_state_calls_for() {
+    // Signed out: the best way in.
+    assert_eq!(
+        super::main_action(&status(None, None, true)),
+        Some("sign-in")
+    );
+    assert_eq!(
+        super::main_action(&status(None, None, false)),
+        Some("use-gh")
+    );
+    // Signed in and healthy: no button, only the menu.
+    let ok = status(Some(TokenOrigin::Keychain), Some("ana"), true);
+    assert_eq!(super::main_action(&ok), None);
+    // A token that lacks a scope: paste a new one.
+    let mut scopes = ok.clone();
+    scopes.missing_scopes = vec!["read:org".into()];
+    assert_eq!(super::main_action(&scopes), Some("paste"));
+}
+
+/// The hosts offscreen, dark and light (`#[ignore]`: needs a GPU).
+/// `COQO_SHOT_DIR=docs/design/screenshots cargo test -p coqo --bin coqo
+/// code_hosts_screenshots -- --ignored`.
+#[test]
+#[ignore = "needs a GPU"]
+fn code_hosts_screenshots() {
+    use coqo_protocol::methods::codehosts::{CodeHostsList, ProviderInfo};
+    use coqo_ui::test::render_offscreen;
+    let dir = std::env::var_os("COQO_SHOT_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let mut healthy = status(Some(TokenOrigin::Keychain), Some("ana"), false);
+    healthy.host = "github.com".into();
+    let mut out = status(None, None, true);
+    out.host = "ghe.acme.example".into();
+    out.provider_name = "GitHub Enterprise Server".into();
+    out.removable = true;
+    let mut broken = status(Some(TokenOrigin::Keychain), Some("ana"), false);
+    broken.host = "ghe.other.example".into();
+    broken.provider_name = "GitHub Enterprise Server".into();
+    broken.removable = true;
+    broken.missing_scopes = vec!["read:org".into()];
+    let list = CodeHostsList {
+        providers: vec![ProviderInfo {
+            id: "github".into(),
+            name: "GitHub".into(),
+            add_host_label: "GitHub Enterprise Server address".into(),
+        }],
+        hosts: vec![healthy, out, broken],
+    };
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let shot = list.clone();
+        let image = render_offscreen(appearance, size(900., 520.), move |window, cx| {
+            cx.new(|cx| {
+                let mut page = CodeHostsPage::new(window, cx);
+                page.list.value = Some(shot);
+                page.more = Some("github/ghe.other.example".into());
+                page
+            })
+        })
+        .expect("offscreen render");
+        let path = dir.join(format!("code-hosts-{name}.png"));
+        image.save(&path).expect("save png");
+        println!("wrote {}", path.display());
+    }
 }

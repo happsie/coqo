@@ -1590,11 +1590,14 @@ impl ModsPage {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
+                    .gap(px(4.))
                     .child(
                         div()
                             .id("mods-title")
                             .flex_1()
+                            .min_w(px(80.))
                             .text_size(px(16.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .tooltip(|_, cx| {
@@ -1605,6 +1608,39 @@ impl ModsPage {
                             })
                             .child("Mods"),
                     )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(8.))
+                            .mr(px(8.))
+                    .child(
+                        div()
+                            .id("mod-check-updates-label")
+                            .text_size(t.metrics.text_sm)
+                            .child("Check for mod updates")
+                            .tooltip(|_, cx| {
+                                tooltip(
+                                    "Look for new commits of installed mods once a day. \
+                                     Coqo never updates a mod by itself.",
+                                    cx,
+                                )
+                            }),
+                    )
+                    .child(
+                        switch("mod-check-updates".into(), check_updates, cx)
+                            .test_support()
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                set(
+                                    cx,
+                                    MODS_CHECK_FOR_UPDATES,
+                                    Some(serde_json::Value::Bool(!check_updates)),
+                                    None,
+                                )
+                            })),
+                    ),
+            )
                     .child(
                         div().mr(px(8.)).child(
                             button("mod-browse-open", "Browse", false, cx).on_click(
@@ -1663,37 +1699,6 @@ impl ModsPage {
                                         ),
                                 ))
                             }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .id("mod-check-updates-label")
-                            .text_size(t.metrics.text_sm)
-                            .child("Check for mod updates")
-                            .tooltip(|_, cx| {
-                                tooltip(
-                                    "Look for new commits of installed mods once a day. \
-                                     Coqo never updates a mod by itself.",
-                                    cx,
-                                )
-                            }),
-                    )
-                    .child(
-                        switch("mod-check-updates".into(), check_updates, cx)
-                            .test_support()
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                set(
-                                    cx,
-                                    MODS_CHECK_FOR_UPDATES,
-                                    Some(serde_json::Value::Bool(!check_updates)),
-                                    None,
-                                )
-                            })),
                     ),
             )
             .into_any_element()

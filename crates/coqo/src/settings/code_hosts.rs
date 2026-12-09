@@ -24,10 +24,11 @@ use coqo_ui::{
     gpui::{
         AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight,
         InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-        StatefulInteractiveElement, Styled as _, Subscription, Task, Window, div,
+        StatefulInteractiveElement, Styled as _, Subscription, Task, Window, deferred, div,
         prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, SecretInput},
+    popup,
     widgets::{TestSupportExt as _, panel, tooltip},
 };
 
@@ -65,6 +66,8 @@ pub struct CodeHostsPage {
     busy: std::collections::HashSet<String>,
     /// The host whose token is being pasted.
     pasting: Option<String>,
+    /// The host whose `⋯` menu is open.
+    more: Option<String>,
     token: Entity<SecretInput>,
     adding: bool,
     provider: String,
@@ -103,6 +106,7 @@ impl CodeHostsPage {
             host_errors: HashMap::new(),
             busy: Default::default(),
             pasting: None,
+            more: None,
             token,
             adding: false,
             provider: coqo_host_auth_provider(),
@@ -345,6 +349,53 @@ fn gh_text(gh: GhState) -> &'static str {
     }
 }
 
+/// The actions a host offers, by id suffix, in order: `sign-in`, `use-gh`,
+/// `paste`, `sign-out`, `remove`.
+pub fn host_actions(host: &HostStatus) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if host.device_flow {
+        out.push("sign-in");
+    }
+    if host.gh == GhState::LoggedIn && host.origin != Some(TokenOrigin::Gh) {
+        out.push("use-gh");
+    }
+    out.push("paste");
+    if host.origin.is_some() {
+        out.push("sign-out");
+    }
+    if host.removable {
+        out.push("remove");
+    }
+    out
+}
+
+/// The one action shown as a button: what the host's state calls for. Signed
+/// out: the best way in (Sign in, then gh's login, then a pasted token). A
+/// problem with the token (missing scopes, a failed check or sign-in): paste
+/// a new one. A healthy signed-in host has none, only the `⋯` menu.
+pub fn main_action(host: &HostStatus) -> Option<&'static str> {
+    let signed_in = host.origin.is_some() && host.user.is_some();
+    let trouble =
+        host.problem.is_some() || host.sign_in_error.is_some() || !host.missing_scopes.is_empty();
+    if signed_in && !trouble {
+        return None;
+    }
+    if !signed_in && host.origin.is_none() {
+        return host_actions(host).into_iter().next();
+    }
+    Some("paste")
+}
+
+fn action_label(action: &str) -> &'static str {
+    match action {
+        "sign-in" => "Sign in",
+        "use-gh" => "Use gh's login",
+        "paste" => "Paste token",
+        "sign-out" => "Sign out",
+        _ => "Remove",
+    }
+}
+
 /// Where the token comes from and what `gh` says: the host line's tooltip.
 pub fn source_text(host: &HostStatus) -> String {
     format!("{} · {}", origin_text(host), gh_text(host.gh))
@@ -440,45 +491,96 @@ impl CodeHostsPage {
                     .child("Working…"),
             );
         } else if host.sign_in.is_none() && !pasting {
-            let h = host.clone();
-            if host.device_flow {
-                let h = h.clone();
-                actions = actions.child(
-                    button(id("sign-in"), "Sign in", !signed_in, cx)
-                        .on_click(cx.listener(move |this, _, _, cx| this.sign_in(&h, cx))),
-                );
+            let main = main_action(host);
+            let menu: Vec<&'static str> = host_actions(host)
+                .into_iter()
+                .filter(|a| Some(*a) != main)
+                .collect();
+            let run = |action: &'static str,
+                       this: &mut Self,
+                       h: &HostStatus,
+                       window: &mut Window,
+                       cx: &mut Context<Self>| {
+                this.more = None;
+                match action {
+                    "sign-in" => this.sign_in(h, cx),
+                    "use-gh" => this.use_gh(h, cx),
+                    "paste" => this.start_paste(h, window, cx),
+                    "sign-out" => this.sign_out(h, cx),
+                    _ => this.remove(h, cx),
+                }
+            };
+            if let Some(action) = main {
+                let h = host.clone();
+                actions =
+                    actions.child(button(id(action), action_label(action), true, cx).on_click(
+                        cx.listener(move |this, _, window, cx| run(action, this, &h, window, cx)),
+                    ));
             }
-            if host.gh == GhState::LoggedIn && host.origin != Some(TokenOrigin::Gh) {
-                let h = h.clone();
-                actions = actions.child(
-                    button(
-                        id("use-gh"),
-                        "Use gh's login",
-                        !signed_in && !host.device_flow,
-                        cx,
+            if !menu.is_empty() {
+                let open = self.more.as_deref() == Some(k.as_str());
+                let toggle_key = k.clone();
+                let more = div()
+                    .relative()
+                    .child(
+                        div()
+                            .id(id("more"))
+                            .test_support()
+                            .px(px(8.))
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .text_color(p.text_muted.hsla())
+                            .hover(|d| d.bg(p.surface.hsla()))
+                            .tooltip(|_, cx| tooltip("More", cx))
+                            .child("⋯")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.more = if this.more.as_deref() == Some(toggle_key.as_str()) {
+                                    None
+                                } else {
+                                    Some(toggle_key.clone())
+                                };
+                                cx.notify();
+                            })),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.use_gh(&h, cx))),
-                );
-            }
-            {
-                let h = h.clone();
-                actions = actions.child(button(id("paste"), "Paste token", false, cx).on_click(
-                    cx.listener(move |this, _, window, cx| this.start_paste(&h, window, cx)),
-                ));
-            }
-            if host.origin.is_some() {
-                let h = h.clone();
-                actions = actions.child(
-                    button(id("sign-out"), "Sign out", false, cx)
-                        .on_click(cx.listener(move |this, _, _, cx| this.sign_out(&h, cx))),
-                );
-            }
-            if host.removable {
-                let h = h.clone();
-                actions = actions.child(
-                    button(id("remove"), "Remove", false, cx)
-                        .on_click(cx.listener(move |this, _, _, cx| this.remove(&h, cx))),
-                );
+                    .when(open, |d| {
+                        let mut card = popup::dropdown(id("more-menu"), cx)
+                            .test_support()
+                            .min_w(px(160.))
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                this.more = None;
+                                cx.notify();
+                            }));
+                        for action in menu.iter().copied() {
+                            let h = host.clone();
+                            let destructive = matches!(action, "sign-out" | "remove");
+                            card = card.child(
+                                div()
+                                    .id(id(action))
+                                    .test_support()
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .rounded(px(8.))
+                                    .cursor_pointer()
+                                    .whitespace_nowrap()
+                                    .text_size(t.metrics.text_sm)
+                                    .text_color(if destructive {
+                                        p.rose.hsla()
+                                    } else {
+                                        p.text.hsla()
+                                    })
+                                    .hover(|d| d.bg(p.surface.hsla()))
+                                    .child(action_label(action))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        run(action, this, &h, window, cx)
+                                    })),
+                            );
+                        }
+                        d.child(
+                            deferred(div().absolute().top_full().right_0().mt(px(4.)).child(card))
+                                .with_priority(4),
+                        )
+                    });
+                actions = actions.child(more);
             }
         }
 
