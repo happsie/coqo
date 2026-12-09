@@ -2828,6 +2828,61 @@ impl ChatTab {
         self.provider_tip(&self.provider_label())
     }
 
+    /// Context use (#530): the meter, its numbers and the limit in the
+    /// tooltip, a real charge beside it. It sits at the right end of the
+    /// summary row, not in the composer.
+    pub(super) fn render_meter(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = cx.tokens();
+        let p = t.palette.clone();
+        // Context use: the meter, its numbers in the tooltip. A real charge
+        // stays in view.
+        let tr = &self.transcript;
+        let meter = self.meter(cx);
+        let usage = usage_label(tr, &meter)?;
+        {
+            let tip = match context_tip(tr, &meter) {
+                Some(tip) => format!("{usage}\n{tip}"),
+                None => usage,
+            };
+            let fill = context_fill(tr, &meter).unwrap_or(0.);
+            // Sand past 80%, rose past 92% of the limit: agents compact or
+            // stop near it.
+            let color = if fill > 0.92 {
+                p.rose.hsla()
+            } else if fill > 0.8 {
+                p.sand.hsla()
+            } else {
+                p.text_subtle.hsla()
+            };
+            Some(
+                div()
+                    .id("chat-usage")
+                    .test_support()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(26.))
+                    .px(px(4.))
+                    .text_color(p.text_subtle.hsla())
+                    .child(
+                        div()
+                            .id("chat-context-bar")
+                            .test_support()
+                            .flex_none()
+                            .w(px(28.))
+                            .h(px(4.))
+                            .rounded(px(2.))
+                            .bg(p.surface_strong.hsla())
+                            .child(div().h_full().w(relative(fill)).rounded(px(2.)).bg(color)),
+                    )
+                    .children(cost_label(tr))
+                    .tooltip(move |_, cx| tooltip(tip.clone(), cx))
+                    .into_any_element(),
+            )
+        }
+    }
+
     pub(super) fn render_composer(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
@@ -2939,50 +2994,6 @@ impl ChatTab {
             );
         }
         row = row.child(div().flex_1());
-        // Context use: the meter, its numbers in the tooltip. A real charge
-        // stays in view.
-        let meter = self.meter(cx);
-        if let Some(usage) = usage_label(tr, &meter) {
-            let tip = match context_tip(tr, &meter) {
-                Some(tip) => format!("{usage}\n{tip}"),
-                None => usage,
-            };
-            let fill = context_fill(tr, &meter).unwrap_or(0.);
-            // Sand past 80%, rose past 92% of the limit: agents compact or
-            // stop near it.
-            let color = if fill > 0.92 {
-                p.rose.hsla()
-            } else if fill > 0.8 {
-                p.sand.hsla()
-            } else {
-                p.text_subtle.hsla()
-            };
-            row = row.child(
-                div()
-                    .id("chat-usage")
-                    .test_support()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(26.))
-                    .px(px(4.))
-                    .text_color(p.text_subtle.hsla())
-                    .child(
-                        div()
-                            .id("chat-context-bar")
-                            .test_support()
-                            .flex_none()
-                            .w(px(28.))
-                            .h(px(4.))
-                            .rounded(px(2.))
-                            .bg(p.surface_strong.hsla())
-                            .child(div().h_full().w(relative(fill)).rounded(px(2.)).bg(color)),
-                    )
-                    .children(cost_label(tr))
-                    .tooltip(move |_, cx| tooltip(tip.clone(), cx)),
-            );
-        }
         row = row.child(self.render_tool_toggle(cx));
         row = row.children(self.render_cli_button(cx));
         let button = div()
