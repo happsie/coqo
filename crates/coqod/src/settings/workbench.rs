@@ -23,6 +23,9 @@ pub const PROVIDER: &str = "coqo.workbench";
 /// `appearance.theme`: `system`, `dark`, `light`, or a theme file's id
 /// (the UI owns the `themes/` folder, so any string is accepted here).
 pub const THEME: &str = "appearance.theme";
+/// `appearance.suggest_shortcuts`: after a click on something that has a
+/// keyboard shortcut, the status bar shows it.
+pub const SUGGEST_SHORTCUTS: &str = "appearance.suggest_shortcuts";
 /// `files.auto_reveal`: switching to a file tab reveals it in the tree.
 pub const AUTO_REVEAL: &str = "files.auto_reveal";
 /// `questions.findings_in_gutter`: an agent's `file:line` findings become
@@ -156,12 +159,20 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
         SettingsSection::new("appearance".parse()?, "Appearance")
             .with_description("How Coqo looks.")
             .with_order(10),
-        [Setting::string(THEME.parse()?, "Theme", "system")
-            .with_description(
-                "System follows your operating system's light or dark mode. More themes, \
-                 and your own, are on the Themes page.",
-            )
-            .user_only()],
+        [
+            Setting::string(THEME.parse()?, "Theme", "system")
+                .with_description(
+                    "System follows your operating system's light or dark mode. More themes, \
+                     and your own, are on the Themes page.",
+                )
+                .user_only(),
+            Setting::boolean(SUGGEST_SHORTCUTS.parse()?, "Suggest shortcuts", true)
+                .with_description(
+                    "After you click something that has a keyboard shortcut, the status \
+                     bar shows the shortcut.",
+                )
+                .user_only(),
+        ],
     )?;
     cx.register_settings(
         SettingsSection::new("files".parse()?, "Files")

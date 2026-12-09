@@ -18,6 +18,7 @@ use std::{path::PathBuf, rc::Rc};
 
 use coqo_ui::gpui::{self, App, SharedString, Task, Window};
 
+pub mod hint;
 pub mod keyfile;
 pub mod palette;
 pub mod registry;
@@ -162,6 +163,7 @@ pub fn run(id: &str, scope: &PaletteScope, window: &mut Window, cx: &mut App) {
     };
     let (id, action) = (command.id.clone(), command.action.boxed_clone());
     registry::registry(cx).touch(&id);
+    hint::clicked(&id, window, cx);
     if let Some(focus) = &scope.focus {
         window.focus(focus, cx);
     }
