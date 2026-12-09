@@ -121,6 +121,12 @@ fn a_host_is_added_signed_in_with_a_pasted_token_and_signed_out() {
     assert_eq!(github.origin, None);
     assert_eq!(github.gh, GhState::Missing);
     assert!(ui.shows("ch-user-github.com"));
+    // Where the token comes from is the host's tooltip, not a second line.
+    assert!(ui.shows("ch-source-github.com"));
+    assert_eq!(
+        super::source_text(&github),
+        "No token · gh is not installed"
+    );
     assert!(ui.shows("ch-paste-github.com"));
     assert!(!ui.shows("ch-sign-in-github.com"));
     assert!(!ui.shows("ch-use-gh-github.com"));
