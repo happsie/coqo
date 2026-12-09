@@ -100,6 +100,18 @@ pub struct WorkspaceInfo {
     /// removed. Left out when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub home: bool,
+    /// The colour of its project's rail button ([`SetAppearance`], #1150):
+    /// the name of a tab group colour (`blue`, `green`, `sand`, `peach`,
+    /// `rose`, `lavender`), so it follows the theme. Absent for the
+    /// default. A project's is its main worktree's, as its name is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// What its project's rail button shows in place of the initials
+    /// ([`SetAppearance`], #1150): a bundled icon's Lucide name
+    /// (`rocket`); a client draws the initials for one it does not
+    /// bundle. Absent for the initials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 /// The repository a workspace's first root is in, shared by all of its
@@ -215,6 +227,24 @@ pub struct RenameParams {
     pub name: String,
 }
 
+/// Params of [`SetAppearance`]: the rail button's colour and icon, both
+/// set at once (absent clears one).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct SetAppearanceParams {
+    /// The workspace.
+    pub id: WorkspaceId,
+    /// A tab group colour's name ([`WorkspaceInfo::color`]); absent for
+    /// the default. 1–32 lowercase ASCII letters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// A bundled icon's Lucide name ([`WorkspaceInfo::icon`]);
+    /// absent for the initials. 1–64 bytes, no whitespace or control
+    /// characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
 /// Params of [`Reorder`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -272,7 +302,7 @@ pub enum WorkspaceEvent {
         /// The workspace after the change.
         workspace: WorkspaceInfo,
     },
-    /// A workspace's name or roots changed.
+    /// A workspace's name, roots, rail place or rail look changed.
     Changed {
         /// The workspace after the change.
         workspace: WorkspaceInfo,
@@ -315,7 +345,7 @@ pub enum WorkspaceLifecycle {
         /// The workspace after the change.
         workspace: WorkspaceInfo,
     },
-    /// A workspace's name or roots changed.
+    /// A workspace's name, roots, rail place or rail look changed.
     Changed {
         /// The workspace after the change.
         workspace: WorkspaceInfo,
@@ -412,6 +442,16 @@ pub enum Rename {}
 impl Method for Rename {
     const NAME: &'static str = "workspace/rename";
     type Params = RenameParams;
+    type Result = WorkspaceInfo;
+}
+
+/// `workspace/setAppearance`: set the colour and icon of a workspace's
+/// rail button (#1150); every rail follows the `Changed` event.
+#[derive(Debug)]
+pub enum SetAppearance {}
+impl Method for SetAppearance {
+    const NAME: &'static str = "workspace/setAppearance";
+    type Params = SetAppearanceParams;
     type Result = WorkspaceInfo;
 }
 

@@ -2015,10 +2015,14 @@ export type WorkspaceId = string;
 
 /** A workspace as the daemon knows it. */
 export type WorkspaceInfo = {
+  /** The colour of its project's rail button ([`SetAppearance`], #1150): the name of a tab group colour (`blue`, `green`, `sand`, `peach`, `rose`, `lavender`), so it follows the theme. Absent for the default. A project's is its main worktree's, as its name is. */
+  color?: string | null;
   /** When the workspace was created, in Unix milliseconds. */
   createdAt: number;
   /** Whether this is the Home workspace (ADR 0057): the one workspace, in the `home.folder` setting's folder, whose chats orchestrate agents across every project. It is never in a project and can't be removed. Left out when false. */
   home?: boolean;
+  /** What its project's rail button shows in place of the initials ([`SetAppearance`], #1150): a bundled icon's Lucide name (`rocket`); a client draws the initials for one it does not bundle. Absent for the initials. */
+  icon?: string | null;
   /** Stable id. */
   id: WorkspaceId;
   /** When the workspace was last opened, in Unix milliseconds. */

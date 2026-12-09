@@ -5163,6 +5163,8 @@ fn team_screenshots() {
         }),
         rail_position: None,
         home: false,
+        color: None,
+        icon: None,
     };
     let workspaces = vec![
         ws("ws-home", "Home", "home"),

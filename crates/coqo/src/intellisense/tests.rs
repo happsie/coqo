@@ -205,6 +205,8 @@ fn workspace_info() -> WorkspaceInfo {
         project: None,
         rail_position: None,
         home: false,
+        color: None,
+        icon: None,
     }
 }
 

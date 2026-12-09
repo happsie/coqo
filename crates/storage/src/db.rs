@@ -563,6 +563,17 @@ pub const GLOBAL_MIGRATIONS: &[Migration] = &[
             ALTER TABLE agent_sessions ADD COLUMN import_after TEXT;
         ",
     },
+    Migration {
+        version: 29,
+        name: "workspace rail colour and icon",
+        // The look of a project's rail button (#1150): a tab group
+        // colour's name and a bundled icon's name. NULL for
+        // the default colour and the initials.
+        sql: "
+            ALTER TABLE workspaces ADD COLUMN color TEXT;
+            ALTER TABLE workspaces ADD COLUMN icon TEXT;
+        ",
+    },
 ];
 
 /// Schema of a per-workspace database, `workspaces/<id>/workspace.db`.

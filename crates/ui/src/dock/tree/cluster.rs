@@ -43,6 +43,25 @@ impl ClusterColor {
         ClusterColor::Lavender,
     ];
 
+    /// Its stable name, as layouts store it: `blue`, `lavender`. A project's
+    /// rail button stores it too (#1150).
+    pub fn name(self) -> &'static str {
+        match self {
+            ClusterColor::Blue => "blue",
+            ClusterColor::Green => "green",
+            ClusterColor::Sand => "sand",
+            ClusterColor::Peach => "peach",
+            ClusterColor::Rose => "rose",
+            ClusterColor::Lavender => "lavender",
+        }
+    }
+
+    /// The colour named `name` ([`ClusterColor::name`]); `None` for one
+    /// Coqo doesn't know.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.name() == name)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             ClusterColor::Blue => "Blue",
@@ -533,6 +552,21 @@ mod tests {
         assert_eq!(grp.clusters.len(), 1, "empty cluster dropped");
         assert_eq!(grp.cluster_of(t[1]), None, "unknown id cleared");
         assert_eq!(grp.active_tab(), Some(t[3]), "display follows its tab");
+    }
+
+    /// A colour's name is what layouts store, and what a rail button
+    /// stores (#1150): the two must never drift apart.
+    #[test]
+    fn color_names_are_the_stored_names() {
+        for color in ClusterColor::ALL {
+            assert_eq!(
+                serde_json::to_value(color).unwrap(),
+                Value::String(color.name().into())
+            );
+            assert_eq!(ClusterColor::from_name(color.name()), Some(color));
+        }
+        assert_eq!(ClusterColor::from_name("Blue"), None);
+        assert_eq!(ClusterColor::from_name("teal"), None);
     }
 
     #[test]

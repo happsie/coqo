@@ -183,6 +183,11 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "Remove a folder root from a workspace.",
         ),
         request::<workspace::Rename>(g, "client→server", "Rename a workspace."),
+        request::<workspace::SetAppearance>(
+            g,
+            "client→server",
+            "Set the colour and icon of a workspace's rail button (every client follows the Changed event).",
+        ),
         request::<workspace::Reorder>(
             g,
             "client→server",
@@ -2507,6 +2512,7 @@ fn schema_covers_the_application_methods() {
         workspace::AddRoot::NAME,
         workspace::RemoveRoot::NAME,
         workspace::Rename::NAME,
+        workspace::SetAppearance::NAME,
         workspace::Reorder::NAME,
         workspace::GetState::NAME,
         workspace::SetState::NAME,

@@ -7073,6 +7073,13 @@
     "WorkspaceInfo": {
       "description": "A workspace as the daemon knows it.",
       "properties": {
+        "color": {
+          "description": "The colour of its project's rail button ([`SetAppearance`], #1150):\nthe name of a tab group colour (`blue`, `green`, `sand`, `peach`,\n`rose`, `lavender`), so it follows the theme. Absent for the\ndefault. A project's is its main worktree's, as its name is.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "createdAt": {
           "description": "When the workspace was created, in Unix milliseconds.",
           "format": "int64",
@@ -7081,6 +7088,13 @@
         "home": {
           "description": "Whether this is the Home workspace (ADR 0057): the one workspace,\nin the `home.folder` setting's folder, whose chats orchestrate\nagents across every project. It is never in a project and can't be\nremoved. Left out when false.",
           "type": "boolean"
+        },
+        "icon": {
+          "description": "What its project's rail button shows in place of the initials\n([`SetAppearance`], #1150): a bundled icon's Lucide name\n(`rocket`); a client draws the initials for one it does not\nbundle. Absent for the initials.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "id": {
           "$ref": "#/$defs/WorkspaceId",
@@ -7176,7 +7190,7 @@
           "type": "object"
         },
         {
-          "description": "A workspace's name or roots changed.",
+          "description": "A workspace's name, roots, rail place or rail look changed.",
           "properties": {
             "type": {
               "const": "changed",

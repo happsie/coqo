@@ -23,8 +23,15 @@
 //!   `Ctrl/Cmd+1..9` follow it, across restarts. New projects go at the
 //!   bottom.
 //! - **Right-click:** open in a new window, rename (the main worktree's
-//!   workspace), reveal the folder, or remove the project's workspaces from
-//!   the list (`workspace/remove`, which never touches their folders).
+//!   workspace), give it a colour and an icon, reveal the folder, or remove
+//!   the project's workspaces from the list (`workspace/remove`, which never
+//!   touches their folders).
+//! - **Colour and icon** (#1150): a picker with the tab groups' colours
+//!   ([`ClusterColor`]) and *default*, an icon grid ([`Icon::PROJECT`]) with
+//!   *none* (the initials). The colour tints the button; the icon replaces
+//!   the initials ([`RailGlyph`]; no emoji, see there). The daemon
+//!   keeps both on the main worktree's workspace, as the name
+//!   (`workspace/setAppearance`), so every window's rail follows.
 //! - The **Home** button above the projects (ADR 0057, `design/home.md`)
 //!   shows the Home workspace in this window, or focuses the window that
 //!   shows it. It is not a project: not in `Ctrl/Cmd+1..9`, not draggable,
@@ -47,16 +54,17 @@ use coqo_protocol::methods::{
 };
 use coqo_ui::{
     ActiveTokens as _, Appearance, Rgb,
+    dock::ClusterColor,
     gpui::{
         Animation, AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, Context,
-        DragMoveEvent, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
-        MouseButton, MouseDownEvent, ParentElement as _, Render, SharedString, Stateful,
-        StatefulInteractiveElement as _, Styled as _, Subscription, Window, deferred, div, hsla,
-        linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, pulsating_between,
-        px,
+        DragMoveEvent, Entity, EventEmitter, FontWeight, Hsla, InteractiveElement as _,
+        IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render, SharedString,
+        Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window, anchored,
+        deferred, div, hsla, linear_color_stop, linear_gradient, point,
+        prelude::FluentBuilder as _, pulsating_between, px,
     },
     input::{PromptInput, PromptInputEvent},
-    widgets::{Icon, TestSupportExt as _, icon, kbd, popover},
+    widgets::{Icon, TestSupportExt as _, icon, kbd, popover, tooltip},
 };
 
 use crate::{
@@ -153,7 +161,8 @@ const HOME_SEPARATOR: coqo_ui::gpui::Pixels = px(17.);
 pub struct DraggedProject {
     /// Its index on the rail, from 0.
     pub from: usize,
-    name: String,
+    glyph: RailGlyph,
+    color: Option<String>,
     selected: bool,
 }
 
@@ -162,6 +171,7 @@ impl Render for DraggedProject {
         let t = cx.tokens();
         let (p, m) = (&t.palette, &t.metrics);
         let light = t.appearance == Appearance::Light;
+        let accent = accent_of(self.color.as_deref(), p);
         let button = div()
             .id("dragged-project")
             .size(m.rail_button)
@@ -172,9 +182,59 @@ impl Render for DraggedProject {
             .text_size(px(13.))
             .font_weight(FontWeight::BOLD)
             .cursor_grabbing()
-            .child(initials(&self.name));
-        workspace_surface(button, self.selected, p, light)
+            .child(
+                self.glyph
+                    .render(usize::MAX, glyph_color(self.selected, accent, p).hsla()),
+            );
+        project_surface(button, self.selected, accent, p, light)
     }
+}
+
+/// What a project's rail button shows (#1150).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RailGlyph {
+    /// The name's initials ([`initials`]): no icon, or one Coqo doesn't know.
+    Initials(String),
+    /// A bundled icon.
+    Icon(Icon),
+}
+
+impl RailGlyph {
+    /// The glyph of a project called `name` whose stored icon
+    /// ([`WorkspaceInfo::icon`]) is `icon`: a bundled icon by its Lucide
+    /// name. Anything else (an icon a later Coqo bundles) is the initials.
+    ///
+    /// No emoji: GPUI draws text with swash, which has no COLRv1, the only
+    /// colour emoji font of current Fedora and others, so an emoji came out
+    /// blank (#1150).
+    pub fn of(name: &str, icon: Option<&str>) -> Self {
+        icon.and_then(Icon::from_name)
+            .map(Self::Icon)
+            .unwrap_or_else(|| Self::Initials(initials(name)))
+    }
+
+    /// The glyph inside the 42 px button at place `ix`, in `color`.
+    fn render(&self, ix: usize, color: Hsla) -> AnyElement {
+        let (id, glyph) = match self {
+            Self::Initials(letters) => ("workspace-initials", div().child(letters.clone())),
+            Self::Icon(i) => ("workspace-icon", div().child(icon(*i, px(18.), color))),
+        };
+        glyph
+            .id((id, ix))
+            .test_support()
+            .flex()
+            .items_center()
+            .into_any_element()
+    }
+}
+
+/// The accent a stored rail colour ([`WorkspaceInfo::color`]) is drawn
+/// in: a tab group's colour, so it reads in every theme. An unknown name
+/// is the default.
+fn accent_of(color: Option<&str>, p: &coqo_ui::Palette) -> Option<Rgb> {
+    color
+        .and_then(ClusterColor::from_name)
+        .map(|c| p.cluster(c))
 }
 
 /// The rail's order of `len` projects while the one at `from` is held over
@@ -195,12 +255,25 @@ struct Renaming {
     _events: Subscription,
 }
 
+/// The colour and icon picker, while open (#1150).
+struct Styling {
+    /// A workspace of the project, to find its button.
+    id: WorkspaceId,
+    /// The workspaces it sets ([`RailProject::look_targets`]).
+    targets: Vec<WorkspaceId>,
+    /// What it shows as chosen: what was last sent, so two quick picks
+    /// don't race the daemon's events.
+    color: Option<String>,
+    icon: Option<String>,
+}
+
 /// The rail of one window. See the module docs.
 pub struct Rail {
     workspaces: Entity<Workspaces>,
     /// The workspace whose context menu is open.
     menu: Option<WorkspaceId>,
     renaming: Option<Renaming>,
+    styling: Option<Styling>,
     /// Whether the alert center is open.
     alerts_open: bool,
     alerts_closed_at: Option<Instant>,
@@ -228,6 +301,7 @@ impl Rail {
             this.close_menu(cx);
             this.close_alerts(cx);
             this.finish_rename(false, cx);
+            this.close_styling(cx);
         });
         let mut subscriptions = vec![cx.observe(&workspaces, |_, _, cx| cx.notify())];
         if let Some(known) = KnownWorkspaces::global(cx) {
@@ -243,6 +317,13 @@ impl Rail {
                     .is_some_and(|r| known.get(&r.id).is_none())
                 {
                     this.renaming = None;
+                }
+                if this
+                    .styling
+                    .as_ref()
+                    .is_some_and(|s| known.get(&s.id).is_none())
+                {
+                    this.styling = None;
                 }
                 cx.notify();
             }));
@@ -266,6 +347,7 @@ impl Rail {
             workspaces,
             menu: None,
             renaming: None,
+            styling: None,
             alerts_open: false,
             alerts_closed_at: None,
             drag: None,
@@ -414,6 +496,7 @@ impl Rail {
         }
         self.menu = None;
         self.renaming = None;
+        self.styling = None;
         self.alerts_open = !self.alerts_open;
         cx.notify();
     }
@@ -436,6 +519,7 @@ impl Rail {
     fn open_menu(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
         self.alerts_open = false;
         self.renaming = None;
+        self.styling = None;
         self.menu = Some(id);
         cx.notify();
     }
@@ -500,6 +584,61 @@ impl Rail {
             workspace::rename(renaming.id, &name, cx);
         }
         cx.notify();
+    }
+
+    /// Open the colour and icon picker for `project` (#1150).
+    fn start_styling(&mut self, project: &RailProject, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.styling = Some(Styling {
+            id: project.latest().id.clone(),
+            targets: project.look_targets(),
+            color: project.color.clone(),
+            icon: project.icon.clone(),
+        });
+        cx.notify();
+    }
+
+    /// Change the picker's colour (`Some(c)`) and icon (`Some(i)`), and send
+    /// both to the daemon.
+    fn set_look(
+        &mut self,
+        color: Option<Option<String>>,
+        icon: Option<Option<String>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(styling) = self.styling.as_mut() else {
+            return;
+        };
+        if let Some(color) = color {
+            styling.color = color;
+        }
+        if let Some(icon) = icon {
+            styling.icon = icon;
+        }
+        workspace::set_appearance(
+            styling.targets.clone(),
+            styling.color.clone(),
+            styling.icon.clone(),
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// Pick a bundled icon, or `None` for the initials.
+    fn pick_icon(&mut self, icon: Option<Icon>, cx: &mut Context<Self>) {
+        self.set_look(None, Some(icon.map(|i| i.name().to_owned())), cx);
+    }
+
+    fn close_styling(&mut self, cx: &mut Context<Self>) {
+        if self.styling.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Whether the colour and icon picker is open.
+    #[cfg(test)]
+    pub fn styling_open(&self) -> bool {
+        self.styling.is_some()
     }
 
     /// Show the workspace's first folder in the platform's file manager.
@@ -662,7 +801,9 @@ impl Rail {
             .size(m.rail_button)
             .flex_none()
             .child(button.test_support())
-            .children(Badge::of(activity).map(|badge| render_badge(HOME_IX, badge, &p, light)))
+            .children(
+                Badge::of(activity).map(|badge| render_badge(HOME_IX, badge, false, &p, light)),
+            )
             .children(Dot::of(activity).map(|dot| render_dot(HOME_IX, dot, &p)));
         // The rail's gap is 12 px; the design asks for 8 px round the line.
         let hairline = div()
@@ -924,9 +1065,18 @@ impl Rail {
         let tooltip_ids: Vec<WorkspaceId> =
             project.workspaces.iter().map(|w| w.id.clone()).collect();
         let name: SharedString = project.name.clone().into();
+        // While the picker is open, what it last sent.
+        let (color, icon) = match self.styling.as_ref().filter(|s| project.contains(&s.id)) {
+            Some(s) => (s.color.clone(), s.icon.clone()),
+            None => (project.color.clone(), project.icon.clone()),
+        };
+        let accent = accent_of(color.as_deref(), &p);
+        let glyph = RailGlyph::of(&project.name, icon.as_deref());
+        let glyph_el = glyph.render(ix, glyph_color(selected, accent, &p).hsla());
         let dragged = DraggedProject {
             from,
-            name: project.name.clone(),
+            glyph,
+            color,
             selected,
         };
         let key = (ix < 9).then(|| shortcut(&format!("Ctrl {}", ix + 1)));
@@ -942,7 +1092,7 @@ impl Rail {
             .text_size(px(13.))
             .font_weight(FontWeight::BOLD)
             .cursor_pointer()
-            .child(initials(&project.name))
+            .child(glyph_el)
             .on_click(cx.listener(move |this, _, _, cx| this.switch_to_project(&target, cx)))
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .on_mouse_down(
@@ -970,22 +1120,27 @@ impl Rail {
                 })
                 .into()
             });
-        let button = workspace_surface(button, selected, &p, light).test_support();
+        let button = project_surface(button, selected, accent, &p, light).test_support();
         // Badges sit beside the button, not in it: GPUI draws a border over
-        // its element's children.
+        // its element's children. On a coloured button they get a ring of
+        // the rail's ground, so a sand badge stays apart from a sand button.
+        let ringed = accent.is_some();
         let mut slot = div()
             .relative()
             .size(m.rail_button)
             .flex_none()
             .when(held, |s| s.opacity(0.35))
             .child(button)
-            .children(Badge::of(activity).map(|badge| render_badge(ix, badge, &p, light)))
+            .children(Badge::of(activity).map(|badge| render_badge(ix, badge, ringed, &p, light)))
             .children(Dot::of(activity).map(|dot| render_dot(ix, dot, &p)));
         if self.menu.as_ref().is_some_and(|id| project.contains(id)) {
             slot = slot.child(self.render_menu(project, cx));
         }
         if let Some(renaming) = self.renaming.as_ref().filter(|r| project.contains(&r.id)) {
             slot = slot.child(render_rename(renaming, cx));
+        }
+        if let Some(styling) = self.styling.as_ref().filter(|s| project.contains(&s.id)) {
+            slot = slot.child(render_styling(styling, project, cx));
         }
         slot.into_any_element()
     }
@@ -1085,6 +1240,16 @@ impl Rail {
                     }),
                 )
             }))
+            .child({
+                let project = project.clone();
+                item(
+                    "workspace-menu-look",
+                    Icon::Palette,
+                    "Colour and icon…",
+                    p.text,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.start_styling(&project, cx)))
+            })
             .children(reveal.map(|path| {
                 item(
                     "workspace-menu-reveal",
@@ -1175,11 +1340,181 @@ fn render_rename(renaming: &Renaming, cx: &mut Context<Rail>) -> AnyElement {
     popup(card.into_any_element(), cx)
 }
 
+/// The colour and icon picker (#1150): the tab groups' colours with
+/// *default*, and the icon grid with *none* (the initials) first. A pick
+/// shows at once and the picker stays open; a click outside closes it. It
+/// floats beside the button and keeps inside the window.
+fn render_styling(styling: &Styling, project: &RailProject, cx: &mut Context<Rail>) -> AnyElement {
+    let t = cx.tokens();
+    let (p, m) = (t.palette.clone(), t.metrics.clone());
+    let label = |text: &'static str| {
+        div()
+            .text_size(m.text_label)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(p.text_subtle.hsla())
+            .child(text)
+    };
+    let ring = |on: bool| {
+        if on {
+            p.text.hsla()
+        } else {
+            hsla(0., 0., 0., 0.)
+        }
+    };
+    let current = ClusterColor::ALL
+        .into_iter()
+        .find(|c| styling.color.as_deref() == Some(c.name()));
+    let swatch = |id: coqo_ui::gpui::ElementId, fill: Option<Rgb>, on: bool| {
+        div()
+            .id(id)
+            .test_support()
+            .size(px(22.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border_2()
+            .border_color(ring(on))
+            .cursor_pointer()
+            .child(match fill {
+                Some(fill) => div().size(px(14.)).rounded_full().bg(fill.hsla()),
+                // The default: the plain button's grey, outlined.
+                None => div()
+                    .size(px(14.))
+                    .rounded_full()
+                    .bg(p.surface_selected.hsla())
+                    .border_1()
+                    .border_color(p.border_strong.hsla()),
+            })
+    };
+    let colors = div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(
+            swatch(
+                "workspace-look-color-default".into(),
+                None,
+                current.is_none(),
+            )
+            .tooltip(|_, cx| tooltip("Default", cx))
+            .on_click(cx.listener(|this, _, _, cx| this.set_look(Some(None), None, cx))),
+        )
+        .children(
+            ClusterColor::ALL
+                .into_iter()
+                .enumerate()
+                .map(|(ix, color)| {
+                    swatch(
+                        ("workspace-look-color", ix).into(),
+                        Some(p.cluster(color)),
+                        current == Some(color),
+                    )
+                    .tooltip(move |_, cx| tooltip(color.label(), cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_look(Some(Some(color.name().to_owned())), None, cx)
+                    }))
+                }),
+        );
+    let glyph = RailGlyph::of(&project.name, styling.icon.as_deref());
+    let tile = |id: coqo_ui::gpui::ElementId, on: bool| {
+        div()
+            .id(id)
+            .test_support()
+            .size(px(28.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(px(7.))
+            .cursor_pointer()
+            .text_color(p.text_muted.hsla())
+            .when(on, |d| {
+                d.bg(p.surface_selected.hsla())
+                    .border_1()
+                    .border_color(p.border_strong.hsla())
+                    .text_color(p.text.hsla())
+            })
+            .hover(|s| s.bg(p.surface_selected.hsla()).text_color(p.text.hsla()))
+    };
+    let none = matches!(glyph, RailGlyph::Initials(_));
+    let icons = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(4.))
+        .child(
+            tile("workspace-look-icon-none".into(), none)
+                .text_size(px(11.))
+                .font_weight(FontWeight::BOLD)
+                .child(initials(&project.name))
+                .tooltip(|_, cx| tooltip("Initials", cx))
+                .on_click(cx.listener(|this, _, _, cx| this.pick_icon(None, cx))),
+        )
+        .children(Icon::PROJECT.into_iter().enumerate().map(|(ix, choice)| {
+            let on = glyph == RailGlyph::Icon(choice);
+            let color = if on { p.text } else { p.text_muted };
+            tile(("workspace-look-icon", ix).into(), on)
+                .child(icon(choice, px(16.), color.hsla()))
+                .tooltip(move |_, cx| tooltip(choice.name(), cx))
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_icon(Some(choice), cx)))
+        }));
+    // 8 tiles a row: 8 × 28 + 7 × 4, and the card's padding.
+    let card = popup_card("workspace-look", cx)
+        .test_support()
+        .w(px(8. * 28. + 7. * 4. + 2. * 12. + 2.))
+        .p(px(12.))
+        .gap(px(8.))
+        .text_size(m.text_sm)
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_styling(cx)))
+        .child(label("COLOUR"))
+        .child(colors)
+        .child(label("ICON"))
+        .child(icons);
+    let m = &cx.tokens().metrics;
+    // From the button's top-left corner, as the menu, but kept inside the
+    // window: the card is taller than a button low on the rail has room for.
+    deferred(
+        div().absolute().top_0().left_0().child(
+            anchored()
+                .offset(point(m.rail_button + px(10.), px(-6.)))
+                .snap_to_window_with_margin(px(8.))
+                .child(card),
+        ),
+    )
+    .with_priority(3)
+    .into_any_element()
+}
+
 /// The fill, hairline and shadow of a workspace button (boards 1 and 6):
 /// sage-tinted when it is the window's workspace, raised grey otherwise.
 fn workspace_surface(
     button: Stateful<coqo_ui::gpui::Div>,
     selected: bool,
+    p: &coqo_ui::Palette,
+    light: bool,
+) -> Stateful<coqo_ui::gpui::Div> {
+    project_surface(button, selected, None, p, light)
+}
+
+/// What a project button's initials or icon are drawn in: the accent of
+/// a coloured button that isn't lit, so it reads as the project's colour
+/// even faintly filled.
+fn glyph_color(selected: bool, accent: Option<Rgb>, p: &coqo_ui::Palette) -> Rgb {
+    match (selected, accent) {
+        (true, _) => p.text,
+        (false, Some(accent)) => p.text.mix(accent, 0.7),
+        (false, None) => p.text_muted,
+    }
+}
+
+/// [`workspace_surface`] in a project's colour (#1150), `None` for the
+/// default. Lit, it is filled with the accent and ringed in it; unlit,
+/// only tinted, so the window's project still stands out.
+fn project_surface(
+    button: Stateful<coqo_ui::gpui::Div>,
+    selected: bool,
+    accent: Option<Rgb>,
     p: &coqo_ui::Palette,
     light: bool,
 ) -> Stateful<coqo_ui::gpui::Div> {
@@ -1204,22 +1539,33 @@ fn workspace_surface(
             inset: false,
         },
     ];
-    let (top, bottom, border, text) = if selected {
-        (
+    let text = glyph_color(selected, accent, p);
+    let (top, bottom, border, hover) = match (selected, accent) {
+        (true, None) => (
             p.ground.mix(p.sage, 0.28),
             p.ground.mix(p.sage, 0.2),
             p.ground.mix(p.sage, 0.42),
-            p.text,
-        )
-    } else {
-        (
+            p.surface_selected,
+        ),
+        (false, None) => (
             p.surface_selected,
             p.surface,
             p.border.mix(p.border_strong, 0.5),
-            p.text_muted,
-        )
+            p.surface_selected.mix(p.border_strong, 0.4),
+        ),
+        (true, Some(a)) => (
+            p.ground.mix(a, 0.42),
+            p.ground.mix(a, 0.32),
+            p.ground.mix(a, 0.85),
+            p.surface_selected,
+        ),
+        (false, Some(a)) => (
+            p.surface_selected.mix(a, 0.16),
+            p.surface.mix(a, 0.1),
+            p.border.mix(a, 0.4),
+            p.surface_selected.mix(a, 0.26),
+        ),
     };
-    let hover = p.surface_selected.mix(p.border_strong, 0.4);
     button
         .bg(linear_gradient(
             180.,
@@ -1235,7 +1581,13 @@ fn workspace_surface(
         })
 }
 
-fn render_badge(ix: usize, badge: Badge, p: &coqo_ui::Palette, light: bool) -> AnyElement {
+fn render_badge(
+    ix: usize,
+    badge: Badge,
+    ringed: bool,
+    p: &coqo_ui::Palette,
+    light: bool,
+) -> AnyElement {
     let (id, label, color) = match badge {
         Badge::Waiting(n) => (
             "workspace-badge-waiting",
@@ -1268,6 +1620,16 @@ fn render_badge(ix: usize, badge: Badge, p: &coqo_ui::Palette, light: bool) -> A
         .text_color(text.hsla())
         .text_size(px(11.))
         .font_weight(FontWeight::BOLD)
+        .when(ringed, |b| {
+            // A ring outside the badge, so its size stays put.
+            b.shadow(vec![BoxShadow {
+                color: p.ground.hsla(),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: px(2.),
+                inset: false,
+            }])
+        })
         .child(label)
         .into_any_element()
 }
@@ -1457,6 +1819,8 @@ mod screenshots {
             ))),
             rail_position: None,
             home: false,
+            color: None,
+            icon: None,
         }
     }
 
@@ -1522,6 +1886,8 @@ mod screenshots {
             ("-worktrees", false, true),
             ("-worktrees-locked", false, true),
             ("-home", false, false),
+            // Colours and icons (#1150), with the picker open.
+            ("-look", false, false),
         ] {
             for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
                 let image = render_offscreen(appearance, size(1440., 900.), |window, cx| {
@@ -1542,6 +1908,15 @@ mod screenshots {
                         ..workspace(9, "Home")
                     };
                     let mut list = list;
+                    if suffix == "-look" {
+                        // checkout-service (lit), web-storefront and
+                        // payments-gateway coloured; two icons.
+                        list[0].color = Some("lavender".into());
+                        list[0].icon = Some("rocket".into());
+                        list[1].color = Some("sand".into());
+                        list[1].icon = Some("coffee".into());
+                        list[2].color = Some("green".into());
+                    }
                     list.push(home.clone());
                     let known = KnownWorkspaces::global(cx).unwrap();
                     known.update(cx, |k, cx| k.set_for_tests(list.clone(), cx));
@@ -1638,6 +2013,12 @@ mod screenshots {
                             shell
                                 .rail()
                                 .update(cx, |rail, cx| rail.open_menu(list[1].id.clone(), cx));
+                        }
+                        if suffix == "-look" {
+                            shell.rail().update(cx, |rail, cx| {
+                                let project = rail.list(cx).remove(1);
+                                rail.start_styling(&project, cx);
+                            });
                         }
                         shell
                     })
