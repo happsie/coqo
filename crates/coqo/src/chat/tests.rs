@@ -3645,6 +3645,95 @@ fn uncovered_hunks_are_flagged_and_open_their_lines() {
     ui.wait_for("the end of the turn", |ui| !running(ui, &chat));
 }
 
+/// Esc with the coverage card open closes the card and does nothing else
+/// (workbench.md, "Transient popups"): the running turn goes on and the
+/// composer keeps its draft, from the composer and from the chat's own
+/// Stop binding alike. With the card closed, Esc stops the turn as before.
+#[test]
+fn escape_closes_the_coverage_card_before_it_stops_the_turn() {
+    let never = Arc::new(Notify::new());
+    let provider = ScriptedProvider::new().turn([Step::Wait(never.clone())]);
+    let fixture = Fixture::new(provider);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.send(&chat, "Add the volume discount");
+    ui.wait_for("the turn", |ui| running(ui, &chat));
+    let id = ui.listed()[0].id.clone();
+    let root = ui.cx.read(|cx| {
+        Workspaces::global(cx)
+            .unwrap()
+            .read(cx)
+            .current()
+            .unwrap()
+            .roots[0]
+            .id
+    });
+    let mut summary = walkthrough_summary(&id.0, "Volume discount", "src/other.rs", 0);
+    summary.start.as_mut().unwrap().root = root;
+    let mut coverage = incomplete_coverage("src/main.rs");
+    for h in &mut coverage.uncovered {
+        h.root = root;
+    }
+    summary.coverage = Some(coverage);
+    fixture
+        .daemon
+        .manager
+        .record_walkthrough(&id, summary)
+        .unwrap();
+    ui.wait_for("the card", |ui| {
+        ui.cx
+            .read(|cx| chat.read(cx).transcript().walkthroughs.len())
+            == 1
+    });
+    let card = ui
+        .cx
+        .read(|cx| {
+            chat.read(cx)
+                .transcript()
+                .entries
+                .iter()
+                .position(|e| matches!(e, Entry::Walkthrough(_)))
+        })
+        .unwrap();
+    let chip = ("chat-walkthrough-coverage-chip", card);
+    let open = |ui: &mut Ui| {
+        ui.frame(|window, cx| window.click(chip, cx));
+        ui.cx.run_until_parked();
+        assert_eq!(ui.cx.read(|cx| chat.read(cx).coverage_open()), Some(card));
+    };
+    let closed = |ui: &mut Ui| {
+        ui.cx.read(|cx| chat.read(cx).coverage_open()).is_none()
+            && ui.frame(|window, _| {
+                window
+                    .try_find(("chat-walkthrough-coverage", card))
+                    .is_none()
+            })
+    };
+
+    // Esc from the composer, with a draft in it.
+    ui.type_text(&chat, "a draft");
+    open(&mut ui);
+    ui.press("escape");
+    ui.cx.run_until_parked();
+    assert!(closed(&mut ui), "Esc closed the card");
+    assert!(running(&mut ui, &chat), "the turn goes on");
+    assert_eq!(ui.composer_text(&chat), "a draft");
+    assert!(!fixture.provider.calls().contains(&Call::Cancel));
+
+    // The chat's Stop binding (Esc outside the composer) stops at the card too.
+    open(&mut ui);
+    ui.frame(|window, cx| window.dispatch_action(Box::new(super::CancelTurn), cx));
+    ui.cx.run_until_parked();
+    assert!(closed(&mut ui), "Esc closed the card");
+    assert!(running(&mut ui, &chat), "the turn goes on");
+    assert!(!fixture.provider.calls().contains(&Call::Cancel));
+
+    // With the card closed, Esc stops the turn as it always did.
+    ui.press("escape");
+    ui.wait_for("the cancel", |ui| !running(ui, &chat));
+    assert!(fixture.provider.calls().contains(&Call::Cancel));
+}
+
 /// A published walkthrough as the transcript carries it.
 fn walkthrough_summary(
     session: &str,
