@@ -80,6 +80,9 @@ pub const INBOX_WORKTREE_GRACE: &str = crate::pr_worktree::GRACE_SETTING;
 /// `editor.format_on_save`: saving a file formats it first with its
 /// language server (#50).
 pub const FORMAT_ON_SAVE: &str = "editor.format_on_save";
+/// `editor.copy_on_select`: selecting text anywhere copies it to the
+/// clipboard (#1148).
+pub const COPY_ON_SELECT: &str = "editor.copy_on_select";
 /// `editor.organize_imports_on_save`: saving organizes the file's imports
 /// with its language server first (#487).
 pub const ORGANIZE_IMPORTS_ON_SAVE: &str = "editor.organize_imports_on_save";
@@ -291,6 +294,14 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
     cx.register_settings(
         SettingsSection::new("editor".parse()?, "Editor").with_order(34),
         [
+            Setting::boolean(COPY_ON_SELECT.parse()?, "Copy on select", true)
+                .with_description(
+                    "Selecting text copies it to the clipboard: in the editor, diffs, the \
+                     chat and the terminal (on Linux the primary selection too). Text \
+                     fields are left out, so selecting there and pasting still pastes the \
+                     earlier clipboard text.",
+                )
+                .user_only(),
             Setting::boolean(FORMAT_ON_SAVE.parse()?, "Format on save", false).with_description(
                 "Saving a file formats it first with its language server, when the \
              language's intellisense is on. A repository's .coqo/settings.toml can \

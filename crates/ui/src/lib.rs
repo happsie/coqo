@@ -17,6 +17,8 @@ pub mod collapse;
 pub mod color_picker {
     pub use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 }
+#[cfg(test)]
+mod copy_on_select_tests;
 pub mod diff;
 pub mod dismiss;
 pub mod dock;
@@ -44,6 +46,36 @@ pub use serde_json;
 /// GPUI: elements, layout, styling, entities and windows.
 pub mod gpui {
     pub use gpui_kit::*;
+}
+
+/// Copy on select (#1148): the one switch the shared selection code reads.
+/// The code editor and the window text selection (chat, diff) copy a settled
+/// selection while it is on; the app keeps it in step with its setting.
+pub mod copy_on_select {
+    use gpui_kit::{App, ClipboardItem};
+
+    /// Turn copy on select on or off.
+    pub fn set_enabled(enabled: bool, cx: &mut App) {
+        cx.set_global(gpui_kit::base::CopyOnSelect(enabled));
+    }
+
+    /// Whether copy on select is on.
+    pub fn enabled(cx: &App) -> bool {
+        gpui_kit::base::copy_on_select_enabled(cx)
+    }
+
+    /// Copy `text` (a selection that just settled) when it is on and the
+    /// text is not empty: to the clipboard, and on Linux the primary
+    /// selection. Anything else leaves both alone.
+    pub fn copy(text: &str, cx: &mut App) {
+        gpui_kit::base::copy_selection_to_clipboard(text, cx);
+    }
+
+    /// The clipboard's text, for tests.
+    pub fn clipboard_text(cx: &App) -> Option<String> {
+        cx.read_from_clipboard()
+            .and_then(|item: ClipboardItem| item.text())
+    }
 }
 
 pub use theme::{ActiveTokens, Appearance, Palette, Rgb, TerminalPalette, Theme, Tokens};

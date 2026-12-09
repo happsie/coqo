@@ -20,7 +20,7 @@ The vendored crate is not a workspace member (`exclude = ["third_party"]`), so C
 
 ## The patch
 
-Eight changes. The first five are additive; 6, 7 and 8 edit a few upstream lines, marked "Coqo patch".
+Nine changes. The first five are additive; 6, 7, 8 and 9 edit a few upstream lines, marked "Coqo patch".
 A new release takes the three new files and their `mod` lines, then the edits of 6, 7 and 8.
 
 1. **New file `src/input/base/remote_edits.rs`.** An extra `impl<M: InputModeKind>
@@ -106,6 +106,16 @@ A new release takes the three new files and their `mod` lines, then the edits of
     movement before the release then selected from the caret to the pointer.
     - `src/input/base/state.rs`: `on_mouse_down` clears `selecting` when `on_click` took the click.
 
+9. **Copy on select (#1148).** The new file `src/copy_on_select.rs` (a `CopyOnSelect` global, `copy_on_select_enabled` and
+   `copy_selection_to_clipboard`, re-exported from `lib.rs`; the host sets the global) and hooks that call it when a
+   selection settles, writing the clipboard (and the primary selection on Linux) and never an empty text:
+   - `src/input/base/element.rs`: the window mouse-up handler copies a left-button gesture that was selecting.
+   - `src/input/base/state.rs`: `copy_selection_on_settle` (code editors only, `M::CODE_EDITOR`; text fields are left out
+     so select-then-paste-over keeps working), called from `select_all_cursors_to_with_affinity` (keyboard selections) and
+     `select_all`.
+   - `src/text_selection.rs`: the window selection's mouse-up handler copies what a finished gesture selected (chat text and
+     diff text), after the state update, because a copy callback may read the state.
+
 Coqo code reaches these only through `coqo_ui::editor::CodeEditor`.
 
 ## Upgrading gpui-kit
@@ -115,7 +125,7 @@ When `gpui-kit` moves past 0.11.0:
 1. Check whether upstream gained an equivalent API. If it did, delete this directory and the
    `[patch.crates-io]` entry, and port `coqo_ui::editor` to it.
 2. Otherwise replace this directory with the new `gpui-base` package (same version `gpui-kit`
-   pins), copy `remote_edits.rs`, `overlay_geometry.rs` and `syntax_state.rs` back, re-add the three `mod` lines,
+   pins), copy `remote_edits.rs`, `overlay_geometry.rs`, `syntax_state.rs` and `copy_on_select.rs` back, re-add the `mod` lines,
    update the commit, checksum and version above, and fix any renamed internals
    (`replace_text_in_ranges`, `selections`, `undo_manager`, `emit_events`, `last_selected_range`,
    `ime_marked_range`, `last_layout.line_number_width`, `display_map`, `deferred_scroll_y_f64`,

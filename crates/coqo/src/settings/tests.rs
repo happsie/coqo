@@ -248,6 +248,28 @@ fn the_page_switches_the_theme_live_and_saves_settings() {
 }
 
 #[test]
+fn copy_on_select_is_on_by_default_and_follows_the_setting() {
+    let ui = open_ui("");
+    assert!(
+        ui.cx
+            .read(|cx| super::get(cx).bool(super::COPY_ON_SELECT, None))
+    );
+    assert!(ui.cx.read(coqo_ui::copy_on_select::enabled));
+    ui.cx
+        .update(|cx| super::set(cx, super::COPY_ON_SELECT, Some(false.into()), None));
+    assert!(!ui.cx.read(coqo_ui::copy_on_select::enabled));
+    ui.cx
+        .update(|cx| super::set(cx, super::COPY_ON_SELECT, Some(true.into()), None));
+    assert!(ui.cx.read(coqo_ui::copy_on_select::enabled));
+}
+
+#[test]
+fn copy_on_select_off_in_the_file_turns_the_switch_off() {
+    let ui = open_ui("[editor]\ncopy_on_select = false\n");
+    assert!(!ui.cx.read(coqo_ui::copy_on_select::enabled));
+}
+
+#[test]
 fn workspace_scope_writes_the_workspaces_file() {
     let mut ui = open_ui("[appearance]\ntheme = \"dark\"\n");
     ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));

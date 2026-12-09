@@ -788,3 +788,6 @@ mod diagnostics_tests;
 
 #[cfg(test)]
 mod overscroll_tests;
+
+#[cfg(test)]
+mod copy_tests;

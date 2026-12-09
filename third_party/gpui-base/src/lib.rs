@@ -23,6 +23,7 @@ mod calendar;
 mod checkbox;
 mod collapsible;
 mod color_picker;
+mod copy_on_select;
 mod combobox;
 pub mod component_traits;
 mod date_picker;
@@ -121,6 +122,7 @@ pub use focus_trap::FocusTrapElement;
 #[doc(hidden)]
 pub use focus_trap::active_focus_trap;
 pub use geometry::*;
+pub use copy_on_select::{CopyOnSelect, copy_on_select_enabled, copy_selection_to_clipboard};
 pub use global_state::{DeferredPopover, GlobalState};
 pub use grid_layout::{
     GridArea, GridItem, GridLayout, GridLayoutEvent, GridLayoutState, grid_drag_handle,

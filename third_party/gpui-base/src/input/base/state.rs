@@ -2985,6 +2985,18 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.auto_scroll.stop();
     }
 
+    /// Coqo patch (#1148): copy the selection to the clipboard when copy on
+    /// select is on. Only the code editor does: a text field must keep the
+    /// clipboard for "select, then paste over". Never copies an empty
+    /// selection.
+    pub(super) fn copy_selection_on_settle(&self, cx: &mut Context<Self>) {
+        if !M::CODE_EDITOR {
+            return;
+        }
+        let texts = self.selected_texts();
+        crate::copy_selection_to_clipboard(&texts.join("\n"), cx);
+    }
+
     pub(super) fn on_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
@@ -3796,6 +3808,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.undo_manager.break_transaction_coalescing();
         self.selections.remove_all_but_active();
         self.set_selection(0, self.text.len());
+        // Coqo patch (#1148): select all settles at once.
+        self.copy_selection_on_settle(cx);
         cx.notify();
     }
 
@@ -4126,6 +4140,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.selections.merge_overlapping();
 
         self.scroll_to(self.cursor(), None, cx);
+        // Coqo patch (#1148): a keyboard selection changed.
+        self.copy_selection_on_settle(cx);
         cx.notify()
     }
 
