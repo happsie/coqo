@@ -35,8 +35,8 @@ Java and Kotlin are two rows, and each runs its free server by default: JDT LS a
 
 ## Status bar
 
-- **Start of the bar** (after the problems): "⚡ Kotlin on" in `bolt`, then "Java, Go · syntax only" in the bar's muted text. When nothing runs, the bar says "Syntax only". A click opens the popover.
-- **End of the bar** (after the agents): "1.4 GB language servers", shown only while a server runs.
+- **Start of the bar** (after the problems): only what runs and what needs the user (#1164). "⚡ Kotlin on" in `bolt` (a starting or indexing server counts as on), then, in `rose`, the languages switched on whose server failed, is not installed or is being installed ("Java failed, Go not installed"). Off and syntax-only languages are not in the bar: the tooltip lists everything, a line each ("⚡ Kotlin on", the ones that need the user, "Java, Go · syntax only"). With nothing on and nothing to fix, the item is the bolt icon alone (12 px, muted), its tooltip "Syntax only". A click opens the popover.
+- **End of the bar** (after the agents): a chip icon and "1.4 GB" ("1.4 GB language servers" in the tooltip), shown only while a server runs.
 
 ## File tabs
 

@@ -5,6 +5,7 @@
 //! agent policy) is tested in `coqod/tests/intellisense.rs`.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use coqo_protocol::methods::intellisense::{
     LanguageInfo, LanguageState, ListResult, Needs, OnSource,
@@ -23,7 +24,8 @@ use coqo_ui::{
 };
 
 use super::{
-    Bolt, button_label, bytes, detail, on_for_file, row_tooltip, state_word, summary, total_memory,
+    Bolt, button_label, bytes, detail, needs_user, on_for_file, row_tooltip, state_word, summary,
+    total_memory,
 };
 use crate::shell::{DEFAULT_WORKSPACE, Shell};
 use crate::workspace::{self, Workspaces};
@@ -267,6 +269,21 @@ impl Ui {
             .unwrap()
     }
 
+    /// The tooltip `id` shows on hover.
+    fn tooltip(&mut self, id: &str) -> Option<String> {
+        self.frame();
+        self.cx
+            .update_window(self.window, |_, window, cx| window.hover(name(id), cx))
+            .unwrap();
+        self.cx.executor().advance_clock(Duration::from_secs(1));
+        self.frame();
+        self.cx
+            .update_window(self.window, |_, window, _| {
+                window.try_find("tooltip")?.label().map(str::to_owned)
+            })
+            .unwrap()
+    }
+
     fn click(&mut self, id: &str) {
         self.frame();
         self.cx
@@ -283,8 +300,15 @@ fn the_popover_shows_one_switch_per_language_as_on_board_one() {
     assert!(ui.shows("bolt"));
     assert!(!ui.shows("bolt-label"), "the button is only the bolt");
     assert!(ui.shows("status-bolt-on"));
-    assert!(ui.shows("status-bolt-off"));
+    // Off languages are only in the tooltip (#1164).
+    assert!(!ui.shows("status-bolt-off"));
+    assert!(!ui.shows("status-bolt-none"));
+    assert!(!ui.shows("status-bolt-attention"));
     assert!(ui.shows("status-bolt-memory"));
+    assert_eq!(
+        ui.tooltip("status-bolt").as_deref(),
+        Some("⚡ Kotlin on\nJava, Go · syntax only")
+    );
     assert!(!ui.shows("bolt-popover"));
 
     ui.click("bolt");
@@ -538,6 +562,28 @@ fn a_server_java_and_kotlin_share_counts_its_memory_once() {
     assert_eq!(total_memory(&list), Some(2 * GB));
 }
 
+/// A language that is on and needs the user (failed, not installed) is in
+/// the status bar beside what runs (#1164); off ones are not.
+#[test]
+fn the_status_bar_names_an_on_language_that_needs_the_user() {
+    let mut list = board();
+    list.languages[1].on = true;
+    list.languages[1].state = LanguageState::Failed;
+    list.languages[2].on = true;
+    assert_eq!(
+        needs_user(&list).as_deref(),
+        Some("Java failed, Go not installed")
+    );
+    let mut ui = Ui::open(list);
+    assert!(ui.shows("status-bolt-on"));
+    assert!(ui.shows("status-bolt-attention"));
+    assert!(!ui.shows("status-bolt-none"));
+    assert_eq!(
+        ui.tooltip("status-bolt").as_deref(),
+        Some("⚡ Kotlin on\nJava failed, Go not installed\nJava, Go · syntax only")
+    );
+}
+
 #[test]
 fn nothing_on_reads_syntax_only_and_shows_no_memory() {
     let mut list = board();
@@ -549,10 +595,14 @@ fn nothing_on_reads_syntax_only_and_shows_no_memory() {
         Some("Language intelligence: Kotlin, Java and Go off")
     );
     assert_eq!(summary(&list), (None, Some("Syntax only".into())));
+    assert_eq!(needs_user(&list), None);
     let mut ui = Ui::open(list);
-    assert!(ui.shows("status-bolt-off"));
+    // Nothing on: the bolt alone, the words in the tooltip (#1164).
+    assert!(ui.shows("status-bolt-none"));
+    assert!(!ui.shows("status-bolt-off"));
     assert!(!ui.shows("status-bolt-on"));
     assert!(!ui.shows("status-bolt-memory"));
+    assert_eq!(ui.tooltip("status-bolt").as_deref(), Some("Syntax only"));
     let ws = ui.ws.clone();
     assert!(!ui.cx.read(|cx| on_for_file(cx, &ws, "Discount.kt")));
     let _ = &ui.bolt;

@@ -153,7 +153,8 @@ pub fn init(cx: &mut App) {
                 .into()
         })
         // The gutter's question marker.
-        .with_icon(coqo_ui::widgets::Icon::MarkerDiamond),
+        .with_icon(coqo_ui::widgets::Icon::MarkerDiamond)
+        .with_badge(crate::shell::questions_badge::badge),
     );
 }
 
@@ -299,8 +300,7 @@ impl WorkspaceQuestions {
     }
 
     /// Open questions (not notes, not the user's threads): what needs the
-    /// user.
-    #[cfg(test)]
+    /// user. The Questions tab's badge (#1164).
     pub fn open_count(&self) -> usize {
         self.open()
             .iter()
