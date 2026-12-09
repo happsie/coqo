@@ -58,7 +58,7 @@ Each entry lists what changes. Everything not listed stays as it is.
 ### Skeleton review ([skeleton.md](skeleton.md)) and diff review ([diff.md](diff.md))
 - One header row: title, file and change counts, the layout toggle, the view's actions.
 - The header steps through files ("2 of 4", previous, next), so the diff can have the full width.
-- The file list is a flat one-line list (state letter, name, counts, seen mark). **Opened from the Git pane, it starts folded**: the pane beside it already lists the files. Its fold strip opens it, and the user's choice is kept as today. Everywhere else (a pull request's Files tab, a skeleton, a chat's Review diff) it starts as it does today.
+- The file list is a flat one-line list (state letter, name, counts, seen mark). **A diff opened from the Git pane has no file list and no fold strip for one**: the Git pane beside it is the file list, and the header's stepper moves between files. Anything the list offered there that the Git pane's rows and the header don't (a seen mark, per-file counts) moves to one of those two; if something has no home, ask the maintainer. Everywhere else (a pull request's Files tab, a skeleton, a chat's Review diff) the list stays and starts as it does today.
 - One action bar. It names what blocks approval and nothing else.
 
 ### Walkthrough ([walkthrough.md](walkthrough.md))
