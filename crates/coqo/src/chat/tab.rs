@@ -27,11 +27,13 @@ mod question;
 mod queue;
 mod resize;
 mod skeletons;
+mod summary;
 mod team;
 mod tools;
 mod walkthroughs;
 
 #[cfg(test)]
+pub(crate) use summary::PANEL_OPEN;
 #[cfg(test)]
 pub(crate) use walkthroughs::{coverage_label, published_label};
 
@@ -112,6 +114,8 @@ pub struct ChatTab {
     criteria_open: HashSet<String>,
     /// The session panel's width; the user drags its left edge.
     panel_width: PanelSize,
+    /// Whether the session panel is open; the summary bar flips it.
+    panel_open: summary::PanelOpen,
     /// The last failed request, shown above the composer.
     error: Option<String>,
     /// A sign-in button for `error`, when it is a provider's "needs you to
@@ -266,6 +270,7 @@ impl ChatTab {
             expanded: HashSet::new(),
             criteria_open: HashSet::new(),
             panel_width: PanelSize::load(&resize::PANEL_WIDTH, window, cx),
+            panel_open: summary::PanelOpen::load(window, cx),
             error: None,
             error_sign_in: None,
             setup: HashMap::new(),
@@ -529,6 +534,10 @@ impl ChatTab {
         let after = self.transcript.entries.len();
         if after > before {
             self.list.splice(before..before, after - before);
+            // The row before the new ones may sit closer to them now.
+            if before > 0 {
+                self.list.remeasure_items(before - 1..before);
+            }
         }
         for ix in changes.updated {
             self.list.remeasure_items(ix..ix + 1);
@@ -939,7 +948,14 @@ impl ChatTab {
             Some(Entry::Skeleton(s)) => this.render_skeleton_card(ix, s, cx),
         };
         let top = if ix == 0 { px(18.) } else { px(0.) };
-        column(body).pt(top).pb(px(14.)).into_any_element()
+        // Tool calls in a row sit close together, as a list of one-line rows.
+        let tools = |i: usize| matches!(self.transcript.entries.get(i), Some(Entry::Tool(_)));
+        let bottom = if tools(ix) && tools(ix + 1) {
+            px(2.)
+        } else {
+            px(14.)
+        };
+        column(body).pt(top).pb(bottom).into_any_element()
     }
 
     /// A review sent from the diff view (#95): "Review sent: N comments",
@@ -1384,6 +1400,12 @@ impl ChatTab {
     }
 
     fn render_diff(&self, diff: &DiffPreview, cx: &App) -> AnyElement {
+        self.render_diff_on(diff, cx.tokens().palette.panel.hsla(), cx)
+    }
+
+    /// [`Self::render_diff`] on `bg` (a tool call's row sits on the tab's
+    /// own `panel`, so its diff takes `surface`).
+    fn render_diff_on(&self, diff: &DiffPreview, bg: Hsla, cx: &App) -> AnyElement {
         let t = cx.tokens();
         let p = &t.palette;
         let header = format!(
@@ -1421,7 +1443,7 @@ impl ChatTab {
             .flex()
             .flex_col()
             .rounded(px(8.))
-            .bg(p.panel.hsla())
+            .bg(bg)
             .overflow_hidden()
             .py(px(4.))
             .child(
@@ -2212,15 +2234,24 @@ fn usage_label(t: &Transcript, meter: &Meter) -> Option<String> {
         (_, _, Some(used)) => parts.push(format!("{} tokens", format_tokens(used))),
         _ => {}
     }
-    // On a plan login the SDK's cost is notional, not a charge.
+    parts.extend(cost_label(t));
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// The cost of the session, where it is a real charge (API key or cloud
+/// billing). On a plan login the SDK's cost is notional, not a charge.
+fn cost_label(t: &Transcript) -> Option<String> {
     let charged = t
         .auth
         .as_ref()
         .is_some_and(|a| matches!(a.kind, AuthKind::ApiKey | AuthKind::External));
-    if let (true, Some(cost)) = (charged, &usage.cost) {
-        parts.push(format!("{:.2} {}", cost.amount, cost.currency));
-    }
-    (!parts.is_empty()).then(|| parts.join(" · "))
+    let cost = t.usage.as_ref()?.cost.as_ref().filter(|_| charged)?;
+    Some(format!("{:.2} {}", cost.amount, cost.currency))
+}
+
+/// Whether the provider says the user is signed out.
+fn signed_out(t: &Transcript) -> bool {
+    t.auth.as_ref().is_some_and(|a| a.kind == AuthKind::None)
 }
 
 impl Render for ChatTab {
@@ -2232,7 +2263,8 @@ impl Render for ChatTab {
         let banners = self.render_banners(cx);
         let queue = self.render_queue(cx);
         let composer = self.render_composer(cx);
-        let panel = self.render_panel(cx);
+        let summary = self.render_summary(cx);
+        let panel = self.panel_open().then(|| self.render_panel(cx));
         let drop_listener = self.render_drop_listener(cx);
         let state = self.state(cx);
         let t = cx.tokens();
@@ -2283,52 +2315,62 @@ impl Render for ChatTab {
             .relative()
             .size_full()
             .flex()
+            .flex_col()
             .bg(p.panel.hsla())
             .child(drop_listener)
+            .child(summary)
             .child(
                 div()
                     .flex()
-                    .flex_col()
                     .flex_1()
-                    .min_w_0()
+                    .min_h_0()
                     .child(
                         div()
-                            .id("chat-transcript")
-                            .test_support()
+                            .flex()
+                            .flex_col()
                             .flex_1()
-                            .min_h_0()
-                            .text_size(px(13.5))
-                            .line_height(px(21.))
-                            .when(!empty, |d| d.child(transcript))
-                            .when(empty, |d| {
-                                d.child(
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .id("chat-transcript")
+                                    .test_support()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .text_size(px(13.5))
+                                    .line_height(px(21.))
+                                    .when(!empty, |d| d.child(transcript))
+                                    .when(empty, |d| {
+                                        d.child(
+                                            div()
+                                                .size_full()
+                                                .flex()
+                                                .flex_col()
+                                                .items_center()
+                                                .justify_center()
+                                                .gap_2()
+                                                .text_color(p.text_subtle.hsla())
+                                                .child(agent_dot(state, "chat-state", cx))
+                                                .child(
+                                                    "Ask the agent anything about this workspace.",
+                                                ),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                column(
                                     div()
-                                        .size_full()
                                         .flex()
                                         .flex_col()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap_2()
-                                        .text_color(p.text_subtle.hsla())
-                                        .child(agent_dot(state, "chat-state", cx))
-                                        .child("Ask the agent anything about this workspace."),
+                                        .gap(px(10.))
+                                        .children(banners)
+                                        .children(queue)
+                                        .child(composer),
                                 )
-                            }),
+                                .pt(px(12.))
+                                .pb(px(18.)),
+                            ),
                     )
-                    .child(
-                        column(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(10.))
-                                .children(banners)
-                                .children(queue)
-                                .child(composer),
-                        )
-                        .pt(px(12.))
-                        .pb(px(18.)),
-                    ),
+                    .children(panel),
             )
-            .child(panel)
     }
 }

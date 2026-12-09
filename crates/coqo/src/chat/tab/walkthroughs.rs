@@ -30,7 +30,7 @@ use coqo_ui::{
         IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _,
         Styled as _, Window, div, prelude::FluentBuilder as _, px,
     },
-    widgets::{Icon, TestSupportExt as _, icon, section_label},
+    widgets::{Icon, TestSupportExt as _, icon, section_label, tooltip},
 };
 
 use super::{ChatTab, composer::GiveBack, queue::Queued};
@@ -272,7 +272,11 @@ impl ChatTab {
         banner.into_any_element()
     }
 
-    /// The transcript's card for a published walkthrough.
+    /// The transcript's line for a published walkthrough: its title and
+    /// steps, the coverage on the right, opening the player. Where it starts
+    /// (and where a committed one is written) is in the tooltip. Uncovered
+    /// hunks add the coverage banner under the line: a problem stays on
+    /// screen.
     pub(super) fn render_walkthrough_card(
         &self,
         ix: usize,
@@ -281,88 +285,82 @@ impl ChatTab {
     ) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let place = w.start.as_ref().map(|s| {
-            format!(
+        let mut tip: Vec<String> = Vec::new();
+        if let Some(s) = &w.start {
+            tip.push(format!(
                 "Starts at {}:{} · Step through it",
                 s.path,
                 s.lines.start + 1
-            )
-        });
+            ));
+        }
+        if w.storage == StorageMode::Committed {
+            tip.push("Written to .coqo/walkthroughs for you to commit".into());
+        }
         let coverage = w.coverage.clone();
         let flagged = coverage.as_ref().is_some_and(incomplete);
         let banner = coverage
             .as_ref()
             .filter(|c| incomplete(c))
             .map(|c| self.render_coverage_banner(ix, w, c, cx));
-        div()
-            .id(("chat-walkthrough", ix))
+        let chip = coverage.map(|c| {
+            div()
+                .id(("chat-walkthrough-coverage-chip", ix))
+                .test_support()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .text_size(m.text_label)
+                .text_color(if flagged {
+                    p.rose.hsla()
+                } else {
+                    p.text_muted.hsla()
+                })
+                .when(flagged, |d| {
+                    d.child(icon(Icon::CircleAlert, px(11.), p.rose.hsla()))
+                })
+                .when(c.is_complete() && c.total > 0, |d| {
+                    d.child(icon(Icon::Check, px(11.), p.sage.hsla()))
+                })
+                .child(SharedString::from(coverage_label(&c)))
+        });
+        let line = div()
+            .id(("chat-walkthrough-line", ix))
             .test_support()
             .flex()
-            .items_start()
-            .gap(px(10.))
-            .px(px(12.))
-            .py(px(10.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(p.surface.hsla())
-            .bg(p.panel_raised.hsla())
-            .cursor_pointer()
-            .text_size(m.text_sm)
-            .child(
-                div()
-                    .pt(px(2.))
-                    .child(icon(Icon::FileCode, px(14.), p.blue.hsla())),
-            )
+            .items_center()
+            .gap(px(8.))
+            .min_w_0()
+            .child(icon(Icon::FileCode, px(14.), p.blue.hsla()))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text.hsla())
-                            .child(SharedString::from(published_label(w))),
-                    )
-                    .when_some(place, |d, place| {
-                        d.child(
-                            div()
-                                .text_size(m.text_label)
-                                .text_color(p.text_muted.hsla())
-                                .child(SharedString::from(place)),
-                        )
-                    })
-                    .when_some(coverage.filter(|_| !flagged), |d, c| {
-                        d.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .text_size(m.text_label)
-                                .text_color(p.text_muted.hsla())
-                                .when(c.is_complete() && c.total > 0, |d| {
-                                    d.child(icon(Icon::Check, px(11.), p.sage.hsla()))
-                                })
-                                .child(SharedString::from(coverage_label(&c))),
-                        )
-                    })
-                    .when(w.storage == StorageMode::Committed, |d| {
-                        d.child(
-                            div()
-                                .text_size(m.text_label)
-                                .text_color(p.text_subtle.hsla())
-                                .child("Written to .coqo/walkthroughs for you to commit"),
-                        )
-                    })
-                    .children(banner),
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text.hsla())
+                    .child(SharedString::from(published_label(w))),
             )
-            .child(
-                div()
-                    .pt(px(2.))
-                    .child(icon(Icon::ChevronRight, px(13.), p.text_subtle.hsla())),
-            )
+            .children(chip)
+            .child(icon(Icon::ChevronRight, px(13.), p.text_subtle.hsla()))
+            .when(!tip.is_empty(), |d| {
+                let tip = tip.join("\n");
+                d.tooltip(move |_, cx| tooltip(tip.clone(), cx))
+            });
+        div()
+            .id(("chat-walkthrough", ix))
+            .test_support()
+            .flex()
+            .flex_col()
+            .px(px(12.))
+            .py(px(6.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(p.surface.hsla())
+            .cursor_pointer()
+            .text_size(m.text_sm)
+            .child(line)
+            .children(banner)
             .on_click(opener(w, self.focus.clone()))
             .into_any_element()
     }
