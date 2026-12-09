@@ -92,7 +92,8 @@ Each entry lists what changes. Everything not listed stays as it is.
 - Alerts: one line per alert, with the summary in a tooltip and the action on the row.
 
 ### Settings ([settings.md](settings.md))
-- The main column is **one scrolling page of every section**, in two columns in a wide tab and one in a narrow tab. The section list jumps to a section. Pages of their own (Themes, Code hosts, Language servers, Mods, Keyboard shortcuts, About) stay pages, below a divider in the list.
+- **One section per page.** The section list picks a section and the main column shows that section only; the list highlights it. Pages of their own (Themes, Code hosts, Language servers, Mods, Keyboard shortcuts, About) stay pages, below a divider in the list. One scrolling page of every section, in two columns, was tried (#1175, #1186) and rejected by the maintainer as too busy.
+- The section uses the tab's width, with its rows' block capped at 720 px from the left so a title and its control stay together. Titles are whole, never cut. Thin sizes: 28 px rows, 26 px fields (56 px numbers, 160 to 200 px text), a 30 × 18 switch, segmented choices on one line, 28 px list entries.
 - One line per setting: title left, control right, description in the title's tooltip. Reset is an undo icon, shown only when the edited file sets the value. A problem with a row's key stays under the row in rose.
 - A multi-line text setting folds to an **Edit** button that opens the field in place.
 - Scope bar, file path (as a button that opens the file) and file-level problems share the page's one header row. "From your user settings" and "Only in your user settings" stay on their rows.

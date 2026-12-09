@@ -11,24 +11,25 @@ The Settings tab (design board 8, issue #26, [ADR 0032](../adr/0032-settings.md)
 
 ## Layout
 
-The tab is filled with `ground`, with 10 px padding and a 10 px gap. It has two columns ([declutter.md](declutter.md), "Settings").
+The tab is filled with `ground`, with the window gap (`metrics.gap`) as padding and between its parts. It shows **one section at a time** ([declutter.md](declutter.md), "Settings"): the section list on the left picks it, the main column shows it.
 
-**The section list** is a `panel` card 240 px wide by default (drag its edge, 160 to 420, saved as `ui.settings.nav_width`) and full height, with 14 × 10 px padding.
+**The section list** is a `panel` card 240 px wide by default (drag its edge, 160 to 420, saved as `ui.settings.nav_width`) and full height, with 10 × 8 px padding.
 
-- "Settings" heads it: 15 px, semibold.
-- Then one entry per schema section, 8 × 10 px padding, radius 10. Clicking one scrolls the page to that section and highlights it until the page scrolls from there (also when the page can't bring it to the top). While the page scrolls, the list highlights the section in view (**scroll-spy**): the visible section whose header is at or above the top of the page's view and nearest it, else the first visible one. The highlighted entry is `raised`, `text` and semibold; the others are flat, in `text_muted`.
-- A 1 px `border` divider, then the **pages of their own** (Themes, Code hosts, Language servers, Mods, Keyboard shortcuts, About, and any registered through `register_page`), by their order. Clicking one shows that page in place of the sections; it stays highlighted while shown.
+- "Settings" heads it: 13 px (`text_md`), semibold.
+- Then one entry per schema section, about 28 px high (3 × 8 px padding, `text_sm` 12.5 px), radius `radius_control`. Clicking one shows that section. The chosen entry is `raised`, `text` and semibold; the others are flat, in `text_muted`.
+- A 1 px `border` divider, then the **pages of their own** (Themes, Code hosts, Language servers, Mods, Keyboard shortcuts, About, and any registered through `register_page`), by their order. Clicking one shows that page in place of the section; it is highlighted while shown.
 - The sections are exactly what the daemon's schema reports, in its order (Appearance 10, Files 20, Questions and notes 25, Claude Code 30, Git 35, Updates 40, sections without an order after them by title). Nothing is listed that the schema doesn't have.
+- The first entry shows when the tab opens. The tab keeps the chosen entry while it is open; `OpenSettingsAt { section }` opens it at a section or page. A section is shown from its top.
 
-**The main column** has a fixed header row and a scrolling page.
+**The main column** has a fixed header row and, under it, the section (it scrolls when it is taller than the tab).
 
-1. **Header row** (shown with the sections; a page of its own has none), one wrapping row:
-   - the **scope bar**, a segmented track (`panel` fill on the ground, radius 12, 3 px inset) with **User** and **Workspace · <name>**; the chosen segment is `raised`; Workspace is dimmed while the window has no workspace, and its tooltip says "Workspace overrides are stored in .coqo/settings.toml";
-   - **file-level problems**, in a rose banner: "Couldn't save: …", and the edited file's problems that aren't shown on a row (not valid TOML, unreadable, unknown keys: "Line 7: `files.auto_reveel` is not a known setting"). A broken file adds, muted, "Coqo keeps using the values from before the error." (Rose at 14 % on `surface`, a 35 % rose hairline, radius 12.)
-   - the edited file's **path**, on the right, mono `text_xs` `text_subtle`. It is text: opening the file from the page needs a way to open a file outside the workspace's roots, which the app doesn't have yet.
-2. **One panel with every section**, 18 px padding. The sections are in **two columns** when the main column is at least 700 px wide, and in one when narrower. 700 is two columns of 318 px, a 28 px gap and the padding; 318 is what a row needs at its least: the title's 120 px, the reset icon and the narrowest single-line field (160 px), with their 8 px gaps. A 1440 × 900 window (main column about 743 px) has two columns of about 340 px. A section never splits across columns; the next section goes to the shorter column, so the schema's order reads down each column. The page scrolls.
-3. **A section**: its title (15 px, semibold) over a 1 px `border` hairline. Its description is the title's tooltip. A section's **notice** (`SettingsSection::with_notice`, `SectionInfo.notice`; Claude Code and Codex say a change applies once the daemon restarts) stays on screen beside the title as a `text_xs` `text_subtle` note, wrapping inside the column when it goes to a line of its own. On Alerts, where macOS keeps notification permission, the platform note stays under the title, in sand.
-4. **One line per setting**, at least 28 px: the title on the left (one line; the description is its tooltip) and the control on the right. In a narrow column the single-line fields give up width first, from 260 down to 160 px; then the title truncates (it keeps at least 120 px), and its tooltip then starts with the whole title. The control is never clipped.
+1. **Header row** (shown with a section; a page of its own has none), one wrapping row:
+   - the **scope bar**, a segmented track (`panel` fill on the ground, radius 8, 2 px inset, segments about 22 px) with **User** and **Workspace · <name>**; the chosen segment is `raised`; Workspace is dimmed while the window has no workspace, and its tooltip says "Workspace overrides are stored in .coqo/settings.toml";
+   - **file-level problems**, in a rose banner: "Couldn't save: …", and the edited file's problems that aren't shown on a row (not valid TOML, unreadable, unknown keys: "Line 7: `files.auto_reveel` is not a known setting"). A broken file adds, muted, "Coqo keeps using the values from before the error." (Rose at 14 % on `surface`, a 35 % rose hairline, radius `radius_control`, 5 × 10 px padding.)
+   - the edited file's **path**, mono `text_xs` `text_subtle`. It is text: opening the file from the page needs a way to open a file outside the workspace's roots, which the app doesn't have yet.
+2. **The section**, in one `panel` with 12 px padding that spans the main column. Its rows' block is as wide as the panel, **at most 720 px, from the left**, so a title and its control at the right edge of the block stay readable together on a wide tab.
+3. **Its header**: the title (13 px, semibold) over a 1 px `border` hairline. Its description is the title's tooltip. A section's **notice** (`SettingsSection::with_notice`, `SectionInfo.notice`; Claude Code and Codex say a change applies once the daemon restarts) stays on screen beside the title as a `text_xs` `text_subtle` note, and wraps when it goes to a line of its own. On Alerts, where macOS keeps notification permission, the platform note stays under the title, in sand.
+4. **One line per setting**, 28 px (8 px padding sideways, `text_sm` 12.5 px): the title on the left, whole and on one line (the description is its tooltip), and the control at the right of the block. A text field takes what the row has left, 160 to 200 px. Only when the title and the control at its least don't fit side by side (a long server name in a 900 px window) does the control go under the title, at the right; neither is ever cut.
    - A **reset** icon (undo, 22 px, `text_subtle`) sits before the control when the edited file sets the value, with a tooltip. It removes the key from the file.
    - In Workspace scope, a field the workspace doesn't set says "From your user settings" under its title. A user-only field (the theme) says "Only in your user settings" and has no control. Those are the only rows with a second line.
    - A problem with the row's key shows under it in `rose`.
@@ -37,10 +38,10 @@ The tab is filled with `ground`, with 10 px padding and a 10 px gap. It has two 
 
 | Kind | Control |
 |---|---|
-| boolean | Switch, 42 × 24, radius 12. On: `sage` track, `ground` knob on the right. Off: `border_strong` track, `text_muted` knob on the left. |
-| enum | Segmented choice on a `ground` track. Each value is a segment, labelled with the value capitalised (`on-save` → "On save"). It wraps inside the row when the column is narrow. |
-| text | Folded to an **Edit** button on the row (it reads **Done** while open). Opening it shows the multi-line field (4 to 12 rows, then it scrolls) under the row, full width, `ground` fill, radius 9. Enter inserts a newline. It saves like the single-line fields, and keeps inner newlines. While folded, a sage "Edited" mark before the button says the text isn't the default (or the edited file sets it). A parse problem opens it. |
-| string, integer, number, string list | A single-line field, 260 px (160 at the least in a narrow column), `ground` fill, radius 9. It saves 0.7 s after the typing pauses, or on submit. A value that doesn't parse ("Enter a whole number.") shows under the row and isn't saved. Lists are comma-separated. |
+| boolean | Switch, 30 × 18, radius 9, a 14 px knob. On: `sage` track, `ground` knob on the right. Off: `border_strong` track, `text_muted` knob on the left. |
+| enum | Segmented choice on a `ground` track (2 px inset, radius 8; segments about 22 px, 2 × 9 px padding, radius 6, `text_sm`). Each value is a segment, labelled with the value capitalised (`on-save` → "On save"). It stays on one line ("Automatic / Jdtls / Intellij server" doesn't wrap). |
+| text | Folded to an **Edit** button on the row (it reads **Done** while open). Opening it shows the multi-line field (4 to 12 rows, then it scrolls) under the row, full width, `ground` fill, radius `radius_control`. Enter inserts a newline. It saves like the single-line fields, and keeps inner newlines. While folded, a sage "Edited" mark before the button says the text isn't the default (or the edited file sets it). A parse problem opens it. |
+| string, integer, number, string list | A single-line field, 26 px high, `ground` fill, radius `radius_control`: 160 to 200 px for text and lists, 56 px for a number. It saves 0.7 s after the typing pauses, or on submit. A value that doesn't parse ("Enter a whole number.") shows under the row and isn't saved. Lists are comma-separated. |
 
 The theme row (`appearance.theme`) is the exception: a raised button with the theme's name and a `›` opens the [Themes page](themes.md), where themes are picked and made.
 
@@ -114,7 +115,7 @@ A good Check closes it and opens the consent dialog for that commit: the title i
 
 ## Screenshots
 
-Offscreen, from `settings::tests::settings_screenshots` (`#[ignore]`, needs a GPU), in dark and light, for Appearance and Claude Code: [`settings-dark.png`](screenshots/settings-dark.png), [`settings-light.png`](screenshots/settings-light.png), [`settings-claude-dark.png`](screenshots/settings-claude-dark.png), [`settings-claude-light.png`](screenshots/settings-claude-light.png); and the tab at its width in a 1440 px window (1014 px: two columns, a truncated title): [`settings-narrow-dark.png`](screenshots/settings-narrow-dark.png), [`settings-narrow-light.png`](screenshots/settings-narrow-light.png).
+Offscreen, from `settings::tests::settings_screenshots` (`#[ignore]`, needs a GPU), in dark and light, for Appearance and Claude Code: [`settings-dark.png`](screenshots/settings-dark.png), [`settings-light.png`](screenshots/settings-light.png), [`settings-claude-dark.png`](screenshots/settings-claude-dark.png), [`settings-claude-light.png`](screenshots/settings-claude-light.png); and an Intellisense-like section (a three-value choice, a number, a long title) at the tab's size in a 1440 × 900 window (1098 × 758: [`settings-intellisense-dark.png`](screenshots/settings-intellisense-dark.png), [`settings-intellisense-light.png`](screenshots/settings-intellisense-light.png)) and in a 900 × 600 one (818 × 458: [`settings-small-dark.png`](screenshots/settings-small-dark.png), [`settings-small-light.png`](screenshots/settings-small-light.png)). The first four are at 1098 × 758 too.
 
 The Language servers page, from `settings::language_servers::tests::language_servers_screenshots` (`#[ignore]`): [`language-servers-dark.png`](screenshots/language-servers-dark.png), [`language-servers-light.png`](screenshots/language-servers-light.png).
 
