@@ -46,6 +46,8 @@ fn info_row(conn: &Connection, row: &rusqlite::Row<'_>) -> Result<WorkspaceInfo>
             .map(|p| ProjectInfo::from_common_dir(&p)),
         rail_position: row.get(6)?,
         home: row.get::<_, Option<String>>(7)?.as_deref() == Some(HOME),
+        color: row.get(8)?,
+        icon: row.get(9)?,
     })
 }
 
@@ -53,7 +55,7 @@ fn info_row(conn: &Connection, row: &rusqlite::Row<'_>) -> Result<WorkspaceInfo>
 const HOME: &str = "home";
 
 const SELECT: &str = "SELECT id, name, created_at, last_opened_at, open, project, rail_position, \
-                      kind FROM workspaces";
+                      kind, color, icon FROM workspaces";
 
 pub(crate) fn get(conn: &Connection, id: &WorkspaceId) -> Result<Option<WorkspaceInfo>> {
     let mut stmt = conn.prepare_cached(&format!("{SELECT} WHERE id = ?1"))?;
@@ -215,6 +217,21 @@ pub(crate) fn set_rail_position(conn: &Connection, id: &str, position: i64) -> R
     conn.execute(
         "UPDATE workspaces SET rail_position = ?2 WHERE id = ?1",
         params![id, position],
+    )?;
+    Ok(())
+}
+
+/// Set the colour and icon of the workspace's rail button (global
+/// migration 29); `None` clears one.
+pub(crate) fn set_appearance(
+    conn: &Connection,
+    id: &str,
+    color: Option<&str>,
+    icon: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE workspaces SET color = ?2, icon = ?3 WHERE id = ?1",
+        params![id, color, icon],
     )?;
     Ok(())
 }

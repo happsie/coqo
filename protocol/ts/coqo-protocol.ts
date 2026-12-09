@@ -6312,6 +6312,16 @@ export type SessionUpdate = {
   update: "handoff";
 };
 
+/** Params of [`SetAppearance`]: the rail button's colour and icon, both set at once (absent clears one). */
+export type SetAppearanceParams = {
+  /** A tab group colour's name ([`WorkspaceInfo::color`]); absent for the default. 1–32 lowercase ASCII letters. */
+  color?: string | null;
+  /** A bundled icon's Lucide name ([`WorkspaceInfo::icon`]); absent for the initials. 1–64 bytes, no whitespace or control characters. */
+  icon?: string | null;
+  /** The workspace. */
+  id: WorkspaceId;
+};
+
 /** Params of `sessions/setConfigOption`. */
 export type SetConfigOptionParams = {
   /** The option's id, from the session's config options. */
@@ -8109,10 +8119,14 @@ export type WorkspaceId = string;
 
 /** A workspace as the daemon knows it. */
 export type WorkspaceInfo = {
+  /** The colour of its project's rail button ([`SetAppearance`], #1150): the name of a tab group colour (`blue`, `green`, `sand`, `peach`, `rose`, `lavender`), so it follows the theme. Absent for the default. A project's is its main worktree's, as its name is. */
+  color?: string | null;
   /** When the workspace was created, in Unix milliseconds. */
   createdAt: number;
   /** Whether this is the Home workspace (ADR 0057): the one workspace, in the `home.folder` setting's folder, whose chats orchestrate agents across every project. It is never in a project and can't be removed. Left out when false. */
   home?: boolean;
+  /** What its project's rail button shows in place of the initials ([`SetAppearance`], #1150): a bundled icon's Lucide name (`rocket`); a client draws the initials for one it does not bundle. Absent for the initials. */
+  icon?: string | null;
   /** Stable id. */
   id: WorkspaceId;
   /** When the workspace was last opened, in Unix milliseconds. */
@@ -8318,6 +8332,8 @@ export interface Requests {
   "workspace/removeRoot": { params: RemoveRootParams; result: WorkspaceInfo };
   /** Rename a workspace. (client→server) */
   "workspace/rename": { params: RenameParams; result: WorkspaceInfo };
+  /** Set the colour and icon of a workspace's rail button (every client follows the Changed event). (client→server) */
+  "workspace/setAppearance": { params: SetAppearanceParams; result: WorkspaceInfo };
   /** Set the workspace rail's order (every client follows the Changed events). (client→server) */
   "workspace/reorder": { params: ReorderParams; result: null };
   /** A workspace's persisted state document (tabs, layout, settings overrides). (client→server) */

@@ -358,6 +358,8 @@ fn the_page_follows_the_windows_workspace() {
         project: None,
         rail_position: None,
         home: false,
+        color: None,
+        icon: None,
     };
     let cx = TestAppContext::single();
     let (window, page) = cx.update(|cx| {

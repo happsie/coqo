@@ -1097,6 +1097,8 @@ fn agents_screenshots() {
         project: None,
         rail_position: None,
         home: false,
+        color: None,
+        icon: None,
     };
     let now = now_ms();
     let session = |id: &str, ws: i64, provider: &str, title: &str, state, mins: i64| SessionInfo {

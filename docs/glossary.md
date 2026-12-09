@@ -120,7 +120,7 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Pseudo-code block.** In a skeleton, a block of line comments that starts with `TODO(skeleton):` and says what a body or a piece of logic will do, at the exact place it goes; the build replaces it with code, and the drift guard flags one left behind. [ADR 0054](adr/0054-code-skeletons.md).
 
-**Rail (workspace rail).** The 52 px strip at the far left: one button per project with its initials, badges for waiting, failed and working agents, and the agents overview and bell at the bottom. Drag a button to reorder the projects; the daemon keeps the order (`workspace/reorder`). UI: board 1. Code: `crates/coqo/src/shell/rail.rs`. [design](design/workbench.md).
+**Rail (workspace rail).** The 52 px strip at the far left: one button per project with its initials (or the icon the user gave it, in the colour they gave it: `workspace/setAppearance`), badges for waiting, failed and working agents, and the agents overview and bell at the bottom. Drag a button to reorder the projects; the daemon keeps the order (`workspace/reorder`). UI: board 1. Code: `crates/coqo/src/shell/rail.rs`. [design](design/workbench.md).
 
 **Review thread.** A comment thread on code, pinned by anchor; one model for local diffs (backend `local`) and GitHub (backend `host`). Agent replies arrive through `reply_to_review`. Code: `crates/coqod/src/threads/`. [ADR 0022](adr/0022-review-threads.md).
 

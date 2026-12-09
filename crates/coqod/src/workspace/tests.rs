@@ -14,7 +14,8 @@ use coqo_protocol::methods::fs::{
 };
 use coqo_protocol::methods::workspace::{
     self as wsm, AddRootParams, EventsParams, OpenParams, RemoveRootParams, RenameParams,
-    ReorderParams, RootId, SetStateParams, WorkspaceEvent, WorkspaceInfo, WorkspaceParams,
+    ReorderParams, RootId, SetAppearanceParams, SetStateParams, WorkspaceEvent, WorkspaceInfo,
+    WorkspaceParams,
 };
 use coqo_protocol::{
     Client, ClientConfig, ErrorObject, Method, ProtocolError, Router, Server, ServerConfig,
@@ -324,6 +325,111 @@ async fn reorder_sets_the_rail_order_for_every_client() {
         [2, 1, 0].map(|i| canonical(folders[i].path())),
         "the order survives a restart"
     );
+}
+
+/// A rail button's colour and icon (#1150): `workspace/setAppearance`
+/// stores them, announces them in a `Changed` event (and only when they
+/// change), clears them when left out, checks their shape, and keeps them
+/// across a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn set_appearance_colours_the_rail_button_for_every_client() {
+    let folder = tempfile::tempdir().unwrap();
+    let appearance =
+        |ws: &WorkspaceInfo, color: Option<&str>, icon: Option<&str>| SetAppearanceParams {
+            id: ws.id.clone(),
+            color: color.map(Into::into),
+            icon: icon.map(Into::into),
+        };
+    let data = {
+        let h = Harness::new().await;
+        let ws = h.open(folder.path()).await;
+        assert_eq!((ws.color.as_deref(), ws.icon.as_deref()), (None, None));
+        let head = h.call::<wsm::List>(()).await.seq;
+        let mut sub = h
+            .client
+            .subscribe::<wsm::Events>(EventsParams::default(), Some(head))
+            .await
+            .unwrap();
+
+        let set = h
+            .call::<wsm::SetAppearance>(appearance(&ws, Some("rose"), Some("rocket")))
+            .await;
+        assert_eq!(set.color.as_deref(), Some("rose"));
+        assert_eq!(set.icon.as_deref(), Some("rocket"));
+        match next(&mut sub).await.1 {
+            WorkspaceEvent::Changed { workspace } => assert_eq!(workspace, set),
+            other => panic!("expected Changed, got {other:?}"),
+        }
+
+        // The same again changes nothing and says nothing; the next
+        // change is the next event.
+        h.call::<wsm::SetAppearance>(appearance(&ws, Some("rose"), Some("rocket")))
+            .await;
+        let emoji = h
+            .call::<wsm::SetAppearance>(appearance(&ws, None, Some(" 🦀 ")))
+            .await;
+        assert_eq!((emoji.color, emoji.icon.as_deref()), (None, Some("🦀")));
+        match next(&mut sub).await.1 {
+            WorkspaceEvent::Changed { workspace } => {
+                assert_eq!(workspace.icon.as_deref(), Some("🦀"));
+                assert_eq!(workspace.color, None);
+            }
+            other => panic!("expected Changed, got {other:?}"),
+        }
+
+        for (color, icon) in [
+            (Some("Rose"), None),
+            (Some("rose-ish"), None),
+            (Some(&*"a".repeat(33)), None),
+            (None, Some("two words")),
+            (None, Some(&*"x".repeat(65))),
+        ] {
+            assert_eq!(
+                h.fail::<wsm::SetAppearance>(appearance(&ws, color, icon))
+                    .await
+                    .code,
+                coqo_protocol::codes::INVALID_PARAMS,
+                "{color:?} {icon:?}"
+            );
+        }
+        let unknown = SetAppearanceParams {
+            id: wsm::WorkspaceId("ws-nope".into()),
+            color: None,
+            icon: None,
+        };
+        assert_eq!(
+            h.fail::<wsm::SetAppearance>(unknown).await.code,
+            codes::UNKNOWN_WORKSPACE
+        );
+        h.call::<wsm::SetAppearance>(appearance(&ws, Some("lavender"), Some("🦀")))
+            .await;
+        h.data
+    };
+
+    // A new service on the same data directory, as after a daemon restart.
+    let svc = service(data.path());
+    let client = connect(&svc).await;
+    let list = client.request::<wsm::List>(()).await.unwrap().workspaces;
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].color.as_deref(), Some("lavender"));
+    assert_eq!(list[0].icon.as_deref(), Some("🦀"));
+}
+
+/// `WorkspaceInfo` from a daemon before #1150 (no `color`, no `icon`)
+/// still reads, and one without them writes neither.
+#[test]
+fn workspace_info_without_appearance_round_trips() {
+    let old = json!({
+        "id": "ws-1",
+        "name": "shop",
+        "roots": [{ "id": 0, "path": "/code/shop", "name": "shop" }],
+        "createdAt": 1,
+        "lastOpenedAt": 2,
+        "open": true,
+    });
+    let info: WorkspaceInfo = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!((info.color.as_deref(), info.icon.as_deref()), (None, None));
+    assert_eq!(serde_json::to_value(&info).unwrap(), old);
 }
 
 #[tokio::test(flavor = "multi_thread")]

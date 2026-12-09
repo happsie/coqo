@@ -984,6 +984,8 @@ fn git_screenshots() {
                 project: None,
                 rail_position: None,
                 home: false,
+                color: None,
+                icon: None,
             };
             let model = GitModel::for_window(window, cx);
             model.update(cx, |m, cx| {
@@ -1077,6 +1079,8 @@ fn git_discard_screenshots() {
                 project: None,
                 rail_position: None,
                 home: false,
+                color: None,
+                icon: None,
             };
             let model = GitModel::for_window(window, cx);
             model.update(cx, |m, cx| {

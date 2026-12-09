@@ -264,6 +264,8 @@ fn shot_workspace() -> WorkspaceInfo {
         project: None,
         rail_position: None,
         home: false,
+        color: None,
+        icon: None,
     }
 }
 

@@ -590,6 +590,78 @@ fn the_context_menu_renames_removes_and_opens_in_a_new_window() {
     );
 }
 
+/// The colour and icon picker (#1150): a colour, an icon and an emoji
+/// show on the button in every window, through the daemon; *none* brings
+/// the initials back and *default* the plain button.
+#[test]
+fn the_context_menu_gives_a_project_a_colour_and_an_icon() {
+    let fixture = Fixture::new(&ScriptedProvider::new());
+    let alpha = fixture.folder("alpha");
+    let alpha_id = fixture.open_in_daemon(&alpha);
+    let mut ui = start_ui(&fixture, Some(fixture.project.clone()));
+    let second = ui.cx.update(windows::open).expect("open a window");
+    ui.windows.push(second);
+    ui.wait_for("the rails", |ui| {
+        ui.current(0).is_some() && ui.rail_buttons(0) == 2 && ui.rail_buttons(1) == 2
+    });
+    assert!(ui.shows(0, ("workspace-initials", 0usize)));
+    // What the daemon says alpha looks like, in window `ix`'s rail.
+    let look = |ui: &Ui, ix: usize| {
+        let rail = ui.rail(ix);
+        ui.cx.read(|cx| {
+            let project = rail.read(cx).list(cx).remove(0);
+            (project.color, project.icon)
+        })
+    };
+    let both = |ui: &Ui, want: (Option<&str>, Option<&str>)| {
+        (0..2).all(|ix| {
+            let (color, icon) = look(ui, ix);
+            (color.as_deref(), icon.as_deref()) == want
+        })
+    };
+
+    ui.right_click(0, ("workspace", 0usize));
+    ui.click(0, "workspace-menu-look");
+    assert!(ui.shows(0, "workspace-look"));
+    assert!(!ui.shows(0, "workspace-menu"));
+
+    // Rose (the fifth swatch), then the rocket (the first icon): the
+    // picker stays open, and every window follows.
+    ui.click(0, ("workspace-look-color", 4usize));
+    ui.click(0, ("workspace-look-icon", 0usize));
+    assert!(ui.shows(0, "workspace-look"));
+    ui.wait_for("rose and the rocket in both windows", |ui| {
+        both(ui, (Some("rose"), Some("rocket")))
+    });
+    for ix in 0..2 {
+        assert!(ui.shows(ix, ("workspace-icon", 0usize)));
+        assert!(!ui.shows(ix, ("workspace-initials", 0usize)));
+    }
+    let stored = fixture.daemon.with_client(async move |client| {
+        client
+            .request::<ws::Get>(ws::WorkspaceParams { id: alpha_id })
+            .await
+            .unwrap()
+    });
+    assert_eq!(stored.color.as_deref(), Some("rose"));
+    assert_eq!(stored.icon.as_deref(), Some("rocket"));
+
+    // Another icon replaces it; the colour stays.
+    ui.click(0, ("workspace-look-icon", 7usize));
+    ui.wait_for("the coffee", |ui| both(ui, (Some("rose"), Some("coffee"))));
+
+    // None brings the initials back, and default the plain button.
+    ui.click(0, "workspace-look-icon-none");
+    ui.click(0, "workspace-look-color-default");
+    ui.wait_for("the plain button", |ui| both(ui, (None, None)));
+    assert!(ui.shows(1, ("workspace-initials", 0usize)));
+
+    // A click outside closes the picker.
+    assert!(ui.cx.read(|cx| ui.rail(0).read(cx).styling_open()));
+    ui.click(0, "main");
+    assert!(!ui.shows(0, "workspace-look"));
+}
+
 /// Dragging a button moves its project on the rail of every window, and
 /// `Ctrl/Cmd+1..9` follow; a project added later goes at the bottom (#193).
 #[test]
@@ -743,4 +815,24 @@ fn the_home_button_focuses_the_window_that_shows_home() {
     ui.cx.run_until_parked();
     assert_eq!(ui.cx.read(|cx| cx.active_window()), Some(ui.window(0)));
     assert_ne!(ui.current(second).map(|(id, _)| id), Some(home.id));
+}
+
+/// What a stored icon draws (#1150): a bundled icon by its Lucide name,
+/// and the initials for none or anything this build doesn't bundle (an
+/// emoji another client stored included).
+#[test]
+fn a_stored_icon_is_an_icon_or_the_initials() {
+    use super::RailGlyph;
+    use coqo_ui::widgets::Icon;
+
+    let of = |icon| RailGlyph::of("checkout-service", icon);
+    assert_eq!(of(None), RailGlyph::Initials("CS".into()));
+    assert_eq!(of(Some("")), RailGlyph::Initials("CS".into()));
+    assert_eq!(of(Some("rocket")), RailGlyph::Icon(Icon::Rocket));
+    assert_eq!(of(Some("not-an-icon")), RailGlyph::Initials("CS".into()));
+    assert_eq!(of(Some("🦀")), RailGlyph::Initials("CS".into()));
+    // Every icon the picker offers reads back as itself.
+    for icon in Icon::PROJECT {
+        assert_eq!(of(Some(icon.name())), RailGlyph::Icon(icon));
+    }
 }

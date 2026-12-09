@@ -1110,6 +1110,8 @@ fn navigation_screenshots() {
         project: None,
         rail_position: None,
         home: false,
+        color: None,
+        icon: None,
     };
     let item = |name: &str, detail: &str, path: &str, line: u32| lspm::HierarchyItem {
         handle: name.into(),

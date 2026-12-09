@@ -27,7 +27,8 @@ use coqo_protocol::methods::{
     fs::{self, ChangesParams, FsChanges},
     workspace::{
         self, EventsParams, ListResult, OpenParams, ProjectInfo, RenameParams, ReorderParams,
-        RootId, SetStateParams, WorkspaceEvent, WorkspaceId, WorkspaceInfo, WorkspaceParams,
+        RootId, SetAppearanceParams, SetStateParams, WorkspaceEvent, WorkspaceId, WorkspaceInfo,
+        WorkspaceParams,
     },
 };
 use coqo_ui::{
@@ -118,6 +119,10 @@ pub struct RailProject {
     /// Its name on the rail: the main worktree's workspace's name if there
     /// is one, else the repository's; the workspace's own without one.
     pub name: String,
+    /// The button's colour and icon (#1150), from
+    /// [`RailProject::look_source`].
+    pub color: Option<String>,
+    pub icon: Option<String>,
     /// Its workspaces, most recently opened first. Never empty.
     pub workspaces: Vec<WorkspaceInfo>,
 }
@@ -145,6 +150,8 @@ impl RailProject {
                     RailProject {
                         project: info.project.clone(),
                         name: String::new(),
+                        color: None,
+                        icon: None,
                         workspaces: vec![info.clone()],
                     },
                 )),
@@ -157,6 +164,13 @@ impl RailProject {
                 (Some(project), None) => project.name.clone(),
                 (None, None) => group.workspaces[0].name.clone(),
             };
+            if let Some((color, icon)) = group
+                .look_source()
+                .map(|s| (s.color.clone(), s.icon.clone()))
+            {
+                group.color = color;
+                group.icon = icon;
+            }
         }
         groups.sort_by_cached_key(RailProject::sort_key);
         groups
@@ -210,6 +224,30 @@ impl RailProject {
                     .find(|w| w.roots.first().map(|r| r.path.as_str()) == Some(main))
             }
             None => self.workspaces.first(),
+        }
+    }
+
+    /// The workspace whose colour and icon the button shows (#1150): the
+    /// main worktree's, as for the name. Without one (a bare repository,
+    /// or its main worktree not opened), each worktree's workspace keeps
+    /// them ([`RailProject::look_targets`]): the first that has any.
+    pub fn look_source(&self) -> Option<&WorkspaceInfo> {
+        match self.main() {
+            Some(main) => Some(main),
+            None => self
+                .workspaces
+                .iter()
+                .find(|w| w.color.is_some() || w.icon.is_some()),
+        }
+    }
+
+    /// The workspaces `workspace/setAppearance` sets for the button: the
+    /// main worktree's, else every one of the project's, so the button
+    /// keeps its look whichever worktree was opened last.
+    pub fn look_targets(&self) -> Vec<WorkspaceId> {
+        match self.main() {
+            Some(main) => vec![main.id.clone()],
+            None => self.workspaces.iter().map(|w| w.id.clone()).collect(),
         }
     }
 
@@ -730,9 +768,12 @@ impl Workspaces {
                 }
             }
             WorkspaceEvent::Changed { workspace } if workspace.id == current.id => {
-                // A move on the rail (#193) changes nothing the views show.
+                // A move on the rail (#193) or a new colour or icon there
+                // (#1150) changes nothing the views show.
                 let moved_only = WorkspaceInfo {
                     rail_position: current.rail_position,
+                    color: current.color.clone(),
+                    icon: current.icon.clone(),
                     ..workspace.clone()
                 } == *current;
                 self.current = Some(workspace.clone());
@@ -1013,6 +1054,40 @@ pub fn rename(id: WorkspaceId, name: &str, cx: &mut App) {
     .detach();
 }
 
+/// Give the rail button of workspaces `ids` this colour and icon
+/// (`workspace/setAppearance`, #1150); `None` for the default colour and
+/// the initials. Every rail follows through `workspace/events`.
+pub fn set_appearance(
+    ids: Vec<WorkspaceId>,
+    color: Option<String>,
+    icon: Option<String>,
+    cx: &mut App,
+) {
+    let Some(daemon) = Workspaces::daemon(cx) else {
+        return;
+    };
+    let calls: Vec<_> = ids
+        .into_iter()
+        .map(|id| {
+            daemon
+                .read(cx)
+                .request::<workspace::SetAppearance>(SetAppearanceParams {
+                    id,
+                    color: color.clone(),
+                    icon: icon.clone(),
+                })
+        })
+        .collect();
+    cx.background_spawn(async move {
+        for call in calls {
+            if let Err(err) = call.await {
+                eprintln!("coqo: couldn't change the rail button: {err}");
+            }
+        }
+    })
+    .detach();
+}
+
 /// Put the rail in this order (`workspace/reorder`, #193): `ids` are every
 /// workspace, top to bottom ([`RailProject::moved`]). Every rail follows
 /// through `workspace/events`.
@@ -1137,6 +1212,8 @@ mod tests {
             project: git.map(ProjectInfo::from_common_dir),
             rail_position: None,
             home: false,
+            color: None,
+            icon: None,
         }
     }
 
@@ -1195,6 +1272,36 @@ mod tests {
         let groups = RailProject::group(&list[..1]);
         assert_eq!(groups[0].name, "shop");
         assert!(groups[0].main().is_none());
+    }
+
+    /// A project's colour and icon (#1150) are its main worktree's, as its
+    /// name; without one, each worktree keeps them and the first with any
+    /// shows.
+    #[test]
+    fn a_project_looks_like_its_main_worktree() {
+        let shop = Some("/code/shop/.git");
+        let mut list = vec![
+            ws("ws-hotfix", "/code/shop-hotfix", 2, 40, shop),
+            ws("ws-main", "/code/shop", 1, 20, shop),
+        ];
+        list[0].color = Some("rose".into());
+        list[1].color = Some("blue".into());
+        list[1].icon = Some("rocket".into());
+        let groups = RailProject::group(&list);
+        assert_eq!(groups[0].color.as_deref(), Some("blue"));
+        assert_eq!(groups[0].icon.as_deref(), Some("rocket"));
+        assert_eq!(groups[0].look_targets(), [WorkspaceId("ws-main".into())]);
+
+        // Without the main worktree: every worktree is set, and the first
+        // with a look shows.
+        list[1] = ws("ws-feature", "/code/shop-worktrees/f", 3, 10, shop);
+        let groups = RailProject::group(&list);
+        assert_eq!(groups[0].color.as_deref(), Some("rose"));
+        assert_eq!(groups[0].icon, None);
+        assert_eq!(
+            groups[0].look_targets(),
+            ["ws-hotfix", "ws-feature"].map(|id| WorkspaceId(id.into()))
+        );
     }
 
     #[test]

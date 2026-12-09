@@ -314,7 +314,7 @@ type ViewNode =
   | { type: "select"; id: string; options?: SelectOption[]; value?: string };
 type WindowState = { focused?: boolean; tabs: EditorTab[]; updatedAtMs: number; window: string };
 type WorkspaceId = string;
-type WorkspaceInfo = { createdAt: number; home?: boolean; id: WorkspaceId; lastOpenedAt: number; name: string; open: boolean; project?: ProjectInfo; railPosition?: number; roots: WorkspaceRoot[] };
+type WorkspaceInfo = { color?: string; createdAt: number; home?: boolean; icon?: string; id: WorkspaceId; lastOpenedAt: number; name: string; open: boolean; project?: ProjectInfo; railPosition?: number; roots: WorkspaceRoot[] };
 type WorkspaceLifecycle =
   | { type: "opened"; workspace: WorkspaceInfo }
   | { type: "closed"; workspace: WorkspaceInfo }

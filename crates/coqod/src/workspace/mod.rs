@@ -63,8 +63,8 @@ use futures_util::StreamExt as _;
 use coqo_protocol::methods::fs as fsm;
 use coqo_protocol::methods::workspace::{
     self as wsm, AddRootParams, ListResult, OpenParams, RemoveRootParams, RenameParams,
-    ReorderParams, RootId, SetStateParams, WorkspaceEvent, WorkspaceId, WorkspaceInfo,
-    WorkspaceParams, WorkspaceState,
+    ReorderParams, RootId, SetAppearanceParams, SetStateParams, WorkspaceEvent, WorkspaceId,
+    WorkspaceInfo, WorkspaceParams, WorkspaceState,
 };
 use coqo_protocol::{Access, ErrorObject, EventFeed, Router, Scope};
 use coqo_storage::{DataDirs, GlobalDb, StorageError};
@@ -230,6 +230,39 @@ fn clean_name(name: &str) -> Result<String, ErrorObject> {
         ));
     }
     Ok(name.to_owned())
+}
+
+/// The longest rail colour name `workspace/setAppearance` takes.
+const MAX_COLOR: usize = 32;
+/// The longest rail icon name, in bytes. The daemon checks only the
+/// shape, so a client can offer icons a later Coqo bundles.
+const MAX_ICON: usize = 64;
+
+/// A rail button's colour and icon, checked (#1150). The daemon doesn't
+/// know the UI's colours and icons, so it checks the shape only: a colour
+/// is a lowercase word, an icon a short token without spaces. The UI draws
+/// the default for one it doesn't know.
+fn clean_appearance(
+    color: Option<String>,
+    icon: Option<String>,
+) -> Result<(Option<String>, Option<String>), ErrorObject> {
+    let color = color.filter(|c| !c.is_empty());
+    if let Some(c) = &color
+        && (c.len() > MAX_COLOR || !c.bytes().all(|b| b.is_ascii_lowercase()))
+    {
+        return Err(ErrorObject::invalid_params(format!(
+            "a rail colour is 1–{MAX_COLOR} lowercase letters"
+        )));
+    }
+    let icon = icon.map(|i| i.trim().to_owned()).filter(|i| !i.is_empty());
+    if let Some(i) = &icon
+        && (i.len() > MAX_ICON || i.chars().any(|c| c.is_whitespace() || c.is_control()))
+    {
+        return Err(ErrorObject::invalid_params(format!(
+            "a rail icon is a name of at most {MAX_ICON} bytes, without spaces"
+        )));
+    }
+    Ok((color, icon))
 }
 
 impl WorkspaceService {
@@ -914,6 +947,31 @@ impl WorkspaceService {
         .await
     }
 
+    /// `workspace/setAppearance`: the colour and icon of the workspace's
+    /// rail button (#1150), with a `Changed` event when they change.
+    pub async fn set_appearance(
+        self: &Arc<Self>,
+        p: SetAppearanceParams,
+    ) -> Result<WorkspaceInfo, ErrorObject> {
+        let (color, icon) = clean_appearance(p.color, p.icon)?;
+        self.blocking(move |s| {
+            s.change(|conn| {
+                let before = Self::load(conn, &p.id)?;
+                if before.color == color && before.icon == icon {
+                    return Ok((before, Vec::new()));
+                }
+                store::set_appearance(conn, &p.id.0, color.as_deref(), icon.as_deref())
+                    .map_err(error::storage)?;
+                let info = Self::load(conn, &p.id)?;
+                let ev = WorkspaceEvent::Changed {
+                    workspace: info.clone(),
+                };
+                Ok((info, vec![(p.id, ev)]))
+            })
+        })
+        .await
+    }
+
     /// `workspace/reorder`: a `Changed` event for each workspace that moved.
     pub async fn reorder(self: &Arc<Self>, p: ReorderParams) -> Result<(), ErrorObject> {
         self.blocking(move |s| {
@@ -1494,6 +1552,8 @@ pub fn register(router: Router, svc: Arc<WorkspaceService>) -> Router {
         .remove_root(p));
     let router = route!(router, svc, wsm::Rename, Access::daemon(), |s, p| s
         .rename(p));
+    let router = route!(router, svc, wsm::SetAppearance, Access::daemon(), |s, p| s
+        .set_appearance(p));
     let router = route!(router, svc, wsm::Reorder, Access::daemon(), |s, p| s
         .reorder(p));
     let router = route!(router, svc, wsm::SetState, Access::daemon(), |s, p| s
