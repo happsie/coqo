@@ -18,9 +18,12 @@ use crate::{dock::Dock, widgets::Icon};
 /// A place in the top bar or status bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Slot {
-    /// Top bar, left of the command search.
+    /// The window's controls at the end of the dock's top-right tab strip
+    /// (there is no top bar any more, #1163; the name stays): after the
+    /// command search.
     TopBarStart,
-    /// Top bar, right-aligned (the bolt, the daemon pill).
+    /// The same controls, after the `TopBarStart` items (the bolt, the
+    /// daemon pill), before the group's split button.
     TopBarEnd,
     /// Status bar, left-aligned.
     StatusBarStart,
@@ -92,6 +95,19 @@ impl Slots {
         Self::sorted(cx, slot)
             .into_iter()
             .map(|item| (item.render)(window, cx))
+            .collect()
+    }
+
+    /// Render a slot's items, each with its id (to fold some away when room
+    /// is short).
+    pub fn render_with_ids(
+        slot: Slot,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<(SharedString, AnyElement)> {
+        Self::sorted(cx, slot)
+            .into_iter()
+            .map(|item| (item.id.clone(), (item.render)(window, cx)))
             .collect()
     }
 

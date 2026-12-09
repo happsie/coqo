@@ -7,7 +7,7 @@ The bolt sets which languages' servers run (issue #48, [ADR 0044](../adr/0044-bo
 
 ## Top-bar button
 
-The button sits at the start of the top bar's end group, before `coqod`. It is only a 15 px Zap icon, with no text and no badge. Its tooltip (and accessible label) carries the words: "Language intelligence: Kotlin on, Java and Go off".
+The button sits among the window's controls at the end of the dock's top-right tab strip, after the search and before `coqod` (there is no top bar, #1163). It is only a 15 px Zap icon, with no text and no badge. Its tooltip (and accessible label) carries the words: "Language intelligence: Kotlin on, Java and Go off".
 
 The button has two styles:
 - **Lit** when a language runs: a `ground` fill mixed 16 % with `bolt`, a hairline mixed 32 %, a `bolt` icon, and a 3 px glow of 10 % `bolt`.

@@ -927,11 +927,11 @@ fn state_of(path: &str, cx: &App) -> (Option<Badge>, Option<Dot>) {
 
 impl Render for WorktreeSwitcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(current) = self.current(cx) else {
-            return div().into_any_element();
-        };
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let Some(current) = self.current(cx) else {
+            return render_no_workspace_header(&p, &m).into_any_element();
+        };
         if current.home {
             return render_home_header(&p, &m).into_any_element();
         }
@@ -1103,6 +1103,28 @@ fn render_folder_header(
                 .min_w_0()
                 .child(icon(Icon::Folder, px(14.), p.text_muted.hsla()))
                 .child(div().min_w_0().truncate().child(name)),
+        )
+        .test_support()
+}
+
+/// The header of a window with no workspace: says so, where the name
+/// would be (the window has no top bar to say it, #1163).
+fn render_no_workspace_header(
+    p: &coqo_ui::Palette,
+    m: &coqo_ui::theme::Metrics,
+) -> impl IntoElement {
+    header_row("no-workspace-header", m)
+        .child(
+            div()
+                .id("workspace-name")
+                .test_support()
+                .h(HEADER_ROW)
+                .px(px(4.))
+                .flex()
+                .items_center()
+                .text_size(m.text_sm)
+                .text_color(p.text_subtle.hsla())
+                .child("No workspace open"),
         )
         .test_support()
 }
