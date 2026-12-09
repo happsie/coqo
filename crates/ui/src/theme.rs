@@ -519,13 +519,13 @@ pub struct Metrics {
 impl Default for Metrics {
     fn default() -> Self {
         Self {
-            gap: px(10.),
+            gap: px(8.),
             radius_panel: px(16.),
             radius_control: px(10.),
             radius_field: px(12.),
-            radius_rail: px(14.),
-            rail_width: px(52.),
-            rail_button: px(42.),
+            radius_rail: px(11.),
+            rail_width: px(44.),
+            rail_button: px(36.),
             sidebar_width: px(250.),
             font_ui: crate::fonts::UI_FAMILY.into(),
             font_mono: crate::fonts::MONO_FAMILY.into(),

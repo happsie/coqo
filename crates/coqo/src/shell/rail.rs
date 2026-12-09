@@ -2,7 +2,7 @@
 
 //! The workspace rail (design boards 1 and 6, PLAN §7.9).
 //!
-//! One 42 px button per **project** (ADR 0028): a repository with the
+//! One 36 px tile per **project** (ADR 0028): a repository with the
 //! workspaces of all its worktrees, or a workspace in no repository
 //! ([`RailProject`]), in the order the user dragged them to, with the project's
 //! initials. The window's current project is lit in sage. A badge in the
@@ -32,6 +32,11 @@
 //!   the initials ([`RailGlyph`]; no emoji, see there). The daemon
 //!   keeps both on the main worktree's workspace, as the name
 //!   (`workspace/setAppearance`), so every window's rail follows.
+//! - The project list **scrolls** inside the rail when the projects do not
+//!   fit (#1163): Home above and the **+** and the core buttons below stay
+//!   whole. A fade marks each cut edge, with a dot on it when a project
+//!   past it waits or failed, the lit project is scrolled into view, and a
+//!   drag near an edge scrolls the list.
 //! - The **Home** button above the projects (ADR 0057, `design/home.md`)
 //!   shows the Home workspace in this window, or focuses the window that
 //!   shows it. It is not a project: not in `Ctrl/Cmd+1..9`, not draggable,
@@ -58,9 +63,9 @@ use coqo_ui::{
     gpui::{
         Animation, AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, Context,
         DragMoveEvent, Entity, EventEmitter, FontWeight, Hsla, InteractiveElement as _,
-        IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render, SharedString,
-        Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window, anchored,
-        deferred, div, hsla, linear_color_stop, linear_gradient, point,
+        IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, ScrollHandle,
+        SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+        anchored, deferred, div, hsla, linear_color_stop, linear_gradient, point,
         prelude::FluentBuilder as _, pulsating_between, px,
     },
     input::{PromptInput, PromptInputEvent},
@@ -144,16 +149,30 @@ pub enum RailEvent {
 /// outside it is that same click: it should not open the center again.
 const REOPEN_GUARD: Duration = Duration::from_millis(250);
 
-/// The space between rail buttons, and above the first.
-const RAIL_GAP: coqo_ui::gpui::Pixels = px(12.);
-const RAIL_PAD: coqo_ui::gpui::Pixels = px(6.);
+/// The space between rail buttons.
+const RAIL_GAP: Pixels = px(8.);
+const RAIL_PAD: Pixels = px(6.);
+
+/// The rail's icon buttons (sidebar, pull requests, agents, bell, settings):
+/// smaller than a project's tile (`Metrics::rail_button`).
+const RAIL_ICON: Pixels = px(30.);
+
+/// What the project list keeps free above its first tile and below its last
+/// one, inside the scroll area: room for a badge, a dot and the ring round a
+/// badge that overhang their tile, which the scroll area would clip.
+const LIST_PAD: Pixels = px(6.);
+
+/// How far the project list's scroll area reaches beyond the rail on each
+/// side, so the badges overhanging a tile at the rail's side are not cut.
+const LIST_BLEED: Pixels = px(4.);
+
+/// The soft edge where the project list is cut, and the distance from the
+/// list's edge at which a dragged button scrolls it.
+const FADE: Pixels = px(18.);
+const DRAG_EDGE: Pixels = px(28.);
 
 /// The key of the Home button's badges and dot: no project's index.
 const HOME_IX: usize = usize::MAX;
-
-/// What the Home button and its hairline take above the first project:
-/// the button, then the gap, the hairline and the gap.
-const HOME_SEPARATOR: coqo_ui::gpui::Pixels = px(17.);
 
 /// A rail button being dragged (#193): the project's place on the rail
 /// when the drag started. It renders as the button under the pointer.
@@ -217,7 +236,7 @@ impl RailGlyph {
     fn render(&self, ix: usize, color: Hsla) -> AnyElement {
         let (id, glyph) = match self {
             Self::Initials(letters) => ("workspace-initials", div().child(letters.clone())),
-            Self::Icon(i) => ("workspace-icon", div().child(icon(*i, px(18.), color))),
+            Self::Icon(i) => ("workspace-icon", div().child(icon(*i, px(16.), color))),
         };
         glyph
             .id((id, ix))
@@ -280,6 +299,12 @@ pub struct Rail {
     /// While a button is dragged (#193): where it started, and where it
     /// would land (none while the pointer is off the rail).
     drag: Option<(usize, Option<usize>)>,
+    /// The project list's scroll position.
+    projects: ScrollHandle,
+    /// The project last scrolled into view because it was lit (its first
+    /// workspace) and the list's height then, so a scroll by hand is not
+    /// undone on every frame.
+    revealed: Option<(WorkspaceId, Pixels)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -351,6 +376,8 @@ impl Rail {
             alerts_open: false,
             alerts_closed_at: None,
             drag: None,
+            projects: ScrollHandle::new(),
+            revealed: None,
             _subscriptions: subscriptions,
         }
     }
@@ -406,24 +433,98 @@ impl Rail {
     }
 
     /// Follow a dragged button: the place under the pointer, or none while
-    /// the pointer is off the rail.
+    /// the pointer is off the rail. Near the top or bottom of the project
+    /// list the list scrolls, so a button can be taken to a project that is
+    /// out of view.
     fn drag_move(&mut self, e: &DragMoveEvent<DraggedProject>, cx: &mut Context<Self>) {
         let len = self.list(cx).len();
         let pitch = cx.tokens().metrics.rail_button + RAIL_GAP;
         let pos = e.event.position;
-        let to = e.bounds.contains(&pos).then(|| {
-            let above = if self.home(cx).is_some() {
-                cx.tokens().metrics.rail_button + HOME_SEPARATOR
+        let view = self.projects.bounds();
+        if e.bounds.contains(&pos) && view.size.height > px(0.) {
+            let step = if pos.y < view.top() + DRAG_EDGE {
+                Some(DRAG_EDGE - (pos.y - view.top()).max(px(0.)))
+            } else if pos.y > view.bottom() - DRAG_EDGE {
+                Some(-(DRAG_EDGE - (view.bottom() - pos.y).max(px(0.))))
             } else {
-                px(0.)
+                None
             };
-            let y = pos.y - e.bounds.top() - RAIL_PAD - above + RAIL_GAP / 2.;
+            if let Some(step) = step {
+                self.scroll_projects_by(step / 2., cx);
+            }
+        }
+        let to = e.bounds.contains(&pos).then(|| {
+            let y = pos.y - self.projects.bounds().top() - self.projects.offset().y - LIST_PAD
+                + RAIL_GAP / 2.;
             ((y / pitch).floor().max(0.) as usize).min(len.saturating_sub(1))
         });
         let drag = Some((e.drag(cx).from, to));
         if drag != self.drag {
             self.drag = drag;
             cx.notify();
+        }
+    }
+
+    /// Scroll the project list by `dy` (positive shows what is above), kept
+    /// inside the list.
+    fn scroll_projects_by(&mut self, dy: Pixels, cx: &mut Context<Self>) {
+        let at = self.projects.offset();
+        let to = (at.y + dy).clamp(-self.projects.max_offset().y, px(0.));
+        if to != at.y {
+            self.projects.set_offset(point(at.x, to));
+            cx.notify();
+        }
+    }
+
+    /// Scroll the lit project (its place on the rail and its key) into view
+    /// when the window has just switched to it, or when the list's height
+    /// changed under it; a scroll by hand is left alone otherwise. The list
+    /// has no height before its first frame, so it asks for one more.
+    fn reveal_lit(
+        &mut self,
+        lit: Option<(usize, WorkspaceId)>,
+        count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((ix, key)) = lit else {
+            self.revealed = None;
+            return;
+        };
+        let view = self.projects.bounds().size.height;
+        if view <= px(0.) {
+            let rail = cx.entity().downgrade();
+            window.on_next_frame(move |_, cx| {
+                rail.update(cx, |_, cx| cx.notify()).ok();
+            });
+            return;
+        }
+        if self.drag.is_some()
+            || self
+                .revealed
+                .as_ref()
+                .is_some_and(|(seen, at)| *seen == key && *at == view)
+        {
+            return;
+        }
+        self.revealed = Some((key, view));
+        let tile = cx.tokens().metrics.rail_button;
+        let top = LIST_PAD + (tile + RAIL_GAP) * ix as f32;
+        // The list's content height, from its parts: its own measure lags a
+        // frame behind a project that has just been added.
+        let content = LIST_PAD * 2. + (tile + RAIL_GAP) * count as f32 - RAIL_GAP;
+        let most = (content - view).max(px(0.));
+        let at = self.projects.offset();
+        let y = if top + at.y < px(0.) {
+            -(top - LIST_PAD)
+        } else if top + tile + at.y > view {
+            view - top - tile - LIST_PAD
+        } else {
+            at.y
+        };
+        let y = y.clamp(-most, px(0.));
+        if y != at.y {
+            self.projects.set_offset(point(at.x, y));
         }
     }
 
@@ -669,30 +770,36 @@ impl Render for Rail {
             Some((from, Some(to))) => drag_order(list.len(), from, to),
             _ => (0..list.len()).collect(),
         };
-        let buttons: Vec<AnyElement> = order
-            .into_iter()
-            .enumerate()
-            .map(|(ix, from)| {
-                let project = &list[from];
-                // Summed over every worktree of the project.
-                let activity = activity
-                    .as_ref()
-                    .map(|a| {
-                        let a = a.read(cx);
-                        project
-                            .workspaces
-                            .iter()
-                            .map(|w| a.of(&w.id.0))
-                            .fold(WorkspaceActivity::default(), WorkspaceActivity::sum)
-                    })
-                    .unwrap_or_default();
-                let selected = current.as_ref().is_some_and(|id| project.contains(id));
-                let held = dragged == Some(from);
-                self.render_workspace(ix, from, project, selected, held, activity, cx)
-            })
-            .collect();
+        // What each place's project asks of the user, for the cut edges.
+        let mut attention: Vec<Option<Badge>> = Vec::with_capacity(list.len());
+        let mut lit_at = None;
+        let mut buttons: Vec<AnyElement> = Vec::with_capacity(list.len());
+        for (ix, from) in order.into_iter().enumerate() {
+            let project = &list[from];
+            // Summed over every worktree of the project.
+            let activity = activity
+                .as_ref()
+                .map(|a| {
+                    let a = a.read(cx);
+                    project
+                        .workspaces
+                        .iter()
+                        .map(|w| a.of(&w.id.0))
+                        .fold(WorkspaceActivity::default(), WorkspaceActivity::sum)
+                })
+                .unwrap_or_default();
+            let selected = current.as_ref().is_some_and(|id| project.contains(id));
+            if selected {
+                lit_at = Some((ix, project.workspaces[0].id.clone()));
+            }
+            let held = dragged == Some(from);
+            attention.push(Badge::of(activity));
+            buttons.push(self.render_workspace(ix, from, project, selected, held, activity, cx));
+        }
+        self.reveal_lit(lit_at, list.len(), window, cx);
         let open_folder = self.workspaces.downgrade();
         let home = self.render_home(current.as_ref(), cx);
+        let list_view = self.list_view(buttons, &attention, cx);
         let t = cx.tokens();
         let (p, m) = (&t.palette, &t.metrics);
         let muted = p.text_muted.hsla();
@@ -713,20 +820,25 @@ impl Render for Rail {
             .on_drop(
                 cx.listener(|this, dragged: &DraggedProject, _, cx| this.drop_project(dragged, cx)),
             )
+            // Three parts: Home above, fixed; the project list, which takes
+            // the rest of the height and scrolls; the core buttons below,
+            // always whole.
             .children(home)
-            .children(buttons)
+            .child(list_view)
+            // Pinned under the list, never scrolled out of reach: opening a
+            // folder is always one click.
             .child(
-                rail_button("add-workspace", cx)
+                rail_tile("add-workspace", cx)
                     .test_support()
                     .border_1()
                     .border_dashed()
                     .border_color(p.border_strong.hsla())
                     .cursor_pointer()
                     .hover(|s| s.bg(p.surface.hsla()))
-                    .child(icon(Icon::Plus, px(18.), muted))
+                    .child(icon(Icon::Plus, px(16.), muted))
                     .on_click(move |_, _, cx| prompt_open_folder_in(open_folder.clone(), cx)),
             )
-            .child(div().flex_1())
+            .child(div().flex_1().min_h_0())
             .child(self.render_sidebar_button(window, cx))
             .child(self.render_inbox(window, cx))
             .child(self.render_agents(window, cx))
@@ -736,7 +848,7 @@ impl Render for Rail {
                     .test_support()
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
-                    .child(icon(Icon::Settings, px(20.), muted))
+                    .child(icon(Icon::Settings, px(18.), muted))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(RailEvent::ShowSettings)))
                     .tooltip(move |_, cx| {
                         cx.new(|_| RailTooltip {
@@ -751,6 +863,126 @@ impl Render for Rail {
 }
 
 impl Rail {
+    /// The project list: the buttons in a scroll area that takes the height
+    /// the rail has left and scrolls when they do not fit, with a soft fade
+    /// at each cut edge. A project out of view that waits for the user or
+    /// failed shows as a `sand` or `rose` dot on the fade of the edge it is
+    /// past, since its badge cannot be seen.
+    fn list_view(
+        &self,
+        buttons: Vec<AnyElement>,
+        attention: &[Option<Badge>],
+        cx: &App,
+    ) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (&t.palette, &t.metrics);
+        let view = self.projects.bounds().size.height;
+        let at = self.projects.offset().y;
+        let max = self.projects.max_offset().y;
+        let more_above = view > px(0.) && at < px(-0.5);
+        let more_below = view > px(0.) && max > px(0.5) && at > -max + px(0.5);
+        // A project is out of view when the middle of its button is.
+        let pitch = m.rail_button + RAIL_GAP;
+        let hidden = |above: bool| {
+            let mut waiting = false;
+            let mut failed = false;
+            for (ix, badge) in attention.iter().enumerate() {
+                let centre = LIST_PAD + pitch * ix as f32 + m.rail_button / 2. + at;
+                let out = if above {
+                    centre < px(0.)
+                } else {
+                    centre > view
+                };
+                match badge {
+                    Some(Badge::Waiting(_)) if out => waiting = true,
+                    Some(Badge::Error) if out => failed = true,
+                    _ => {}
+                }
+            }
+            // Waiting first, as on the button itself.
+            if waiting {
+                Some(Badge::Waiting(1))
+            } else {
+                failed.then_some(Badge::Error)
+            }
+        };
+        let fade = |id: &'static str, top: bool, badge: Option<Badge>| {
+            let mut clear = p.ground.hsla();
+            clear.a = 0.;
+            let (from, to) = if top {
+                (p.ground.hsla(), clear)
+            } else {
+                (clear, p.ground.hsla())
+            };
+            let el = div()
+                .id(id)
+                .test_support()
+                .absolute()
+                .left_0()
+                .right_0()
+                .h(FADE)
+                .flex()
+                .justify_center()
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(from, 0.),
+                    linear_color_stop(to, 1.),
+                ));
+            let el = if top {
+                el.top_0().items_start()
+            } else {
+                el.bottom_0().items_end()
+            };
+            el.children(badge.map(|badge| {
+                let (id, color) = match badge {
+                    Badge::Waiting(_) => ("rail-more-waiting", p.sand),
+                    Badge::Error => ("rail-more-error", p.rose),
+                };
+                div()
+                    .id((id, usize::from(top)))
+                    .test_support()
+                    .my(px(3.))
+                    .size(px(7.))
+                    .rounded_full()
+                    .bg(color.hsla())
+            }))
+        };
+        // Wider than the rail by the bleed on each side, so a badge over a
+        // tile's corner is not cut at the rail's edge, and pulled back by
+        // the padding so the first tile is a gap from what is above it.
+        div()
+            .id("rail-projects-area")
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_initial()
+            .min_h_0()
+            .w(m.rail_width + LIST_BLEED * 2.)
+            .my(px(-6.))
+            .child(
+                div()
+                    .id("rail-projects")
+                    .test_support()
+                    .flex_initial()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(RAIL_GAP)
+                    .py(LIST_PAD)
+                    .overflow_y_scroll()
+                    .track_scroll(&self.projects)
+                    .children(buttons),
+            )
+            .when(more_above, |a| {
+                a.child(fade("rail-fade-top", true, hidden(true)))
+            })
+            .when(more_below, |a| {
+                a.child(fade("rail-fade-bottom", false, hidden(false)))
+            })
+            .into_any_element()
+    }
+
     /// The Home button and the hairline under it (`design/home.md`): lit
     /// while the window shows Home, its tooltip lists the busy Home chats,
     /// and its badges count the Home chats only.
@@ -768,7 +1000,7 @@ impl Rail {
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let light = t.appearance == Appearance::Light;
         let ids = vec![home.id];
-        let button = rail_button("rail-home", cx)
+        let button = rail_tile("rail-home", cx)
             .cursor_pointer()
             .hover(|s| s.bg(p.surface.hsla()))
             .on_click(cx.listener(|this, _, _, cx| this.show_home(cx)))
@@ -789,11 +1021,11 @@ impl Rail {
         let button = if lit {
             workspace_surface(button, true, &p, light).child(icon(
                 Icon::Home,
-                px(18.),
+                px(16.),
                 p.text.hsla(),
             ))
         } else {
-            button.child(icon(Icon::Home, px(18.), p.text_muted.hsla()))
+            button.child(icon(Icon::Home, px(16.), p.text_muted.hsla()))
         };
         // Badges sit beside the button, not in it (see `render_workspace`).
         let slot = div()
@@ -805,14 +1037,11 @@ impl Rail {
                 Badge::of(activity).map(|badge| render_badge(HOME_IX, badge, false, &p, light)),
             )
             .children(Dot::of(activity).map(|dot| render_dot(HOME_IX, dot, &p)));
-        // The rail's gap is 12 px; the design asks for 8 px round the line.
         let hairline = div()
             .id("rail-home-separator")
             .test_support()
-            .w(px(24.))
+            .w(px(20.))
             .h(px(1.))
-            .mt(px(-4.))
-            .mb(px(-4.))
             .flex_none()
             .bg(p.border.hsla());
         Some(
@@ -852,11 +1081,11 @@ impl Rail {
         let button = if lit {
             workspace_surface(button, true, &p, light).child(icon(
                 Icon::LayoutGrid,
-                px(20.),
+                px(18.),
                 p.text.hsla(),
             ))
         } else {
-            button.child(icon(Icon::LayoutGrid, px(20.), p.text_muted.hsla()))
+            button.child(icon(Icon::LayoutGrid, px(18.), p.text_muted.hsla()))
         };
         button.test_support().into_any_element()
     }
@@ -873,7 +1102,7 @@ impl Rail {
             .test_support()
             .cursor_pointer()
             .hover(|s| s.bg(p.surface.hsla()))
-            .child(icon(Icon::Files, px(20.), color.hsla()))
+            .child(icon(Icon::Files, px(18.), color.hsla()))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(RailEvent::ToggleSidebar)))
             .tooltip(move |_, cx| {
                 let name = name.clone();
@@ -895,7 +1124,7 @@ impl Rail {
             .is_some_and(|shell| shell.read(cx).inbox_shown(cx));
         let waiting = Inbox::global(cx).map_or(0, |i| i.read(cx).review_requested());
         let t = cx.tokens();
-        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let p = t.palette.clone();
         let light = t.appearance == Appearance::Light;
         let name: SharedString = match waiting {
             0 => "Pull requests".into(),
@@ -918,11 +1147,11 @@ impl Rail {
         let button = if lit {
             workspace_surface(button, true, &p, light).child(icon(
                 Icon::GitPullRequest,
-                px(20.),
+                px(18.),
                 p.text.hsla(),
             ))
         } else {
-            button.child(icon(Icon::GitPullRequest, px(20.), p.text_muted.hsla()))
+            button.child(icon(Icon::GitPullRequest, px(18.), p.text_muted.hsla()))
         };
         // Dark text on the light accent in the dark appearance, and the other
         // way round, as the workspace badges.
@@ -932,18 +1161,18 @@ impl Rail {
                 .id("inbox-badge")
                 .test_support()
                 .absolute()
-                .top(px(-5.))
-                .right(px(-5.))
-                .min_w(px(18.))
-                .h(px(18.))
-                .px(px(4.))
+                .top(px(-4.))
+                .right(px(-4.))
+                .min_w(px(15.))
+                .h(px(15.))
+                .px(px(3.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(9.))
+                .rounded(px(8.))
                 .bg(p.sand.hsla())
                 .text_color(text.hsla())
-                .text_size(px(11.))
+                .text_size(px(10.))
                 .font_weight(FontWeight::BOLD)
                 .child(if waiting > 99 {
                     "99+".to_owned()
@@ -953,7 +1182,7 @@ impl Rail {
         });
         div()
             .relative()
-            .size(m.rail_button)
+            .size(RAIL_ICON)
             .flex_none()
             .child(button.test_support())
             .children(badge)
@@ -977,7 +1206,7 @@ impl Rail {
             .hover(|s| s.bg(p.surface.hsla()))
             .child(icon(
                 Icon::Bell,
-                px(20.),
+                px(18.),
                 if self.alerts_open {
                     p.text
                 } else {
@@ -997,7 +1226,7 @@ impl Rail {
             });
         let mut slot = div()
             .relative()
-            .size(m.rail_button)
+            .size(RAIL_ICON)
             .flex_none()
             .child(bell)
             .children(badge.map(|b| alert_view::bell_badge(b, cx)));
@@ -1033,7 +1262,7 @@ impl Rail {
                 deferred(
                     div()
                         .absolute()
-                        .left(m.rail_button + px(10.))
+                        .left(beside(RAIL_ICON, &m))
                         .bottom(px(-6.))
                         .child(card),
                 )
@@ -1302,7 +1531,7 @@ fn popup(card: AnyElement, cx: &App) -> AnyElement {
     deferred(
         div()
             .absolute()
-            .left(m.rail_button + px(10.))
+            .left(beside(m.rail_button, m))
             .top(px(-6.))
             .child(card),
     )
@@ -1477,7 +1706,7 @@ fn render_styling(styling: &Styling, project: &RailProject, cx: &mut Context<Rai
     deferred(
         div().absolute().top_0().left_0().child(
             anchored()
-                .offset(point(m.rail_button + px(10.), px(-6.)))
+                .offset(point(beside(m.rail_button, m), px(-6.)))
                 .snap_to_window_with_margin(px(8.))
                 .child(card),
         ),
@@ -1607,18 +1836,18 @@ fn render_badge(
         .id((id, ix))
         .test_support()
         .absolute()
-        .top(px(-5.))
-        .right(px(-5.))
-        .min_w(px(18.))
-        .h(px(18.))
-        .px(px(4.))
+        .top(px(-4.))
+        .right(px(-4.))
+        .min_w(px(15.))
+        .h(px(15.))
+        .px(px(3.))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(9.))
+        .rounded(px(8.))
         .bg(color.hsla())
         .text_color(text.hsla())
-        .text_size(px(11.))
+        .text_size(px(10.))
         .font_weight(FontWeight::BOLD)
         .when(ringed, |b| {
             // A ring outside the badge, so its size stays put.
@@ -1645,7 +1874,7 @@ fn render_dot(ix: usize, dot: Dot, p: &coqo_ui::Palette) -> AnyElement {
         .absolute()
         .bottom(px(-3.))
         .right(px(-3.))
-        .size(px(12.))
+        .size(px(10.))
         .rounded_full()
         .bg(color.hsla())
         .border_2()
@@ -1664,7 +1893,8 @@ fn render_dot(ix: usize, dot: Dot, p: &coqo_ui::Palette) -> AnyElement {
     }
 }
 
-fn rail_button(id: &'static str, cx: &App) -> Stateful<coqo_ui::gpui::Div> {
+/// A project-sized tile (Home, **+**).
+fn rail_tile(id: &'static str, cx: &App) -> Stateful<coqo_ui::gpui::Div> {
     let m = &cx.tokens().metrics;
     div()
         .id(id)
@@ -1674,6 +1904,24 @@ fn rail_button(id: &'static str, cx: &App) -> Stateful<coqo_ui::gpui::Div> {
         .items_center()
         .justify_center()
         .rounded(m.radius_rail)
+}
+
+/// An icon button of the rail's core items: smaller than a project's tile.
+fn rail_button(id: &'static str, _cx: &App) -> Stateful<coqo_ui::gpui::Div> {
+    div()
+        .id(id)
+        .size(RAIL_ICON)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(9.))
+}
+
+/// How far a popup beside a rail slot of width `slot` sits from the slot's
+/// left edge: past the slot, the rail's margin round it and a gap.
+fn beside(slot: Pixels, m: &coqo_ui::theme::Metrics) -> Pixels {
+    slot + (m.rail_width - slot) / 2. + m.gap
 }
 
 /// Sessions a rail tooltip lists at most.
@@ -1789,7 +2037,7 @@ mod screenshots {
     use coqo_ui::{
         Appearance,
         dock::store::MemoryLayoutStore,
-        gpui::{AppContext as _, size},
+        gpui::{AppContext as _, point, px, size},
         test::render_offscreen,
     };
 
@@ -1889,9 +2137,18 @@ mod screenshots {
             ("-home", false, false),
             // Colours and icons (#1150), with the picker open.
             ("-look", false, false),
+            // Twenty projects in a window 600 px high (#1163): the list
+            // scrolls, with a dot on each cut edge for a project out of
+            // view that failed or waits.
+            ("-many", false, false),
         ] {
             for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
-                let image = render_offscreen(appearance, size(1440., 900.), |window, cx| {
+                let view = if suffix == "-many" {
+                    size(1100., 600.)
+                } else {
+                    size(1440., 900.)
+                };
+                let image = render_offscreen(appearance, view, |window, cx| {
                     workspace::init(None, cx);
                     super::super::init(cx);
                     let list = vec![
@@ -1909,6 +2166,11 @@ mod screenshots {
                         ..workspace(9, "Home")
                     };
                     let mut list = list;
+                    if suffix == "-many" {
+                        list = (0..20)
+                            .map(|n| workspace(100 + n, &format!("project-{:02}", n + 1)))
+                            .collect();
+                    }
                     if suffix == "-look" {
                         // checkout-service (lit), web-storefront and
                         // payments-gateway coloured; two icons.
@@ -1922,34 +2184,47 @@ mod screenshots {
                     let known = KnownWorkspaces::global(cx).unwrap();
                     known.update(cx, |k, cx| k.set_for_tests(list.clone(), cx));
                     let activity = AgentActivity::global(cx).unwrap();
+                    let many = suffix == "-many";
                     activity.update(cx, |a, cx| {
                         a.set_for_tests(
-                            vec![
-                                session(1, AgentState::NeedsInput),
-                                session(2, AgentState::Working),
-                                session(3, AgentState::Done),
-                                session(4, AgentState::Error),
-                                session(5, AgentState::Working),
-                                session(6, AgentState::NeedsInput),
-                                SessionInfo {
-                                    workspace: Some(home.id.0.clone()),
-                                    title: Some("Split the parser".into()),
-                                    ..session(9, AgentState::Working)
-                                },
-                                // The main worktree's chat, its subagent
-                                // working in `.claude/worktrees` (#359).
-                                SessionInfo {
-                                    id: SessionId("s-7".into()),
-                                    title: Some("Split pricing".into()),
-                                    provider: coqo_protocol::methods::agents::CLAUDE_PROVIDER_ID
-                                        .into(),
-                                    worktrees: vec![WorktreeActivity {
-                                        path: format!("{MAIN}/.claude/worktrees/agent-a1b2"),
-                                        since: 1,
-                                    }],
-                                    ..session(1, AgentState::Working)
-                                },
-                            ],
+                            if many {
+                                // 1 and 2 are above the cut, 18 and 19 below.
+                                vec![
+                                    session(101, AgentState::Error),
+                                    session(106, AgentState::Working),
+                                    session(108, AgentState::NeedsInput),
+                                    session(109, AgentState::Done),
+                                    session(118, AgentState::NeedsInput),
+                                ]
+                            } else {
+                                vec![
+                                    session(1, AgentState::NeedsInput),
+                                    session(2, AgentState::Working),
+                                    session(3, AgentState::Done),
+                                    session(4, AgentState::Error),
+                                    session(5, AgentState::Working),
+                                    session(6, AgentState::NeedsInput),
+                                    SessionInfo {
+                                        workspace: Some(home.id.0.clone()),
+                                        title: Some("Split the parser".into()),
+                                        ..session(9, AgentState::Working)
+                                    },
+                                    // The main worktree's chat, its subagent
+                                    // working in `.claude/worktrees` (#359).
+                                    SessionInfo {
+                                        id: SessionId("s-7".into()),
+                                        title: Some("Split pricing".into()),
+                                        provider:
+                                            coqo_protocol::methods::agents::CLAUDE_PROVIDER_ID
+                                                .into(),
+                                        worktrees: vec![WorktreeActivity {
+                                            path: format!("{MAIN}/.claude/worktrees/agent-a1b2"),
+                                            since: 1,
+                                        }],
+                                        ..session(1, AgentState::Working)
+                                    },
+                                ]
+                            },
                             cx,
                         )
                     });
@@ -1958,6 +2233,8 @@ mod screenshots {
                         let shell = Shell::new(store, DEFAULT_WORKSPACE, window, cx);
                         let current = if suffix == "-home" {
                             home.clone()
+                        } else if suffix == "-many" {
+                            list[8].clone()
                         } else {
                             list[4].clone()
                         };
@@ -2014,6 +2291,13 @@ mod screenshots {
                             shell
                                 .rail()
                                 .update(cx, |rail, cx| rail.open_menu(list[1].id.clone(), cx));
+                        }
+                        if suffix == "-many" {
+                            shell.rail().update(cx, |rail, cx| {
+                                let at = rail.projects.offset();
+                                rail.projects.set_offset(point(at.x, px(-130.)));
+                                cx.notify();
+                            });
                         }
                         if suffix == "-look" {
                             shell.rail().update(cx, |rail, cx| {
