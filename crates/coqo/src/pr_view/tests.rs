@@ -628,7 +628,12 @@ fn threads_sit_on_their_lines_in_the_shared_diff() {
     for t in [T_HEAD, T_BASE, T_OUTDATED] {
         assert!(h.shows(thread_element(t)), "{t}'s card shows");
     }
+    // An outdated thread is one line until opened; opened it says so.
+    assert!(!h.shows(name("pr-thread-outdated-3")));
+    assert!(h.shows(name("pr-thread-show-3")));
+    h.click(name("pr-thread-show-3"));
     assert!(h.shows(name("pr-thread-outdated-3")));
+    assert!(h.shows(name("pr-thread-hide-3")));
     assert!(!h.shows(name("pr-thread-outdated-1")));
     assert!(h.shows(("pr-thread-marker", 0usize)), "a gutter marker");
     // The head thread sits below the base one: line 16 of the head comes
@@ -1545,4 +1550,68 @@ fn open_on_the_host_is_named_by_its_provider_and_shows_in_the_header() {
     assert!(h.shows(name("pr-open-on-host")));
     h.click(name("pr-open-on-host"));
     assert_eq!(h.cx.opened_url().as_deref(), Some(url.as_str()));
+}
+
+// ---- declutter: one line each ----------------------------------------------------
+
+#[test]
+fn an_outdated_thread_is_one_line_until_opened() {
+    let mut h = open_at(board_backend(), 2400.);
+    let height =
+        |h: &mut Harness| h.frame(|w, _| w.find(thread_element(T_OUTDATED)).bounds().size.height);
+    let folded = height(&mut h);
+    assert!(folded < px(64.), "one line, not a card: {folded:?}");
+    h.click(name("pr-thread-show-3"));
+    let open = height(&mut h);
+    assert!(
+        open > folded * 2.0,
+        "{open:?} opens in place over {folded:?}"
+    );
+    h.click(name("pr-thread-hide-3"));
+    assert_eq!(height(&mut h), folded, "and folds again");
+}
+
+#[test]
+fn the_review_bar_is_one_row_with_every_control() {
+    let mut h = open_at(board_backend(), 2400.);
+    for id in [
+        "pr-review-summary",
+        "pr-review-body",
+        "pr-verdict",
+        "pr-submit-review",
+    ] {
+        assert!(h.shows(name(id)), "{id} stays on the bar");
+    }
+    let (bar, submit, verdict) = h.frame(|w, _| {
+        (
+            w.find(name("pr-review")).bounds(),
+            w.find(name("pr-submit-review")).bounds(),
+            w.find(name("pr-verdict")).bounds(),
+        )
+    });
+    assert!(bar.size.height < px(72.), "one row: {bar:?}");
+    assert!(submit.top() >= bar.top() && submit.bottom() <= bar.bottom());
+    assert!(verdict.top() >= bar.top() && verdict.bottom() <= bar.bottom());
+}
+
+#[test]
+fn the_header_is_one_row_in_a_wide_tab() {
+    let mut h = open(board_backend());
+    let header = h.frame(|w, _| w.find(name("pr-header")).bounds());
+    assert!(header.size.height < px(60.), "one row: {header:?}");
+    for id in [
+        "pr-title",
+        "pr-merge-line",
+        "pr-tab-conversation",
+        "pr-tab-files",
+        "pr-tab-walkthrough",
+        "pr-open-walkthrough",
+        "pr-header-fold",
+    ] {
+        let b = h.frame(|w, _| w.find(name(id)).bounds());
+        assert!(
+            b.left() >= header.left() && b.right() <= header.right(),
+            "{id} {b:?} stays in the header {header:?}"
+        );
+    }
 }

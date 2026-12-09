@@ -133,6 +133,9 @@ pub struct Resolve {
 pub struct ThreadView {
     /// Folded to one line: what the line says ("Resolved · \"…\"").
     pub folded: Option<String>,
+    /// The folded line is an outdated thread's: a sand dot instead of the
+    /// resolved check.
+    pub outdated_fold: bool,
     /// Over the comments, for an outdated thread: the label, and the code
     /// it was written on.
     pub stale: Option<(&'static str, Option<String>)>,
@@ -285,7 +288,8 @@ pub fn render_thread<B: CardBackend>(
             .on_click(move |_, _, cx| {
                 weak.update(cx, |s, cx| s.toggle_expanded(id, cx)).ok();
             });
-        return card::resolved_row(el(Part::Thread), summary, show, cx)
+        let mark = view.outdated_fold.then_some(card::FoldMark::Outdated);
+        return card::resolved_row_marked(el(Part::Thread), summary, show, mark, cx)
             .when_some(look.max_width, |d, w| d.max_w(px(w)))
             .test_support()
             .into_any_element();

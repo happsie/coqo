@@ -1099,6 +1099,31 @@ impl PrThreadsOverlay {
 /// The composer's slot id.
 const COMPOSER_SLOT: &str = "pr-composer-slot";
 
+/// A folded thread's one line: who, where, "outdated" or "resolved", the
+/// replies, and the comment's first words ("sam-r · lines 14–16 · outdated
+/// · 2 replies · \"…\""). The row cuts what doesn't fit.
+fn folded_line(t: &Thread) -> String {
+    let who = t.comments.first().map_or_else(
+        || "someone".to_owned(),
+        |c| match &c.author {
+            Author::User => "You".to_owned(),
+            Author::Host { login, .. } => login.clone(),
+            Author::Agent { .. } => "Agent".to_owned(),
+        },
+    );
+    let state = if resolved(t) { "resolved" } else { "outdated" };
+    let replies = match t.comments.len().saturating_sub(1) {
+        0 => String::new(),
+        1 => " · 1 reply".to_owned(),
+        n => format!(" · {n} replies"),
+    };
+    format!(
+        "{who} · {} · {state}{replies} · \"{}\"",
+        lines_label(t.anchor.lines),
+        body::folded_first(t)
+    )
+}
+
 /// The last lines of a diff hunk, for an outdated thread.
 fn hunk_tail(hunk: &str) -> String {
     let lines: Vec<&str> = hunk.lines().filter(|l| !l.starts_with("@@")).collect();
@@ -1162,9 +1187,17 @@ impl CardBackend for PrThreadsState {
                 label: if resolved(t) { "Unresolve" } else { "Resolve" },
                 tip: Some(resolve_tip(&self.provider, resolved(t))),
             });
+        // An outdated thread is one line until opened, unless the user's
+        // own work is on it (a pending comment, an open reply).
+        let fold_outdated = outdated(t)
+            && !resolved(t)
+            && !self.is_expanded(id)
+            && !matches!(reply, Reply::Open(_))
+            && !t.comments.iter().any(|c| c.pending);
+        let fold_resolved = resolved(t) && !self.is_expanded(id);
         ThreadView {
-            folded: (resolved(t) && !self.is_expanded(id))
-                .then(|| format!("Resolved · \"{}\"", body::folded_first(t))),
+            folded: (fold_resolved || fold_outdated).then(|| folded_line(t)),
+            outdated_fold: fold_outdated,
             stale: outdated(t).then(|| {
                 let code = t
                     .host
@@ -1188,7 +1221,7 @@ impl CardBackend for PrThreadsState {
             reply,
             resolve,
             discard: false,
-            hide: resolved(t),
+            hide: resolved(t) || outdated(t),
         }
     }
 

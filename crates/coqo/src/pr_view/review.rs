@@ -21,9 +21,9 @@ use coqo_ui::{
     ActiveTokens as _,
     gpui::{
         AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement,
-        ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px,
+        ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
     },
-    widgets::{FluentBuilder as _, TestSupportExt as _, raised, spinner},
+    widgets::{FluentBuilder as _, TestSupportExt as _, raised, spinner, tooltip},
 };
 
 use super::threads::{Place, PrThreadsState, flat, go_button};
@@ -168,6 +168,12 @@ pub fn render_review(state: &Entity<PrThreadsState>, cx: &App) -> Option<AnyElem
                     }),
             )
     });
+    let full_summary: SharedString = format!("Your review · {}", review_summary(pending)).into();
+    let count = match pending {
+        0 => "No comments".to_owned(),
+        1 => "1 comment".to_owned(),
+        n => format!("{n} comments"),
+    };
     Some(
         div()
             .id("pr-review")
@@ -175,43 +181,58 @@ pub fn render_review(state: &Entity<PrThreadsState>, cx: &App) -> Option<AnyElem
             .flex_none()
             .mx(px(10.))
             .mb(px(10.))
-            .px(px(18.))
-            .py(px(14.))
+            .px(px(14.))
+            .py(px(8.))
             .rounded(px(16.))
             .bg(p.panel_raised.hsla())
             .font_family(m.font_ui.clone())
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(14.))
+            .gap_x(px(12.))
+            .gap_y(px(8.))
             .child(
                 div()
-                    .flex_1()
-                    .min_w(px(220.))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text.hsla())
-                            .child("Your review"),
-                    )
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(10.))
                     .child(
                         div()
                             .id("pr-review-summary")
                             .test_support()
-                            .mt(px(2.))
-                            .text_size(px(12.))
-                            .text_color(p.text_muted.hsla())
-                            .child(review_summary(s.pending_count())),
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text.hsla())
+                            .child(count)
+                            .tooltip(move |_, cx| tooltip(full_summary.clone(), cx)),
                     )
                     .children(s.submitted().map(|done| {
                         div()
                             .id("pr-review-submitted")
                             .test_support()
-                            .mt(px(2.))
                             .text_size(px(12.))
                             .text_color(p.sage.hsla())
                             .child(done.to_owned())
                     })),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(160.))
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(p.border_strong.hsla())
+                    .bg(p.panel.hsla())
+                    .text_size(px(12.5))
+                    .child(
+                        div()
+                            .id("pr-review-body")
+                            .test_support()
+                            .child(s.summary().clone()),
+                    ),
             )
             .when(verdicts.len() > 1, |d| {
                 d.child(
@@ -246,8 +267,8 @@ pub fn render_review(state: &Entity<PrThreadsState>, cx: &App) -> Option<AnyElem
                     s.can_submit(cx),
                     cx,
                 )
-                .py(px(9.))
-                .px(px(18.))
+                .py(px(6.))
+                .px(px(16.))
                 .test_support()
                 .when(s.is_submitting(), |d| {
                     d.flex().items_center().gap(px(6.)).child(
@@ -261,23 +282,6 @@ pub fn render_review(state: &Entity<PrThreadsState>, cx: &App) -> Option<AnyElem
                 .on_click(move |_, window, cx| {
                     submit.update(cx, |s, cx| s.submit(window, cx)).ok();
                 }),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .px(px(10.))
-                    .py(px(7.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(p.border_strong.hsla())
-                    .bg(p.panel.hsla())
-                    .text_size(px(12.5))
-                    .child(
-                        div()
-                            .id("pr-review-body")
-                            .test_support()
-                            .child(s.summary().clone()),
-                    ),
             )
             .children(s.error_at(Place::Review).map(|e| {
                 div()

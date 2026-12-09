@@ -1234,3 +1234,43 @@ fn a_clone_with_no_window_left_to_open_it_says_so() {
         })
     });
 }
+
+/// Declutter: the header is one row and a pull request is one line, at the
+/// small-window size too.
+#[test]
+fn the_header_is_one_row_and_a_pull_request_one_line() {
+    let rows = board();
+    let fixture = Fixture::new(snapshot(
+        vec![account("github.com", AccountState::Ok)],
+        &rows,
+    ));
+    let mut ui = open_ui(&fixture);
+    let tab = ui.show_inbox();
+    ui.wait_for("the rows", |ui| !ui.rows(&tab).is_empty());
+    ui.set_filters(
+        &tab,
+        Filters {
+            text: "payments".into(),
+            ..Filters::default()
+        },
+    );
+    ui.wait_for("one row", |ui| ui.rows(&tab).len() == 1);
+    for (w, h) in [(1440., 900.), (900., 600.)] {
+        ui.frame(|window, _| window.resize(size(px(w), px(h))));
+        ui.wait_for("the header", |ui| ui.shows("inbox-header"));
+        ui.frame(|window, _| {
+            let tab = window.find("inbox").bounds();
+            let header = window.find("inbox-header").bounds();
+            let card = window.find(("inbox-card", 0usize)).bounds();
+            assert!(header.size.height < px(48.), "{w}x{h}: one row {header:?}");
+            assert!(card.size.height < px(36.), "{w}x{h}: one line {card:?}");
+            for id in ["inbox-filter", "inbox-filter-repo", "inbox-refresh"] {
+                let b = window.find(id).bounds();
+                assert!(
+                    b.left() >= tab.left() && b.right() <= tab.right(),
+                    "{w}x{h}: {id} {b:?} leaves the tab {tab:?}"
+                );
+            }
+        });
+    }
+}
