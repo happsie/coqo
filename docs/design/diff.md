@@ -29,10 +29,10 @@ Since the declutter (#1170, [declutter.md](declutter.md)) the view is one `panel
   - **Row states:** the shown file is `surface_selected` with a `sage` hairline at 40%. Other rows get a `surface` hover.
   - **Clicks:** clicking a row shows that file. Clicking its checkbox only marks it.
   - **Fold:** the fold button, or a view narrower than 760 px, folds the list to a slim strip with the unfold button and `viewed/total` (#769).
-- **No file list** (`DiffView::set_file_list(false)`): a caller that has a list of its own beside the view leaves it out. Only the Git pane does, for the diffs it opens ([git.md](git.md#diff-tab)); every other caller (a commit, a pull request's Files tab, a skeleton, a walkthrough, a mod's proposal, a review opened from a chat) keeps it. Without it there is no fold strip and no drag edge, the diff has the full width, and what the list showed moves:
+- **No file list** (`DiffView::set_file_list(false)`): a caller that has a list of its own beside the view leaves it out. Every git diff tab (the working tree's or the index's changes) does, whoever opens it: the Git pane is its list ([git.md](git.md#diff-tab)). Every other view (a commit, a pull request's Files tab, a skeleton, a walkthrough, a mod's proposal) keeps it. Without it there is no fold strip and no drag edge, the diff has the full width, and what the list showed moves:
   - the shown file's viewed checkbox sits at the start of the file header (its tooltip "Mark viewed"), and its badges after its counts;
   - the stepper moves between files, and `Shift J` / `Shift K` still do;
-  - the overlays' note under the list (the pending review's explanation) sits under the body;
+  - an overlay's note under the list sits under the body (the pending review has none: its explanation is the tooltip of its count);
   - the Git pane's rows show each file's counts, viewed mark and badges, and the shown file's row is selected.
 - **The diff:**
   - **File header:** the glyph, the path in semibold, `+a −d`, then, on the right, `base → head` in `text_subtle` and `text_muted`. With lines selected in a stageable diff, a raised **Stage n lines** (or **Unstage n lines**) button sits before the sides. A rename's path reads `old → new`.
@@ -94,11 +94,10 @@ Threads and the pending review come from #94, sending it to the agent from #95, 
   - A `MessageCircle` marker on the thread's first line: `sand` while it has pending comments, `sage` once it is resolved, `blue` otherwise. Clicking it focuses the reply field, or opens a resolved thread.
   - Pending threads' lines are tinted `sand` at 10%.
 - **The pending review:**
-  - **Header, after the layout toggle:** "N pending" in `sand` semibold, a flat **Discard**, and the primary **Send N comments to Claude ↑** (the default chat's agent; #95).
+  - **Header, after the layout toggle:** "N pending" in `sand` semibold (its tooltip explains the pending review: "Comments collect as a pending review. Sending delivers them to the agent in one message, with the code they point at and the surrounding diff. Claude's replies appear in the same threads."; #1170), a flat **Discard**, and the primary **Send N comments to Claude ↑** (the default chat's agent; #95).
   - **Send popover** (#95), under the button, as the ask popover (#229): a `MessageCircle` in `sage` and "Send N comments to the agent"; a "To" row of pills, one per chat ("Claude · <chat title>", the default first and selected in `blue`) and **New chat**. The default is the chat whose agent last changed the commented files, as the daemon records it (#286), even when its tab is closed or after a restart; without a record, an open chat tab whose transcript edits them; then the shown chats; a muted note ("\"<chat>\" made this change. Each comment goes with its lines, the code and the thread so far; the replies land in these threads."); an error line in `rose` (a chat in a turn: "\"<chat>\" is in the middle of a turn. Wait for it to finish or pick another chat; your N comments stay pending."); raised **Cancel** and primary **Send** ("Sending…" while it goes). A click outside closes it.
   - **While the agent addresses the review:** a `lavender` pill at 14% in the header, a dot and "Claude is addressing N comments". Replies land in the cards live, with the agent's `lavender` avatar and name. A thread the agent resolves stays open until the turn ends, then folds; the folded row names the agent: `Resolved · "first" · Claude: last`.
   - **File rows:** "N pending" in `sand` before the stats (on the Git pane's rows, and in the shown file's header, when the view has no file list).
-  - **Note under the file list:** a `surface` card at 50% that explains the pending review (the board's text); under the body when the view has no file list.
   - **Footer hint:** "Press + beside a line, or after selecting lines, to comment", joined to the staging hint.
   - The counts cover threads started in this diff.
 
@@ -117,7 +116,7 @@ The body's own keys also work: arrows and page keys scroll, `Ctrl C` / `Cmd C` c
 
 - **Layout:** the last one chosen, per workspace (`ui.diff.mode`).
 - **Viewed:** per workspace and diff (for example "this root's unstaged changes"). A mark holds the file's change: when the change differs (new edits, or a hunk staged out of it), the file is no longer viewed. The tab label shows `viewed/total`.
-- **No file list:** saved with a Git pane's diff tab (`"files": false` in the tab's state); a tab saved before has its list.
+- **No file list:** not saved: a git diff tab never has one, and a tab saved with `"files"` in its state loads without it.
 - **Viewed held by an owner (#851):** a view whose owner keeps the marks itself (`DiffView::set_external_viewed`) stores nothing; a tick is reported to the owner (`DiffViewEvent::ViewedSet`), and the owner's marks win. The skeleton review does this: the tick is its seen mark, and the source names it ("n of m seen"). An overlay can also put actions in the shown file's header (`DiffOverlay::file_actions`, the skeleton's **Edit**), and the view tells which lines are on screen (`DiffView::visible_lines`).
 
 ## In file tabs (#258)

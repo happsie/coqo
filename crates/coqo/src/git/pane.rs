@@ -20,7 +20,10 @@
 //! untracked ones go to the trash, which the note after it can undo.
 
 use coqo_ui::popup::popup;
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use coqo_protocol::methods::{
     git::{self as gm, Branch, ChangedFile, FileChange, StatusEntry},
@@ -141,6 +144,17 @@ fn row_paths(entry: &StatusEntry, change: Option<FileChange>) -> Vec<String> {
     paths
 }
 
+/// The width the rows keep for a file's line counts (`+120 −48`).
+const COUNTS_WIDTH: f32 = 60.;
+
+/// Each side's counts for a pane made without a daemon (screenshots).
+#[cfg(test)]
+#[derive(Default)]
+pub struct CountsForTests(pub HashMap<(RootId, bool), HashMap<String, ChangedFile>>);
+
+#[cfg(test)]
+impl coqo_ui::gpui::Global for CountsForTests {}
+
 /// The Git pane's view.
 pub struct GitPane {
     dock: WeakEntity<Dock>,
@@ -168,6 +182,12 @@ pub struct GitPane {
     /// The user's last open or close of the stash list, until the saved
     /// state has it.
     stashes_open: Option<bool>,
+    /// Each side's line counts per file, by root and side (`true`:
+    /// staged), for the rows (#1170). Kept until the next load lands.
+    counts: HashMap<(RootId, bool), HashMap<String, ChangedFile>>,
+    /// The loads in flight, one per side: a newer one replaces (and
+    /// cancels) the last.
+    count_loads: HashMap<(RootId, bool), Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -220,10 +240,22 @@ impl GitPane {
                 cx.notify();
             }),
             cx.subscribe(&model, |this, _, event, cx| {
-                if let GitModelEvent::Changed { root, kinds } = event
-                    && kinds.contains(&coqo_protocol::methods::git::GitChangeKind::Worktree)
-                {
+                use coqo_protocol::methods::git::GitChangeKind as Kind;
+                let GitModelEvent::Changed { root, kinds } = event else {
+                    return;
+                };
+                if kinds.contains(&Kind::Worktree) {
                     this.refresh_folders(*root, cx);
+                }
+                // The rows' counts: one load per side the change touches.
+                if kinds
+                    .iter()
+                    .any(|k| matches!(k, Kind::Worktree | Kind::Index))
+                {
+                    this.load_counts(*root, false, cx);
+                }
+                if kinds.iter().any(|k| matches!(k, Kind::Index | Kind::Head)) {
+                    this.load_counts(*root, true, cx);
                 }
             }),
             cx.observe(&drafter, |_, _, cx| cx.notify()),
@@ -268,6 +300,15 @@ impl GitPane {
             watched: Vec::new(),
             workspaces: Workspaces::for_window(window, cx).map(|w| w.downgrade()),
             stashes_open: None,
+            #[cfg(not(test))]
+            counts: HashMap::new(),
+            // Screenshots, without a daemon, set the counts beforehand.
+            #[cfg(test)]
+            counts: cx
+                .try_global::<CountsForTests>()
+                .map(|c| c.0.clone())
+                .unwrap_or_default(),
+            count_loads: HashMap::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -576,27 +617,20 @@ impl GitPane {
         };
         let key = diff::key(&workspace, root, staged);
         let path = entry.path.clone();
-        // The pane is the diff's file list (#1170): the tab it opens or
-        // shows has none of its own.
         if let Some(open) = dock.read(cx).find_tab(diff::KIND, &key, cx) {
             let tab = dock
                 .read(cx)
                 .tab(open)
                 .and_then(|t| t.downcast::<DiffTab>());
             if let Some(tab) = tab {
-                tab.update(cx, |tab, cx| {
-                    tab.set_file_list(false, cx);
-                    tab.view().update(cx, |v, cx| v.select_file(&path, cx));
-                });
+                let view = tab.read(cx).view().clone();
+                view.update(cx, |v, cx| v.select_file(&path, cx));
             }
             dock.update(cx, |dock, cx| dock.activate_tab(open, window, cx));
             return;
         }
-        let tab: Entity<DiffTab> = cx.new(|cx| {
-            let mut tab = DiffTab::new(workspace, root, staged, Some(path), window, cx);
-            tab.set_file_list(false, cx);
-            tab
-        });
+        let tab: Entity<DiffTab> =
+            cx.new(|cx| DiffTab::new(workspace, root, staged, Some(path), window, cx));
         dock.update(cx, |dock, cx| dock.open_tab(AnyTab::new(tab), window, cx));
     }
 
@@ -1267,6 +1301,25 @@ impl GitPane {
             }
             None => (None, None, Vec::new(), false),
         };
+        // Without the tab, the side's own counts (#1170): every row has them.
+        let stats = stats.or_else(|| {
+            let counts = self.counts.get(&(root?, staged))?;
+            let f = counts.get(&entry.path)?;
+            Some(crate::diff::stats(f.additions, f.deletions, f.binary, cx))
+        });
+        // The counts' slot keeps its width, so a row does not shift when
+        // they land.
+        let stats = (group != Group::Conflicts).then(|| {
+            div()
+                .id(("git-counts", ix))
+                .test_support()
+                .flex_none()
+                .min_w(px(COUNTS_WIDTH))
+                .flex()
+                .justify_end()
+                .text_size(m.text_xs)
+                .children(stats)
+        });
         let viewed = viewed.zip(shown.as_ref()).map(|(viewed, (view, _))| {
             let (view, path) = (view.clone(), entry.path.clone());
             let tip: SharedString = if viewed {
@@ -1405,7 +1458,7 @@ impl GitPane {
                     .child(b)
                     .into_any_element()
             }))
-            .children(stats.map(|s| s.text_size(m.text_xs)))
+            .children(stats)
             .children(viewed)
             .children(discard)
             .child(action)
@@ -1439,6 +1492,68 @@ impl GitPane {
                 m.stage(root, paths, cx);
             }
         });
+    }
+
+    /// Load the line counts of `root`'s `staged` side for the rows: one
+    /// `git/diffFiles` call, off the UI thread. The rows keep the last
+    /// counts until it lands.
+    fn load_counts(&mut self, root: RootId, staged: bool, cx: &mut Context<Self>) {
+        let Some((workspace, daemon)) = self
+            .model
+            .read(cx)
+            .workspace()
+            .map(|w| w.id.clone())
+            .zip(Daemon::global(cx))
+        else {
+            return;
+        };
+        let (base, head) = if staged {
+            (gm::DiffSide::head(), gm::DiffSide::Index)
+        } else {
+            (gm::DiffSide::Index, gm::DiffSide::Worktree)
+        };
+        let call = daemon
+            .read(cx)
+            .request::<gm::DiffFiles>(gm::DiffFilesParams {
+                workspace,
+                root,
+                base,
+                head,
+            });
+        let task = cx.spawn(async move |this, cx| {
+            let result = call.await;
+            this.update(cx, |this, cx| {
+                this.count_loads.remove(&(root, staged));
+                if let Ok(r) = result {
+                    let files = r.files.into_iter().map(|f| (f.path.clone(), f)).collect();
+                    this.counts.insert((root, staged), files);
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        self.count_loads.insert((root, staged), task);
+    }
+
+    /// A row's counts, as the shown root's `staged` side has them.
+    #[cfg(test)]
+    pub fn counts(&self, staged: bool, path: &str, cx: &App) -> Option<(u32, u32)> {
+        let root = self.model.read(cx).shown_root()?;
+        let f = self.counts.get(&(root, staged))?.get(path)?;
+        Some((f.additions, f.deletions))
+    }
+
+    /// Load the shown root's counts the first time the rows need them.
+    fn ensure_counts(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.model.read(cx).shown_root() else {
+            return;
+        };
+        for staged in [false, true] {
+            let key = (root, staged);
+            if !self.counts.contains_key(&key) && !self.count_loads.contains_key(&key) {
+                self.load_counts(root, staged, cx);
+            }
+        }
     }
 
     /// The open diff tab of the shown root's `staged` side, and whether it
@@ -2186,6 +2301,7 @@ fn rows(repo: &RootGit, group: Group) -> Vec<&StatusEntry> {
 impl Render for GitPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.watch_diffs(cx);
+        self.ensure_counts(cx);
         let model = self.model.read(cx);
         let root = self.root(cx);
         let repo = root.and_then(|r| model.root(r)).cloned();

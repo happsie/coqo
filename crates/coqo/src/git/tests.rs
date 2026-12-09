@@ -624,11 +624,6 @@ fn the_pane_is_the_file_list_of_the_diff_it_opens() {
     assert!(!ui.cx.read(|cx| view.read(cx).has_file_list()));
     assert!(!ui.shows("diff-files") && !ui.shows("diff-files-folded"));
     assert!(ui.shows("diff-stepper"));
-    let tab = ui.diff_tabs().remove(0);
-    let saved = ui
-        .cx
-        .read(|cx| coqo_ui::dock::TabItem::save(tab.read(cx), cx));
-    assert_eq!(saved["files"], coqo_ui::serde_json::Value::Bool(false));
 
     // The rows have the diff's counts and viewed marks.
     ui.wait_for("the marks on the rows", |ui| {
@@ -668,6 +663,46 @@ fn the_pane_is_the_file_list_of_the_diff_it_opens() {
     ui.wait_for("the choice saved", |ui| {
         ui.workspace_state("ui.git.stashes_open") == Some(coqo_ui::serde_json::Value::Bool(true))
     });
+}
+
+/// #1170: every row has its line counts, the diff tab open or not, from
+/// one load per side; they follow the changes, and their slot keeps its
+/// width.
+#[test]
+fn the_rows_have_their_counts_without_the_diff() {
+    let (tmp, repo) = fixture_repo();
+    repo.write("README.md", "# Demo\n\nMore words.\n");
+    repo.write("src/lib.rs", "pub fn g() {}\n");
+    repo.git(&["add", "src/lib.rs"]);
+    let mut ui = open_ui(repo.path().to_owned(), tmp);
+    ui.click("sidebar-git");
+    ui.wait_for("the changes", |ui| {
+        ui.rows(Group::Unstaged).len() == 1 && ui.rows(Group::Staged).len() == 1
+    });
+    let counts = |ui: &mut Ui, staged: bool, path: &str| {
+        let pane = ui.pane();
+        ui.cx.read(|cx| pane.read(cx).counts(staged, path, cx))
+    };
+    ui.wait_for("the counts", |ui| {
+        counts(ui, false, "README.md") == Some((2, 0))
+            && counts(ui, true, "src/lib.rs") == Some((1, 1))
+    });
+    assert!(ui.diff_tabs().is_empty(), "no diff tab is open");
+    let width = ui.frame(|w, _| {
+        w.within(("git-unstaged-row", 0usize))
+            .find(("git-counts", 0usize))
+            .bounds()
+            .size
+            .width
+    });
+    assert!(width >= px(60.), "the slot keeps its width");
+
+    // A change on disk reloads the unstaged side.
+    repo.write("README.md", "# Demo\n\nMore words.\nAnd more.\n");
+    ui.wait_for("the new counts", |ui| {
+        counts(ui, false, "README.md") == Some((3, 0))
+    });
+    assert_eq!(counts(&mut ui, true, "src/lib.rs"), Some((1, 1)));
 }
 
 impl Ui {
@@ -857,7 +892,8 @@ fn a_saved_diff_tab_restores_as_its_sides_tab() {
         })
         .unwrap()
     });
-    // A per-file tab saved before #93, and one saved since.
+    // A per-file tab saved before #93, one saved since, and one saved with
+    // the `files` flag of the first #1170 build: none has a file list now.
     for (state, path) in [
         (
             json!({"workspace": "ws", "root": 0, "path": "src/lib.rs", "staged": true}),
@@ -865,6 +901,10 @@ fn a_saved_diff_tab_restores_as_its_sides_tab() {
         ),
         (
             json!({"workspace": "ws", "root": 0, "path": null, "staged": false}),
+            None,
+        ),
+        (
+            json!({"workspace": "ws", "root": 0, "path": null, "staged": false, "files": true}),
             None,
         ),
     ] {
@@ -878,7 +918,10 @@ fn a_saved_diff_tab_restores_as_its_sides_tab() {
             let tab = tab.downcast::<DiffTab>().unwrap();
             let view = tab.read(cx).view().clone();
             assert_eq!(view.read(cx).selected_file(), path);
-            assert_eq!(tab.read(cx).save(cx), state);
+            assert!(!view.read(cx).has_file_list(), "a git diff has no list");
+            let mut saved = state.clone();
+            saved.as_object_mut().unwrap().remove("files");
+            assert_eq!(tab.read(cx).save(cx), saved);
         })
         .unwrap();
     }
@@ -1076,6 +1119,46 @@ fn git_screenshots() {
                 color: None,
                 icon: None,
             };
+            // The rows' counts, as `git/diffFiles` gives them (#1170).
+            let changed = |path: &str, change, additions, deletions| {
+                let f = ChangedFile {
+                    path: path.into(),
+                    change,
+                    orig_path: None,
+                    additions,
+                    deletions,
+                    binary: false,
+                };
+                (path.to_owned(), f)
+            };
+            let mut counts = super::pane::CountsForTests::default();
+            counts.0.insert(
+                (RootId(0), true),
+                [
+                    changed("crates/coqod/src/routes.rs", FileChange::Modified, 5, 1),
+                    changed("mods/git/src/lib.rs", FileChange::Added, 42, 0),
+                    changed("mods/git/src/reader.rs", FileChange::Renamed, 3, 2),
+                    changed("docs/PLAN.md", FileChange::Modified, 12, 4),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            counts.0.insert(
+                (RootId(0), false),
+                [
+                    changed(
+                        "crates/coqod/src/workspace/mod.rs",
+                        FileChange::Modified,
+                        8,
+                        3,
+                    ),
+                    changed("docs/PLAN.md", FileChange::Modified, 2, 0),
+                    changed("scratch.txt", FileChange::Untracked, 1, 0),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            cx.set_global(counts);
             let model = GitModel::for_window(window, cx);
             model.update(cx, |m, cx| {
                 let mut root = RootGit::new(RootId(0));
@@ -1099,7 +1182,7 @@ fn git_screenshots() {
                     versions: None,
                 };
                 let view = cx.new(|cx| {
-                    // Opened from the pane: no file list (#1170).
+                    // A git diff tab has no file list (#1170).
                     let mut view = DiffView::new(Rc::new(source), None, window, cx);
                     view.set_file_list(false, cx);
                     view
