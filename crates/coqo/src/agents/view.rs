@@ -55,6 +55,41 @@ pub fn new(window: &mut Window, cx: &mut App) -> AnyTab {
     AnyTab::new(cx.new(|cx| AgentsTab::new(window, cx)))
 }
 
+/// The header's filter. Every state is in exactly one of the three groups:
+/// **Needs you** is needs input, needs permission, blocked and error (a
+/// failed turn needs a look); **Working** is working; **Done** is done and
+/// idle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filter {
+    All,
+    NeedsYou,
+    Working,
+    Done,
+}
+
+impl Filter {
+    const ALL: [Filter; 4] = [Self::All, Self::NeedsYou, Self::Working, Self::Done];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::NeedsYou => "Needs you",
+            Self::Working => "Working",
+            Self::Done => "Done",
+        }
+    }
+
+    /// Whether a session in `state` is in this filter's group.
+    pub fn matches(self, state: AgentState) -> bool {
+        match self {
+            Self::All => true,
+            Self::NeedsYou => matches!(group(state), Group::NeedsYou | Group::Error),
+            Self::Working => group(state) == Group::Working,
+            Self::Done => group(state) == Group::Done,
+        }
+    }
+}
+
 /// A waiting permission request, as of the session's `updated_at`.
 struct Ask {
     updated_at: i64,
@@ -73,6 +108,8 @@ pub struct AgentsTab {
     /// The sessions whose children are folded away: their row is followed
     /// by "3 agents started by …" instead of the children.
     collapsed: HashSet<SessionId>,
+    /// Which sessions the list shows. View state only: not saved.
+    filter: Filter,
     /// The questions of the workspaces that have sessions.
     stores: HashMap<WorkspaceId, Entity<WorkspaceQuestions>>,
     /// Permission requests of sessions that need permission.
@@ -139,6 +176,7 @@ impl AgentsTab {
             window: window.window_handle(),
             selected: None,
             collapsed: HashSet::new(),
+            filter: Filter::All,
             stores: HashMap::new(),
             asks: HashMap::new(),
             walkthroughs: HashMap::new(),
@@ -335,10 +373,35 @@ impl AgentsTab {
             }
             false
         };
+        // A session that doesn't match stays, dimmed, as the context of a
+        // descendant that does.
+        let shown = |s: &SessionInfo| {
+            self.filter.matches(s.state)
+                || all
+                    .iter()
+                    .any(|(d, _)| self.filter.matches(d.state) && is_descendant(&all, &d.id, &s.id))
+        };
         all.iter()
-            .filter(|(s, _)| !hidden(&s.id))
+            .filter(|(s, _)| !hidden(&s.id) && shown(s))
             .cloned()
             .collect()
+    }
+
+    /// Show only the sessions of `filter`.
+    pub fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        self.filter = filter;
+        if let Some(selected) = &self.selected
+            && !self.rows(cx).iter().any(|r| &r.id == selected)
+        {
+            self.selected = None;
+        }
+        cx.notify();
+    }
+
+    /// The filter (a test hook).
+    #[cfg(test)]
+    pub fn filter(&self) -> Filter {
+        self.filter
     }
 
     /// Fold `session`'s children away, or show them again.
@@ -756,6 +819,48 @@ impl AgentsTab {
             .into_any_element()
     }
 
+    /// The segmented filter of the header row.
+    fn render_filter(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (&t.palette, &t.metrics);
+        let mut bar = div()
+            .id("agents-filter")
+            .test_support()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(p.border.hsla());
+        for (ix, filter) in Filter::ALL.into_iter().enumerate() {
+            let on = self.filter == filter;
+            bar = bar.child(
+                div()
+                    .id(("agents-filter", ix))
+                    .test_support()
+                    .px(px(8.))
+                    .py(px(2.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(m.text_xs)
+                    .when(on, |d| {
+                        d.bg(p.surface_selected.hsla())
+                            .text_color(p.text.hsla())
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!on, |d| {
+                        d.text_color(p.text_muted.hsla())
+                            .hover(|s| s.bg(p.surface.hsla()))
+                    })
+                    .child(filter.label())
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, cx))),
+            );
+        }
+        bar.into_any_element()
+    }
+
     /// The text of the group line (a test hook).
     #[cfg(test)]
     pub fn group_line(&self, session: &SessionId, cx: &App) -> Option<String> {
@@ -886,23 +991,8 @@ impl AgentsTab {
                         .test_support(),
                 );
             }
-            state => {
-                let label = if state == AgentState::Working {
-                    "Watch"
-                } else {
-                    "Open chat"
-                };
-                let row = info.clone();
-                // The row's primary action stays visible (never hover-only).
-                actions = actions.child(
-                    button(("agents-primary", ix), label, cx)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.open(&row, AgentTarget::Chat(row.id.clone()), window, cx);
-                        }))
-                        .test_support(),
-                );
-            }
+            // Watch and Open chat were the row's click: the row is the button.
+            _ => {}
         }
         let running = matches!(
             info.state,
@@ -1005,6 +1095,7 @@ impl AgentsTab {
                 .hsla(),
             )
             .when(!tinted, |d| d.hover(|s| s.bg(p.surface_selected.hsla())))
+            .when(!self.filter.matches(info.state), |d| d.opacity(0.55))
             .cursor_pointer()
             .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1086,6 +1177,22 @@ impl AgentsTab {
     }
 }
 
+/// Whether `id` is below `ancestor` in the tree.
+fn is_descendant(all: &[(SessionInfo, bool)], id: &SessionId, ancestor: &SessionId) -> bool {
+    let mut at = id;
+    while let Some(parent) = all
+        .iter()
+        .find(|(s, _)| &s.id == at)
+        .and_then(|(s, _)| s.parent.as_ref())
+    {
+        if parent == ancestor {
+            return true;
+        }
+        at = parent;
+    }
+    false
+}
+
 /// How many sessions `parent` started, children and theirs.
 fn descendants(all: &[(SessionInfo, bool)], parent: &SessionId) -> usize {
     all.iter()
@@ -1156,7 +1263,8 @@ impl Render for AgentsTab {
         }
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let empty = rows.is_empty().then(|| {
+        let none_match = !rows.is_empty() && nested.is_empty();
+        let empty = (rows.is_empty() || none_match).then(|| {
             div()
                 .id("agents-empty")
                 .test_support()
@@ -1167,8 +1275,14 @@ impl Render for AgentsTab {
                 .py(px(48.))
                 .text_color(p.text_subtle.hsla())
                 .child(icon(Icon::LayoutGrid, px(28.), p.text_subtle.hsla()))
-                .child("No agent sessions yet.")
-                .child(div().text_size(m.text_sm).child("Start a chat"))
+                .child(if none_match {
+                    "No agents match this filter."
+                } else {
+                    "No agent sessions yet."
+                })
+                .when(!none_match, |d| {
+                    d.child(div().text_size(m.text_sm).child("Start a chat"))
+                })
         });
         div()
             .id("agents-overview")
@@ -1193,15 +1307,20 @@ impl Render for AgentsTab {
                     .gap(px(12.))
                     .child(
                         div()
-                            .flex_1()
+                            .flex_none()
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Agents"),
                     )
+                    .child(self.render_filter(cx))
                     .child(
                         div()
                             .id("agents-facts")
                             .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_right()
                             .text_size(px(12.))
                             .text_color(p.text_subtle.hsla())
                             .child(facts),
@@ -1264,6 +1383,30 @@ mod unit_tests {
         assert_eq!(permission_option(&only_always, false), None);
         assert_eq!(uptime(3 * 86_400_000), "3 days");
         assert_eq!(uptime(5 * 3_600_000), "5 h");
+    }
+
+    #[test]
+    fn every_state_is_in_exactly_one_filter_group() {
+        use coqo_protocol::methods::agents::AgentState as S;
+
+        use super::Filter;
+        for state in [
+            S::NeedsInput,
+            S::NeedsPermission,
+            S::Blocked,
+            S::Error,
+            S::Working,
+            S::Done,
+            S::Idle,
+        ] {
+            let groups = [Filter::NeedsYou, Filter::Working, Filter::Done];
+            assert_eq!(
+                groups.iter().filter(|f| f.matches(state)).count(),
+                1,
+                "{state:?}"
+            );
+            assert!(Filter::All.matches(state));
+        }
     }
 
     #[test]

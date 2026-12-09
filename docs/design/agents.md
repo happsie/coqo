@@ -12,7 +12,8 @@ This doc covers one place to see every agent session in every workspace, and the
 
 ## The overview
 
-- **Header:** "Agents" (15 px, semibold). On the right, in 12 px `text_subtle`: "coqod up 3 days · 5 sessions · 3 workspaces · 2.1 GB incl. language servers". The uptime and the memory come from `daemon/status`, which is fetched again every 30 s. The memory (`memory.rssBytes`) is the resident memory of `coqod` and every process it started: language servers, agents, terminals and process mods. On Linux it is read from `/proc/<pid>/stat`, and on macOS from `ps`. It reads "640 MB" below 1 GB and "2.1 GB" above. When the platform can't tell, it is left out.
+- **Header:** one 36 px row: "Agents" (15 px, semibold), the **filter**, and on the right, in 12 px `text_subtle` (truncated when the tab is narrow): "coqod up 3 days · 5 sessions · 3 workspaces · 2.1 GB incl. language servers". The uptime and the memory come from `daemon/status`, which is fetched again every 30 s. The memory (`memory.rssBytes`) is the resident memory of `coqod` and every process it started: language servers, agents, terminals and process mods. On Linux it is read from `/proc/<pid>/stat`, and on macOS from `ps`. It reads "640 MB" below 1 GB and "2.1 GB" above. When the platform can't tell, it is left out.
+- **Filter:** a segmented control in the header row: **All**, **Needs you**, **Working**, **Done**. Every state is in exactly one of the last three: Needs you is needs input, needs permission, blocked and error (a failed turn needs a look); Working is working; Done is done and idle. A session that doesn't match but has a child that does stays listed, dimmed, as that child's context. With no match the list says "No agents match this filter." The choice is view state only: it isn't saved, and resets when the tab is opened.
 - **Order:** board 6's order, top to bottom:
   1. What **needs you**: `needs_input`, `needs_permission` and `blocked`. The one that has waited longest comes first.
   2. **Errors.**
@@ -25,7 +26,7 @@ This doc covers one place to see every agent session in every workspace, and the
   - **Answer** (a raised button tinted `sand`) opens the waiting question in its file with the popover focused, using the same path as F8.
   - **Allow once** (primary) and **Deny** answer the waiting permission request (`sessions/respondPermission`). The request is fetched with `sessions/get` when the session starts to need permission.
   - **Walkthrough** (raised) on a done session that published a walkthrough. It opens the session's newest walkthrough in the player at the first unread step (#100). The overview follows each workspace's walkthroughs (`walkthroughs/list` + `walkthroughs/changes`), so the button shows up as soon as one is published.
-  - **Watch** for a working session, and **Open chat** for every other state (including a done session with no walkthrough), open the chat tab.
+  - There is no Watch or Open chat button: a click on the row (or Enter on the selected row) opens the chat tab, which is what both did.
   - Two small icon buttons show when the row is hovered or selected: **Stop** ■ cancels the running turn (`sessions/cancel`) and **Close** ✕ closes the session (`sessions/close`).
 - **Teams** (#993, [home.md](home.md)): a session's children are listed right under it, indented 16 px with a `surface_strong` hairline guide down their left, whatever their own state. A child whose parent is closed is listed on its own, in its group, and its right side adds "· Started by *<parent>*" (the parent's title as last seen). There is no collapsed form yet.
 - **Clicking a row** opens its chat.
