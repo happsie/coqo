@@ -42,13 +42,8 @@ pub fn restore(state: &Value, window: &mut Window, cx: &mut App) -> Option<AnyTa
     let root = RootId(u32::try_from(state.get("root")?.as_u64()?).ok()?);
     let path = state.get("path").and_then(Value::as_str).map(str::to_owned);
     let staged = state.get("staged")?.as_bool()?;
-    // A tab the Git pane opened has no file list (#1170); older saved tabs,
-    // and those other callers opened, have one.
-    let list = state.get("files").and_then(Value::as_bool).unwrap_or(true);
     Some(AnyTab::new(cx.new(|cx| {
-        let mut tab = DiffTab::new(workspace, root, staged, path, window, cx);
-        tab.set_file_list(list, cx);
-        tab
+        DiffTab::new(workspace, root, staged, path, window, cx)
     })))
 }
 
@@ -83,7 +78,13 @@ impl DiffTab {
         cx: &mut Context<Self>,
     ) -> Self {
         let source = GitDiffSource::new(workspace.clone(), root, staged, window, cx);
-        let view = cx.new(|cx| DiffView::new(Rc::new(source), select, window, cx));
+        // No file list, whoever opens the tab (#1170): the Git pane is its
+        // list, and the header's stepper moves between the files.
+        let view = cx.new(|cx| {
+            let mut view = DiffView::new(Rc::new(source), select, window, cx);
+            view.set_file_list(false, cx);
+            view
+        });
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
         // The overlay keeps its review state; the tab holds it for tests.
         let _review = ThreadsOverlay::attach(&view, window, cx);
@@ -124,12 +125,6 @@ impl DiffTab {
         &self.view
     }
 
-    /// Show the view's file list, or leave it out: the Git pane, beside
-    /// the tab, is the list of a diff it opens (#1170). Saved with the tab.
-    pub fn set_file_list(&mut self, shown: bool, cx: &mut Context<Self>) {
-        self.view.update(cx, |v, cx| v.set_file_list(shown, cx));
-    }
-
     /// The comment threads' state, when the view shows them.
     #[cfg(test)]
     pub fn review(&self) -> Option<&Entity<crate::threads::overlay::ReviewState>> {
@@ -159,17 +154,12 @@ impl TabItem for DiffTab {
     }
 
     fn save(&self, cx: &App) -> Value {
-        let view = self.view.read(cx);
-        let mut state = json!({
+        json!({
             "workspace": self.workspace.0,
             "root": self.root.0,
             "staged": self.staged,
-            "path": view.selected_file(),
-        });
-        if !view.has_file_list() {
-            state["files"] = Value::Bool(false);
-        }
-        state
+            "path": self.view.read(cx).selected_file(),
+        })
     }
 
     fn render_label(&self, _: bool, _: &mut Window, cx: &App) -> Option<AnyElement> {

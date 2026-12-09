@@ -535,6 +535,7 @@ impl DiffView {
     }
 
     /// Whether the view shows its file list.
+    #[cfg(test)]
     pub fn has_file_list(&self) -> bool {
         self.file_list
     }
