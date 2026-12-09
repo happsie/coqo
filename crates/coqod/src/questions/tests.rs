@@ -594,7 +594,7 @@ async fn a_session_needs_input_while_its_question_is_open() {
     assert_eq!(info.state, AgentState::NeedsInput);
     assert_eq!(
         info.state_reason.as_deref(),
-        Some("Waiting for your answer: Why **3.14**?")
+        Some("Waiting for your answer: Why 3.14?")
     );
     ui.request::<qm::Answer>(AnswerParams {
         id: q.id,

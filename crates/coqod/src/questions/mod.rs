@@ -1482,14 +1482,16 @@ fn line_numbers(code: &qm::CodeAnchor) -> (u32, u32) {
     (start.line + 1, last + 1)
 }
 
-/// The session state's reason while it waits: the question's first line.
+/// The session state's reason while it waits: the question's first line,
+/// as plain text (the places that show it are one line).
 fn waiting_reason(body: &str) -> String {
     const MAX: usize = 120;
     let first = body
         .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("")
-        .trim();
+        .map(|l| coqo_protocol::text::plain(l).trim().to_owned())
+        .find(|l| !l.is_empty())
+        .unwrap_or_default();
+    let first = first.as_str();
     let mut line: String = first.chars().take(MAX).collect();
     if first.chars().count() > MAX {
         line.push('…');

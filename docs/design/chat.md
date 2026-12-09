@@ -69,10 +69,10 @@ The agent's own question tools show as a **question card** in the transcript: Cl
 
 ![A question card with a single and a multi-select question, dark](screenshots/question-dark.png)
 
-- **The card.** It has a sand tint and hairline, like the permission card. The header has a sand **QUESTION** (or **QUESTIONS**) badge, then "<provider> asks · <header>", and the status on the right: "Waiting for your answer", "Answered", "Skipped", "<provider> stopped waiting" or "Not answered". Each question shows:
-  - its header in sand label caps (on a card with several questions; a lone question's header is in the card's header line) and its text in semibold, both exactly as the agent sent them;
+- **The card.** It has a sand tint and hairline, like the permission card. The header has a sand **QUESTION** (or **QUESTIONS**) badge, then "<provider> asks · <header>", and, once it no longer waits, the status on the right: "Answered", "Skipped", "<provider> stopped waiting" or "Not answered". While it waits there is no status line on or under the card: the card is the state (the maintainer's call; the tab, the session panel, CHATS, the rail and alerts still say the chat waits). Each question shows:
+  - its header in sand label caps (on a card with several questions; a lone question's header is in the card's header line), as plain text with the Markdown markers dropped, and its text in semibold, rendered as Markdown with the transcript's renderer (`coqo_ui::text::markdown`: bold, inline code, links that open as in the transcript, lists);
   - "Pick any" under a multi-select question;
-  - one raised row per option: a number (`1`–`9`) or a tick box for a multi-select, the label in semibold and the description under it. The row under the cursor gets a blue hairline; a picked row gets a sage hairline and tint, and a single-select pick a sage check.
+  - one raised row per option: a number (`1`–`9`) or a tick box for a multi-select, the label in semibold and the description under it, both rendered as Markdown (`coqo_ui::text::markdown_label`: not selectable, so a click on the words picks the option). The row under the cursor gets a blue hairline; a picked row gets a sage hairline and tint, and a single-select pick a sage check.
   - an option's preview, in mono on `panel` (14 lines at most), under the options while it is under the cursor or picked;
   - "Or answer in your own words" and a one-line field (up to 4 lines), when the agent takes a typed answer ("Other"), or the field alone for a text or number question.
 - **The footer.** No key hint; **Skip** (raised) and **Send answer** (sage primary). A missing answer shows a rose line above the footer: "Pick an answer, or skip the question", "Answer “…” first" or "“…” takes a number".
@@ -85,8 +85,8 @@ The agent's own question tools show as a **question card** in the transcript: Cl
   - Focus jumps to a new card unless you are typing a message. A card that starts with a text question puts the focus in its field. Once the card is answered, focus goes back to the composer.
 - **Answers** go back through the request that asked, so the agent gets them in the shape its tool expects. **Skip** tells the agent the user skipped. Neither ever leaves the agent hanging.
 - **When the agent stopped waiting** (you stopped the turn, or the daemon restarted mid-question) and nothing was said since, the card stays answerable. Its button reads **Send as a message**, and the answers go as the next prompt ("My answer to your question from before: …"), which resumes the session.
-- **Answered cards** fade to `surface` and keep one line per question: the question, then the picked labels and the typed text.
-- **Waiting state.** While a question waits, the session is `needs_input` with "Waiting for your answer: <question>" as the reason. That shows in the tab badge ("needs input"), the sand dot under CHATS, the session panel, the Agents overview and alerts. A waiting permission request wins over a question: `needs_permission` stays until it is answered.
+- **Answered cards** fade to `surface` and keep one line per question: the question (Markdown), then the picked labels (plain text) and the typed text, as typed.
+- **Waiting state.** While a question waits, the session is `needs_input` with "Waiting for your answer: <question>" as the reason, the question's first line as plain text (`coqo_protocol::text::plain` drops the Markdown markers, since every place that shows the reason is one line). That shows in the tab badge ("needs input"), the sand dot under CHATS, the session panel, the Agents overview and alerts. A waiting permission request wins over a question: `needs_permission` stays until it is answered.
 
 ![A question card, light](screenshots/question-light.png)
 

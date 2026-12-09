@@ -1595,30 +1595,28 @@ impl ChatTab {
         } else {
             "Note on"
         };
+        // One line: the first line of the agent's Markdown, as text.
         let title = q
             .body
-            .trim()
             .lines()
-            .next()
-            .unwrap_or_default()
-            .trim_start_matches('#')
-            .trim()
-            .to_owned();
-        let (outcome, outcome_color) = match q.status {
-            QuestionStatus::Open if user => ("Pinned to the code".to_owned(), p.blue),
-            QuestionStatus::Dismissed if user => ("Resolved".to_owned(), p.text_subtle),
-            QuestionStatus::Answered => (
+            .map(|l| coqo_protocol::text::plain(l).trim().to_owned())
+            .find(|l| !l.is_empty())
+            .unwrap_or_default();
+        // An open question that waits on the user has no line of its own:
+        // the card is the state (the session still says it waits).
+        let outcome = match q.status {
+            QuestionStatus::Open if user => Some(("Pinned to the code".to_owned(), p.blue)),
+            QuestionStatus::Dismissed if user => Some(("Resolved".to_owned(), p.text_subtle)),
+            QuestionStatus::Answered => Some((
                 format!(
                     "Answered: {}",
                     questions::answer_text(q).unwrap_or_default()
                 ),
                 p.sage,
-            ),
-            QuestionStatus::Dismissed => ("Dismissed".to_owned(), p.text_subtle),
-            QuestionStatus::Open if q.kind.is_question() => {
-                ("Waiting for your answer".to_owned(), p.sand)
-            }
-            QuestionStatus::Open => ("Open".to_owned(), p.text_subtle),
+            )),
+            QuestionStatus::Dismissed => Some(("Dismissed".to_owned(), p.text_subtle)),
+            QuestionStatus::Open if q.kind.is_question() => None,
+            QuestionStatus::Open => Some(("Open".to_owned(), p.text_subtle)),
         };
         let id = q.id.0;
         div()
@@ -1668,12 +1666,14 @@ impl ChatTab {
                     ),
             )
             .child(div().line_height(px(20.)).child(title))
-            .child(
+            .children(outcome.map(|(outcome, color)| {
                 div()
+                    .id(("chat-question-outcome", ix))
+                    .test_support()
                     .text_size(m.text_sm)
-                    .text_color(outcome_color.hsla())
-                    .child(outcome),
-            )
+                    .text_color(color.hsla())
+                    .child(outcome)
+            }))
             .into_any_element()
     }
 

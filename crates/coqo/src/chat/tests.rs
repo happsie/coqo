@@ -2811,7 +2811,7 @@ fn chat_screenshots() {
         } else {
             let mut threshold = agent_question(
                 "question_0",
-                "Where should the free-shipping threshold live?",
+                "Where should the **free-shipping threshold** live?",
                 AgentQuestionKind::Single,
                 &[],
                 true,
@@ -2821,8 +2821,8 @@ fn chat_screenshots() {
             threshold.options = vec![
                 QuestionChoice {
                     value: "Policy".into(),
-                    label: "In ShippingPolicy".into(),
-                    description: Some("One place for every shipping rule".into()),
+                    label: "In `ShippingPolicy`".into(),
+                    description: Some("One place for *every* shipping rule".into()),
                     preview: Some(
                         "pub struct ShippingPolicy {\n    pub flat: Money,\n    pub free_from: Money,\n}"
                             .into(),
@@ -4352,6 +4352,98 @@ fn picks(ui: &mut Ui, chat: &Entity<ChatTab>, id: PermissionRequestId, q: &str) 
 
 fn question_error(ui: &mut Ui, chat: &Entity<ChatTab>, id: PermissionRequestId) -> Option<String> {
     ui.cx.read(|cx| chat.read(cx).question_error(id))
+}
+
+/// The agent writes Markdown: the card renders it (the question, each
+/// option's label and description, the header) as the transcript does, and
+/// the one-line places get it as plain text. While it waits the card is the
+/// state: no "Waiting for your answer" line on it or under it, while the
+/// session, the tab and the list still say it waits.
+#[test]
+fn a_question_card_renders_the_agents_markdown_and_is_the_state() {
+    let mut q = agent_question(
+        "question_0",
+        "**Test question.** Is `cart.rs` [the place](https://example.com/cart)?",
+        AgentQuestionKind::Single,
+        &["yes", "no"],
+        true,
+        false,
+    );
+    q.header = Some("**Place**".into());
+    q.options[0].label = "**Yes**, in `cart.rs`".into();
+    q.options[0].description = Some("Keeps it _with_ the cart".into());
+    let provider = ScriptedProvider::new().turn([
+        questions(vec![q]),
+        chunk("Thanks"),
+        Step::Stop(StopReason::EndTurn),
+    ]);
+    let fixture = Fixture::new(provider);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.send(&chat, "Ask me");
+    ui.wait_for("the question card", |ui| question_card(ui, &chat).is_some());
+    let (ix, id) = question_card(&mut ui, &chat).unwrap();
+    ui.wait_for("waiting for input", |ui| {
+        ui.listed()[0].state == AgentState::NeedsInput
+    });
+
+    // One-line places: plain text, no markers.
+    assert_eq!(
+        ui.listed()[0].state_reason.as_deref(),
+        Some("Waiting for your answer: Test question. Is cart.rs the place?")
+    );
+    let status = ui.cx.read(|cx| chat.read(cx).status_line(cx));
+    assert_eq!(
+        status.as_deref(),
+        Some("Waiting for your answer: Test question. Is cart.rs the place?")
+    );
+
+    // The card renders the Markdown, and is the state.
+    for el in [
+        format!("chat-agent-question-{ix}-question_0-text"),
+        format!("chat-agent-question-{ix}-question_0-yes"),
+    ] {
+        assert!(ui.shows(&el), "{el}");
+    }
+    ui.frame(|window, _| {
+        assert!(
+            window
+                .try_find(("chat-agent-question-status", ix))
+                .is_none(),
+            "no waiting line on the card"
+        );
+        assert!(
+            window.try_find("chat-tab-badge").is_some(),
+            "the tab says it waits"
+        );
+    });
+    assert!(
+        !ui.entries(&chat)
+            .iter()
+            .any(|e| matches!(e, Entry::Notice { .. })),
+        "no notice under the card: {:?}",
+        ui.entries(&chat)
+    );
+
+    // An option with Markdown in it still picks with a click.
+    ui.frame(|window, cx| {
+        window.click(
+            name(&format!("chat-agent-question-{ix}-question_0-yes")),
+            cx,
+        )
+    });
+    ui.cx.run_until_parked();
+    assert_eq!(picks(&mut ui, &chat, id, "question_0"), ["yes"]);
+    ui.frame(|window, cx| window.click(name(&format!("chat-agent-question-{ix}-send")), cx));
+    ui.wait_for("the answer", |ui| outcome_at(ui, &chat, ix).is_some());
+    // Answered, the card says so.
+    ui.wait_for("the answered card", |ui| {
+        ui.frame(|window, _| {
+            window
+                .try_find(("chat-agent-question-status", ix))
+                .is_some()
+        })
+    });
 }
 
 #[test]

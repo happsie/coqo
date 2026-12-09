@@ -46,6 +46,7 @@ use coqo_ui::{
         prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent, PromptKey},
+    text::{markdown, markdown_label},
     widgets::{Icon, TestSupportExt as _, icon, primary, raised},
 };
 
@@ -154,6 +155,30 @@ pub(super) fn answer_text(q: &AgentQuestion, answer: &QuestionAnswer) -> String 
     parts.join(", ")
 }
 
+/// How an answer reads on the card: [`answer_text`] with the option labels
+/// (the agent's Markdown) as plain text; what the user typed stays as typed.
+fn answer_display(q: &AgentQuestion, answer: &QuestionAnswer) -> String {
+    let mut parts: Vec<String> = answer
+        .picks
+        .iter()
+        .map(|v| {
+            q.options
+                .iter()
+                .find(|o| &o.value == v)
+                .map_or_else(|| v.clone(), |o| coqo_protocol::text::plain(&o.label))
+        })
+        .collect();
+    if let Some(text) = answer
+        .text
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        parts.push(text.to_owned());
+    }
+    parts.join(", ")
+}
+
 /// The answers as a message, for an agent that no longer waits for them.
 pub(super) fn answers_message(request: &PermissionRequest, answers: &[QuestionAnswer]) -> String {
     let plural = if request.questions.len() == 1 {
@@ -176,7 +201,8 @@ pub(super) fn answers_message(request: &PermissionRequest, answers: &[QuestionAn
 
 /// What a question is called in messages: its header, else its text.
 fn name_of(q: &AgentQuestion) -> String {
-    let name = q.header.as_deref().unwrap_or(&q.question).trim();
+    let name = coqo_protocol::text::plain(q.header.as_deref().unwrap_or(&q.question));
+    let name = name.trim();
     let mut line: String = name
         .lines()
         .next()
@@ -839,13 +865,15 @@ impl ChatTab {
         let form = self.questions.forms.get(&request.id);
         let focused = active && self.questions.focus.is_focused(window);
         let agent = self.provider_label();
-        let (status, status_color) = match outcome {
-            None if waiting => ("Waiting for your answer".to_owned(), p.sand),
-            None => ("Closed before an answer".to_owned(), p.text_subtle),
-            Some(PermissionOutcome::Answered { .. }) => ("Answered".to_owned(), p.sage),
-            Some(PermissionOutcome::Declined) => ("Skipped".to_owned(), p.text_subtle),
-            Some(_) if live => (format!("{agent} stopped waiting"), p.sand),
-            Some(_) => ("Not answered".to_owned(), p.text_subtle),
+        // While it waits the card itself is the state: no status line
+        // (the tab, the session panel, CHATS and alerts still say it).
+        let status = match outcome {
+            None if waiting => None,
+            None => Some(("Closed before an answer".to_owned(), p.text_subtle)),
+            Some(PermissionOutcome::Answered { .. }) => Some(("Answered".to_owned(), p.sage)),
+            Some(PermissionOutcome::Declined) => Some(("Skipped".to_owned(), p.text_subtle)),
+            Some(_) if live => Some((format!("{agent} stopped waiting"), p.sand)),
+            Some(_) => Some(("Not answered".to_owned(), p.text_subtle)),
         };
         let single = request.questions.len() == 1;
         let step = form.map_or(0, |f| f.step);
@@ -871,19 +899,23 @@ impl ChatTab {
                     .text_size(m.text_sm)
                     .text_color(p.text_muted.hsla())
                     .child(
-                        match request.questions.first().and_then(|q| q.header.clone()) {
-                            Some(h) if single => format!("{agent} asks · {h}"),
+                        match request.questions.first().and_then(|q| q.header.as_deref()) {
+                            Some(h) if single => {
+                                format!("{agent} asks · {}", coqo_protocol::text::plain(h))
+                            }
                             _ => format!("{agent} asks"),
                         },
                     ),
             )
             .child(div().flex_1())
-            .child(
+            .children(status.map(|(status, color)| {
                 div()
+                    .id(("chat-agent-question-status", ix))
+                    .test_support()
                     .text_size(m.text_sm)
-                    .text_color(status_color.hsla())
-                    .child(status),
-            );
+                    .text_color(color.hsla())
+                    .child(status)
+            }));
         let mut card = div()
             .id(("chat-agent-question", ix))
             .test_support()
@@ -910,7 +942,7 @@ impl ChatTab {
                 let answer = answers
                     .iter()
                     .find(|a| a.id == q.id)
-                    .map(|a| answer_text(q, a))
+                    .map(|a| answer_display(q, a))
                     .filter(|a| !a.is_empty());
                 card = card.child(
                     div()
@@ -919,8 +951,17 @@ impl ChatTab {
                         .gap(px(2.))
                         .child(
                             div()
+                                .id(ElementId::Name(
+                                    format!("chat-agent-question-{ix}-{}-text", q.id).into(),
+                                ))
+                                .test_support()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(q.question.clone()),
+                                .child(markdown(
+                                    ElementId::Name(
+                                        format!("chat-agent-question-{ix}-{}-md", q.id).into(),
+                                    ),
+                                    q.question.clone(),
+                                )),
                         )
                         .child(
                             div()
@@ -953,15 +994,23 @@ impl ChatTab {
                         .text_size(m.text_label)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.sand.hsla())
-                        .child(h.to_uppercase()),
+                        .child(coqo_protocol::text::plain(h).to_uppercase()),
                 );
             }
+            // The agent writes Markdown: rendered as in the transcript.
             section = section.child(
                 div()
+                    .id(ElementId::Name(
+                        format!("chat-agent-question-{ix}-{}-text", q.id).into(),
+                    ))
+                    .test_support()
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_height(px(21.))
-                    .child(q.question.clone()),
+                    .child(markdown(
+                        ElementId::Name(format!("chat-agent-question-{ix}-{}-md", q.id).into()),
+                        q.question.clone(),
+                    )),
             );
             if q.kind == AgentQuestionKind::Multi {
                 section = section.child(
@@ -1040,13 +1089,25 @@ impl ChatTab {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(option.label.clone()),
+                                    .child(markdown_label(
+                                        ElementId::Name(
+                                            format!("chat-agent-question-{ix}-{}-{oi}-label", q.id)
+                                                .into(),
+                                        ),
+                                        option.label.clone(),
+                                    )),
                             )
                             .children(option.description.clone().map(|d| {
                                 div()
                                     .text_size(m.text_sm)
                                     .text_color(p.text_muted.hsla())
-                                    .child(d)
+                                    .child(markdown_label(
+                                        ElementId::Name(
+                                            format!("chat-agent-question-{ix}-{}-{oi}-desc", q.id)
+                                                .into(),
+                                        ),
+                                        d,
+                                    ))
                             })),
                     )
                     .when(picked && q.kind != AgentQuestionKind::Multi, |d| {
