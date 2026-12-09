@@ -51,6 +51,7 @@ use coqo_workspace_hack as _;
 mod command_diffs;
 mod context;
 mod criteria;
+mod effort;
 mod error;
 mod feed;
 mod fold;
@@ -66,6 +67,7 @@ pub mod testing;
 mod title;
 mod tool_use;
 
+pub use effort::{EffortDefault, effort_setting};
 pub use error::AgentError;
 pub use manager::{
     CliRun, CliTerminals, ManagerOptions, McpServerSource, PromptNote, PromptNotes, SKELETON_FIRST,

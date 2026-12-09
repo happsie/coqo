@@ -68,6 +68,7 @@ use coqo_storage::Timestamp;
 use tokio::sync::{broadcast, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
+use crate::effort::{EffortDefault, effort_change};
 use crate::error::AgentError;
 use crate::feed::{Page, feed};
 use crate::fold::Fold;
@@ -137,6 +138,10 @@ pub trait PromptNotes: Send + Sync {
 /// Optional parts of a [`SessionManager`].
 #[derive(Clone, Default)]
 pub struct ManagerOptions {
+    /// The `agents.<id>.effort` setting in effect for a provider and a
+    /// workspace: the effort a new session starts at (#1147). Without it,
+    /// the agent's own.
+    pub effort_default: Option<EffortDefault>,
     /// Keeps the daemon alive while turns run.
     pub keep_alive: Option<Arc<dyn KeepAlive>>,
     /// MCP servers to inject into each session.
@@ -155,6 +160,7 @@ pub type SkeletonDefault = Arc<dyn Fn(Option<&str>) -> SkeletonMode + Send + Syn
 impl fmt::Debug for ManagerOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ManagerOptions")
+            .field("effort_default", &self.effort_default.is_some())
             .field("keep_alive", &self.keep_alive.is_some())
             .field("mcp_servers", &self.mcp_servers.is_some())
             .field("observer", &self.observer.is_some())
@@ -1621,6 +1627,7 @@ impl SessionManager {
         } else {
             self.start_in_plan(&id).await;
         }
+        self.start_at_default_effort(&id).await;
         Ok(lock(&s.state).info().clone())
     }
 
@@ -2221,6 +2228,36 @@ impl SessionManager {
         };
         if let Err(e) = done {
             tracing::warn!(session = %id, error = %e, "cannot start the session in plan mode");
+        }
+    }
+
+    /// A new session starts at the effort its agent's setting names
+    /// (`agents.<id>.effort`, #1147), set the way the chat's menu sets it.
+    /// Only from [`create`](Self::create), before any prompt: a resumed
+    /// session keeps its own. A level the session's effort option doesn't
+    /// offer is skipped; a failure is logged, and the session keeps the
+    /// agent's effort.
+    async fn start_at_default_effort(&self, id: &SessionId) {
+        let Some(effort) = &self.inner.options.effort_default else {
+            return;
+        };
+        let change = {
+            let Ok(s) = self.inner.session(id) else {
+                return;
+            };
+            let st = lock(&s.state);
+            if st.fold.turns > 0 {
+                return;
+            }
+            let info = st.info();
+            effort(&info.provider, info.workspace.as_deref())
+                .and_then(|level| effort_change(&st.fold.config_options, &level))
+        };
+        let Some((config_id, value)) = change else {
+            return;
+        };
+        if let Err(e) = self.set_config_option(id, config_id, value).await {
+            tracing::warn!(session = %id, error = %e, "cannot start the session at the default effort");
         }
     }
 

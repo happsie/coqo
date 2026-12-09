@@ -91,6 +91,20 @@ impl AgentFs for BufferFs {
     }
 }
 
+/// What the session manager reads `agents.<id>.effort` through (#1147):
+/// the value for the session's workspace, else the user's. Empty or not a
+/// string: none.
+pub fn effort_source(
+    settings: Arc<crate::settings::SettingsService>,
+) -> coqo_agents::EffortDefault {
+    Arc::new(move |provider, workspace| {
+        settings
+            .set_value(workspace, &coqo_agents::effort_setting(provider))
+            .and_then(|v| v.as_str().map(str::trim).map(str::to_owned))
+            .filter(|v| !v.is_empty())
+    })
+}
+
 /// Opens the session manager on the daemon's global database, reporting
 /// what sessions do to `provenance`. Running turns are ended as interrupted
 /// when the daemon shuts down (and, after a crash, when it next starts).
@@ -98,6 +112,7 @@ pub fn open(
     ctx: &DaemonContext,
     provenance: &Signals,
     skeleton_default: coqo_agents::SkeletonDefault,
+    effort_default: coqo_agents::EffortDefault,
 ) -> Result<SessionManager> {
     let path = ctx.data.global_db();
     let store = SessionStore::open(&path)
@@ -112,6 +127,8 @@ pub fn open(
         observer: Some(provenance.observer()),
         // `skeleton.mode`, for `always` (#280).
         skeleton_default: Some(skeleton_default),
+        // `agents.<id>.effort`, for new chats (#1147).
+        effort_default: Some(effort_default),
     };
     let manager = SessionManager::open(store, providers, options)?;
     editor_mcp::revoke_on_close(&manager, ctx.auth.clone(), ctx.shutdown.clone());

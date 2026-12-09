@@ -74,6 +74,7 @@ fn daemon_with(
     let busy = Arc::new(Busy::default());
     let options = ManagerOptions {
         keep_alive: Some(Arc::clone(&busy) as Arc<dyn KeepAlive>),
+        effort_default: None,
         observer: None,
         skeleton_default,
         mcp_servers: Some(Arc::new(|_: &SessionInfo| {
@@ -4063,5 +4064,154 @@ async fn a_call_with_its_own_diff_and_a_folder_outside_git_get_nothing() {
             .collect();
         let expected = with_diff.then(|| vec![own.clone()]);
         assert_eq!(updates, [expected], "in {}", cwd.display());
+    }
+}
+
+// ---- the effort a new chat starts at (#1147) --------------------------------
+
+mod default_effort {
+    use std::sync::Mutex;
+
+    use super::*;
+    use coqo_agents::testing::test_config_options;
+
+    /// What the manager asked the setting for: (provider, workspace).
+    type Asked = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
+    /// A daemon whose `agents.<id>.effort` is `level`, recording what it
+    /// was asked for.
+    fn daemon_at(
+        store: SessionStore,
+        provider: &ScriptedProvider,
+        level: Option<&'static str>,
+    ) -> (Daemon, Asked) {
+        let info = AgentProviderInfo {
+            id: "fake".parse().unwrap(),
+            name: "Fake".into(),
+            kind: AgentProviderKind::Acp,
+            description: None,
+        };
+        let providers = StaticProviders::new().with(info, Arc::new(provider.clone()));
+        let asked = Asked::default();
+        let seen = Arc::clone(&asked);
+        let options = ManagerOptions {
+            effort_default: Some(Arc::new(move |provider, workspace| {
+                seen.lock()
+                    .unwrap()
+                    .push((provider.to_owned(), workspace.map(str::to_owned)));
+                level.map(str::to_owned)
+            })),
+            ..ManagerOptions::default()
+        };
+        let manager = SessionManager::open(store, Arc::new(providers), options).unwrap();
+        let router = rpc::register(Router::new(), manager.clone());
+        let server = Server::new(router, ServerConfig::new("coqod", "test"));
+        let d = Daemon {
+            manager,
+            server,
+            busy: Arc::new(Busy::default()),
+        };
+        (d, asked)
+    }
+
+    /// A provider whose sessions start at effort `medium` of low, medium
+    /// and high ([`test_config_options`]).
+    fn agent() -> ScriptedProvider {
+        ScriptedProvider::new().on_start([AgentUpdate::ConfigOptions(test_config_options())])
+    }
+
+    fn effort_sets(provider: &ScriptedProvider) -> Vec<ConfigValue> {
+        provider
+            .calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                Call::SetConfigOption(id, value) if id == "effort" => Some(value),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_session_starts_at_the_setting_s_effort() {
+        let provider = agent();
+        let (d, asked) = daemon_at(
+            SessionStore::open_in_memory().unwrap(),
+            &provider,
+            Some("high"),
+        );
+        let client = d.connect().await;
+        let id = create(&client).await.id;
+        let snap = snapshot(&client, &id).await;
+        assert_eq!(current(&snap, "effort"), ConfigValue::Value("high".into()));
+        assert_eq!(effort_sets(&provider), [ConfigValue::Value("high".into())]);
+        // The agent's setting, for the session's workspace.
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [("fake".to_owned(), Some("ws-1".to_owned()))]
+        );
+    }
+
+    /// Unset, `default`, already there or a level the model doesn't offer:
+    /// the session starts as the agent started it, without an error.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn otherwise_the_agent_s_effort_stays() {
+        for level in [None, Some(""), Some("default"), Some("medium"), Some("max")] {
+            let provider = agent();
+            let (d, _) = daemon_at(SessionStore::open_in_memory().unwrap(), &provider, level);
+            let client = d.connect().await;
+            let id = create(&client).await.id;
+            let snap = snapshot(&client, &id).await;
+            assert_eq!(
+                current(&snap, "effort"),
+                ConfigValue::Value("medium".into()),
+                "{level:?}"
+            );
+            assert!(effort_sets(&provider).is_empty(), "{level:?}");
+        }
+        // An agent with no effort option is left alone too.
+        let provider = ScriptedProvider::new();
+        let (d, _) = daemon_at(
+            SessionStore::open_in_memory().unwrap(),
+            &provider,
+            Some("high"),
+        );
+        create(&d.connect().await).await;
+        assert!(effort_sets(&provider).is_empty());
+    }
+
+    /// A resumed session keeps its effort, the user's choice included:
+    /// the setting is for new sessions only.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_resumed_session_keeps_its_effort() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("coqo.db");
+        let first = agent();
+        let id = {
+            let (d, _) = daemon_at(SessionStore::open(&db).unwrap(), &first, Some("high"));
+            let client = d.connect().await;
+            let id = create(&client).await.id;
+            // The user picks another in the chat.
+            client
+                .request::<SetConfigOption>(SetConfigOptionParams {
+                    session: id.clone(),
+                    config_id: "effort".into(),
+                    value: ConfigValue::Value("low".into()),
+                })
+                .await
+                .unwrap();
+            prompt(&client, &id, "hi").await.unwrap();
+            wait_for(&client, &id, |s| s.info.state == AgentState::Done).await;
+            id
+        };
+
+        let second = agent();
+        let (d, asked) = daemon_at(SessionStore::open(&db).unwrap(), &second, Some("high"));
+        let client = d.connect().await;
+        prompt(&client, &id, "again").await.unwrap();
+        let snap = wait_for(&client, &id, |s| s.info.state == AgentState::Done).await;
+        assert_eq!(second.calls()[0], Call::Resume("fake-1".into()));
+        assert_eq!(current(&snap, "effort"), ConfigValue::Value("low".into()));
+        assert!(effort_sets(&second).is_empty());
+        assert!(asked.lock().unwrap().is_empty(), "the setting is not read");
     }
 }
