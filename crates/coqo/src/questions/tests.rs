@@ -659,6 +659,73 @@ fn the_chat_card_and_the_questions_pane_open_the_popover() {
 }
 
 #[test]
+fn answering_the_last_chat_question_shows_the_sessions_question_in_code() {
+    let fixture = Fixture::new();
+    let mut ui = open_ui(&fixture);
+    // The agent asks about code, and waits.
+    ask(
+        &fixture,
+        &mut ui,
+        QuestionKind::Clarification,
+        "Which rounding mode for money?",
+        &[],
+        "src/cart.rs",
+        (1, 1),
+    );
+    let dock = ui.dock();
+    let chat = ui
+        .cx
+        .update_window(ui.window, |_, window, cx| {
+            let chat = cx.new(|cx| ChatTab::new(agm::SessionId("s-test".into()), window, cx));
+            dock.update(cx, |dock, cx| {
+                dock.open_tab(AnyTab::new(chat.clone()), window, cx)
+            });
+            chat
+        })
+        .unwrap();
+    // It asks in the chat too.
+    let asked = SessionUpdate::PermissionRequested(agm::PermissionRequest {
+        id: agm::PermissionRequestId(1),
+        title: "Question".into(),
+        tool_call: None,
+        options: Vec::new(),
+        suggested_rule: None,
+        questions: vec![agm::AgentQuestion {
+            id: "question_0".into(),
+            header: None,
+            question: "Which colour?".into(),
+            kind: agm::AgentQuestionKind::Single,
+            options: vec![agm::QuestionChoice {
+                value: "Red".into(),
+                label: "Red".into(),
+                description: None,
+                preview: None,
+            }],
+            other: false,
+            required: false,
+            anchor: None,
+        }],
+        detail: None,
+    });
+    ui.cx
+        .update(|cx| chat.update(cx, |chat, cx| chat.apply(vec![(1, asked)], cx)));
+    ui.wait_for("the chat's question", |ui| {
+        ui.exists("chat-agent-question-0-send")
+    });
+    assert!(ui.file_tab("src/cart.rs").is_none());
+
+    // Answering the chat's last question leads to the one in the code.
+    ui.click("chat-agent-question-0-question_0-Red");
+    ui.click("chat-agent-question-0-send");
+    ui.wait_for("the question in the code", |ui| {
+        ui.file_tab("src/cart.rs")
+            .is_some_and(|tab| ui.popover(&tab).is_some())
+    });
+    let tab = ui.file_tab("src/cart.rs").unwrap();
+    assert!(ui.popover_focused(&tab), "its reply field has the keyboard");
+}
+
+#[test]
 fn the_questions_pane_renders_markdown_and_marks_unread() {
     let fixture = Fixture::new();
     let mut ui = open_ui(&fixture);

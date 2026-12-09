@@ -3,11 +3,12 @@
 //! Messages queued while a turn runs (#764).
 //!
 //! Sending while the agent works adds the composer's message (its text,
-//! mentions and images) to a queue, shown as one-line rows above the
-//! composer. Each time a turn ends, the first queued message is sent, one
-//! per turn, until the queue is empty. Hovering a row shows a delete icon;
-//! Up in an empty composer takes the last queued message back to edit, and
-//! sending it queues it again in the same place (it was the last).
+//! mentions and images) to a queue, shown above the composer as the user's
+//! messages are in the chat, dimmed and with a queue icon (#1145). Each
+//! time a turn ends, the first queued message is sent, one per turn, until
+//! the queue is empty. Hovering a message shows a delete icon; Up in an
+//! empty composer takes the last queued message back to edit, and sending
+//! it queues it again in the same place (it was the last).
 //!
 //! The queue lives in the tab: the daemon still refuses a prompt while a
 //! turn runs (`SESSION_BUSY`), and a message it refuses that way is queued.
@@ -23,7 +24,10 @@ use coqo_ui::{
     widgets::{Icon, TestSupportExt as _, icon, tooltip},
 };
 
-use super::{ChatTab, composer::GiveBack, images::PendingImage};
+use super::{COLUMN, ChatTab, composer::GiveBack, images::PendingImage};
+
+/// How much of a sent message's strength a queued one is drawn with.
+const QUEUED_OPACITY: f32 = 0.55;
 
 /// A message waiting for the turn to end.
 #[derive(Clone)]
@@ -32,18 +36,6 @@ pub struct Queued {
     pub text: String,
     pub mentions: Vec<MentionSpan>,
     pub images: Vec<PendingImage>,
-}
-
-impl Queued {
-    /// The row's one line: the text's first line, or what the images are.
-    fn summary(&self) -> String {
-        let line = self.text.trim().lines().next().unwrap_or_default();
-        match (line.is_empty(), self.images.len()) {
-            (false, _) => line.to_owned(),
-            (true, 1) => "1 image".to_owned(),
-            (true, n) => format!("{n} images"),
-        }
-    }
 }
 
 impl ChatTab {
@@ -97,7 +89,8 @@ impl ChatTab {
         true
     }
 
-    /// The queued messages, above the composer.
+    /// The queued messages, above the composer: each in the bubble of a
+    /// sent message (`render_user`), dimmed, beside a queue icon.
     pub(super) fn render_queue(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.queue.is_empty() {
             return None;
@@ -106,38 +99,27 @@ impl ChatTab {
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let rows = self.queue.iter().enumerate().map(|(ix, item)| {
             let group: SharedString = format!("chat-queued-{ix}").into();
-            let full = item.text.trim().to_owned();
-            let summary = item.summary();
+            let text = item.text.trim().to_owned();
+            let images = match item.images.len() {
+                0 => None,
+                1 => Some("1 image".to_owned()),
+                n => Some(format!("{n} images")),
+            };
             div()
                 .id(("chat-queued", ix))
                 .test_support()
                 .group(group.clone())
                 .flex()
-                .items_center()
-                .gap(px(8.))
+                .items_end()
+                .justify_end()
+                .gap(px(6.))
                 .min_w_0()
-                .px(px(10.))
-                .py(px(5.))
-                .rounded(px(10.))
-                .hover(|s| s.bg(p.surface.hsla()))
-                .child(icon(Icon::History, px(12.), p.text_subtle.hsla()).flex_none())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(p.text_muted.hsla())
-                        .child(summary),
-                )
-                .when(!full.is_empty(), |d| {
-                    d.tooltip(move |_, cx| tooltip(full.clone(), cx))
-                })
                 .child(
                     div()
                         .id(("chat-queued-delete", ix))
                         .test_support()
                         .flex_none()
-                        .p(px(3.))
+                        .p(px(4.))
                         .rounded(px(6.))
                         .cursor_pointer()
                         .opacity(0.)
@@ -150,6 +132,48 @@ impl ChatTab {
                             this.remove_queued(ix, cx);
                         })),
                 )
+                .child(
+                    div()
+                        .id(("chat-queued-icon", ix))
+                        .test_support()
+                        .flex_none()
+                        .pb(px(6.))
+                        .child(icon(Icon::ListEnd, px(13.), p.text_subtle.hsla()))
+                        .tooltip(|_, cx| tooltip("Queued: sent when this turn ends", cx)),
+                )
+                .child(
+                    div()
+                        .id(("chat-queued-bubble", ix))
+                        .test_support()
+                        .min_w_0()
+                        .max_w(px(COLUMN * 0.8))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .px(px(16.))
+                        .py(px(12.))
+                        .rounded_tl(px(18.))
+                        .rounded_tr(px(18.))
+                        .rounded_bl(px(18.))
+                        .rounded_br(px(4.))
+                        .bg(p.sage.alpha(0.16))
+                        .line_height(px(21.))
+                        .opacity(QUEUED_OPACITY)
+                        .when_some(images, |d, images| {
+                            d.child(
+                                div().flex().child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded(px(6.))
+                                        .bg(p.sage.alpha(0.22))
+                                        .text_size(m.text_sm)
+                                        .child(images),
+                                ),
+                            )
+                        })
+                        .when(!text.is_empty(), |d| d.child(text)),
+                )
         });
         Some(
             div()
@@ -157,8 +181,10 @@ impl ChatTab {
                 .test_support()
                 .flex()
                 .flex_col()
-                .gap(px(2.))
-                .text_size(m.text_sm)
+                .gap(px(6.))
+                .max_h(px(260.))
+                .overflow_y_scroll()
+                .text_size(px(13.5))
                 .children(rows)
                 .into_any_element(),
         )

@@ -75,6 +75,8 @@ pub enum Icon {
     Pin,
     /// An indented list: a skeleton (its review tab, the chat card).
     ListTree,
+    /// A list with an arrow joining its end: a queued message.
+    ListEnd,
     /// A pull request: the PR inbox (its rail button and tab).
     GitPullRequest,
     /// A box: a class, struct, object or enum (symbol search).
@@ -118,7 +120,7 @@ impl Icon {
     }
 
     /// Every variant, for tests that check the bundle.
-    pub const ALL: [Icon; 61] = [
+    pub const ALL: [Icon; 62] = [
         Icon::Search,
         Icon::Zap,
         Icon::Bell,
@@ -168,6 +170,7 @@ impl Icon {
         Icon::Lock,
         Icon::Pin,
         Icon::ListTree,
+        Icon::ListEnd,
         Icon::GitPullRequest,
         Icon::Box,
         Icon::SquareFunction,
@@ -233,6 +236,7 @@ impl Icon {
             Icon::Lock => "icons/lock.svg",
             Icon::Pin => "icons/pin.svg",
             Icon::ListTree => "icons/list-tree.svg",
+            Icon::ListEnd => "icons/list-end.svg",
             Icon::GitPullRequest => "icons/git-pull-request.svg",
             Icon::Box => "icons/box.svg",
             Icon::SquareFunction => "icons/square-function.svg",

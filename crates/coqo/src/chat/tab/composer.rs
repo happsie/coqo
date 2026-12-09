@@ -37,7 +37,7 @@ use std::{
 
 use coqo_protocol::methods::{
     agents::{
-        AvailableCommand, Close, ConfigOptionKind, ConfigValue, ContentBlock, Create,
+        AgentState, AvailableCommand, Close, ConfigOptionKind, ConfigValue, ContentBlock, Create,
         CreateSessionParams, Prompt, PromptParams, ProviderAction, ProviderActionRun, ProviderInfo,
         Reopen, Retry, RunAction, RunActionParams, SessionConfigOption, SessionInfo, SessionParams,
         SetConfigOption, SetConfigOptionParams, SetMode, SetModeParams, SetSkeletonMode,
@@ -51,10 +51,11 @@ use coqo_protocol::methods::{
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
-        AnyElement, App, Context, Focusable as _, FontWeight, HighlightStyle, Hsla,
-        InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
-        SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window, canvas,
-        deferred, div, prelude::FluentBuilder as _, px, relative, white,
+        Animation, AnimationExt as _, AnyElement, App, Context, Focusable as _, FontWeight,
+        HighlightStyle, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+        ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _,
+        Styled as _, StyledText, Window, canvas, deferred, div, prelude::FluentBuilder as _,
+        pulsating_between, px, relative, white,
     },
     input::{Mention, MentionSpan, PromptKey},
     widgets::{
@@ -306,6 +307,9 @@ fn labels_through(rows: &[MenuRow], ix: usize) -> usize {
         })
         .count()
 }
+
+/// The composer's corner radius.
+const COMPOSER_RADIUS: f32 = 18.;
 
 /// The skeleton modes the chip offers, with what each does.
 const SKELETON_MODES: [(SkeletonMode, &str, &str); 3] = [
@@ -2906,7 +2910,7 @@ impl ChatTab {
             .gap(px(10.))
             .px(px(14.))
             .py(px(12.))
-            .rounded(px(18.))
+            .rounded(px(COMPOSER_RADIUS))
             .bg(p.surface.hsla())
             .text_size(px(13.5))
             .border_1()
@@ -2918,6 +2922,29 @@ impl ChatTab {
             .drag_over::<crate::files::tree::DraggedEntry>({
                 let color = p.blue.alpha(0.6);
                 move |s, _, _, _| s.border_color(color)
+            })
+            // While the agent works, the top border breathes (#1113, #1144):
+            // a line on the straight part of the edge, between the corners.
+            .when(self.state(cx) == AgentState::Working, |d| {
+                d.child(
+                    div()
+                        .id("chat-working-border")
+                        .test_support()
+                        .absolute()
+                        .top(px(-1.))
+                        .left(px(COMPOSER_RADIUS))
+                        .right(px(COMPOSER_RADIUS))
+                        .h(px(2.))
+                        .rounded(px(1.))
+                        .bg(p.blue.hsla())
+                        .with_animation(
+                            "chat-working-border-pulse",
+                            Animation::new(std::time::Duration::from_millis(2600))
+                                .repeat()
+                                .with_easing(pulsating_between(0.1, 0.9)),
+                            |d, delta| d.opacity(delta),
+                        ),
+                )
             })
             .children(self.render_image_chips(cx))
             .child(self.composer.clone())

@@ -52,11 +52,11 @@ use coqo_ui::{
     ActiveTokens as _,
     dock::TabItem,
     gpui::{
-        Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, DragMoveEvent,
-        Entity, ExternalPaths, FocusHandle, Focusable as _, FontWeight, Hsla,
-        InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _, Render,
-        SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
-        div, list, prelude::FluentBuilder as _, pulsating_between, px, relative,
+        AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, ExternalPaths,
+        FocusHandle, Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+        ListAlignment, ListState, ParentElement as _, Render, SharedString,
+        StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, list,
+        prelude::FluentBuilder as _, px, relative,
     },
     input::{PromptInput, PromptInputEvent},
     resize::{Axis, edge},
@@ -2197,7 +2197,6 @@ impl Render for ChatTab {
         self.apply_focus(window, cx);
         self.apply_question_focus(window, cx);
         self.fetch_thumbs(cx);
-        let breathing = self.state(cx) == AgentState::Working;
         let banners = self.render_banners(cx);
         let queue = self.render_queue(cx);
         let composer = self.render_composer(cx);
@@ -2254,27 +2253,6 @@ impl Render for ChatTab {
             .flex()
             .bg(p.panel.hsla())
             .child(drop_listener)
-            // While the agent works, the top edge breathes (#1113).
-            .when(breathing, |d| {
-                d.child(
-                    div()
-                        .id("chat-working-border")
-                        .test_support()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(2.))
-                        .bg(p.blue.hsla())
-                        .with_animation(
-                            "chat-working-border-pulse",
-                            Animation::new(std::time::Duration::from_millis(2600))
-                                .repeat()
-                                .with_easing(pulsating_between(0.1, 0.9)),
-                            |d, delta| d.opacity(delta),
-                        ),
-                )
-            })
             .child(
                 div()
                     .flex()

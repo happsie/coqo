@@ -2325,6 +2325,13 @@ fn messages_sent_during_a_turn_queue_and_go_one_per_turn() {
     assert_eq!(queued(&mut ui), ["Second", "Third"]);
     assert_eq!(ui.composer_text(&chat), "");
     assert!(ui.shows("chat-queue"));
+    // Each is drawn as a message, with a queue icon (#1145).
+    ui.frame(|window, _| {
+        for ix in 0..2usize {
+            assert!(window.try_find(("chat-queued-bubble", ix)).is_some());
+            assert!(window.try_find(("chat-queued-icon", ix)).is_some());
+        }
+    });
 
     // Up takes the last one back to edit; sending queues it in its place.
     ui.press("up");
@@ -5490,9 +5497,14 @@ fn the_toggle_hides_tool_calls_and_a_working_agent_breathes() {
     let ix = ui.entry_index(&chat, |e| matches!(e, Entry::Tool(_)));
     ui.frame(|window, _| {
         assert!(window.try_find(("chat-tool", ix)).is_some());
+        // The composer's top border breathes while the agent works (#1144).
+        let composer = window.find("chat-composer").bounds();
+        let border = window.find("chat-working-border").bounds();
         assert!(
-            window.try_find("chat-working-border").is_some(),
-            "the border breathes while the agent works"
+            (border.origin.y - composer.origin.y).abs() <= px(2.)
+                && border.origin.x > composer.origin.x
+                && border.origin.x + border.size.width < composer.origin.x + composer.size.width,
+            "the pulse is the composer's top border: {border:?} in {composer:?}"
         );
     });
     ui.frame(|window, cx| window.click("chat-hide-tools", cx));
