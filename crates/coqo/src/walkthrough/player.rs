@@ -36,8 +36,9 @@ use coqo_ui::{
         AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, FocusHandle,
         Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
         Pixels, Render, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
-        Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+        Subscription, Task, Window, deferred, div, prelude::FluentBuilder as _, px,
     },
+    popup::popup,
     resize::{Axis, edge},
     serde_json::{Value, json},
     text::markdown,
@@ -169,6 +170,8 @@ pub struct WalkthroughPlayer {
     _saving: Option<Task<()>>,
     /// "Not now" was pressed on the offer to post it to the pull request.
     attach_dismissed: bool,
+    /// The coverage chip's list of uncovered hunks is open.
+    coverage_open: bool,
     /// The acceptance criteria are listed (else only their summary shows).
     criteria_open: bool,
     /// The comment is being posted.
@@ -251,6 +254,7 @@ impl WalkthroughPlayer {
             _changes: None,
             _saving: None,
             attach_dismissed: false,
+            coverage_open: false,
             header_fold: SharedCollapse::default(),
             nav_fold: SharedCollapse::default(),
             nav_width: PanelSize::load(&NAV_WIDTH, window, cx),
@@ -1012,6 +1016,8 @@ impl WalkthroughPlayer {
         let total = w.steps.len();
         let done = super::understood_count(w);
         let folded = self.header_fold.get().collapsed();
+        // Uncovered hunks stay one click away from the header, folded or not.
+        let coverage = self.render_coverage(w, cx);
         let fold = collapse::toggle(
             "walkthrough-header-fold",
             Fold::Header,
@@ -1027,10 +1033,27 @@ impl WalkthroughPlayer {
         let progress = div()
             .id("walkthrough-progress")
             .test_support()
+            .flex_none()
             .text_size(m.text_sm)
             .text_color(p.text_muted.hsla())
             .whitespace_nowrap()
             .child(format!("{done} of {total} understood"));
+        let subtitle = SharedString::from(format!(
+            "{} · {} · written by {}",
+            super::scope_label(w),
+            super::files_label(super::files(w).len()),
+            self.agent_name(cx),
+        ));
+        let title = div()
+            .id("walkthrough-title")
+            .test_support()
+            .flex_1()
+            .min_w(px(80.))
+            .truncate()
+            .text_size(px(15.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(SharedString::from(format!("Walkthrough · {}", w.title)))
+            .tooltip(move |_, cx| cx.new(|_| Tip(subtitle.clone())).into());
         if folded {
             return div()
                 .id("walkthrough-header")
@@ -1044,17 +1067,8 @@ impl WalkthroughPlayer {
                 .rounded(px(16.))
                 .bg(p.panel_raised.hsla())
                 .child(icon(Icon::FileCode, px(16.), p.sage.hsla()))
-                .child(
-                    div()
-                        .id("walkthrough-title")
-                        .test_support()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(SharedString::from(format!("Walkthrough · {}", w.title))),
-                )
+                .child(title.text_size(px(14.)))
+                .children(coverage)
                 .child(progress)
                 .child(fold)
                 .into_any_element();
@@ -1078,86 +1092,31 @@ impl WalkthroughPlayer {
         let comment_url = (w.storage.mode == StorageMode::Pr)
             .then(|| w.storage.path.clone())
             .flatten();
-        let subtitle = format!(
-            "{} · {} · written by {}",
-            super::scope_label(w),
-            super::files_label(super::files(w).len()),
-            self.agent_name(cx),
-        );
-        let bar_width = 140.;
-        // Not a repository, no git: say so quietly, with why on hover.
-        let unchecked = w
-            .coverage
-            .as_ref()
-            .and_then(|c| c.unavailable.clone())
-            .map(|why| {
-                div()
-                    .id("walkthrough-coverage")
-                    .test_support()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(10.))
-                    .py(px(5.))
-                    .rounded(px(10.))
-                    .bg(p.surface.hsla())
-                    .text_size(m.text_sm)
-                    .text_color(p.text_muted.hsla())
-                    .child(icon(Icon::CircleAlert, px(12.), p.text_subtle.hsla()))
-                    .child("Coverage not checked")
-                    .tooltip(move |_, cx| {
-                        let why = SharedString::from(format!("{why}."));
-                        cx.new(|_| Tip(why)).into()
-                    })
-            });
+        let bar_width = 80.;
         div()
             .id("walkthrough-header")
             .test_support()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .px(px(16.))
-            .py(px(12.))
+            .gap(px(6.))
+            .px(px(14.))
+            .py(px(8.))
             .rounded(px(16.))
             .bg(p.panel_raised.hsla())
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
                     .items_center()
-                    .gap(px(14.))
-                    .child(icon(Icon::FileCode, px(20.), p.sage.hsla()))
+                    .gap(px(10.))
+                    .child(icon(Icon::FileCode, px(18.), p.sage.hsla()))
+                    .child(title)
+                    .children(coverage)
                     .child(
                         div()
-                            .flex_1()
-                            .min_w(px(240.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .id("walkthrough-title")
-                                    .test_support()
-                                    .text_size(px(15.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(SharedString::from(format!(
-                                        "Walkthrough · {}",
-                                        w.title
-                                    ))),
-                            )
-                            .child(
-                                div()
-                                    .text_size(m.text_sm)
-                                    .text_color(p.text_muted.hsla())
-                                    .child(subtitle),
-                            ),
-                    )
-                    .children(unchecked)
-                    .child(
-                        div()
-                            .px(px(10.))
-                            .py(px(5.))
-                            .rounded(px(10.))
+                            .flex_none()
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(8.))
                             .bg(p.surface.hsla())
                             .text_size(m.text_sm)
                             .text_color(p.text_muted.hsla())
@@ -1183,21 +1142,22 @@ impl WalkthroughPlayer {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .flex()
                             .items_center()
-                            .gap(px(10.))
+                            .gap(px(8.))
                             .child(
                                 div()
                                     .w(px(bar_width))
-                                    .h(px(8.))
-                                    .rounded(px(4.))
+                                    .h(px(6.))
+                                    .rounded(px(3.))
                                     .bg(p.surface_selected.hsla())
                                     .overflow_hidden()
                                     .child(
                                         div()
                                             .h_full()
                                             .w(px(bar_width * pct))
-                                            .rounded(px(4.))
+                                            .rounded(px(3.))
                                             .bg(p.sage.hsla()),
                                     ),
                             )
@@ -1325,123 +1285,187 @@ impl WalkthroughPlayer {
         }));
     }
 
-    /// Board 3's coverage banner, under the header, while hunks are
-    /// uncovered. Coverage that could not be checked is a chip in the
-    /// header; complete coverage shows nothing.
+    /// The coverage guard (#264) as it sits in the header row: a chip that
+    /// turns rose while changed hunks are uncovered, with "Explain the rest"
+    /// beside it, which asks the publishing session. A click on the chip
+    /// opens a floating list with the counts and each uncovered hunk as a
+    /// link. Coverage that could not be checked is a quiet chip with why on
+    /// hover; complete coverage shows nothing.
     fn render_coverage(&self, w: &Walkthrough, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c: &WalkthroughCoverage = w.coverage.as_ref()?;
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
+        if let Some(why) = c.unavailable.clone() {
+            // Not a repository, no git: say so quietly, with why on hover.
+            return Some(
+                div()
+                    .id("walkthrough-coverage")
+                    .test_support()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(8.))
+                    .bg(p.surface.hsla())
+                    .text_size(m.text_sm)
+                    .text_color(p.text_muted.hsla())
+                    .child(icon(Icon::CircleAlert, px(12.), p.text_subtle.hsla()))
+                    .child("Coverage not checked")
+                    .tooltip(move |_, cx| {
+                        let why = SharedString::from(format!("{why}."));
+                        cx.new(|_| Tip(why)).into()
+                    })
+                    .into_any_element(),
+            );
+        }
         if !coverage::incomplete(c) {
             return None;
         }
         let (head, body) = coverage::banner_label(c);
+        let open = self.coverage_open;
+        let chip = div()
+            .id("walkthrough-coverage")
+            .test_support()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(px(8.))
+            .bg(p.rose.alpha(if open { 0.22 } else { 0.14 }))
+            .border_1()
+            .border_color(p.rose.alpha(0.35))
+            .text_size(m.text_sm)
+            .text_color(p.rose.hsla())
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor_pointer()
+            .child(icon(Icon::CircleAlert, px(12.), p.rose.hsla()))
+            .child(SharedString::from(format!(
+                "Coverage {}/{}",
+                c.covered + c.trivial,
+                c.total
+            )))
+            .tooltip({
+                let head = SharedString::from(head.clone());
+                move |_, cx| {
+                    let head = head.clone();
+                    cx.new(|_| Tip(head)).into()
+                }
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.coverage_open = !this.coverage_open;
+                cx.notify();
+            }));
         let ask = div()
             .id("walkthrough-coverage-ask")
             .test_support()
             .flex_none()
-            .px(px(12.))
-            .py(px(6.))
-            .rounded(px(10.))
+            .px(px(10.))
+            .py(px(3.))
+            .rounded(px(8.))
             .bg(p.rose.alpha(0.18))
             .border_1()
             .border_color(p.rose.alpha(0.35))
             .text_size(m.text_sm)
             .text_color(p.text.hsla())
             .cursor_pointer()
-            .child(SharedString::from(format!(
-                "Ask {} to explain it",
-                self.agent_name(cx)
-            )))
-            .on_click(cx.listener(|this, _, window, cx| this.ask_to_explain(window, cx)));
-        let mut links = div()
-            .flex()
-            .flex_wrap()
-            .gap_x(px(16.))
-            .gap_y(px(4.))
-            .pl(px(28.));
-        for (k, h) in c.uncovered.iter().take(BANNER_HUNKS).enumerate() {
-            let hunk = h.clone();
-            links = links.child(
-                div()
-                    .id(("walkthrough-coverage-hunk", k))
-                    .test_support()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .cursor_pointer()
-                    .text_size(m.text_label)
-                    .child(
-                        div()
-                            .font_family(m.font_mono.clone())
-                            .text_color(p.blue.hsla())
-                            .child(SharedString::from(h.location())),
-                    )
-                    .child(
-                        div()
-                            .text_color(p.text_subtle.hsla())
-                            .child(SharedString::from(h.change())),
-                    )
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.open_hunk(&hunk, window, cx)),
-                    ),
-            );
-        }
-        let listed = c.uncovered.len().min(BANNER_HUNKS);
-        if c.uncovered_count() as usize > listed {
-            links = links.child(
-                div()
-                    .text_size(m.text_label)
-                    .text_color(p.text_subtle.hsla())
-                    .child(SharedString::from(format!(
-                        "and {} more",
-                        c.uncovered_count() as usize - listed
-                    ))),
-            );
-        }
-        Some(
-            div()
-                .id("walkthrough-coverage")
-                .test_support()
+            .child("Explain the rest")
+            .tooltip({
+                let text = SharedString::from(format!("Ask {} to explain it", self.agent_name(cx)));
+                move |_, cx| {
+                    let text = text.clone();
+                    cx.new(|_| Tip(text)).into()
+                }
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.coverage_open = false;
+                this.ask_to_explain(window, cx);
+            }));
+        let list = open.then(|| {
+            let mut links = div().flex().flex_col().gap(px(4.));
+            for (k, h) in c.uncovered.iter().take(BANNER_HUNKS).enumerate() {
+                let hunk = h.clone();
+                links = links.child(
+                    div()
+                        .id(("walkthrough-coverage-hunk", k))
+                        .test_support()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .cursor_pointer()
+                        .text_size(m.text_label)
+                        .child(
+                            div()
+                                .font_family(m.font_mono.clone())
+                                .text_color(p.blue.hsla())
+                                .child(SharedString::from(h.location())),
+                        )
+                        .child(
+                            div()
+                                .text_color(p.text_subtle.hsla())
+                                .child(SharedString::from(h.change())),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.coverage_open = false;
+                            this.open_hunk(&hunk, window, cx)
+                        })),
+                );
+            }
+            let listed = c.uncovered.len().min(BANNER_HUNKS);
+            if c.uncovered_count() as usize > listed {
+                links = links.child(
+                    div()
+                        .text_size(m.text_label)
+                        .text_color(p.text_subtle.hsla())
+                        .child(SharedString::from(format!(
+                            "and {} more",
+                            c.uncovered_count() as usize - listed
+                        ))),
+                );
+            }
+            let card = popup("walkthrough-coverage-list", cx)
+                .w(px(420.))
+                .max_w_full()
                 .flex()
                 .flex_col()
                 .gap(px(6.))
-                .px(px(16.))
+                .px(px(14.))
                 .py(px(10.))
-                .rounded(px(14.))
-                .bg(p.rose.alpha(0.12))
-                .border_1()
-                .border_color(p.rose.alpha(0.3))
                 .text_size(m.text_sm)
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
-                        .items_center()
-                        .gap(px(12.))
-                        .child(icon(Icon::CircleAlert, px(16.), p.rose.hsla()))
+                        .gap_x(px(4.))
                         .child(
                             div()
-                                .flex_1()
-                                .min_w(px(300.))
-                                .flex()
-                                .flex_wrap()
-                                .gap_x(px(4.))
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.rose.hsla())
-                                        .child(SharedString::from(head)),
-                                )
-                                .child(
-                                    div()
-                                        .text_color(p.text_muted.hsla())
-                                        .child(SharedString::from(body)),
-                                ),
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.rose.hsla())
+                                .child(SharedString::from(head)),
                         )
-                        .child(ask),
+                        .child(
+                            div()
+                                .text_color(p.text_muted.hsla())
+                                .child(SharedString::from(body)),
+                        ),
                 )
-                .child(links)
+                .child(links);
+            // Hung under the chip, over what follows, out to its right edge
+            // so a narrow tab keeps it on screen.
+            deferred(div().absolute().top_full().right_0().mt(px(4.)).child(card)).with_priority(4)
+        });
+        Some(
+            div()
+                .id("walkthrough-coverage-group")
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(div().relative().child(chip).children(list))
+                .child(ask)
                 .into_any_element(),
         )
     }
@@ -1505,16 +1529,34 @@ impl WalkthroughPlayer {
                 StepState::Question => ("?", p.sand.hsla()),
                 StepState::Unread => ("", p.text_subtle.hsla()),
             };
+            let tip = {
+                let mut t = format!(
+                    "{}. {}\n{} · {file}",
+                    ix + 1,
+                    step.title,
+                    super::kind_label(step.kind)
+                );
+                if let Some(s) = worst {
+                    t.push_str(&format!("\nRisk: {}", super::severity_label(s)));
+                }
+                match state {
+                    StepState::Understood => t.push_str("\nUnderstood"),
+                    StepState::Question => t.push_str("\nAsked about"),
+                    StepState::Unread => {}
+                }
+                SharedString::from(t)
+            };
             list = list.child(
                 div()
                     .id(("walkthrough-step", ix))
                     .test_support()
                     .flex()
-                    .items_start()
-                    .gap(px(12.))
-                    .px(px(12.))
-                    .py(px(10.))
-                    .rounded(px(12.))
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .h(px(28.))
+                    .rounded(px(8.))
                     .cursor_pointer()
                     .border_1()
                     .map(|d| {
@@ -1529,13 +1571,8 @@ impl WalkthroughPlayer {
                     .child(
                         div()
                             .flex_none()
-                            .size(px(24.))
-                            .rounded(px(8.))
-                            .bg(p.surface_selected.hsla())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(m.text_sm)
+                            .w(px(18.))
+                            .text_size(m.text_xs)
                             .font_weight(FontWeight::BOLD)
                             .text_color(p.text_muted.hsla())
                             .child((ix + 1).to_string()),
@@ -1544,53 +1581,33 @@ impl WalkthroughPlayer {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(SharedString::from(step.title.clone())),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .text_size(m.text_xs)
-                                    .text_color(p.text_subtle.hsla())
-                                    .child(div().min_w_0().truncate().child(format!(
-                                        "{} · {file}",
-                                        super::kind_label(step.kind)
-                                    )))
-                                    .when_some(
-                                        worst.filter(|s| *s > wtm::RiskSeverity::Low),
-                                        |d, s| {
-                                            let color = super::severity_color(s, cx).hsla();
-                                            d.child(
-                                                div()
-                                                    .flex_none()
-                                                    .px(px(5.))
-                                                    .rounded(px(5.))
-                                                    .bg(color.opacity(0.22))
-                                                    .text_color(color)
-                                                    .text_size(px(9.5))
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .child(super::severity_label(s)),
-                                            )
-                                        },
-                                    ),
-                            ),
+                            .truncate()
+                            .text_size(m.text_sm)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(SharedString::from(step.title.clone())),
                     )
+                    .when_some(worst.filter(|s| *s > wtm::RiskSeverity::Low), |d, s| {
+                        d.child(
+                            div()
+                                .id(("walkthrough-step-risk", ix))
+                                .test_support()
+                                .flex_none()
+                                .size(px(8.))
+                                .rounded_full()
+                                .bg(super::severity_color(s, cx).hsla()),
+                        )
+                    })
                     .child(
                         div()
                             .id(("walkthrough-step-state", ix))
                             .test_support()
                             .flex_none()
+                            .w(px(12.))
                             .font_weight(FontWeight::BOLD)
                             .text_color(mark_color)
                             .child(mark),
                     )
+                    .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.go_to(ix, 0, true, window, cx)),
                     ),
@@ -2010,11 +2027,9 @@ impl Render for WalkthroughPlayer {
                 .text_color(p.rose.hsla())
                 .child(SharedString::from(e))
         });
-        let coverage = self.render_coverage(&w, cx);
         let attach = self.render_attach_ask(&w, cx);
         root.child(self.render_header(&w, cx))
             .children(attach)
-            .children(coverage)
             .children(error)
             .child(
                 div()
