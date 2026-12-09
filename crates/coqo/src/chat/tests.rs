@@ -907,6 +907,31 @@ fn the_agents_status_shows_in_the_panel_the_list_and_the_tab() {
     });
     let row = crate::chat::status_line(&ui.listed()[0]);
     assert_eq!(row.as_deref(), Some("Running the tests · 2 of 5"));
+    // The row is one line (#1164): the progress on its right, the whole
+    // status line in its tooltip.
+    let p = coqo_ui::Palette::DARK;
+    assert_eq!(
+        crate::chat::list::short_status(&ui.listed()[0], &p),
+        "2 of 5"
+    );
+    let row_id = coqo_ui::gpui::ElementId::Name(format!("chat-row-{}", ui.listed()[0].id).into());
+    ui.frame(|window, _| {
+        let row = window.find(row_id.clone()).bounds();
+        let status = window.find(("chat-row-status", 0usize)).bounds();
+        assert!(row.size.height <= px(30.), "{row:?}");
+        assert!(row.contains(&status.center()), "on the row's line");
+    });
+    ui.frame(|window, cx| window.hover(row_id.clone(), cx));
+    ui.cx.executor().advance_clock(Duration::from_secs(1));
+    ui.cx.run_until_parked();
+    ui.frame(|window, _| {
+        let tip = window.find("tooltip").label().map(str::to_owned);
+        assert!(
+            tip.as_deref()
+                .is_some_and(|t| t.ends_with("\nRunning the tests · 2 of 5")),
+            "{tip:?}"
+        );
+    });
 
     // Blocked: the tab asks for attention, the row says why.
     fixture
@@ -1350,9 +1375,9 @@ fn a_restarted_ui_replays_the_transcript_and_follows_the_stream() {
     first.wait_for("the first answer", |ui| {
         ui.agent_text(&chat) == "First answer" && !running(ui, &chat)
     });
-    first.frame(|window, _| {
-        assert!(window.try_find("chat-billing").is_some());
-    });
+    // Where usage is billed is in the agent chip's tooltip.
+    let tip = first.cx.read(|cx| chat.read(cx).agent_tip());
+    assert!(tip.ends_with(" · Billing: Claude Max"), "{tip}");
     let before = first.entries(&chat);
     first
         .shell
@@ -2718,6 +2743,8 @@ fn chat_screenshots() {
         ("question-light", Appearance::Light, false),
         ("plan-dark", Appearance::Dark, false),
         ("plan-light", Appearance::Light, false),
+        ("coverage-dark", Appearance::Dark, false),
+        ("coverage-light", Appearance::Light, false),
     ];
     // A chat where the agent asks with its own tool (AskUserQuestion), or
     // asks to approve its plan (ExitPlanMode).
@@ -2891,6 +2918,7 @@ fn chat_screenshots() {
         }
         let settings = name.starts_with("settings");
         let session_menu = name.starts_with("session");
+        let coverage = name.starts_with("coverage");
         let (ended, history) = (name == "ended-dark", name == "history-light");
         if ended || history {
             updates = short(ended);
@@ -2995,6 +3023,9 @@ fn chat_screenshots() {
                     }
                     if session_menu {
                         chat.set_preview_session_menu();
+                    }
+                    if coverage {
+                        chat.set_preview_coverage_open();
                     }
                     if composing {
                         // An @-mention chip, and the popover for `@ship`.
@@ -3480,11 +3511,18 @@ fn dragging_the_panel_edge_resizes_the_session_panel_within_limits() {
     // No narrower than the minimum, no wider than the maximum.
     drag_to(&mut ui, 1430.);
     assert_eq!(panel(&mut ui), px(220.));
-    // Dragged all the way left, the transcript keeps its 320.
+    // Dragged all the way left, the transcript keeps its 320: the panel
+    // stops there, or at its 720 if the tab is wide enough to leave more
+    // (with the slim sidebar of #1164 it is, at 1440 px).
     drag_to(&mut ui, 0.);
-    assert!(ui.cx.read(|cx| chat.read(cx).panel_width()) <= px(720.));
+    let width = ui.cx.read(|cx| chat.read(cx).panel_width());
+    assert!(width <= px(720.));
     let transcript = ui.frame(|w, _| w.find("chat-transcript").bounds().size.width);
-    assert!((transcript - px(320.)).abs() <= px(1.), "{transcript:?}");
+    assert!(transcript >= px(319.), "{transcript:?}");
+    assert!(
+        (transcript - px(320.)).abs() <= px(1.) || width == px(720.),
+        "{transcript:?} {width:?}"
+    );
 }
 
 #[test]
@@ -3537,24 +3575,76 @@ fn uncovered_hunks_are_flagged_and_open_their_lines() {
         .unwrap();
     assert_eq!(super::tab::coverage_label(&coverage), "Coverage 7/9 hunks");
     let hunk = |k: usize| SharedString::from(format!("chat-walkthrough-hunk-{card}-{k}"));
+    let chip = ("chat-walkthrough-coverage-chip", card);
+    // No standing banner: the rose chip holds the uncovered hunks.
     ui.frame(|window, _| {
+        assert!(window.try_find(chip).is_some(), "the rose chip");
         assert!(
             window
                 .try_find(("chat-walkthrough-coverage", card))
-                .is_some()
+                .is_none(),
+            "no banner until the chip is opened"
         );
+        assert!(window.try_find(hunk(0)).is_none());
         assert!(
             window
                 .try_find(("chat-walkthrough-coverage-row", 0usize))
                 .is_some()
         );
-        assert!(window.try_find(hunk(1)).is_some());
         assert!(window.try_find("chat-walkthrough-row-hunk-0-0").is_some());
+    });
+    let open_list = |ui: &mut Ui| {
+        ui.frame(|window, cx| window.click(chip, cx));
+        ui.cx.run_until_parked();
+    };
+    open_list(&mut ui);
+    ui.frame(|window, _| {
+        let list = window.find(("chat-walkthrough-coverage", card)).bounds();
+        let under = window.find(chip).bounds();
+        assert!(list.top() >= under.bottom(), "it floats under the chip");
+        assert!(
+            list.right() <= under.right() + px(1.),
+            "aligned to the chip"
+        );
+        assert!(window.try_find(hunk(0)).is_some());
+        assert!(window.try_find(hunk(1)).is_some());
+        assert!(window.try_find(("chat-walkthrough-ask", card)).is_some());
+    });
+    // The chip did not open the player.
+    let dock = ui.cx.read(|cx| ui.shell.read(cx).dock().clone());
+    let player = crate::walkthrough::player::key(&summary.id);
+    let player_open = |ui: &mut Ui| {
+        ui.cx.read(|cx| {
+            dock.read(cx)
+                .find_tab(crate::walkthrough::player::KIND, &player, cx)
+                .is_some()
+        })
+    };
+    assert!(
+        !player_open(&mut ui),
+        "the chip opens its list, not the player"
+    );
+    // The chip closes it again, and so does a click elsewhere.
+    open_list(&mut ui);
+    assert!(ui.cx.read(|cx| chat.read(cx).coverage_open()).is_none());
+    open_list(&mut ui);
+    assert_eq!(ui.cx.read(|cx| chat.read(cx).coverage_open()), Some(card));
+    ui.frame(|window, cx| window.click("chat-composer", cx));
+    ui.cx.run_until_parked();
+    assert!(ui.cx.read(|cx| chat.read(cx).coverage_open()).is_none());
+    ui.frame(|window, _| {
+        assert!(
+            window
+                .try_find(("chat-walkthrough-coverage", card))
+                .is_none()
+        );
     });
 
     // "Ask … to explain it" during a turn: the request waits in the
-    // composer for the user to send.
+    // composer for the user to send, and the list closes.
+    open_list(&mut ui);
     ui.frame(|window, cx| window.click(("chat-walkthrough-ask", card), cx));
+    ui.cx.run_until_parked();
     let text = ui.composer_text(&chat);
     assert!(
         text.starts_with("Your walkthrough \"Volume discount\""),
@@ -3565,25 +3655,115 @@ fn uncovered_hunks_are_flagged_and_open_their_lines() {
         text.contains("\n- src/main.rs:3-4 (+2 \u{2212}1)"),
         "{text}"
     );
+    assert!(ui.cx.read(|cx| chat.read(cx).coverage_open()).is_none());
 
+    open_list(&mut ui);
     // A hunk opens its lines (not the walkthrough's start).
     ui.frame(|window, cx| window.click(hunk(0), cx));
     let key = editor::key(&ws.id, ws.roots[0].id, "src/main.rs");
-    let dock = ui.cx.read(|cx| ui.shell.read(cx).dock().clone());
     ui.wait_for("the hunk's file", |ui| {
         ui.cx
             .read(|cx| dock.read(cx).find_tab(editor::KIND, &key, cx).is_some())
     });
-    let player = crate::walkthrough::player::key(&summary.id);
     assert!(
-        ui.cx.read(|cx| dock
-            .read(cx)
-            .find_tab(crate::walkthrough::player::KIND, &player, cx)
-            .is_none()),
+        !player_open(&mut ui),
         "the card did not open the player too"
+    );
+    assert!(
+        ui.cx.read(|cx| chat.read(cx).coverage_open()).is_none(),
+        "the list closed after the link"
     );
     next.notify_one();
     ui.wait_for("the end of the turn", |ui| !running(ui, &chat));
+}
+
+/// Esc with the coverage card open closes the card and does nothing else
+/// (workbench.md, "Transient popups"): the running turn goes on and the
+/// composer keeps its draft, from the composer and from the chat's own
+/// Stop binding alike. With the card closed, Esc stops the turn as before.
+#[test]
+fn escape_closes_the_coverage_card_before_it_stops_the_turn() {
+    let never = Arc::new(Notify::new());
+    let provider = ScriptedProvider::new().turn([Step::Wait(never.clone())]);
+    let fixture = Fixture::new(provider);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.send(&chat, "Add the volume discount");
+    ui.wait_for("the turn", |ui| running(ui, &chat));
+    let id = ui.listed()[0].id.clone();
+    let root = ui.cx.read(|cx| {
+        Workspaces::global(cx)
+            .unwrap()
+            .read(cx)
+            .current()
+            .unwrap()
+            .roots[0]
+            .id
+    });
+    let mut summary = walkthrough_summary(&id.0, "Volume discount", "src/other.rs", 0);
+    summary.start.as_mut().unwrap().root = root;
+    let mut coverage = incomplete_coverage("src/main.rs");
+    for h in &mut coverage.uncovered {
+        h.root = root;
+    }
+    summary.coverage = Some(coverage);
+    fixture
+        .daemon
+        .manager
+        .record_walkthrough(&id, summary)
+        .unwrap();
+    ui.wait_for("the card", |ui| {
+        ui.cx
+            .read(|cx| chat.read(cx).transcript().walkthroughs.len())
+            == 1
+    });
+    let card = ui
+        .cx
+        .read(|cx| {
+            chat.read(cx)
+                .transcript()
+                .entries
+                .iter()
+                .position(|e| matches!(e, Entry::Walkthrough(_)))
+        })
+        .unwrap();
+    let chip = ("chat-walkthrough-coverage-chip", card);
+    let open = |ui: &mut Ui| {
+        ui.frame(|window, cx| window.click(chip, cx));
+        ui.cx.run_until_parked();
+        assert_eq!(ui.cx.read(|cx| chat.read(cx).coverage_open()), Some(card));
+    };
+    let closed = |ui: &mut Ui| {
+        ui.cx.read(|cx| chat.read(cx).coverage_open()).is_none()
+            && ui.frame(|window, _| {
+                window
+                    .try_find(("chat-walkthrough-coverage", card))
+                    .is_none()
+            })
+    };
+
+    // Esc from the composer, with a draft in it.
+    ui.type_text(&chat, "a draft");
+    open(&mut ui);
+    ui.press("escape");
+    ui.cx.run_until_parked();
+    assert!(closed(&mut ui), "Esc closed the card");
+    assert!(running(&mut ui, &chat), "the turn goes on");
+    assert_eq!(ui.composer_text(&chat), "a draft");
+    assert!(!fixture.provider.calls().contains(&Call::Cancel));
+
+    // The chat's Stop binding (Esc outside the composer) stops at the card too.
+    open(&mut ui);
+    ui.frame(|window, cx| window.dispatch_action(Box::new(super::CancelTurn), cx));
+    ui.cx.run_until_parked();
+    assert!(closed(&mut ui), "Esc closed the card");
+    assert!(running(&mut ui, &chat), "the turn goes on");
+    assert!(!fixture.provider.calls().contains(&Call::Cancel));
+
+    // With the card closed, Esc stops the turn as it always did.
+    ui.press("escape");
+    ui.wait_for("the cancel", |ui| !running(ui, &chat));
+    assert!(fixture.provider.calls().contains(&Call::Cancel));
 }
 
 /// A published walkthrough as the transcript carries it.
@@ -5543,4 +5723,162 @@ fn the_toggle_hides_tool_calls_and_a_working_agent_breathes() {
     ui.cx.run_until_parked();
     ui.frame(|window, _| assert!(window.try_find(("chat-tool", ix)).is_none()));
     never.notify_one();
+}
+
+#[test]
+fn the_summary_bar_counts_the_session_and_folds_the_panel() {
+    use coqo_ui::gpui::size;
+    let provider = ScriptedProvider::new();
+    let fixture = Fixture::new(provider);
+    let main = fixture.path("src/main.rs");
+    fixture.provider.push_turn([
+        Step::Update(AgentUpdate::Plan(vec![
+            PlanEntry {
+                content: "Say hi".into(),
+                priority: Default::default(),
+                status: PlanEntryStatus::Completed,
+            },
+            PlanEntry {
+                content: "Test it".into(),
+                priority: Default::default(),
+                status: PlanEntryStatus::InProgress,
+            },
+        ])),
+        Step::Update(AgentUpdate::ToolCall(ToolCall {
+            id: ToolCallId("t1".into()),
+            title: "Edit src/main.rs".into(),
+            kind: ToolKind::Edit,
+            status: ToolCallStatus::Completed,
+            content: vec![ToolCallContent::Diff {
+                path: main.clone(),
+                old_text: Some("fn main() {}\n".into()),
+                new_text: "fn main() {\n    println!(\"hi\");\n}\n".into(),
+            }],
+            ..Default::default()
+        })),
+        Step::Stop(StopReason::EndTurn),
+    ]);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.send(&chat, "Print hi");
+    ui.wait_for("the edit", |ui| {
+        !running(ui, &chat) && ui.shows("chat-summary-changes")
+    });
+    let summary = ui.cx.read(|cx| chat.read(cx).summary(cx));
+    assert_eq!(summary.plan, Some((1, 2)));
+    assert_eq!(summary.changes, Some((1, 3, 1)));
+    assert_eq!(summary.criteria, None, "no criteria, no count");
+    assert!(ui.shows("chat-summary-plan"));
+    assert!(!ui.shows("chat-summary-criteria"));
+
+    // One line across the top, above the transcript and the panel, at both
+    // sizes; the composer's controls stay on one row inside the window.
+    for (w, h) in [(1440., 900.), (900., 600.)] {
+        ui.frame(|window, _| window.resize(size(px(w), px(h))));
+        ui.cx.run_until_parked();
+        ui.frame(|window, _| {
+            let bar = window.find("chat-summary").bounds();
+            let transcript = window.find("chat-transcript").bounds();
+            let panel = window.find("chat-session-panel").bounds();
+            assert!(bar.size.height <= px(40.), "one line at {w}: {bar:?}");
+            assert!(
+                bar.bottom() <= transcript.top() + px(0.5),
+                "above the transcript"
+            );
+            assert!(bar.bottom() <= panel.top() + px(0.5), "above the panel");
+            for id in [
+                "chat-panel-toggle",
+                "chat-summary-plan",
+                "chat-summary-changes",
+                "chat-review-diff",
+            ] {
+                let b = window.find(id).bounds();
+                assert!(
+                    b.top() >= bar.top() && b.bottom() <= bar.bottom() && b.right() <= bar.right(),
+                    "{id} leaves the bar at {w}: {b:?} in {bar:?}"
+                );
+            }
+            let composer = window.find("chat-composer").bounds();
+            let send = window.find("chat-send").bounds();
+            for id in [
+                "chat-provider",
+                "chat-session",
+                "chat-usage",
+                "chat-hide-tools",
+                "chat-send",
+            ] {
+                let Some(b) = window.try_find(id).map(|e| e.bounds()) else {
+                    continue;
+                };
+                assert!(
+                    b.left() >= composer.left() && b.right() <= composer.right(),
+                    "{id} leaves the composer at {w}: {b:?}"
+                );
+                assert!(
+                    b.top() < send.bottom() && b.bottom() > send.top(),
+                    "{id} is not on Send's row at {w}: {b:?}"
+                );
+            }
+            let view = window.viewport_size();
+            assert!(composer.right() <= view.width && composer.bottom() <= view.height);
+        });
+    }
+
+    // The bar folds the panel, and the workspace keeps the choice.
+    let stored = |ui: &mut Ui| {
+        ui.cx.read(|cx| {
+            Workspaces::global(cx)
+                .unwrap()
+                .read(cx)
+                .state(super::tab::PANEL_OPEN)
+                .cloned()
+        })
+    };
+    assert_eq!(stored(&mut ui), None, "open until the user folds it");
+    ui.frame(|window, cx| window.click("chat-panel-toggle", cx));
+    ui.cx.run_until_parked();
+    assert!(!ui.shows("chat-session-panel"), "folded");
+    assert!(!ui.cx.read(|cx| chat.read(cx).panel_open()));
+    assert_eq!(
+        stored(&mut ui),
+        Some(coqo_ui::serde_json::Value::Bool(false))
+    );
+    // The transcript takes the room.
+    ui.frame(|window, _| {
+        let transcript = window.find("chat-transcript").bounds();
+        let bar = window.find("chat-summary").bounds();
+        assert!((transcript.right() - bar.right()).abs() <= px(1.));
+    });
+    // Any part of the bar opens it again.
+    ui.frame(|window, cx| window.click("chat-summary-plan", cx));
+    ui.cx.run_until_parked();
+    assert!(ui.shows("chat-session-panel"), "open again");
+    assert_eq!(
+        stored(&mut ui),
+        Some(coqo_ui::serde_json::Value::Bool(true))
+    );
+
+    // Review diff opens the unstaged diff of the repository.
+    ui.frame(|window, cx| window.click("chat-review-diff", cx));
+    let ws = ui.cx.read(|cx| {
+        Workspaces::global(cx)
+            .unwrap()
+            .read(cx)
+            .current()
+            .unwrap()
+            .clone()
+    });
+    let key = crate::git::diff::key(&ws.id, ws.roots[0].id, false);
+    let dock = ui.cx.read(|cx| ui.shell.read(cx).dock().clone());
+    ui.wait_for("the diff tab", |ui| {
+        ui.cx.read(|cx| {
+            dock.read(cx)
+                .find_tab(crate::git::diff::KIND, &key, cx)
+                .is_some()
+        })
+    });
+    assert!(
+        ui.cx.read(|cx| chat.read(cx).panel_open()),
+        "the button did not also fold the panel"
+    );
 }

@@ -110,8 +110,10 @@ fn register_settings(cx: &coqo_kernel::Registrar) -> Result<(), KernelError> {
         SettingsSection::new("codex".parse()?, "Codex")
             .with_description(
                 "Coqo starts your own, unmodified Codex CLI and you sign in there \
-                 (codex login). Coqo never sees or stores your OpenAI or ChatGPT login. \
-                 These are read when Coqo's daemon starts, so a change applies once it \
+                 (codex login). Coqo never sees or stores your OpenAI or ChatGPT login.",
+            )
+            .with_notice(
+                "These are read when Coqo's daemon starts, so a change applies once it \
                  restarts.",
             )
             .with_order(31),
@@ -149,6 +151,17 @@ mod tests {
             .unwrap();
         let keys: Vec<_> = settings.iter().map(|c| c.value.key.as_str()).collect();
         assert_eq!(keys, [COMMAND_SETTING]);
+        // The restart sentence is the section's notice, on screen; the
+        // sign-in text is its description (#1166).
+        let sections = registries
+            .contributions
+            .contributions_of::<coqo_kernel::points::SettingsSections>()
+            .unwrap();
+        let section = &sections[0].value;
+        assert!(section.notice.as_deref().unwrap().contains("restarts"));
+        let description = section.description.as_deref().unwrap();
+        assert!(description.contains("sign in there"), "{description}");
+        assert!(!description.contains("restart"), "{description}");
         assert!(settings.iter().all(|c| c.provider.as_str() == PROVIDER));
     }
 

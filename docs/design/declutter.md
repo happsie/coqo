@@ -1,0 +1,112 @@
+# Declutter: the compact layout rules
+
+After two weeks of daily use (0.5.1) the UI read as busy: stacked titles, cards inside cards, multi-line rows and explanatory text everywhere. This note is the standing rule set that fixes it. **Every UI change follows it**, and the per-surface notes in this folder describe the result.
+
+The boards are on the private design canvas, page **Declutter** (a "today" row of screenshots and a "proposed" row). Read them with the Artifact tool; the board files are `project/Next-<View>.dc.html` for Chat, Question, Skeleton, Walkthrough, Git, Inbox, PRView, Agents and Settings. The boards show the direction, not every control. Where a board and the app disagree about what exists, the app wins.
+
+## The first rule: nothing is removed
+
+Decluttering moves, shortens and folds. It never deletes.
+
+- **Every action, state and piece of information a view has today is still reachable after the change**, in the same view, in at most one more click or a hover.
+- A board that doesn't draw a control is not a request to remove it. The boards were drawn from screenshots and miss newer features.
+- Before changing a view, **list every control, state and text it shows** (read its code and its note in this folder, not only the screenshot). After the change, account for each one in the PR: unchanged, moved (where), shortened, or folded (behind what).
+- Keys, commands, palette entries, settings, protocol calls and saved layout state don't change.
+- Existing tests keep passing without being weakened. A test that asserted a text which moved into a tooltip is updated to find it there, not deleted.
+- **If the rules below can't be met without dropping something, or a feature isn't covered here, stop and ask the maintainer.** Don't guess.
+
+## Rules for every surface
+
+1. **One header row per view.** Title, the few facts that matter, and the view's actions share one row. No title above a subtitle above a toolbar. A second row is allowed only for a tab strip or a filter that doesn't fit.
+2. **One line per list row.** Name left, state and counts right, truncated with the full text in a tooltip. A second line appears only for something the user must act on (an error, a consent change, a conflict).
+3. **Explanations go into tooltips.** Descriptions, helper sentences and "what this is" text move to the tooltip of the thing they explain, or behind a small info icon when the control has no natural hover target. Text that tells the user about a problem or a risk stays on screen.
+4. **Hairlines, not nested cards.** A view is one panel. Regions inside it are divided by a 1 px `border` hairline or spacing. A card inside a panel is kept for things that float or need a decision: in-code cards, permission requests, confirmations, popups.
+5. **Quiet when fine, visible when not.** A healthy state is an icon, a dot or nothing extra. Text and colour appear when something needs the user: waiting, failed, disconnected, out of date. A zero count shows the icon without the number.
+6. **Icons for the fixed set, words for the rest.** Navigation the user sees all day (rail, sidebar pane tabs, split, bolt) is an icon with a tooltip and a count badge. Actions inside a view keep their word unless the icon is unmistakable.
+7. **Only rows that need the user carry buttons.** Other rows show their actions on hover or in a `⋯` menu. A primary action is never hover-only.
+8. **Fold, and remember.** Anything secondary (session panel, outdated threads, stashes, long option lists) folds to one line that says what is inside ("3 stashes", "8 more languages, all off"). The user's choice is saved where that view already saves its state.
+9. **Use the width.** Content fills the tab. No narrow centred column in a wide tab, except running prose (the chat transcript).
+10. **Standing rules still hold:** no key hints in UI text ([README.md](README.md)), dropdowns float over content, folds stay inline, tokens only from [tokens.md](tokens.md).
+
+Sizes: list rows 26 to 30 px, header rows 36 to 40 px, icon buttons 26 px (22 px inside a row), row text `text_sm`, meta text `text_xs`.
+
+## The frame
+
+- **Top bar: slim, about 32 px.** It keeps the command search (with its accelerator), the `TopBarStart` and `TopBarEnd` slots, the bolt and the `coqod` control. The brand ring with the workspace name goes: the sidebar already names the workspace. A window with no workspace still says so.
+- **`coqod` is a dot.** Connected: a sage dot with a tooltip, and a click opens the same menu (Restart, Stop). Connecting, not connected and stopped keep their text and their button (Retry, Start coqod).
+- **Sidebar header: two rows.** The worktree switcher has a row of its own at full width (it must not share a row with the pane tabs: mods add panes, and the row gets cramped). The pane tab strip is the row under it.
+- **Pane tabs are icons** with the title in a tooltip and a count badge (questions, changed files). A pane with no icon, such as a mod's, keeps its title. The **More** dropdown and the measured overflow stay as they are.
+- **CHATS:** one line per chat: state dot, title, short progress or state on the right. The rest is in the tooltip.
+- **Status bar:** every item stays in its slot. Each item is as short as it can be: the branch with its ahead and behind counts, agent counts only for states that have any, an icon alone for a zero count.
+- The rail, tab groups, splits, drag edges and popups don't change.
+
+## By surface
+
+Each entry lists what changes. Everything not listed stays as it is.
+
+### Chat ([chat.md](chat.md))
+- The session panel gets a one-line summary bar across the top of the chat: plan progress, criteria met, changed files with their counts, and **Review diff**. The bar opens and closes the panel; every card in the panel stays.
+- A tool call is one line (what, and its result on the right) and opens in place as today.
+- A walkthrough in the transcript is one line: title, step count, coverage, and it opens the walkthrough.
+- Uncovered hunks never get a standing banner, in the transcript or in the player. The coverage chip turns rose and opens a floating list of the uncovered hunks with the action that asks the agent to explain them.
+- The session panel starts open, as before; the summary bar's toggle and the saved choice decide after that.
+- A charge on an API key stays visible beside the context meter.
+- A permission request stays a card (it needs a decision), with the tool and target on one line, the preview, and one row of buttons.
+- Composer footer: one row. Agent, model and effort read as one compact control group; mode, walkthrough mode and skeleton mode keep their controls; context use is the ring with the numbers in its tooltip; plan and billing text move to tooltips.
+
+### Questions and in-code cards ([questions.md](questions.md))
+- The Questions pane lists one line per question: state dot, the question, `file:line` on the right. No explainer text at the top.
+- The in-code card: the question, then each option on one line (label and its one-line rationale, full text in a tooltip), then the reply field with **Later** and **Send** on the same row.
+
+### Skeleton review ([skeleton.md](skeleton.md)) and diff review ([diff.md](diff.md))
+- One header row: title, file and change counts, the layout toggle, the view's actions.
+- The header steps through files ("2 of 4", previous, next), so the diff can have the full width.
+- The file list is a flat one-line list (state letter, name, counts, seen mark). **The git diff (working tree or staged) has no file list and no fold strip for one, whoever opens it**: the Git pane beside it is the file list, and the header's stepper moves between files. Anything the list offered there that the Git pane's rows and the header don't (a seen mark, per-file counts) moves to one of those two; if something has no home, ask the maintainer. Everywhere else (a pull request's Files tab, a skeleton, a chat's Review diff) the list stays and starts as it does today.
+- One action bar. It names what blocks approval and nothing else.
+
+### Walkthrough ([walkthrough.md](walkthrough.md))
+- One header row: title, progress, and coverage as a chip that turns rose when hunks are uncovered, with **Explain the rest** beside it.
+- Steps are one line each: number, title, a risk dot, a done mark.
+- The step card keeps its text and actions in a tighter layout.
+
+### Git pane ([git.md](git.md), [git-history.md](git-history.md))
+- Changed files are one line each: the stage button always visible, discard on hover and in the context menu, and the file's added and removed counts always shown.
+- Stashes fold to one line with their count.
+- The commit box keeps Draft, Commit and its menu on one row.
+
+### PR Inbox ([pr-inbox.md](pr-inbox.md))
+- One header row: the filter, the scope chips and refresh.
+- One line per pull request: unread dot, title, repository, author, checks, counts, age, and the one action that applies.
+- Rate limits and sign-in problems are an inline note under the header, not a banner.
+
+### PR view ([pr-inbox.md](pr-inbox.md))
+- One header row: `owner/repo · #n`, title, state chip, branches, checks and the tabs. It still folds in a small tab. The side by side / unified toggle stays in the diff's own header.
+- An outdated or resolved thread is one line until opened. A thread with a pending comment or an open reply field of the user's stays open, so unsent text is never hidden.
+- The review bar is one row: the pending comment count, the verdict choice and **Submit**.
+
+### Agents ([agents.md](agents.md)) and alerts ([alerts.md](alerts.md))
+- One line per agent: state dot, title, workspace, what it is doing, age. Child agents sit under their parent with a nesting guide.
+- A row that waits for the user is tinted and carries its buttons (Answer, Allow once, Deny).
+- **A click on a row opens its chat.** There is no Watch or Open chat button: the row is the button. Stop and Close show on hover or when the row is selected.
+- A filter in the header row, a segmented control: All, Needs you, Working, Done.
+- Alerts: one line per alert, with the summary in a tooltip and the action on the row.
+
+### Settings ([settings.md](settings.md))
+- The main column is **one scrolling page of every section**, in two columns in a wide tab and one in a narrow tab. The section list jumps to a section. Pages of their own (Themes, Code hosts, Language servers, Mods, Keyboard shortcuts, About) stay pages, below a divider in the list.
+- One line per setting: title left, control right, description in the title's tooltip. Reset is an undo icon, shown only when the edited file sets the value. A problem with a row's key stays under the row in rose.
+- A multi-line text setting folds to an **Edit** button that opens the field in place.
+- Scope bar, file path (as a button that opens the file) and file-level problems share the page's one header row. "From your user settings" and "Only in your user settings" stay on their rows.
+- A section's own notice that the user needs (for example that a change applies when `coqod` restarts) stays as a short note in the section's header.
+- The pages of their own follow the rules above: one line per mod, server or shortcut, with detail on hover and a second line only for a problem.
+
+## Keeping the branch current
+
+While this work is on the `declutter` branch, the branch is kept up to date with `main` (a merge of `origin/main`, never a rebase of the shared branch), and each task branch starts from and is rebased onto the latest `origin/declutter`.
+
+## How to apply this to a new view
+
+1. Write down the one thing the view is for. That gets the room.
+2. Give it one header row and one-line rows.
+3. Put every explanation in a tooltip and every secondary region behind a fold.
+4. Check the view at 1440 × 900 and at 900 × 600 ([workbench.md](workbench.md), "Small windows"): nothing overlaps, nothing leaves the window.
+5. Update the surface's note here and its screenshots in the same PR.

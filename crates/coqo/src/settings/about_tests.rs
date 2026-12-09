@@ -83,7 +83,7 @@ impl Ui {
 #[test]
 fn the_page_shows_versions_and_calls_out_a_mismatch() {
     let mut same = Ui::open(Some(BUILD));
-    assert!(same.shows("about-app") && same.shows("about-daemon"));
+    assert!(same.shows("about-app") && same.shows("about-copy"));
     assert!(
         same.shows("about-mark"),
         "the logo mark heads the page (#484)"

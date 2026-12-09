@@ -25,7 +25,8 @@
 //! "Open settings" in the palette and `Ctrl/Cmd+,` open the tab, or bring
 //! it forward; [`OpenSettingsAt`] opens it at a section.
 
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use coqo_protocol::methods::settings::{
@@ -36,16 +37,16 @@ use coqo_ui::{
     ActiveTokens as _,
     dock::{AnyTab, TabItem, register_tab_kind},
     gpui::{
-        AnyElement, AnyView, App, AppContext as _, Context, DragMoveEvent, Entity, FocusHandle,
-        Focusable as _, FontWeight, Global, InteractiveElement as _, IntoElement,
-        ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
-        Styled as _, Subscription, Task, WeakEntity, Window, deferred, div,
-        prelude::FluentBuilder as _, px,
+        AnyElement, AnyView, App, AppContext as _, Bounds, Context, DragMoveEvent, Entity,
+        FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement as _, IntoElement,
+        ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
+        StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
+        canvas, deferred, div, prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
     popup::popup,
     resize::{Axis, edge},
-    widgets::{Icon, TestSupportExt as _, panel, raised, tooltip},
+    widgets::{Icon, TestSupportExt as _, icon, panel, raised, tooltip},
 };
 use serde_json::Value;
 
@@ -179,6 +180,30 @@ const TEXT_MAX_ROWS: usize = 12;
 
 pub(super) const SAVE_PAUSE: std::time::Duration = std::time::Duration::from_millis(700);
 
+/// A single-line field's width (text, numbers, lists, the font family) ...
+const FIELD_WIDTH: f32 = 260.;
+/// ... which it gives up, down to this, to a narrow column's titles.
+pub(super) const FIELD_MIN: f32 = 160.;
+/// The least a row's title keeps beside its control; a longer title is
+/// truncated, and its tooltip then says it whole.
+pub(super) const TITLE_MIN: f32 = 120.;
+/// The gap between a row's title, its reset icon and its control.
+const ROW_GAP: f32 = 8.;
+/// The reset icon's size.
+const RESET_SIZE: f32 = 22.;
+/// The narrowest a column of sections may be: a row's title at its least,
+/// the reset icon and the narrowest single-line field (the widest control
+/// at its least), with their gaps.
+pub(super) const COLUMN_MIN: f32 = TITLE_MIN + ROW_GAP + RESET_SIZE + ROW_GAP + FIELD_MIN;
+/// The gap between the two columns.
+const COLUMN_GAP: f32 = 28.;
+/// The sections panel's padding.
+const PANEL_PAD: f32 = 18.;
+/// The main column's width from which the page has two columns: two of
+/// [`COLUMN_MIN`], the gap and the panel's padding (700 px; a 1440 px
+/// window's main column is about 740).
+pub(super) const TWO_COLUMNS_FROM: f32 = 2. * COLUMN_MIN + COLUMN_GAP + 2. * PANEL_PAD;
+
 /// The section order of a schema section without one.
 const DEFAULT_ORDER: i32 = 1000;
 
@@ -298,6 +323,28 @@ pub struct SettingsPage {
     families_loading: bool,
     /// The open font family dropdown.
     font_pick: Option<FontPick>,
+    /// The multi-line settings opened for editing, by key.
+    open_text: HashSet<String>,
+    /// The page's scroll, and where each section starts in it.
+    scroll: ScrollHandle,
+    /// The section the list asked to show; the page scrolls to it once it is
+    /// laid out (a section's `canvas` does it while painting).
+    scroll_pending: Rc<RefCell<Option<SharedString>>>,
+    /// The main column's width, measured while painting.
+    avail: Rc<Cell<f32>>,
+    /// How often a section looked for its scroll range.
+    seek_tries: Rc<Cell<u8>>,
+    /// Where each section is on screen, from the last paint (scroll-spy).
+    places: Rc<RefCell<HashMap<SharedString, Place>>>,
+    /// The section in view, as the scroll-spy last found it.
+    spied: Rc<RefCell<Option<SharedString>>>,
+    /// The section the list scrolled to, and the scroll offset that left:
+    /// it stays highlighted until the page scrolls from there.
+    held: Rc<RefCell<Option<(SharedString, Pixels)>>>,
+    /// The entry the section list highlights, as last rendered.
+    highlighted: Option<SharedString>,
+    /// The rows whose title doesn't fit beside its control, by key.
+    clipped: Rc<RefCell<HashSet<String>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -374,6 +421,16 @@ impl SettingsPage {
             families: None,
             families_loading: false,
             font_pick: None,
+            open_text: HashSet::new(),
+            scroll: ScrollHandle::new(),
+            scroll_pending: Rc::new(RefCell::new(None)),
+            avail: Rc::new(Cell::new(0.)),
+            seek_tries: Rc::new(Cell::new(0)),
+            places: Rc::new(RefCell::new(HashMap::new())),
+            spied: Rc::new(RefCell::new(None)),
+            held: Rc::new(RefCell::new(None)),
+            highlighted: None,
+            clipped: Rc::new(RefCell::new(HashSet::new())),
             _subscriptions: subscriptions,
         }
     }
@@ -387,9 +444,18 @@ impl SettingsPage {
             .or_else(|| entries.first().map(|e| e.id().clone()))
     }
 
+    /// The entry the section list highlights: the page of its own shown,
+    /// or the section in view.
+    #[cfg(test)]
+    pub(super) fn highlighted(&self) -> Option<SharedString> {
+        self.highlighted.clone()
+    }
+
     /// Show section `id`.
     pub fn select(&mut self, id: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.selected = Some(id.into());
+        let id = id.into();
+        self.selected = Some(id.clone());
+        *self.scroll_pending.borrow_mut() = Some(id);
         cx.notify();
     }
 
@@ -790,9 +856,9 @@ impl SettingsPage {
         selected: Option<&SharedString>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let t = cx.tokens();
-        let p = &t.palette;
-        let items = entries.iter().map(|entry| {
+        let item = |entry: &NavEntry, cx: &mut Context<Self>| {
+            let t = cx.tokens();
+            let p = &t.palette;
             let id = entry.id().clone();
             let on = selected == Some(&id);
             let base = div()
@@ -814,7 +880,21 @@ impl SettingsPage {
                 .test_support()
                 .child(entry.title().clone())
                 .on_click(cx.listener(move |this, _, _, cx| this.select(id.clone(), cx)))
-        });
+                .into_any_element()
+        };
+        let sections: Vec<AnyElement> = entries
+            .iter()
+            .filter(|e| matches!(e, NavEntry::Section { .. }))
+            .map(|e| item(e, cx))
+            .collect();
+        let pages: Vec<AnyElement> = entries
+            .iter()
+            .filter(|e| matches!(e, NavEntry::Page { .. }))
+            .map(|e| item(e, cx))
+            .collect();
+        let has_both = !sections.is_empty() && !pages.is_empty();
+        let t = cx.tokens();
+        let p = &t.palette;
         panel(p.panel, cx)
             .w(self.nav_width.get())
             .flex_none()
@@ -833,6 +913,7 @@ impl SettingsPage {
                     .child("Settings"),
             )
             // The sections scroll when the window is too short for them.
+            // Pages of their own come below a divider.
             .child(
                 div()
                     .id("settings-nav-list")
@@ -843,31 +924,30 @@ impl SettingsPage {
                     .min_h_0()
                     .gap(px(2.))
                     .overflow_y_scroll()
-                    .children(items),
-            )
-            .child(
-                div()
-                    .p(px(10.))
-                    .text_size(t.metrics.text_xs)
-                    .text_color(p.text_subtle.hsla())
-                    .child("Workspace overrides are stored in ")
-                    .child(
-                        div()
-                            .font_family(t.metrics.font_mono.clone())
-                            .child(".coqo/settings.toml"),
-                    ),
+                    .children(sections)
+                    .when(has_both, |d| {
+                        d.child(
+                            div()
+                                .id("settings-nav-divider")
+                                .test_support()
+                                .my(px(6.))
+                                .mx(px(10.))
+                                .h(px(1.))
+                                .flex_none()
+                                .bg(p.border.hsla()),
+                        )
+                    })
+                    .children(pages),
             )
             .into_any_element()
     }
 
+    /// The segmented User / Workspace switch.
     fn render_scope(
         &self,
         workspace: Option<&WorkspaceInfo>,
-        file: Option<&FileSettings>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let t = cx.tokens();
-        let p = &t.palette;
         let user = segment(
             "settings-scope-user".into(),
             "User".into(),
@@ -886,27 +966,15 @@ impl SettingsPage {
             self.scope == Scope::Workspace,
             cx,
         )
+        .tooltip(|_, cx| tooltip("Workspace overrides are stored in .coqo/settings.toml", cx))
         .when(workspace.is_some(), |s| {
             s.on_click(cx.listener(|this, _, _, cx| this.set_scope(Scope::Workspace, cx)))
         })
         .when(workspace.is_none(), |s| s.opacity(0.5).cursor_default())
         .test_support();
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(12.))
-            .child(segmented_on_ground(cx).child(user).child(ws))
-            .child(div().flex_1())
-            .when_some(file, |d, file| {
-                d.child(
-                    div()
-                        .text_size(t.metrics.text_xs)
-                        .text_color(p.text_subtle.hsla())
-                        .font_family(t.metrics.font_mono.clone())
-                        .child(file.path.clone()),
-                )
-            })
+        segmented_on_ground(cx)
+            .child(user)
+            .child(ws)
             .into_any_element()
     }
 
@@ -957,7 +1025,7 @@ impl SettingsPage {
         let button = div()
             .id(SharedString::from(format!("setting-{key}")))
             .test_support()
-            .w(px(260.))
+            .w_full()
             .px(px(10.))
             .py(px(5.))
             .rounded(px(9.))
@@ -989,7 +1057,14 @@ impl SettingsPage {
                 }
                 cx.notify();
             }));
-        let mut slot = div().relative().child(button);
+        // The slot is the row's flex item: it gives up width to a narrow
+        // column's title, as a text field does.
+        let mut slot = div()
+            .relative()
+            .flex_shrink(1.)
+            .w(px(FIELD_WIDTH))
+            .min_w(px(FIELD_MIN))
+            .child(button);
         if let Some(pick) = self.font_pick.as_ref().filter(|f| f.key == key) {
             let query = pick.query.read(cx).text(cx);
             let rows: Vec<AnyElement> = fonts::choices(&families, &value, &query, pick.show_all)
@@ -1160,7 +1235,11 @@ impl SettingsPage {
             .or_else(|| self.input_errors.get(&field.key).cloned());
         let key = field.key.clone();
         let wide = field.kind == FieldKind::Text;
-        let control: AnyElement = match field.kind {
+        // A multi-line setting is folded to a button; it opens in place.
+        let open_text = wide
+            && (self.open_text.contains(&field.key) || self.input_errors.contains_key(&field.key));
+        let mut control: Option<AnyElement> = None;
+        let mut control_slot: Option<AnyElement> = Some(match field.kind {
             FieldKind::Boolean => {
                 let on = current.as_bool().unwrap_or(false);
                 switch(format!("setting-{key}").into(), on, cx)
@@ -1197,19 +1276,24 @@ impl SettingsPage {
                 self.render_font_control(&key, &current, window, cx)
             }
             FieldKind::Text => {
-                let input = self.input(field, &current, window, cx);
-                let t = cx.tokens();
-                div()
-                    .id(SharedString::from(format!("setting-{key}")))
-                    .test_support()
-                    .w_full()
-                    .px(px(10.))
-                    .py(px(5.))
-                    .rounded(px(9.))
-                    .bg(t.palette.ground.hsla())
-                    .text_size(t.metrics.text_sm)
-                    .child(input)
-                    .into_any_element()
+                if open_text {
+                    let input = self.input(field, &current, window, cx);
+                    let t = cx.tokens();
+                    control = Some(
+                        div()
+                            .id(SharedString::from(format!("setting-{key}")))
+                            .test_support()
+                            .w_full()
+                            .px(px(10.))
+                            .py(px(5.))
+                            .rounded(px(9.))
+                            .bg(t.palette.ground.hsla())
+                            .text_size(t.metrics.text_sm)
+                            .child(input)
+                            .into_any_element(),
+                    );
+                }
+                self.render_edit_button(field, &current, own.is_some(), open_text, cx)
             }
             _ => {
                 let input = self.input(field, &current, window, cx);
@@ -1217,7 +1301,9 @@ impl SettingsPage {
                 div()
                     .id(SharedString::from(format!("setting-{key}")))
                     .test_support()
-                    .w(px(260.))
+                    .flex_shrink(1.)
+                    .w(px(FIELD_WIDTH))
+                    .min_w(px(FIELD_MIN))
                     .px(px(10.))
                     .py(px(5.))
                     .rounded(px(9.))
@@ -1226,50 +1312,72 @@ impl SettingsPage {
                     .child(input)
                     .into_any_element()
             }
-        };
+        });
         let t = cx.tokens();
         let p = &t.palette;
         let inherited = workspace.is_some() && own.is_none();
         let reset = own.is_some().then(|| {
             let key = field.key.clone();
+            let tip = if workspace.is_some() {
+                "Reset: remove it from this file and use your user settings"
+            } else {
+                "Reset: remove it from this file and use the default"
+            };
             div()
                 .id(SharedString::from(format!("setting-reset-{key}")))
                 .test_support()
-                .text_size(t.metrics.text_xs)
-                .text_color(p.text_subtle.hsla())
+                .flex_none()
+                .size(px(RESET_SIZE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
                 .cursor_pointer()
-                .child("Reset")
+                .hover(|s| s.bg(p.surface_selected.hsla()))
+                .tooltip(move |_, cx| tooltip(tip, cx))
+                .child(icon(Icon::Undo, px(14.), p.text_subtle.hsla()))
                 .on_click(cx.listener(move |this, _, _, cx| this.write(&key, None, cx)))
         });
         let user_only = workspace.is_some() && field.scope == FieldScope::User;
-        let mut control = Some(control);
+        // A title too long for its column is truncated; its tooltip then
+        // says it whole, before the description.
+        let clipped = self.clipped.borrow().contains(&field.key);
+        let tip = match (clipped, field.description.is_empty()) {
+            (true, true) => Some(field.title.clone()),
+            (true, false) => Some(format!("{}\n{}", field.title, field.description)),
+            (false, false) => Some(field.description.clone()),
+            (false, true) => None,
+        };
+        let measure = self.clip_canvas(&field.key, &field.title);
+        let mut title = div()
+            .id(SharedString::from(format!("setting-title-{}", field.key)))
+            .test_support()
+            .relative()
+            .truncate()
+            .text_color(p.text.hsla())
+            .child(measure)
+            .child(field.title.clone());
+        if let Some(tip) = tip {
+            title = title.tooltip(move |_, cx| tooltip(tip.clone(), cx));
+        }
         div()
             .flex()
             .flex_col()
-            .gap(px(4.))
-            .py(px(10.))
+            .gap(px(2.))
+            .py(px(4.))
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
                     .items_center()
-                    .gap(px(12.))
+                    .gap(px(ROW_GAP))
+                    .min_h(px(28.))
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(220.))
+                            .min_w(px(TITLE_MIN))
                             .flex()
                             .flex_col()
-                            .gap(px(2.))
-                            .child(div().text_color(p.text.hsla()).child(field.title.clone()))
-                            .when(!field.description.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .text_size(t.metrics.text_sm)
-                                        .text_color(p.text_muted.hsla())
-                                        .child(field.description.clone()),
-                                )
-                            })
+                            .child(title)
                             .when(inherited && !user_only, |d| {
                                 d.child(
                                     div()
@@ -1288,9 +1396,11 @@ impl SettingsPage {
                             }),
                     )
                     .children(reset)
-                    .when(!user_only && !wide, |d| d.child(control.take().unwrap())),
+                    .when(!user_only, |d| d.child(control_slot.take().unwrap())),
             )
-            .when(!user_only && wide, |d| d.child(control.take().unwrap()))
+            .when(!user_only && open_text, |d| {
+                d.child(control.take().unwrap())
+            })
             .when_some(problem, |d, problem| {
                 d.child(
                     div()
@@ -1302,26 +1412,151 @@ impl SettingsPage {
             .into_any_element()
     }
 
+    /// A multi-line setting, folded: a mark when its value is not the
+    /// default, and the button that opens its field in place.
+    fn render_edit_button(
+        &mut self,
+        field: &FieldInfo,
+        current: &Value,
+        set_here: bool,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = cx.tokens();
+        let p = &t.palette;
+        let edited = set_here || *current != field.default;
+        let key = field.key.clone();
+        let button = raised(
+            div()
+                .px(px(12.))
+                .py(px(3.))
+                .rounded(px(9.))
+                .text_size(t.metrics.text_sm)
+                .cursor_pointer()
+                .child(if open { "Done" } else { "Edit" }),
+            cx,
+        )
+        .text_color(p.text.hsla())
+        .id(SharedString::from(format!("setting-edit-{key}")))
+        .test_support()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if !this.open_text.remove(&key) {
+                this.open_text.insert(key.clone());
+            }
+            cx.notify();
+        }));
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .when(edited, |d| {
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("setting-edited-{}", field.key)))
+                        .test_support()
+                        .text_size(t.metrics.text_xs)
+                        .text_color(p.sage.hsla())
+                        .tooltip(|_, cx| tooltip("Not the default text", cx))
+                        .child("Edited"),
+                )
+            })
+            .child(button)
+            .into_any_element()
+    }
+
+    /// Finds the section in view once the sections are laid out (they
+    /// record where they are while painting, before this), and renders the
+    /// list again when it changed.
+    fn spy_canvas(&self, order: Vec<SharedString>) -> impl IntoElement + use<> {
+        let (scroll, pending, held, places, spied) = (
+            self.scroll.clone(),
+            Rc::clone(&self.scroll_pending),
+            Rc::clone(&self.held),
+            Rc::clone(&self.places),
+            Rc::clone(&self.spied),
+        );
+        canvas(
+            move |_, window, _| {
+                let offset = scroll.offset().y;
+                let asked = pending.borrow().clone();
+                let kept = held
+                    .borrow()
+                    .clone()
+                    .filter(|(_, at)| (*at - offset).abs() < px(0.5))
+                    .map(|(id, _)| id);
+                if kept.is_none() {
+                    held.borrow_mut().take();
+                }
+                let found = asked.or(kept).or_else(|| {
+                    let places = places.borrow();
+                    let sections: Vec<(SharedString, Place)> = order
+                        .iter()
+                        .filter_map(|id| places.get(id).map(|p| (id.clone(), *p)))
+                        .collect();
+                    spy(&sections, scroll.bounds().size.height / px(1.))
+                });
+                if *spied.borrow() != found {
+                    *spied.borrow_mut() = found;
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    /// Measures whether a row's title fits its slot, while painting; the
+    /// row says it whole in its tooltip when not.
+    fn clip_canvas(&self, key: &str, title: &str) -> impl IntoElement + use<> {
+        let (clipped, key, text) = (
+            Rc::clone(&self.clipped),
+            key.to_owned(),
+            SharedString::from(title.to_owned()),
+        );
+        canvas(
+            move |bounds: Bounds<Pixels>, window, _| {
+                let style = window.text_style();
+                let size = style.font_size.to_pixels(window.rem_size());
+                let run = style.to_run(text.len());
+                let need = window
+                    .text_system()
+                    .shape_line(text.clone(), size, &[run], None)
+                    .width;
+                let over = need > bounds.size.width + px(0.5);
+                let mut set = clipped.borrow_mut();
+                if over != set.contains(&key) {
+                    if over {
+                        set.insert(key.clone());
+                    } else {
+                        set.remove(&key);
+                    }
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
     fn render_section(
         &mut self,
         section: &SectionInfo,
         snapshot: &GetResult,
-        workspace: Option<&WorkspaceInfo>,
+        file: Option<&FileSettings>,
+        target: Option<&WorkspaceId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let target = match self.scope {
-            Scope::User => None,
-            Scope::Workspace => workspace.map(|w| w.id.clone()),
-        };
-        let file = match &target {
-            None => Some(snapshot.user.clone()),
-            Some(w) => snapshot.workspace(w).cloned(),
-        };
         let rows: Vec<AnyElement> = section
             .fields
             .iter()
-            .map(|f| self.render_field(f, snapshot, file.as_ref(), target.as_ref(), window, cx))
+            .map(|f| self.render_field(f, snapshot, file, target, window, cx))
             .collect();
         // Where macOS keeps notification permission, or why it shows none
         // (#1117).
@@ -1334,31 +1569,127 @@ impl SettingsPage {
         } else {
             None
         };
+        // When the list asked for this section, scroll its top to the top of
+        // the page as soon as it is laid out and the width is known.
+        let (scroll, pending, avail) = (
+            self.scroll.clone(),
+            Rc::clone(&self.scroll_pending),
+            Rc::clone(&self.avail),
+        );
+        let this_id = SharedString::from(section.id.clone());
+        let tries = Rc::clone(&self.seek_tries);
+        let (places, held) = (Rc::clone(&self.places), Rc::clone(&self.held));
+        let seek = canvas(
+            move |bounds: Bounds<Pixels>, window, _| {
+                // Where it is in the page's view, for the scroll-spy.
+                let view = scroll.bounds();
+                places.borrow_mut().insert(
+                    this_id.clone(),
+                    Place {
+                        top: (bounds.top() - view.top()) / px(1.),
+                        bottom: (bounds.bottom() - view.top()) / px(1.),
+                    },
+                );
+                if avail.get() <= 0. || pending.borrow().as_ref() != Some(&this_id) {
+                    return;
+                }
+                // The scroll's range is known after a first paint: look again
+                // a few times before giving up (a page that doesn't scroll).
+                if scroll.max_offset().y <= px(0.) && tries.get() < 5 {
+                    tries.set(tries.get() + 1);
+                    window.refresh();
+                    return;
+                }
+                tries.set(0);
+                pending.borrow_mut().take();
+                let view = scroll.bounds();
+                let at = scroll.offset();
+                let wanted = at.y - (bounds.origin.y - view.origin.y);
+                let y = wanted.clamp(-scroll.max_offset().y, px(0.));
+                scroll.set_offset(gpui::point(at.x, y));
+                // Highlighted until the page scrolls from here, even when
+                // it couldn't bring the section to the top.
+                *held.borrow_mut() = Some((this_id.clone(), y));
+                window.refresh();
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        // The description is the title's tooltip; the notice (a change that
+        // applies once the daemon restarts, say) stays on screen.
+        let tooltip_text = section
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(str::to_owned);
+        let notice = section
+            .notice
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned);
         let t = cx.tokens();
         let p = &t.palette;
-        panel(p.panel, cx)
-            .px(px(18.))
-            .py(px(18.))
-            .gap(px(4.))
+        let mut title = div()
+            .id(SharedString::from(format!(
+                "settings-section-title-{}",
+                section.id
+            )))
+            .test_support()
+            .text_size(px(15.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(p.text.hsla())
+            .child(section.title.clone());
+        if let Some(text) = tooltip_text {
+            title = title.tooltip(move |_, cx| tooltip(text.clone(), cx));
+        }
+        div()
+            .id(SharedString::from(format!(
+                "settings-section-{}",
+                section.id
+            )))
+            .test_support()
+            .relative()
+            .flex()
+            .flex_col()
+            .child(seek)
             .child(
                 div()
+                    .flex()
+                    .flex_wrap()
+                    .items_baseline()
+                    .gap_x(px(12.))
                     .pb(px(6.))
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text.hsla())
-                            .child(section.title.clone()),
-                    )
-                    .when_some(section.description.clone(), |d, desc| {
-                        d.child(div().mt(px(4.)).text_color(p.text_muted.hsla()).child(desc))
+                    .border_b_1()
+                    .border_color(p.border.hsla())
+                    .child(title)
+                    .when_some(notice, |d, notice| {
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "settings-section-note-{}",
+                                    section.id
+                                )))
+                                .test_support()
+                                // On a line of its own in a narrow column, it
+                                // wraps inside the column.
+                                .max_w_full()
+                                .text_size(t.metrics.text_xs)
+                                .text_color(p.text_subtle.hsla())
+                                .child(notice),
+                        )
                     }),
             )
             .when_some(notifications_note, |d, note| {
                 d.child(
                     div()
                         .id("settings-notifications-note")
-                        .pb(px(6.))
+                        .py(px(6.))
+                        .text_size(t.metrics.text_sm)
                         .text_color(p.sand.hsla())
                         .child(note),
                 )
@@ -1366,6 +1697,46 @@ impl SettingsPage {
             .children(rows)
             .into_any_element()
     }
+}
+
+/// Which section goes to which of `columns` columns: the next section
+/// (in the schema's order) to the shortest column, by its row count.
+pub(super) fn column_of(weights: &[usize], columns: usize) -> Vec<usize> {
+    let mut heights = vec![0usize; columns.max(1)];
+    weights
+        .iter()
+        .map(|w| {
+            let at = (0..heights.len()).min_by_key(|c| heights[*c]).unwrap_or(0);
+            heights[at] += w;
+            at
+        })
+        .collect()
+}
+
+/// Where a section is, in px from the top of the page's view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Place {
+    pub top: f32,
+    pub bottom: f32,
+}
+
+/// The scroll-spy: the section in view among `sections` (in the schema's
+/// order, with where each is), for a view `height` px tall. That is the
+/// visible section whose header is at or above the view's top and nearest
+/// it (the first such in order on a tie), else the first visible one.
+pub(super) fn spy(sections: &[(SharedString, Place)], height: f32) -> Option<SharedString> {
+    let visible = || {
+        sections
+            .iter()
+            .filter(move |(_, p)| p.bottom > 0.5 && p.top < height)
+    };
+    let mut best: Option<&(SharedString, Place)> = None;
+    for s in visible().filter(|(_, p)| p.top <= 0.5) {
+        if best.is_none_or(|b| s.1.top > b.1.top) {
+            best = Some(s);
+        }
+    }
+    best.or_else(|| visible().next()).map(|(id, _)| id.clone())
 }
 
 impl Render for SettingsPage {
@@ -1378,21 +1749,43 @@ impl Render for SettingsPage {
         if workspace.is_none() && self.scope == Scope::Workspace {
             self.scope = Scope::User;
         }
-        let nav = self.render_nav(&entries, selected.as_ref(), cx);
+        // A page of its own is highlighted while shown; with the sections,
+        // the one in view (the scroll-spy), else the one asked for.
+        let highlighted = match selected
+            .as_ref()
+            .and_then(|id| entries.iter().find(|e| e.id() == id))
+        {
+            Some(NavEntry::Page { .. }) => selected.clone(),
+            _ => self
+                .spied
+                .borrow()
+                .clone()
+                .filter(|s| {
+                    entries
+                        .iter()
+                        .any(|e| matches!(e, NavEntry::Section { .. }) && e.id() == s)
+                })
+                .or_else(|| selected.clone()),
+        };
+        self.highlighted = highlighted.clone();
+        let nav = self.render_nav(&entries, highlighted.as_ref(), cx);
         let file = snapshot.as_ref().and_then(|s| match self.scope {
             Scope::User => Some(s.user.clone()),
             Scope::Workspace => s.workspace(&workspace.as_ref()?.id).cloned(),
         });
-        let mut main: Vec<AnyElement> = Vec::new();
         let page = selected
             .as_ref()
             .and_then(|id| entries.iter().find(|e| e.id() == id).cloned());
         let is_section = matches!(page, Some(NavEntry::Section { .. }));
-        if is_section || page.is_none() {
-            main.push(self.render_scope(workspace.as_ref(), file.as_ref(), cx));
+        let all_sections = is_section || page.is_none();
+
+        // The header row: the scope bar, the file's problems and its path.
+        let mut header: Vec<AnyElement> = Vec::new();
+        if all_sections {
+            header.push(self.render_scope(workspace.as_ref(), cx));
         }
         if let Some(error) = settings.error() {
-            main.push(problem_banner(
+            header.push(problem_banner(
                 "settings-error",
                 vec![format!("Couldn't save: {error}")],
                 None,
@@ -1412,7 +1805,7 @@ impl Render for SettingsPage {
                 .collect();
             if !lines.is_empty() {
                 let broken = file.problems.iter().any(|p| p.key.is_none());
-                main.push(problem_banner(
+                header.push(problem_banner(
                     "settings-problems",
                     lines,
                     broken.then_some("Coqo keeps using the values from before the error."),
@@ -1420,22 +1813,104 @@ impl Render for SettingsPage {
                 ));
             }
         }
+        if all_sections && let Some(file) = &file {
+            let t = cx.tokens();
+            header.push(
+                div()
+                    .id("settings-file-path")
+                    .test_support()
+                    .text_size(t.metrics.text_xs)
+                    .text_color(t.palette.text_subtle.hsla())
+                    .font_family(t.metrics.font_mono.clone())
+                    .child(file.path.clone())
+                    .into_any_element(),
+            );
+        }
+        let header = (!header.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(12.))
+                .children(header)
+                .into_any_element()
+        });
+
+        let mut main: Vec<AnyElement> = Vec::new();
         match (page, &snapshot) {
-            (Some(NavEntry::Section { id, .. }), Some(snapshot)) => {
-                if let Some(section) = snapshot
-                    .sections
+            (_, Some(snapshot)) if all_sections => {
+                let target = match self.scope {
+                    Scope::User => None,
+                    Scope::Workspace => workspace.as_ref().map(|w| w.id.clone()),
+                };
+                let file = match &target {
+                    None => Some(snapshot.user.clone()),
+                    Some(w) => snapshot.workspace(w).cloned(),
+                };
+                let sections: Vec<SectionInfo> = entries
                     .iter()
-                    .find(|s| s.id.as_str() == id.as_ref())
-                {
-                    let section = section.clone();
-                    main.push(self.render_section(
-                        &section,
+                    .filter_map(|e| match e {
+                        NavEntry::Section { id, .. } => snapshot
+                            .sections
+                            .iter()
+                            .find(|s| s.id.as_str() == id.as_ref())
+                            .cloned(),
+                        NavEntry::Page { .. } => None,
+                    })
+                    .collect();
+                let columns = if self.avail.get() >= TWO_COLUMNS_FROM {
+                    2
+                } else {
+                    1
+                };
+                let weights: Vec<usize> = sections.iter().map(|s| 2 + s.fields.len()).collect();
+                let placed = column_of(&weights, columns);
+                let mut cols: Vec<Vec<AnyElement>> = (0..columns).map(|_| Vec::new()).collect();
+                for (section, at) in sections.iter().zip(placed) {
+                    let element = self.render_section(
+                        section,
                         snapshot,
-                        workspace.as_ref(),
+                        file.as_ref(),
+                        target.as_ref(),
                         window,
                         cx,
-                    ));
+                    );
+                    cols[at].push(element);
                 }
+                let spy_canvas = self.spy_canvas(
+                    sections
+                        .iter()
+                        .map(|s| SharedString::from(s.id.clone()))
+                        .collect(),
+                );
+                let p = &cx.tokens().palette;
+                main.push(
+                    panel(p.panel, cx)
+                        .id("settings-sections")
+                        .test_support()
+                        .relative()
+                        .flex_none()
+                        .px(px(PANEL_PAD))
+                        .py(px(PANEL_PAD))
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap(px(COLUMN_GAP))
+                        .children(cols.into_iter().enumerate().map(|(ix, col)| {
+                            div()
+                                .id(SharedString::from(format!("settings-column-{ix}")))
+                                .test_support()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(22.))
+                                .children(col)
+                        }))
+                        // Painted after the sections, which say where they are.
+                        .child(spy_canvas)
+                        .into_any_element(),
+                );
             }
             (Some(NavEntry::Page { id, .. }), _) => {
                 if let Some(view) = self.custom_page(&id, window, cx) {
@@ -1453,6 +1928,21 @@ impl Render for SettingsPage {
                 );
             }
         }
+        let avail = Rc::clone(&self.avail);
+        let measure = canvas(
+            move |bounds: Bounds<Pixels>, window, _| {
+                let w = bounds.size.width / px(1.);
+                if (avail.get() - w).abs() > 1. {
+                    avail.set(w);
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .left_0()
+        .top_0()
+        .size_full();
         let p = &cx.tokens().palette;
         div()
             .id("settings-page")
@@ -1479,15 +1969,28 @@ impl Render for SettingsPage {
                     )
                     .child(
                         div()
-                            .id("settings-main")
+                            .relative()
                             .flex_1()
                             .min_w(px(0.))
                             .h_full()
-                            .overflow_y_scroll()
                             .flex()
                             .flex_col()
                             .gap(px(10.))
-                            .children(main),
+                            .child(measure)
+                            .children(header)
+                            .child(
+                                div()
+                                    .id("settings-main")
+                                    .test_support()
+                                    .track_scroll(&self.scroll)
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(10.))
+                                    .children(main),
+                            ),
                     ),
             )
     }

@@ -647,6 +647,102 @@ fn the_header_and_the_step_list_fold() {
 }
 
 #[test]
+fn the_coverage_list_closes_on_esc_outside_click_and_the_chip() {
+    let provider = ScriptedProvider::new();
+    let (_tmp, project, daemon) = git_fixture(&provider);
+    let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
+    let (_, id) = published(&mut ui, &daemon, &project);
+    ui.wait_for("the row", |ui| ui.exists(("chat-walkthrough-row", 0usize)));
+    ui.click(("chat-walkthrough-row", 0usize));
+    ui.wait_for("the chip", |ui| {
+        ui.player(&id).is_some() && ui.exists("walkthrough-coverage-ask")
+    });
+    let list = |ui: &mut Ui| ui.exists("walkthrough-coverage-list");
+
+    ui.click("walkthrough-coverage");
+    ui.frame(|_, _| ());
+    assert!(list(&mut ui), "the chip opens it");
+    ui.press("escape");
+    ui.frame(|_, _| ());
+    assert!(!list(&mut ui), "Esc closes it");
+
+    ui.click("walkthrough-coverage");
+    ui.frame(|_, _| ());
+    assert!(list(&mut ui));
+    ui.click("walkthrough-coverage");
+    ui.frame(|_, _| ());
+    assert!(!list(&mut ui), "the chip closes it and does not reopen it");
+
+    ui.click("walkthrough-coverage");
+    ui.frame(|_, _| ());
+    assert!(list(&mut ui));
+    ui.click("walkthrough-steps");
+    ui.frame(|_, _| ());
+    assert!(!list(&mut ui), "a click outside closes it");
+    drop(ui);
+    drop(daemon);
+}
+
+#[test]
+fn the_summary_is_folded_by_default_and_the_choice_is_kept() {
+    let provider = ScriptedProvider::new();
+    let (_tmp, project, daemon) = agent_fixture(&provider);
+    let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
+    let (_, id) = published(&mut ui, &daemon, &project);
+    ui.wait_for("the row", |ui| ui.exists(("chat-walkthrough-row", 0usize)));
+    ui.click(("chat-walkthrough-row", 0usize));
+    ui.wait_for("the player", |ui| ui.exists("walkthrough-steps"));
+    assert!(ui.player(&id).is_some());
+    assert!(ui.exists("walkthrough-summary-toggle"));
+    assert!(!ui.exists("walkthrough-summary"), "folded by default");
+    ui.click("walkthrough-summary-toggle");
+    ui.frame(|_, _| ());
+    assert!(ui.exists("walkthrough-summary"));
+    // The header's own fold hides it, and unfolding brings it back as chosen.
+    ui.click("walkthrough-header-fold");
+    ui.frame(|_, _| ());
+    assert!(!ui.exists("walkthrough-summary"));
+    assert!(!ui.exists("walkthrough-summary-toggle"));
+    ui.click("walkthrough-header-fold");
+    ui.frame(|_, _| ());
+    assert!(ui.exists("walkthrough-summary"), "the choice is kept");
+    ui.click("walkthrough-summary-toggle");
+    ui.frame(|_, _| ());
+    assert!(!ui.exists("walkthrough-summary"));
+    drop(ui);
+    drop(daemon);
+}
+
+#[test]
+fn steps_are_one_line_with_a_risk_dot_and_the_header_is_one_row() {
+    let provider = ScriptedProvider::new();
+    let (_tmp, project, daemon) = agent_fixture(&provider);
+    let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
+    let (_, id) = published(&mut ui, &daemon, &project);
+    ui.wait_for("the row", |ui| ui.exists(("chat-walkthrough-row", 0usize)));
+    ui.click(("chat-walkthrough-row", 0usize));
+    ui.wait_for("the player", |ui| ui.exists("walkthrough-steps"));
+    assert!(ui.player(&id).is_some());
+    ui.frame(|window, _| {
+        for ix in 0..3usize {
+            let row = window.find(("walkthrough-step", ix)).bounds();
+            assert!(row.size.height <= px(30.), "step {ix} is one line: {row:?}");
+        }
+        // Steps 1 and 2 carry a medium and a high risk: a dot each.
+        assert!(window.try_find(("walkthrough-step-risk", 0usize)).is_some());
+        assert!(window.try_find(("walkthrough-step-risk", 1usize)).is_some());
+        // The title, the storage chip and the progress share one row.
+        let title = window.find("walkthrough-title").bounds();
+        let storage = window.find("walkthrough-storage").bounds();
+        let progress = window.find("walkthrough-progress").bounds();
+        assert!(title.top() < storage.bottom() && storage.top() < title.bottom());
+        assert!(title.top() < progress.bottom() && progress.top() < title.bottom());
+    });
+    drop(ui);
+    drop(daemon);
+}
+
+#[test]
 fn publishing_again_refreshes_the_open_player_and_updates_the_card() {
     let provider = ScriptedProvider::new();
     let (_tmp, project, daemon) = agent_fixture(&provider);
@@ -786,10 +882,16 @@ fn the_player_shows_the_coverage_banner_with_links_and_the_ask_button() {
 
     // Board 3's banner under the header: the counts, each uncovered hunk
     // and the ask button.
-    ui.wait_for("the banner", |ui| {
-        ui.exists("walkthrough-coverage") && ui.exists(("walkthrough-coverage-hunk", 1usize))
+    // The header's chip and "Explain the rest" are there; the hunks are one
+    // click away, in a list that hangs under the chip.
+    ui.wait_for("the chip", |ui| {
+        ui.exists("walkthrough-coverage") && ui.exists("walkthrough-coverage-ask")
     });
-    assert!(ui.exists("walkthrough-coverage-ask"));
+    assert!(!ui.exists(("walkthrough-coverage-hunk", 0usize)));
+    ui.click("walkthrough-coverage");
+    ui.wait_for("the list", |ui| {
+        ui.exists(("walkthrough-coverage-hunk", 1usize))
+    });
     assert!(!ui.exists(("walkthrough-coverage-hunk", 2usize)));
     let paths: Vec<String> = ui.cx.read(|cx| {
         let c = player
@@ -838,6 +940,10 @@ fn the_player_shows_the_coverage_banner_with_links_and_the_ask_button() {
                 .diff()
                 .is_some_and(|(v, _)| !v.read(cx).files().is_empty())
         })
+    });
+    ui.click("walkthrough-coverage");
+    ui.wait_for("the list", |ui| {
+        ui.exists(("walkthrough-coverage-hunk", 1usize))
     });
     ui.click(link("README.md"));
     ui.wait_for("the hunk in the diff", |ui| {
@@ -997,6 +1103,10 @@ fn diff_mode_shows_the_walkthroughs_change_with_step_markers() {
     ui.wait_for("step 1", |ui| {
         ui.overlay(&player, "src/discount.rs") == Some(OverlayAnchor::Marker(marker(0, 0)))
     });
+    // The summary starts folded behind the header's toggle.
+    assert!(!ui.exists("walkthrough-summary"));
+    ui.click("walkthrough-summary-toggle");
+    ui.frame(|_, _| ());
     assert!(ui.exists("walkthrough-summary"));
 
     // The diff: the scope's change, with the steps' markers and the popover

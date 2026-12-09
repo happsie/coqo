@@ -45,14 +45,14 @@ In the Settings tab's section list after Appearance (order 12), from the Appeara
 
 One `panel` card, 18 px padding, 12 px gap, scrolling. From the top:
 
-1. **Title**: "Themes", 16 px semibold, and under it, in `text_muted`: "A theme is one file. Make your own, or share one on GitHub."
+1. **Title**: "Themes", 16 px semibold; its tooltip: "A theme is one file. Make your own, or share one on GitHub."
 2. **Problem banner**, only while there is something to say. It has the settings page's banner style (rose at 14 % on `surface`, 35 % rose hairline, radius 12, 14 × 10 px padding), one line each:
    - "There is no theme `x` in the themes folder, so Coqo uses System."
    - "`broken.toml`: not a theme file: …" for each file that isn't TOML or has a reserved name.
    - Why the last action failed (a write or a delete).
-3. **Rows**, 2 px apart: System, Zen dark, Zen light, then the user's themes by name. Each row is 10 × 8 px padding, radius 12, 12 px gap:
+3. **Rows**, 2 px apart: System, Zen dark, Zen light, then the user's themes by name. One line each, 10 × 5 px padding, radius 12, 12 px gap:
    - **Preview**: 56 × 34, radius 8, a `border_strong` hairline, filled with the theme's own `panel`. Inside, 6 px in, a 26 × 4 bar in its `text` and four 7 px dots in its `sage`, `blue`, `lavender` and `sand`. System's preview is half zen dark's panel and half zen light's.
-   - **Name** in `text`, semibold when chosen. Under it, in `text_xs` `text_subtle`: "Shipped · dark", "Custom · light · by Ana". System's line is "Zen dark or zen light, following your operating system".
+   - **Name** in `text`, semibold when chosen. Its tooltip says what kind of theme it is: "Shipped · dark", "Custom · light · by Ana". System's is "Zen dark or zen light, following your operating system".
    - **"n problems"** in `text_xs` `rose`, when the file has problems. Its tooltip lists them.
    - **Edit** (the user's own themes) or **Duplicate** (shipped themes, and themes installed from a URL, which aren't edited in place), in `text_xs` `text_muted` with a `surface_strong` hover. Edit opens the editor; Duplicate copies the theme to "<name> copy" and opens the editor on the copy.
    - **Delete** in `text_xs` `text_subtle`, on the user's themes only. The first click turns it into "Delete?" in `rose`, and a second click deletes the file. Deleting the theme in use goes back to System.

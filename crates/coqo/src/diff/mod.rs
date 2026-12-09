@@ -54,11 +54,11 @@ use coqo_ui::{
         LineTint, Patch, Slot,
     },
     gpui::{
-        AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, ElementId, EventEmitter,
-        FocusHandle, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-        Render, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _,
-        Styled as _, Subscription, Task, UniformListScrollHandle, WeakEntity, Window,
-        base::ObservedElement, div, px, uniform_list,
+        AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, ElementId, Entity,
+        EventEmitter, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+        ParentElement as _, Pixels, Render, ScrollStrategy, SharedString, Stateful,
+        StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
+        WeakEntity, Window, base::ObservedElement, div, px, uniform_list,
     },
     resize::{Axis, edge},
     widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, raised, section_label},
@@ -299,6 +299,13 @@ pub struct DiffView {
     files_width: PanelSize,
     /// Whether the files list is folded away (#769).
     files_fold: SharedCollapse,
+    /// Whether the view has a file list at all. A git diff opened from the
+    /// Git pane has none: the pane beside it is the list (#1170).
+    file_list: bool,
+    /// Whether the view draws its own header row. An owner with a header of
+    /// its own (the skeleton review) draws [`stepper`] and [`mode_toggle`]
+    /// in it instead.
+    own_header: bool,
     selected: Option<String>,
     /// The path and hash installed in the viewer.
     shown: Option<(String, String)>,
@@ -422,6 +429,8 @@ impl DiffView {
             file_scroll: UniformListScrollHandle::new(),
             files_width: PanelSize::load(&viewed::FILES_WIDTH, window, cx),
             files_fold: SharedCollapse::default(),
+            file_list: true,
+            own_header: true,
             selected: select,
             shown: None,
             shown_lines: anchor::SideLines::default(),
@@ -511,6 +520,61 @@ impl DiffView {
     pub fn add_overlay(&mut self, overlay: Rc<dyn DiffOverlay>, cx: &mut Context<Self>) {
         self.overlays.push(overlay);
         cx.notify();
+    }
+
+    /// Show the file list, or leave it out (#1170). Without it the view has
+    /// no fold strip and no drag edge either; the header's [`stepper`]
+    /// moves between files, and the shown file's header carries its
+    /// "viewed" mark and badges. The caller that has a list of its own
+    /// beside the view (the Git pane) turns it off; the default is on.
+    pub fn set_file_list(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.file_list != shown {
+            self.file_list = shown;
+            cx.notify();
+        }
+    }
+
+    /// Whether the view shows its file list.
+    #[cfg(test)]
+    pub fn has_file_list(&self) -> bool {
+        self.file_list
+    }
+
+    /// Draw the header row, or leave it to an owner that has one (the
+    /// skeleton review puts [`stepper`] and [`mode_toggle`] in its own).
+    pub fn set_own_header(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.own_header != shown {
+            self.own_header = shown;
+            cx.notify();
+        }
+    }
+
+    /// The shown file's place in the list, from 1, and how many files.
+    pub fn position(&self) -> (Option<usize>, usize) {
+        let at = self
+            .selected
+            .as_ref()
+            .and_then(|p| self.files.iter().position(|f| &f.path == p))
+            .map(|i| i + 1);
+        (at, self.files.len())
+    }
+
+    /// Files, added and deleted lines over the whole diff.
+    pub fn totals(&self) -> (usize, u32, u32) {
+        let (adds, dels) = self
+            .files
+            .iter()
+            .fold((0, 0), |(a, d), f| (a + f.additions, d + f.deletions));
+        (self.files.len(), adds, dels)
+    }
+
+    /// The overlays' badges for `path` ("1 pending"), as the file list
+    /// shows them: for a list drawn elsewhere (the Git pane's rows).
+    pub fn file_badges(&self, path: &str, cx: &App) -> Vec<AnyElement> {
+        self.overlays
+            .iter()
+            .filter_map(|o| o.file_badge(path, cx))
+            .collect()
     }
 
     /// Reload the file list and every file.
@@ -1309,6 +1373,9 @@ impl DiffView {
             .into_any_element()
     }
 
+    /// The header row (#1170): the title, the facts (`head vs base · N
+    /// files · +a −d`, and the overlays' phrases), the file stepper, the
+    /// layout toggle and the overlays' actions, on one line.
     fn render_header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let extra: Vec<AnyElement> = self
             .overlays
@@ -1317,90 +1384,82 @@ impl DiffView {
             .collect();
         let summaries: Vec<SharedString> =
             self.overlays.iter().filter_map(|o| o.summary(cx)).collect();
+        let view = cx.entity().downgrade();
+        let stepper = stepper_of(self, view.clone(), cx);
+        let toggle = mode_toggle_of(self, view, cx);
         let t = cx.tokens();
         let (p, m) = (&t.palette, &t.metrics);
-        let (adds, dels) = self
-            .files
-            .iter()
-            .fold((0, 0), |(a, d), f| (a + f.additions, d + f.deletions));
-        let n = self.files.len();
-        let mode = self.viewer.mode(cx);
-        let segment = |id: &'static str, label: &'static str, this_mode: DiffMode| {
-            let base = div()
-                .px_3()
-                .py(px(6.))
-                .rounded(px(9.))
-                .text_size(px(12.))
-                .cursor_pointer();
-            let base = if mode == this_mode {
-                raised(base, cx).text_color(p.text.hsla())
-            } else {
-                base.border_1()
-                    .border_color(coqo_ui::gpui::transparent_black())
-                    .text_color(p.text_muted.hsla())
-            };
-            base.id(id)
-                .test_support()
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_mode(this_mode, cx)))
-        };
+        let (n, adds, dels) = self.totals();
+        let facts = format!(
+            "{} vs {} · {n} {} ·",
+            self.source.head_label(),
+            self.source.base_label(),
+            if n == 1 { "file" } else { "files" }
+        );
         div()
+            .id("diff-header")
+            .test_support()
             .flex()
             .flex_none()
+            // What doesn't fit wraps, rather than leave the view.
+            .flex_wrap()
             .items_center()
-            .gap_3()
-            .px_4()
-            .py_3()
-            .rounded(m.radius_panel)
-            .bg(p.panel_raised.hsla())
+            .gap_x_3()
+            .gap_y_1()
+            .min_h(px(40.))
+            .px_3()
+            .py(px(6.))
+            .border_b_1()
+            .border_color(p.border.hsla())
             .child(
                 div()
+                    .min_w_0()
+                    .max_w(px(320.))
+                    .text_size(m.text_md)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text.hsla())
+                    .truncate()
+                    .child(self.source.title()),
+            )
+            .child(
+                div()
+                    .id("diff-summary")
+                    .test_support()
                     .flex_1()
                     .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(m.text_xs)
+                    .text_color(p.text_muted.hsla())
+                    .child(div().flex_none().child(facts))
                     .child(
                         div()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text.hsla())
-                            .truncate()
-                            .child(self.source.title()),
+                            .flex_none()
+                            .text_color(p.green.hsla())
+                            .child(format!("+{adds}")),
                     )
                     .child(
                         div()
-                            .id("diff-summary")
+                            .flex_none()
+                            .text_color(p.rose.hsla())
+                            .child(format!("−{dels}")),
+                    )
+                    .children(summaries.into_iter().enumerate().map(|(i, s)| {
+                        let tip = s.clone();
+                        div()
+                            .id(("diff-summary-extra", i))
                             .test_support()
-                            .mt(px(2.))
-                            .flex()
-                            .gap(px(4.))
-                            .text_size(px(12.))
-                            .text_color(p.text_muted.hsla())
-                            .child(format!(
-                                "{} vs {} · {n} {} ·",
-                                self.source.head_label(),
-                                self.source.base_label(),
-                                if n == 1 { "file" } else { "files" }
-                            ))
-                            .child(div().text_color(p.green.hsla()).child(format!("+{adds}")))
-                            .child(div().text_color(p.rose.hsla()).child(format!("−{dels}")))
-                            .children(summaries.into_iter().enumerate().map(|(i, s)| {
-                                div()
-                                    .id(("diff-summary-extra", i))
-                                    .test_support()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(format!("· {s}"))
-                            })),
-                    ),
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("· {s}"))
+                            .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
+                    })),
             )
-            .child(
-                div()
-                    .flex()
-                    .p(px(3.))
-                    .rounded(px(12.))
-                    .bg(p.ground.hsla())
-                    .child(segment("diff-mode-split", "Side by side", DiffMode::Split))
-                    .child(segment("diff-mode-unified", "Unified", DiffMode::Unified)),
-            )
+            .child(stepper)
+            .child(toggle)
             .children(extra)
     }
 
@@ -1411,7 +1470,6 @@ impl DiffView {
         let f = &self.files[i];
         let selected = self.selected.as_deref() == Some(f.path.as_str());
         let is_viewed = self.file_viewed(f);
-        let name = f.path.rsplit('/').next().unwrap_or(&f.path);
         let label = self.labels.get(i).cloned().unwrap_or_default();
         let badges: Vec<AnyElement> = self
             .overlays
@@ -1428,60 +1486,30 @@ impl DiffView {
             FileChange::TypeChanged => p.lavender,
             _ => p.sand,
         };
-        let checkbox = div()
-            .id(("diff-viewed", i))
-            .test_support()
-            .size(px(16.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(5.))
-            .cursor_pointer()
-            .map(|d| {
-                if is_viewed {
-                    d.bg(p.sage.hsla())
-                        .child(icon(Icon::Check, px(12.), p.ground.hsla()))
-                } else {
-                    d.border_1().border_color(p.border_strong.hsla())
-                }
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
+        let checkbox = viewed_box(("diff-viewed", i), is_viewed, cx).on_click(cx.listener(
+            move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.toggle_viewed(&toggle_path, cx);
-            }));
-        let stats = if f.binary {
-            div().text_color(p.text_subtle.hsla()).child("binary")
-        } else {
-            div()
-                .flex()
-                .gap(px(4.))
-                .when(f.additions > 0, |d| {
-                    d.child(
-                        div()
-                            .text_color(p.green.hsla())
-                            .child(format!("+{}", f.additions)),
-                    )
-                })
-                .when(f.deletions > 0, |d| {
-                    d.child(
-                        div()
-                            .text_color(p.rose.hsla())
-                            .child(format!("−{}", f.deletions)),
-                    )
-                })
+            },
+        ));
+        let full = match &f.orig_path {
+            Some(orig) => format!("{orig} → {}", f.path),
+            None => f.path.clone(),
         };
+        // One line (#1170): the change letter, the name, the overlays'
+        // badges, the counts and the viewed mark; the path in the tooltip.
         div()
             .id(("diff-file", i))
             .test_support()
+            .w_full()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(10.))
-            .px(px(10.))
-            .py(px(8.))
-            .rounded(px(11.))
-            .text_size(px(13.))
+            .gap(px(8.))
+            .h(px(28.))
+            .px(px(8.))
+            .rounded(px(8.))
+            .text_size(m.text_sm)
             .cursor_pointer()
             .map(|d| {
                 if selected {
@@ -1494,8 +1522,16 @@ impl DiffView {
                         .hover(|d| d.bg(p.surface.hsla()))
                 }
             })
-            .child(checkbox)
-            .child(glyph::render(name, cx))
+            .tooltip(move |_, cx| coqo_ui::widgets::tooltip(full.clone(), cx))
+            .child(
+                div()
+                    .w(px(10.))
+                    .flex_none()
+                    .font_family(m.font_mono.clone())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(letter_color.hsla())
+                    .child(letter.to_string()),
+            )
             .child(
                 div()
                     .flex_1()
@@ -1516,18 +1552,11 @@ impl DiffView {
                     .flex_none()
                     .items_center()
                     .gap(px(6.))
-                    .text_size(px(11.))
+                    .text_size(m.text_xs)
                     .children(badges)
-                    .child(stats)
-                    .child(
-                        div()
-                            .w(px(10.))
-                            .font_family(m.font_mono.clone())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(letter_color.hsla())
-                            .child(letter.to_string()),
-                    ),
+                    .child(file_stats(f, cx)),
             )
+            .child(checkbox)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select_file(&path, cx);
                 window.focus(&this.viewer.focus_handle(cx), cx);
@@ -1557,8 +1586,8 @@ impl DiffView {
             .items_center()
             .gap(px(8.))
             .p(px(6.))
-            .rounded(m.radius_panel)
-            .bg(p.panel_raised.hsla())
+            .border_r_1()
+            .border_color(p.border.hsla())
             .child(collapse::toggle(
                 "diff-files-unfold",
                 Fold::Side,
@@ -1592,16 +1621,17 @@ impl DiffView {
             .flex_shrink_1()
             .flex()
             .flex_col()
-            .gap(px(4.))
-            .p_3()
-            .rounded(m.radius_panel)
-            .bg(p.panel_raised.hsla())
+            .gap(px(2.))
+            .p_2()
+            .border_r_1()
+            .border_color(p.border.hsla())
             .child(
                 div()
                     .flex()
                     .justify_between()
                     .items_center()
-                    .pr_2()
+                    .h(px(26.))
+                    .pr_1()
                     .child(section_label("Files", cx))
                     .child(
                         div()
@@ -1742,14 +1772,39 @@ impl DiffView {
                 .zip(self.file_diff(&f.path))
                 .map(|(r, d)| patch::selection(d, r))
                 .filter(|s| !s.removed.is_empty() || !s.added.is_empty());
+            // Without a file list, its viewed mark and its badges come here
+            // (#1170).
+            let listless = (!self.file_list).then(|| {
+                let ix = self
+                    .files
+                    .iter()
+                    .position(|g| g.path == f.path)
+                    .unwrap_or(0);
+                let path = f.path.clone();
+                let word = self.source.viewed_word();
+                let tip: SharedString = if self.file_viewed(f) {
+                    format!("Marked {word}").into()
+                } else {
+                    format!("Mark {word}").into()
+                };
+                viewed_box(("diff-viewed", ix), self.file_viewed(f), cx)
+                    .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_viewed(&path, cx)))
+            });
+            let badges = if self.file_list {
+                Vec::new()
+            } else {
+                self.file_badges(&f.path, cx)
+            };
             div()
                 .flex()
                 .flex_none()
                 .items_center()
                 .gap(px(10.))
                 .px_4()
-                .py_3()
+                .py_2()
                 .text_size(m.text_md)
+                .children(listless)
                 .child(glyph::render(name, cx))
                 .child(
                     div()
@@ -1783,6 +1838,17 @@ impl DiffView {
                                 .child(format!("−{}", f.deletions)),
                         ),
                 )
+                .when(!badges.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(m.text_xs)
+                            .children(badges),
+                    )
+                })
                 .child(div().flex_1())
                 .children(actions)
                 .children(
@@ -1904,12 +1970,22 @@ impl DiffView {
                 .child(hints.join(" · "))
                 .child(div().flex_1().h(px(1.)).bg(p.surface.hsla()))
         });
+        // Without a file list, the overlays' notes under it go under the
+        // body (#1170).
+        let notes: Vec<AnyElement> = if self.file_list {
+            Vec::new()
+        } else {
+            self.overlays
+                .iter()
+                .filter_map(|o| o.files_note(cx))
+                .collect()
+        };
+        let has_notes = !notes.is_empty();
         div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
-            .rounded(m.radius_panel)
             .bg(p.panel.hsla())
             .overflow_hidden()
             .children(header)
@@ -1925,7 +2001,7 @@ impl DiffView {
                     .flex_1()
                     .min_h_0()
                     .mx_3()
-                    .when(hint.is_none(), |d| d.mb_3())
+                    .when(hint.is_none() && !has_notes, |d| d.mb_3())
                     .flex()
                     .flex_col()
                     .rounded(px(14.))
@@ -1935,6 +2011,18 @@ impl DiffView {
                     .child(body),
             )
             .children(hint)
+            .when(has_notes, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .flex_col()
+                        .gap(px(6.))
+                        .mx_3()
+                        .mb_3()
+                        .children(notes),
+                )
+            })
             .into_any_element()
     }
 
@@ -2080,6 +2168,193 @@ fn stage_button(
         .into_any_element()
 }
 
+/// A file's "viewed" mark: a 16 px box, or a `sage` one with a check once
+/// viewed. The caller adds the click. The file list, the shown file's header
+/// in a view without a list, and the Git pane's rows (#1170) use it.
+pub fn viewed_box(
+    id: impl Into<ElementId>,
+    viewed: bool,
+    cx: &App,
+) -> ObservedElement<Stateful<Div>> {
+    let p = &cx.tokens().palette;
+    div()
+        .id(id)
+        .test_support()
+        .size(px(16.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .cursor_pointer()
+        .map(|d| {
+            if viewed {
+                d.bg(p.sage.hsla())
+                    .child(icon(Icon::Check, px(12.), p.ground.hsla()))
+            } else {
+                d.border_1().border_color(p.border_strong.hsla())
+            }
+        })
+}
+
+/// A file's counts: `+a` in `green` and `−d` in `rose` (only those that
+/// aren't zero), or "binary".
+pub fn file_stats(f: &SourceFile, cx: &App) -> Div {
+    stats(f.additions, f.deletions, f.binary, cx)
+}
+
+/// [`file_stats`] from the numbers.
+pub fn stats(additions: u32, deletions: u32, binary: bool, cx: &App) -> Div {
+    let p = &cx.tokens().palette;
+    if binary {
+        return div().text_color(p.text_subtle.hsla()).child("binary");
+    }
+    div()
+        .flex()
+        .flex_none()
+        .gap(px(4.))
+        .when(additions > 0, |d| {
+            d.child(
+                div()
+                    .text_color(p.green.hsla())
+                    .child(format!("+{additions}")),
+            )
+        })
+        .when(deletions > 0, |d| {
+            d.child(
+                div()
+                    .text_color(p.rose.hsla())
+                    .child(format!("−{deletions}")),
+            )
+        })
+}
+
+/// The header's file stepper (#1170): previous, "2 of 4", next. It moves
+/// between files as `Shift J` / `Shift K` do; the tooltip of the position
+/// says how many files are viewed.
+pub fn stepper(view: &Entity<DiffView>, cx: &App) -> AnyElement {
+    stepper_of(view.read(cx), view.downgrade(), cx)
+}
+
+fn stepper_of(v: &DiffView, view: WeakEntity<DiffView>, cx: &App) -> AnyElement {
+    let (at, total) = v.position();
+    let (viewed, _) = v.viewed_count();
+    let word = v.source.viewed_word();
+    let t = cx.tokens();
+    let (p, m) = (&t.palette, &t.metrics);
+    let arrow = |id: &'static str, glyph: Icon, enabled: bool, tip: &'static str, by: isize| {
+        let view = view.clone();
+        div()
+            .id(id)
+            .test_support()
+            .size(px(26.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(m.radius_control)
+            .child(icon(
+                glyph,
+                px(14.),
+                if enabled {
+                    p.text_muted.hsla()
+                } else {
+                    p.text_subtle.hsla()
+                },
+            ))
+            .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip, cx))
+            .when(!enabled, |d| d.opacity(0.5))
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(p.surface_strong.hsla()))
+                    .on_click(move |_, _, cx| {
+                        view.update(cx, |v, cx| v.step_file(by, cx)).ok();
+                    })
+            })
+    };
+    let first = at.is_none_or(|a| a <= 1);
+    let last = at.is_none_or(|a| a >= total);
+    let tip: SharedString = format!("{viewed} of {total} {word}").into();
+    div()
+        .id("diff-stepper")
+        .test_support()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(2.))
+        .child(arrow(
+            "diff-step-previous",
+            Icon::ChevronLeft,
+            !first,
+            "Previous file",
+            -1,
+        ))
+        .child(
+            div()
+                .id("diff-step-position")
+                .test_support()
+                .px(px(4.))
+                .text_size(m.text_xs)
+                .text_color(p.text_muted.hsla())
+                .whitespace_nowrap()
+                .child(match at {
+                    Some(at) => format!("{at} of {total}"),
+                    None => format!("{total} {}", if total == 1 { "file" } else { "files" }),
+                })
+                .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx)),
+        )
+        .child(arrow(
+            "diff-step-next",
+            Icon::ChevronRight,
+            !last,
+            "Next file",
+            1,
+        ))
+        .into_any_element()
+}
+
+/// The layout toggle: a segmented control, "Side by side" | "Unified".
+pub fn mode_toggle(view: &Entity<DiffView>, cx: &App) -> AnyElement {
+    mode_toggle_of(view.read(cx), view.downgrade(), cx)
+}
+
+fn mode_toggle_of(v: &DiffView, view: WeakEntity<DiffView>, cx: &App) -> AnyElement {
+    let mode = v.viewer.mode(cx);
+    let p = &cx.tokens().palette;
+    let segment = |id: &'static str, label: &'static str, this_mode: DiffMode| {
+        let view = view.clone();
+        let base = div()
+            .px(px(10.))
+            .py(px(4.))
+            .rounded(px(8.))
+            .text_size(px(12.))
+            .cursor_pointer();
+        let base = if mode == this_mode {
+            raised(base, cx).text_color(p.text.hsla())
+        } else {
+            base.border_1()
+                .border_color(coqo_ui::gpui::transparent_black())
+                .text_color(p.text_muted.hsla())
+        };
+        base.id(id)
+            .test_support()
+            .whitespace_nowrap()
+            .child(label)
+            .on_click(move |_, _, cx| {
+                view.update(cx, |v, cx| v.set_mode(this_mode, cx)).ok();
+            })
+    };
+    div()
+        .flex()
+        .flex_none()
+        .p(px(2.))
+        .rounded(px(10.))
+        .bg(p.ground.hsla())
+        .child(segment("diff-mode-split", "Side by side", DiffMode::Split))
+        .child(segment("diff-mode-unified", "Unified", DiffMode::Unified))
+        .into_any_element()
+}
+
 impl Render for DiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let path = self.selected.clone();
@@ -2107,9 +2382,8 @@ impl Render for DiffView {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(10.))
-            .p(px(10.))
-            .child(self.render_header(window, cx))
+            .bg(cx.tokens().palette.panel.hsla())
+            .when(self.own_header, |d| d.child(self.render_header(window, cx)))
             .child(
                 div()
                     .flex_1()
@@ -2119,10 +2393,11 @@ impl Render for DiffView {
                         |this, e: &DragMoveEvent<DraggedFilesEdge>, _, cx| this.resize_files(e, cx),
                     ))
                     .map(|row| {
+                        if !self.file_list {
+                            return row;
+                        }
                         if self.files_fold.get().collapsed() {
-                            return row
-                                .child(self.render_folded_files(cx))
-                                .child(div().w(px(10.)).flex_none());
+                            return row.child(self.render_folded_files(cx));
                         }
                         row.child(self.render_files(cx)).child(
                             edge(

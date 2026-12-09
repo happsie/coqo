@@ -46,8 +46,8 @@ use coqo_ui::{
     resize::{Axis, edge},
     slots::{PaneBuilder, SidebarPanes, Slot, Slots},
     widgets::{
-        FluentBuilder as _, Icon, TestSupportExt as _, icon, kbd, logo_mark, panel, primary,
-        primary_text, tab_frame, tooltip,
+        FluentBuilder as _, Icon, TestSupportExt as _, icon, kbd, panel, primary, primary_text,
+        tab_frame, tooltip,
     },
 };
 
@@ -109,6 +109,8 @@ fn chats_height(stored: f32) -> Pixels {
 const SIDEBAR_AUTO_MAX: Pixels = px(340.);
 /// The sidebar tabs' side padding.
 const SIDEBAR_TAB_PAD: f32 = 8.;
+/// The size of a sidebar tab's icon.
+const SIDEBAR_TAB_ICON: f32 = 14.;
 /// Below this window width the sidebar folds on its own (#769).
 pub const SIDEBAR_FOLD_BELOW: Pixels = px(1100.);
 /// The close button's width and the gap before it, in the tab strip.
@@ -992,13 +994,9 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let workspace_name: Option<SharedString> = self
-            .workspaces
-            .read(cx)
-            .current()
-            .map(|c| c.name.clone().into());
+        let has_workspace = self.workspaces.read(cx).current().is_some();
         let palette = self.palette.as_ref().map(|(palette, _)| palette.clone());
-        let top = top_bar(workspace_name, palette, window, cx);
+        let top = top_bar(has_workspace, palette, window, cx);
         self.sidebar_fold
             .fit(window.viewport_size().width < SIDEBAR_FOLD_BELOW);
         let folded = self.sidebar_fold.collapsed();
@@ -1327,9 +1325,12 @@ impl Shell {
         let active_ix = active
             .as_ref()
             .and_then(|id| panes.iter().position(|p| &p.id == id));
+        // With a workspace open the header row holds the close button;
+        // without one, it ends the strip.
+        let header_shown = self.workspaces.read(cx).current().is_some();
         let avail = self.shown_sidebar_width(window, cx).as_f32()
             - (m.gap * 2.).as_f32()
-            - SIDEBAR_CLOSE_BUTTON
+            - if header_shown { 0. } else { SIDEBAR_CLOSE_BUTTON }
             - 2.
             // Text widths are fractions of a pixel: a strip that fits to the pixel fits.
             + 0.5;
@@ -1344,7 +1345,7 @@ impl Shell {
             self.more_panes_open = false;
         }
 
-        let mut strip = div().flex().gap_1().p(m.gap);
+        let mut strip = div().flex().items_center().gap_1().p(m.gap);
         for pane in panes
             .iter()
             .zip(&shown)
@@ -1365,7 +1366,16 @@ impl Shell {
                 // The badge brings its own spacing, so one with nothing to
                 // show takes no room.
                 .gap_0()
-                .child(pane.title.clone())
+                // An icon, the title in the tooltip; a pane with no icon (a
+                // mod's) shows its title.
+                .map(|tab| match pane.icon {
+                    Some(glyph) => tab.child(icon(
+                        glyph,
+                        px(SIDEBAR_TAB_ICON),
+                        if selected { p.text } else { p.text_muted }.hsla(),
+                    )),
+                    None => tab.child(pane.title.clone()),
+                })
                 .child(div().flex_none().children(badge))
                 .test_support()
                 .cursor_pointer()
@@ -1380,17 +1390,13 @@ impl Shell {
             strip = strip.child(self.more_panes(&overflow, cx));
         }
 
-        // The close button sits in the sidebar's top-right corner: beside the
-        // project's name above the worktree switcher, or at the end of the
-        // tab strip when there is no switcher (a folder in no repository).
-        let switcher_shown = self
-            .workspaces
-            .read(cx)
-            .current()
-            .is_some_and(|w| w.project.is_some() || w.home);
+        // The close button sits in the sidebar's top-right corner: at the end
+        // of the header's row (the worktree switcher, Home, or a folder's
+        // name), or at the end of the tab strip when there is no header (no
+        // workspace open).
         let mut strip = strip.child(div().flex_1());
         let mut header = div().relative().child(self.switcher.clone());
-        if switcher_shown {
+        if header_shown {
             header = header.child(self.close_sidebar_button(true, cx));
         } else {
             strip = strip.child(self.close_sidebar_button(false, cx));
@@ -1522,14 +1528,19 @@ impl Shell {
 
     /// The cross that closes the sidebar. The rail's sidebar button opens
     /// it again.
-    /// In the `corner`, it is placed over the worktree switcher's header.
+    /// In the `corner`, it is placed at the end of the header's row
+    /// ([`worktrees::HEADER_ROW`] high, under the sidebar's padding).
     fn close_sidebar_button(&self, corner: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         div()
             .id("sidebar-close")
             .size(px(22.))
-            .when(corner, |d| d.absolute().top(px(5.)).right(px(6.)))
+            .when(corner, |d| {
+                d.absolute()
+                    .top(m.gap + (worktrees::HEADER_ROW - px(22.)) / 2.)
+                    .right(px(6.))
+            })
             .flex()
             .flex_none()
             .items_center()
@@ -1545,27 +1556,31 @@ impl Shell {
     }
 }
 
-/// The width the sidebar's tab strip needs to show every title whole
-/// (titles are measured in the semibold the selected tab uses; a pane with
-/// a badge gets room for one), at most [`SIDEBAR_MAX`].
-/// The width a pane's tab takes in the strip: its title in the semibold the
-/// selected tab uses, the padding and the 1 px border on each side, and room
-/// for a badge.
+/// The width a pane's tab takes in the strip: its icon, or its title in the
+/// semibold the selected tab uses, the padding and the 1 px border on each
+/// side, and room for a badge.
 fn pane_need(pane: &coqo_ui::slots::SidebarPane, window: &Window, cx: &App) -> Pixels {
     use coqo_ui::gpui::{FontWeight, TextRun};
     let m = &cx.tokens().metrics;
-    let mut run: TextRun = window.text_style().to_run(pane.title.len());
-    run.font.weight = FontWeight::SEMIBOLD;
-    let line = window
-        .text_system()
-        .shape_line(pane.title.clone(), m.text_sm, &[run], None);
-    let mut need = line.width + px(2. * SIDEBAR_TAB_PAD + 2.);
+    let content = if pane.icon.is_some() {
+        px(SIDEBAR_TAB_ICON)
+    } else {
+        let mut run: TextRun = window.text_style().to_run(pane.title.len());
+        run.font.weight = FontWeight::SEMIBOLD;
+        window
+            .text_system()
+            .shape_line(pane.title.clone(), m.text_sm, &[run], None)
+            .width
+    };
+    let mut need = content + px(2. * SIDEBAR_TAB_PAD + 2.);
     if pane.badge.is_some() {
         need += px(26.);
     }
     need
 }
 
+/// The width the sidebar's tab strip needs to show every tab whole (see
+/// [`pane_need`]), at most [`SIDEBAR_MAX`].
 fn sidebar_fit(window: &Window, cx: &App) -> Pixels {
     let t = cx.tokens();
     let m = &t.metrics;
@@ -1611,8 +1626,11 @@ fn new_dock(layout: Option<&WorkbenchLayout>, window: &mut Window, cx: &mut App)
 /// click that closed it, from outside: it must not open it again.
 const PALETTE_REOPEN_GUARD: Duration = Duration::from_millis(250);
 
+/// The top bar's height (#1164): slim, its controls 26 px.
+pub const TOP_BAR_HEIGHT: Pixels = px(32.);
+
 fn top_bar(
-    workspace_name: Option<SharedString>,
+    has_workspace: bool,
     palette: Option<Entity<Palette>>,
     window: &mut Window,
     cx: &mut App,
@@ -1622,30 +1640,25 @@ fn top_bar(
     let t = cx.tokens();
     let (p, m) = (&t.palette, &t.metrics);
 
-    let brand = div()
+    // The sidebar's header names the workspace; a window with none says so
+    // here, where it shows with the sidebar folded too.
+    let start = div()
         .flex()
         .items_center()
         .gap(px(10.))
-        .child(logo_mark(px(20.), cx).id("top-bar-mark").test_support());
-    let brand = match workspace_name {
-        Some(name) => brand.child(
-            div()
-                .id("workspace-name")
-                .test_support()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(name),
-        ),
-        None => brand
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Coqo"))
-            .child(
+        .when(!has_workspace, |d| {
+            d.child(
                 div()
                     .id("workspace-name")
                     .test_support()
+                    .flex_none()
+                    .px(px(4.))
+                    .text_size(m.text_sm)
                     .text_color(p.text_subtle.hsla())
                     .child("No workspace open"),
-            ),
-    }
-    .children(start);
+            )
+        })
+        .children(start);
 
     let search_keys = commands::keys_label(commands::OPEN_SEARCH, cx);
     let search = div()
@@ -1666,11 +1679,11 @@ fn top_bar(
             }
         })
         .w_full()
+        .h(px(26.))
         .flex()
         .items_center()
         .gap(px(10.))
-        .px(px(14.))
-        .py(px(8.))
+        .px(px(12.))
         .rounded(m.radius_field)
         .bg(p.panel_raised.hsla())
         .border_1()
@@ -1703,7 +1716,7 @@ fn top_bar(
         .children(palette.map(|palette| {
             div()
                 .absolute()
-                .top(px(44.))
+                .top(px(30.))
                 .left_0()
                 .right_0()
                 .flex()
@@ -1714,11 +1727,12 @@ fn top_bar(
     region(
         "top-bar",
         div()
+            .h(TOP_BAR_HEIGHT)
             .flex()
+            .flex_none()
             .items_center()
             .gap(px(14.))
             .px(px(6.))
-            .py(px(2.))
             // The two sides share the rest equally, so the search sits in
             // the middle of the window, not of what is left between them.
             .child(
@@ -1727,7 +1741,7 @@ fn top_bar(
                     .flex_basis(px(0.))
                     .min_w_0()
                     .overflow_hidden()
-                    .child(brand),
+                    .child(start),
             )
             .child(search)
             .child(
@@ -1745,6 +1759,9 @@ fn top_bar(
     )
 }
 
+/// The status bar's height: its tallest item, the navigation source chip.
+const STATUS_BAR_HEIGHT: Pixels = px(20.);
+
 fn status_bar(window: &mut Window, cx: &mut App) -> AnyElement {
     let start = Slots::render(Slot::StatusBarStart, window, cx);
     let end = Slots::render(Slot::StatusBarEnd, window, cx);
@@ -1753,7 +1770,11 @@ fn status_bar(window: &mut Window, cx: &mut App) -> AnyElement {
     region(
         "status-bar",
         div()
+            // One fixed height, so an item that comes and goes (a count, a
+            // chip) never moves the bar (#1036).
+            .h(STATUS_BAR_HEIGHT)
             .flex()
+            .flex_none()
             .items_center()
             .gap(px(18.))
             .px(px(8.))

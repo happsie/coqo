@@ -105,6 +105,11 @@ pub struct SectionInfo {
     /// A line under the title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// A short note shown beside the title (that a change applies once the
+    /// daemon restarts, say). Optional and additive: absent means none, and
+    /// a client that doesn't know it ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
     /// Its position as its provider gave it (lowest first); the list is already
     /// in order, this places the UI's own pages among the sections.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -336,6 +341,7 @@ mod tests {
                 id: "files".into(),
                 title: "Files".into(),
                 description: None,
+                notice: None,
                 order: None,
                 provider: "coqo.workbench".into(),
                 fields: vec![
@@ -406,6 +412,27 @@ mod tests {
                 "values": ["system", "dark"],
                 "scope": "user",
             })
+        );
+    }
+
+    /// A section's `notice` is optional both ways: an old daemon's section
+    /// (none) still parses, and a section without one doesn't send it.
+    #[test]
+    fn a_section_notice_is_optional_on_the_wire() {
+        let old: SectionInfo = serde_json::from_value(json!({
+            "id": "claude", "title": "Claude Code", "mod": "coqo.claude", "fields": [],
+        }))
+        .unwrap();
+        assert_eq!(old.notice, None);
+        assert!(serde_json::to_value(&old).unwrap().get("notice").is_none());
+        let new: SectionInfo = serde_json::from_value(json!({
+            "id": "claude", "title": "Claude Code", "mod": "coqo.claude", "fields": [],
+            "notice": "Applies once the daemon restarts.",
+        }))
+        .unwrap();
+        assert_eq!(
+            new.notice.as_deref(),
+            Some("Applies once the daemon restarts.")
         );
     }
 }

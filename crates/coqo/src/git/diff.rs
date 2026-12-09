@@ -78,7 +78,13 @@ impl DiffTab {
         cx: &mut Context<Self>,
     ) -> Self {
         let source = GitDiffSource::new(workspace.clone(), root, staged, window, cx);
-        let view = cx.new(|cx| DiffView::new(Rc::new(source), select, window, cx));
+        // No file list, whoever opens the tab (#1170): the Git pane is its
+        // list, and the header's stepper moves between the files.
+        let view = cx.new(|cx| {
+            let mut view = DiffView::new(Rc::new(source), select, window, cx);
+            view.set_file_list(false, cx);
+            view
+        });
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
         // The overlay keeps its review state; the tab holds it for tests.
         let _review = ThreadsOverlay::attach(&view, window, cx);

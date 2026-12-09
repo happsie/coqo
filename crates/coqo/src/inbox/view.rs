@@ -462,7 +462,7 @@ fn chip(
         .items_center()
         .gap(px(5.))
         .px(px(10.))
-        .py(px(4.))
+        .py(px(3.))
         .rounded(px(9.))
         .text_size(m.text_xs)
         .cursor_pointer()
@@ -502,9 +502,9 @@ impl InboxTab {
         div()
             .id(("inbox-section", key as usize))
             .test_support()
-            .pt(px(10.))
-            .pb(px(4.))
-            .px(px(4.))
+            .pt(px(8.))
+            .pb(px(2.))
+            .px(px(8.))
             .text_size(m.text_label)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(p.text_subtle.hsla())
@@ -517,41 +517,56 @@ impl InboxTab {
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let selected = self.selected.as_ref() == Some(&row.id);
         let now = now_ms();
-        let meta = |s: Div| s.text_size(m.text_xs).text_color(p.text_muted.hsla());
-        // One fact of the last line: whole, or cut with an ellipsis when the
-        // row is narrower than it.
-        let fact = |text: String| div().max_w_full().min_w_0().truncate().child(text);
         let review_section = row.sections.first() == Some(&SectionKey::ReviewRequested);
-        let mut facts = div()
-            .id(ElementId::Name(format!("inbox-facts-{}", row.id).into()))
-            .test_support()
-            .flex()
-            .flex_wrap()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .gap_x(px(10.))
-            .gap_y(px(2.));
-        let people = if review_section {
+        // Who: the author, or the teams a review is asked from.
+        let teams = if review_section {
             teams(row)
         } else {
             Vec::new()
         };
-        if people.is_empty() {
-            facts = facts.children(row.author.clone().map(fact));
+        let who = if teams.is_empty() {
+            row.author.clone()
         } else {
-            facts = facts.children(people.into_iter().map(fact));
+            Some(teams.join(", "))
+        };
+        let checks = checks_text(row, cx);
+        let review = review_text(row, cx);
+        // Everything the line shows short is whole in the facts' tooltip.
+        let mut tip: Vec<String> = Vec::new();
+        tip.extend(who.clone());
+        tip.extend(checks.as_ref().map(|(_, text, _)| text.clone()));
+        if row.additions > 0 || row.deletions > 0 {
+            tip.push(format!("+{} −{}", row.additions, row.deletions));
         }
-        if let Some((checks, text, color)) = checks_text(row, cx) {
+        tip.extend(review.as_ref().map(|(text, _)| (*text).to_owned()));
+        let facts_tip: SharedString = tip.join(" · ").into();
+        let mut facts = div()
+            .id(ElementId::Name(format!("inbox-facts-{}", row.id).into()))
+            .test_support()
+            .flex()
+            .min_w_0()
+            .overflow_hidden()
+            .items_center()
+            .gap(px(10.))
+            .text_size(m.text_xs)
+            .text_color(p.text_muted.hsla())
+            .children(who.map(|w| div().min_w_0().max_w(px(140.)).truncate().child(w)));
+        if let Some((kind, _, color)) = checks {
+            // Quiet when fine: passing and running checks are an icon;
+            // failing ones say how many.
+            let short = (row.checks.state == ChecksState::Failing
+                && row.checks.total > 0
+                && row.checks.failing > 0)
+                .then(|| format!("{}/{}", row.checks.failing, row.checks.total));
             facts = facts.child(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(4.))
+                    .gap(px(3.))
                     .text_color(color.hsla())
-                    .child(glyph("inbox-checks-spinner", checks, px(11.), color.hsla()))
-                    .child(div().max_w(px(220.)).truncate().child(text)),
+                    .child(glyph("inbox-checks-spinner", kind, px(11.), color.hsla()))
+                    .children(short),
             );
         }
         if row.additions > 0 || row.deletions > 0 {
@@ -561,9 +576,13 @@ impl InboxTab {
                     .child(format!("+{} −{}", row.additions, row.deletions)),
             );
         }
-        if let Some((text, color)) = review_text(row, cx) {
+        // "Waiting for review" is the quiet default: it is in the tooltip.
+        if let Some((text, color)) = review
+            && row.review_decision != Some(ReviewDecision::ReviewRequired)
+        {
             facts = facts.child(div().flex_none().text_color(color.hsla()).child(text));
         }
+        let facts = facts.tooltip(move |_, cx| tooltip(facts_tip.clone(), cx));
         let action = self.render_local(row, cx);
         let full_title: SharedString = row.title.clone().into();
         let full_repo: SharedString = format!("{} #{}", row.repo, row.number).into();
@@ -575,17 +594,19 @@ impl InboxTab {
             .id(row_id(&row.id))
             .test_support()
             .relative()
-            .pb(px(2.))
             .children(menu)
             .child(
                 div()
                     .id(("inbox-card", 0usize))
                     .test_support()
                     .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .p(px(12.))
-                    .rounded(px(14.))
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(30.))
+                    .px(px(8.))
+                    .rounded(px(8.))
+                    .overflow_hidden()
+                    .text_size(m.text_sm)
                     .cursor_pointer()
                     .when(selected, |d| {
                         d.bg(p.surface_selected.hsla())
@@ -606,42 +627,27 @@ impl InboxTab {
                             cx.notify();
                         }),
                     )
-                    .child(
-                        meta(div())
-                            .flex()
-                            .justify_between()
-                            .gap(px(10.))
-                            .child(
-                                div()
-                                    .id(ElementId::Name(format!("inbox-repo-{}", row.id).into()))
-                                    .test_support()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(full_repo.clone())
-                                    .tooltip(move |_, cx| tooltip(full_repo.clone(), cx)),
-                            )
-                            .child(div().flex_none().child(age(row.updated_at, now))),
-                    )
+                    .child(if row.unread {
+                        div()
+                            .id(ElementId::Name(format!("inbox-unread-{}", row.id).into()))
+                            .test_support()
+                            .size(px(7.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(p.blue.hsla())
+                            .into_any_element()
+                    } else {
+                        div().size(px(7.)).flex_none().into_any_element()
+                    })
                     .child(
                         div()
                             .flex()
+                            .flex_1()
+                            .min_w(px(80.))
                             .items_center()
                             .gap(px(8.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text.hsla())
-                            .when(row.unread, |d| {
-                                d.child(
-                                    div()
-                                        .id(ElementId::Name(
-                                            format!("inbox-unread-{}", row.id).into(),
-                                        ))
-                                        .test_support()
-                                        .size(px(7.))
-                                        .flex_none()
-                                        .rounded_full()
-                                        .bg(p.blue.hsla()),
-                                )
-                            })
                             .child(
                                 div()
                                     .id(ElementId::Name(format!("inbox-title-{}", row.id).into()))
@@ -667,18 +673,26 @@ impl InboxTab {
                             }),
                     )
                     .child(
-                        meta(div())
-                            .id(ElementId::Name(format!("inbox-meta-{}", row.id).into()))
+                        div()
+                            .id(ElementId::Name(format!("inbox-repo-{}", row.id).into()))
                             .test_support()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap_x(px(16.))
-                            .gap_y(px(4.))
-                            .child(facts)
-                            .child(action),
-                    ),
+                            .min_w_0()
+                            .max_w(px(220.))
+                            .truncate()
+                            .text_size(m.text_xs)
+                            .text_color(p.text_muted.hsla())
+                            .child(full_repo.clone())
+                            .tooltip(move |_, cx| tooltip(full_repo.clone(), cx)),
+                    )
+                    .child(facts)
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(m.text_xs)
+                            .text_color(p.text_muted.hsla())
+                            .child(age(row.updated_at, now)),
+                    )
+                    .child(action),
             )
             .into_any_element()
     }
@@ -735,20 +749,26 @@ impl InboxTab {
         let p = cx.tokens().palette.clone();
         let cloning = Inbox::global(cx).and_then(|i| i.read(cx).cloning(&row.id).cloned());
         let link = |label: String| {
+            let tip: SharedString = label.clone().into();
             div()
                 .id(local_id(&row.id))
                 .test_support()
-                .flex_none()
+                .min_w_0()
+                .max_w(px(200.))
+                .truncate()
+                .text_size(cx.tokens().metrics.text_xs)
                 .cursor_pointer()
                 .text_color(p.blue.hsla())
                 .hover(|d| d.underline())
                 .child(label)
+                .tooltip(move |_, cx| tooltip(tip.clone(), cx))
         };
         match cloning {
             Some(Cloning::Running) => div()
                 .id(local_id(&row.id))
                 .test_support()
                 .flex_none()
+                .text_size(cx.tokens().metrics.text_xs)
                 .text_color(p.text_subtle.hsla())
                 .child("Cloning…")
                 .into_any_element(),
@@ -759,7 +779,8 @@ impl InboxTab {
                     .flex()
                     .flex_none()
                     .gap(px(8.))
-                    .max_w(px(320.))
+                    .max_w(px(260.))
+                    .text_size(cx.tokens().metrics.text_xs)
                     .child(
                         div()
                             .id(ElementId::Name(
@@ -855,14 +876,14 @@ impl InboxTab {
                 .test_support()
                 .flex()
                 .items_center()
-                .gap(px(10.))
-                .px(px(12.))
-                .py(px(9.))
-                .rounded(px(12.))
+                .gap(px(8.))
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(8.))
                 .bg(p.surface.hsla())
-                .text_size(m.text_sm)
+                .text_size(m.text_xs)
                 .text_color(p.text_muted.hsla())
-                .child(icon(glyph, px(15.), color.hsla()))
+                .child(icon(glyph, px(13.), color.hsla()))
         };
         let action = |id: ElementId, label: &'static str| {
             div()
@@ -1039,7 +1060,7 @@ impl InboxTab {
         let readiness = f.readiness;
         div()
             .flex()
-            .flex_wrap()
+            .flex_none()
             .items_center()
             .gap(px(6.))
             .child(repo_slot)
@@ -1187,19 +1208,16 @@ impl Render for InboxTab {
         let refreshing = inbox.as_ref().is_some_and(|i| i.read(cx).is_refreshing());
         // One account is named in the header; several get a row of chips.
         let switcher = self.render_accounts(&accounts, cx);
-        let (inline, below) = if accounts.len() > 1 {
-            (None, switcher)
-        } else {
-            (switcher, None)
-        };
         let notices = self.render_notices(&accounts, cx);
         let filters = self.render_filters(cx);
         let empty = self.render_empty(cx);
         let field = div()
             .id("inbox-filter")
             .test_support()
-            .px(px(12.))
-            .py(px(6.))
+            .flex_1()
+            .min_w(px(160.))
+            .px(px(10.))
+            .py(px(3.))
             .rounded(m.radius_field)
             .bg(p.ground.hsla())
             .border_1()
@@ -1210,7 +1228,7 @@ impl Render for InboxTab {
             .id("inbox-refresh")
             .test_support()
             .flex_none()
-            .p(px(6.))
+            .p(px(5.))
             .rounded(px(8.))
             .cursor_pointer()
             .hover(|s| s.bg(p.surface.hsla()))
@@ -1232,13 +1250,36 @@ impl Render for InboxTab {
         )
         .flex_1()
         .min_h_0();
+        // The one header row: the filter, the scopes, the account, refresh.
+        // It wraps only when the tab is too narrow for it.
+        let header = div()
+            .id("inbox-header")
+            .test_support()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(8.))
+            .gap_y(px(6.))
+            .child(
+                div()
+                    .id("inbox-title")
+                    .test_support()
+                    .flex_none()
+                    .child(icon(Icon::GitPullRequest, px(18.), p.sage.hsla()))
+                    .tooltip(|_, cx| tooltip("Pull requests", cx)),
+            )
+            .child(field)
+            .child(filters)
+            .children(switcher)
+            .child(refresh);
         div()
             .id("inbox")
             .test_support()
             .track_focus(&self.focus)
             .size_full()
             .flex()
-            .p(px(14.))
+            .p(px(10.))
             .text_size(m.text_md)
             .text_color(p.text.hsla())
             .child(
@@ -1248,27 +1289,9 @@ impl Render for InboxTab {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(icon(Icon::GitPullRequest, px(20.), p.sage.hsla()))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_size(px(15.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Pull requests"),
-                            )
-                            .children(inline)
-                            .child(refresh),
-                    )
-                    .children(below)
+                    .gap(px(8.))
+                    .child(header)
                     .children(notices)
-                    .child(field)
-                    .child(filters)
                     .children(empty)
                     .child(rows),
             )

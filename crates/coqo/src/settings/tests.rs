@@ -123,23 +123,52 @@ impl Ui {
         }
     }
 
+    fn visible(&mut self, id: &str) -> bool {
+        let id = name(id);
+        self.frame(|window, _| window.try_find(id).is_some_and(|e| e.visible()))
+    }
+
     fn click(&mut self, id: &str) {
-        // The section list scrolls in a short window: bring the entry in.
-        if id.starts_with("settings-nav-") {
-            // The last entries are reached from the end of the list.
-            let delta = if matches!(id, "settings-nav-keyboard" | "settings-nav-terminal") {
-                -100_000.
-            } else {
-                100_000.
+        // The section list scrolls in a short window: bring the entry in,
+        // from either end of the list, then in steps.
+        if id.starts_with("settings-nav-") && id != "settings-nav-list" {
+            let scroll = |ui: &mut Self, delta: f32| {
+                ui.frame(|window, cx| {
+                    window.scroll(
+                        name("settings-nav-list"),
+                        coqo_ui::gpui::ScrollDelta::Pixels(Point::new(px(0.), px(delta))),
+                        cx,
+                    )
+                });
+                ui.cx.run_until_parked();
             };
-            self.frame(|window, cx| {
-                window.scroll(
-                    name("settings-nav-list"),
-                    coqo_ui::gpui::ScrollDelta::Pixels(Point::new(px(0.), px(delta))),
-                    cx,
-                )
-            });
-            self.cx.run_until_parked();
+            // In the list whole, so its centre (where the click lands) is
+            // not clipped by the list's edge.
+            let inside = |ui: &mut Self| {
+                let (entry, list) = (name(id), name("settings-nav-list"));
+                ui.frame(|window, _| {
+                    let Some(entry) = window.try_find(entry).filter(|e| e.visible()) else {
+                        return false;
+                    };
+                    let (entry, list) = (entry.bounds(), window.find(list).bounds());
+                    entry.top() >= list.top() && entry.bottom() <= list.bottom()
+                })
+            };
+            scroll(self, 100_000.);
+            if !inside(self) {
+                scroll(self, -100_000.);
+                for _ in 0..30 {
+                    if inside(self) {
+                        break;
+                    }
+                    scroll(self, -120.);
+                }
+            }
+        }
+        // A setting is on the page; the list's click scrolls it into view
+        // a frame later.
+        if id.starts_with("setting-") {
+            self.wait_for("the control to be in view", |ui| ui.visible(id));
         }
         let id = name(id);
         self.frame(|window, cx| window.click(id, cx));
@@ -305,6 +334,9 @@ fn a_text_field_is_multi_line_and_saves_its_newlines() {
     ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
     ui.wait_for("the settings tab", |ui| ui.shows("settings-nav-git"));
     ui.click("settings-nav-git");
+    // Folded to an Edit button; it opens the field in place.
+    assert!(!ui.shows(&format!("setting-{KEY}")));
+    ui.click(&format!("setting-edit-{KEY}"));
     ui.wait_for("the field", |ui| ui.shows(&format!("setting-{KEY}")));
     let input = ui
         .page()
@@ -316,9 +348,11 @@ fn a_text_field_is_multi_line_and_saves_its_newlines() {
         coqo_protocol::methods::settings::DEFAULT_COMMIT_MESSAGE_PROMPT
     );
     let bounds = ui.frame(|window, _| window.try_find(name(&format!("setting-{KEY}"))).unwrap());
+    let section = ui.frame(|window, _| window.find(name("settings-section-git")).bounds());
     assert!(
-        bounds.bounds().size.width > px(400.),
-        "full width, not the 260 px box: {bounds:?}"
+        bounds.bounds().size.width > px(300.)
+            && (bounds.bounds().size.width - section.size.width).abs() <= px(1.),
+        "full width, not the 260 px box: {bounds:?} in {section:?}"
     );
     // Typing a newline (Enter inserts one) is saved as part of the value.
     ui.frame(|window, cx| {
@@ -360,6 +394,7 @@ fn type_into_git_text(ui: &mut Ui, workspace: bool, text: &str) {
             ui.cx.read(|cx| page.read(cx).scope()) == page::Scope::Workspace
         });
     }
+    ui.click(&format!("setting-edit-{GIT_TEXT}"));
     ui.wait_for("the field", |ui| ui.shows(&format!("setting-{GIT_TEXT}")));
     let page = ui.page().unwrap();
     let input = ui
@@ -419,6 +454,7 @@ fn a_field_follows_its_file_when_it_changes_elsewhere() {
     ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
     ui.wait_for("the settings tab", |ui| ui.shows("settings-nav-git"));
     ui.click("settings-nav-git");
+    ui.click(&format!("setting-edit-{GIT_TEXT}"));
     ui.wait_for("the field", |ui| ui.shows(&format!("setting-{GIT_TEXT}")));
     let page = ui.page().unwrap();
     let input = ui
@@ -481,6 +517,7 @@ fn settings_screenshots() {
         id: id.into(),
         title: title.into(),
         description: Some(desc.into()),
+        notice: None,
         order: Some(order),
         provider: "coqo.workbench".into(),
         fields,
@@ -518,30 +555,38 @@ fn settings_screenshots() {
                     &[],
                 )],
             ),
-            section(
-                "claude",
-                "Claude Code",
-                "Coqo starts your own, unmodified Claude Code and you sign in there.",
-                30,
-                vec![
-                    field(
-                        "claude.guide",
-                        "Append Coqo's operating guide to Claude's system prompt",
-                        "Add a short guide on when to use Coqo's editor tools to Claude Code's own system prompt.",
-                        FieldKind::Boolean,
-                        json!(true),
-                        &[],
-                    ),
-                    field(
-                        "claude.model",
-                        "Default model",
-                        "Used by new chats.",
-                        FieldKind::String,
-                        json!("sonnet"),
-                        &[],
-                    ),
-                ],
-            ),
+            SectionInfo {
+                notice: Some(
+                    "These are read when Coqo's daemon starts, so a change applies once it \
+                     restarts."
+                        .into(),
+                ),
+                ..section(
+                    "claude",
+                    "Claude Code",
+                    "Coqo starts your own, unmodified Claude Code and you sign in there \
+                 (claude /login).",
+                    30,
+                    vec![
+                        field(
+                            "claude.guide",
+                            "Append Coqo's operating guide to Claude's system prompt",
+                            "Add a short guide on when to use Coqo's editor tools to Claude Code's own system prompt.",
+                            FieldKind::Boolean,
+                            json!(true),
+                            &[],
+                        ),
+                        field(
+                            "claude.model",
+                            "Default model",
+                            "Used by new chats.",
+                            FieldKind::String,
+                            json!("sonnet"),
+                            &[],
+                        ),
+                    ],
+                )
+            },
         ],
         user: FileSettings {
             path: "/home/you/.config/coqo/settings.toml".into(),
@@ -556,13 +601,27 @@ fn settings_screenshots() {
         workspaces: vec![],
         generation: 1,
     };
+    // The tab alone; 1014 px is its width in a 1440 px window (the narrow
+    // shots: two columns of about 340 px).
     let shots = [
-        ("dark", Appearance::Dark, "appearance"),
-        ("light", Appearance::Light, "appearance"),
-        ("claude-dark", Appearance::Dark, "claude"),
-        ("claude-light", Appearance::Light, "claude"),
-        ("themes-dark", Appearance::Dark, crate::themes::page::PAGE),
-        ("themes-light", Appearance::Light, crate::themes::page::PAGE),
+        ("dark", Appearance::Dark, "appearance", 1200.),
+        ("light", Appearance::Light, "appearance", 1200.),
+        ("claude-dark", Appearance::Dark, "claude", 1200.),
+        ("claude-light", Appearance::Light, "claude", 1200.),
+        ("narrow-dark", Appearance::Dark, "claude", 1014.),
+        ("narrow-light", Appearance::Light, "claude", 1014.),
+        (
+            "themes-dark",
+            Appearance::Dark,
+            crate::themes::page::PAGE,
+            1200.,
+        ),
+        (
+            "themes-light",
+            Appearance::Light,
+            crate::themes::page::PAGE,
+            1200.,
+        ),
     ];
     let themes = tempfile::tempdir().unwrap();
     std::fs::write(themes.path().join("nord.toml"), NORD).unwrap();
@@ -573,10 +632,10 @@ fn settings_screenshots() {
     )
     .unwrap();
     let themes = crate::themes::Themes::scan(themes.path());
-    for (name, appearance, section) in shots {
+    for (name, appearance, section, width) in shots {
         let shot = snapshot.clone();
         let themes = themes.clone();
-        let image = render_offscreen(appearance, size(1200., 720.), move |window, cx| {
+        let image = render_offscreen(appearance, size(width, 720.), move |window, cx| {
             cx.set_global(themes);
             page::init(cx);
             cx.set_global(super::Settings {
@@ -1102,6 +1161,7 @@ fn a_snapshot_older_than_a_write_does_not_undo_it() {
             id: "files".into(),
             title: "Files".into(),
             description: None,
+            notice: None,
             order: None,
             provider: "test".into(),
             fields: vec![FieldInfo {
@@ -1161,6 +1221,7 @@ fn a_section_and_a_page_with_the_same_id_give_one_entry() {
         id: id.into(),
         title: title.into(),
         description: None,
+        notice: None,
         order: Some(order),
         provider: String::new(),
         fields: Vec::new(),
@@ -1218,4 +1279,352 @@ fn dragging_the_section_list_edge_resizes_it_within_limits() {
         (width(&mut ui) - (default + px(180.))).abs() <= px(1.),
         "widest: 420 px"
     );
+}
+
+// ---- the one-page layout (declutter) -------------------------------------------
+
+/// The Claude Code and Codex sections say on screen that a change applies
+/// once the daemon restarts: a notice of the section's own, beside its title,
+/// not a sentence of the description (the sign-in text, the tooltip).
+#[test]
+fn a_section_notice_shows_beside_the_title() {
+    let mut ui = open_ui("");
+    ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
+    ui.wait_for("the settings tab", |ui| ui.shows("settings-section-claude"));
+    let snapshot = ui
+        .cx
+        .read(|cx| super::get(cx).snapshot().cloned())
+        .expect("the schema");
+    let mut with_notice = 0;
+    for section in &snapshot.sections {
+        let note = format!("settings-section-note-{}", section.id);
+        let shown = ui.shows(&format!("settings-section-{}", section.id));
+        match &section.notice {
+            Some(notice) => {
+                with_notice += 1;
+                assert!(notice.contains("restart"), "{}: {notice}", section.id);
+                assert!(
+                    !section
+                        .description
+                        .as_deref()
+                        .unwrap_or_default()
+                        .contains("restart"),
+                    "{}: the restart sentence left the description",
+                    section.id
+                );
+                if shown {
+                    assert!(ui.shows(&note), "{} shows its notice", section.id);
+                }
+            }
+            None => assert!(!ui.shows(&note), "{} has no notice", section.id),
+        }
+    }
+    let claude = snapshot.sections.iter().find(|s| s.id == "claude").unwrap();
+    assert_eq!(
+        claude.description.as_deref(),
+        Some("Coqo starts your own, unmodified Claude Code and you sign in there (claude /login).")
+    );
+    assert!(with_notice >= 1);
+}
+
+#[test]
+fn sections_fill_the_columns_without_splitting_and_in_order() {
+    assert_eq!(page::column_of(&[3, 3, 3], 1), [0, 0, 0]);
+    // The next section goes to the shorter column.
+    assert_eq!(page::column_of(&[6, 3, 3, 3], 2), [0, 1, 1, 0]);
+    assert_eq!(page::column_of(&[3, 3, 3], 2), [0, 1, 0]);
+    assert!(page::column_of(&[], 2).is_empty());
+}
+
+#[test]
+fn every_schema_section_is_on_the_page_and_rows_do_not_overlap() {
+    let mut ui = open_ui("");
+    ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
+    ui.wait_for("the settings tab", |ui| ui.shows("settings-nav-files"));
+    let snapshot = ui
+        .cx
+        .read(|cx| super::get(cx).snapshot().cloned())
+        .expect("the schema");
+    // The schema's sections that are not a page of their own.
+    let sections: Vec<_> = ui.cx.read(|cx| {
+        let ids: Vec<String> = page::nav_entries(Some(&snapshot), cx)
+            .iter()
+            .filter(|e| matches!(e, page::NavEntry::Section { .. }))
+            .map(|e| e.id().to_string())
+            .collect();
+        snapshot
+            .sections
+            .iter()
+            .filter(|s| ids.contains(&s.id))
+            .cloned()
+            .collect()
+    });
+    assert!(sections.len() >= 5, "{} sections", sections.len());
+    ui.wait_for("the sections", |ui| {
+        sections
+            .iter()
+            .all(|s| ui.shows(&format!("settings-section-{}", s.id)))
+    });
+    // A 1440 x 900 window has two columns (board 8); a section sits wholly
+    // in one of them, and its rows fit.
+    ui.wait_for("two columns", |ui| ui.shows("settings-column-1"));
+    rows_fit(&mut ui, &sections);
+    // At the narrowest main column that has two (the section list dragged
+    // wider until it is), they still fit.
+    let main = |ui: &mut Ui| ui.frame(|w, _| w.find(name("settings-sections")).bounds().size.width);
+    let handle =
+        |ui: &mut Ui| ui.frame(|w, _| w.find(name("settings-nav-handle")).bounds().center());
+    let shrink = main(&mut ui).as_f32() - page::TWO_COLUMNS_FROM;
+    assert!(
+        shrink > 0.,
+        "the 1440 px window is over the threshold by {shrink}"
+    );
+    let from = handle(&mut ui);
+    ui.frame(|w, cx| w.drag(from, Point::new(from.x + px(shrink), from.y), cx));
+    ui.cx.run_until_parked();
+    ui.wait_for("the narrowest two columns", |ui| {
+        (main(ui).as_f32() - page::TWO_COLUMNS_FROM).abs() <= 1.
+    });
+    ui.wait_for("two columns", |ui| ui.shows("settings-column-1"));
+    rows_fit(&mut ui, &sections);
+    // Narrower, one column.
+    let from = handle(&mut ui);
+    ui.frame(|w, cx| w.drag(from, Point::new(from.x + px(20.), from.y), cx));
+    ui.cx.run_until_parked();
+    ui.wait_for("one column", |ui| !ui.shows("settings-column-1"));
+    rows_fit(&mut ui, &sections);
+}
+
+/// Every section of `sections` sits wholly in one column, and on each row
+/// the title and the control are side by side: they don't overlap, the
+/// control is whole and inside the column, a single-line field keeps at
+/// least its narrowest width and the title at least its least.
+fn rows_fit(ui: &mut Ui, sections: &[coqo_protocol::methods::settings::SectionInfo]) {
+    use coqo_protocol::methods::settings::FieldKind;
+    let columns: Vec<_> = (0..2)
+        .filter_map(|ix| ui.frame(|w, _| w.try_find(name(&format!("settings-column-{ix}")))))
+        .map(|c| c.bounds())
+        .collect();
+    for section in sections {
+        let bounds = ui.frame(|w, _| {
+            w.find(name(&format!("settings-section-{}", section.id)))
+                .bounds()
+        });
+        assert!(
+            columns
+                .iter()
+                .any(|c| bounds.left() >= c.left() && bounds.right() <= c.right() + px(1.)),
+            "{} is inside one column: {bounds:?} in {columns:?}",
+            section.id
+        );
+        // One line per setting: the title and the control never overlap.
+        for field in &section.fields {
+            let key = &field.key;
+            let title = ui.frame(|w, _| w.try_find(name(&format!("setting-title-{key}"))));
+            let mut controls = vec![format!("setting-{key}"), format!("setting-edit-{key}")];
+            controls.extend(field.values.iter().map(|v| format!("setting-{key}-{v}")));
+            let Some(title) = title else { continue };
+            let column = columns
+                .iter()
+                .rfind(|c| title.bounds().left() >= c.left() - px(1.))
+                .copied()
+                .unwrap();
+            assert!(
+                title.bounds().size.width >= px(page::TITLE_MIN - 1.),
+                "{key}: the title keeps its least, {:?}",
+                title.bounds()
+            );
+            for id in controls {
+                let Some(control) = ui.frame(|w, _| w.try_find(name(&id))) else {
+                    continue;
+                };
+                if id == format!("setting-{key}") && field.kind == FieldKind::Text {
+                    continue; // a text field opens under its row, full width
+                }
+                let (t, c) = (title.bounds(), control.bounds());
+                assert!(!t.intersects(&c), "{key}: title {t:?} overlaps {id} {c:?}");
+                assert!(
+                    c.right() <= column.right() + px(1.),
+                    "{key}: {id} {c:?} leaves its column {column:?}"
+                );
+                if id == format!("setting-{key}")
+                    && key != super::THEME // a link to the Themes page
+                    && matches!(
+                        field.kind,
+                        FieldKind::String
+                            | FieldKind::Integer
+                            | FieldKind::Number
+                            | FieldKind::StringList
+                    )
+                {
+                    assert!(
+                        c.size.width >= px(page::FIELD_MIN - 1.),
+                        "{key}: the field is clipped to {c:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_list_scrolls_the_page_to_a_section() {
+    let mut ui = open_ui("");
+    ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
+    ui.wait_for("the settings tab", |ui| ui.shows("settings-nav-updates"));
+    ui.click("settings-nav-updates");
+    let in_view = |ui: &mut Ui| {
+        ui.frame(|w, _| {
+            let main = w.find(name("settings-main")).bounds();
+            let section = w.find(name("settings-section-updates")).bounds();
+            section.top() >= main.top() - px(1.) && section.top() < main.bottom()
+        })
+    };
+    ui.wait_for("the section to come into view", |ui| in_view(ui));
+    // The list highlights it, though the page can't bring it to the top.
+    let page = ui.page().unwrap();
+    ui.wait_for("the section highlighted", |ui| {
+        ui.cx.read(|cx| page.read(cx).highlighted()).as_deref() == Some("updates")
+    });
+}
+
+/// While the page scrolls, the list highlights the section in view, not
+/// the one clicked last; a page of its own is highlighted while shown.
+#[test]
+fn the_list_highlights_the_section_in_view() {
+    let mut ui = open_ui("");
+    ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
+    ui.wait_for("the settings tab", |ui| ui.shows("settings-section-files"));
+    let page = ui.page().unwrap();
+    let highlighted = |ui: &mut Ui| {
+        ui.cx
+            .read(|cx| page.read(cx).highlighted())
+            .map(|s| s.to_string())
+    };
+    // At the top, the first section.
+    ui.wait_for("the first section", |ui| {
+        highlighted(ui).as_deref() == Some("appearance")
+    });
+    // Clicked: scrolled to and highlighted.
+    ui.click("settings-nav-git");
+    ui.wait_for("git highlighted", |ui| {
+        highlighted(ui).as_deref() == Some("git")
+    });
+    // Scrolled by the wheel: the section whose header is at or above the
+    // view's top, nearest it.
+    let expected = |ui: &mut Ui| {
+        let order: Vec<String> = ui.cx.read(|cx| {
+            page::nav_entries(super::get(cx).snapshot(), cx)
+                .iter()
+                .filter(|e| matches!(e, page::NavEntry::Section { .. }))
+                .map(|e| e.id().to_string())
+                .collect()
+        });
+        ui.frame(|w, _| {
+            let view = w.find(name("settings-main")).bounds();
+            let places: Vec<_> = order
+                .iter()
+                .filter_map(|id| {
+                    let b = w
+                        .try_find(name(&format!("settings-section-{id}")))?
+                        .bounds();
+                    Some((
+                        id.clone().into(),
+                        page::Place {
+                            top: (b.top() - view.top()).as_f32(),
+                            bottom: (b.bottom() - view.top()).as_f32(),
+                        },
+                    ))
+                })
+                .collect();
+            page::spy(&places, view.size.height.as_f32()).map(|s| s.to_string())
+        })
+    };
+    // A negative delta scrolls down; the last goes back to the top.
+    for delta in [-120., -400., 250., -100_000., 100_000.] {
+        ui.frame(|window, cx| {
+            window.scroll(
+                name("settings-main"),
+                coqo_ui::gpui::ScrollDelta::Pixels(Point::new(px(0.), px(delta))),
+                cx,
+            )
+        });
+        ui.cx.run_until_parked();
+        ui.wait_for("the section in view", |ui| {
+            let want = expected(ui);
+            want.is_some() && highlighted(ui) == want
+        });
+    }
+    assert_eq!(highlighted(&mut ui).as_deref(), Some("appearance"));
+    // A page of its own.
+    ui.click("settings-nav-keyboard");
+    ui.wait_for("the page highlighted", |ui| {
+        highlighted(ui).as_deref() == Some("keyboard")
+    });
+}
+
+#[test]
+fn the_spy_takes_the_header_nearest_above_the_top_else_the_first_visible() {
+    let at = |id: &str, top: f32, bottom: f32| (id.into(), page::Place { top, bottom });
+    // Nothing scrolled past: the first visible.
+    let places = [at("a", 18., 200.), at("b", 222., 400.), at("c", 18., 300.)];
+    assert_eq!(page::spy(&places, 600.).as_deref(), Some("a"));
+    // Two headers above the top: the one nearest it.
+    let places = [
+        at("a", -300., 100.),
+        at("b", -40., 60.),
+        at("c", 120., 500.),
+    ];
+    assert_eq!(page::spy(&places, 600.).as_deref(), Some("b"));
+    // A section scrolled wholly past doesn't count.
+    let places = [
+        at("a", -300., 100.),
+        at("b", -200., -20.),
+        at("c", 80., 500.),
+    ];
+    assert_eq!(page::spy(&places, 600.).as_deref(), Some("a"));
+    // Only below the top: the first visible in order.
+    let places = [
+        at("a", -900., -500.),
+        at("b", 40., 300.),
+        at("c", 20., 300.),
+    ];
+    assert_eq!(page::spy(&places, 600.).as_deref(), Some("b"));
+    assert_eq!(page::spy(&[], 600.), None);
+}
+
+#[test]
+fn reset_is_an_icon_only_while_the_file_sets_the_value() {
+    let mut ui = open_ui("[files]\nauto_reveal = true\n");
+    ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
+    ui.wait_for("the settings tab", |ui| ui.shows("settings-nav-files"));
+    ui.click("settings-nav-files");
+    ui.wait_for("the reset icon", |ui| {
+        ui.shows("setting-reset-files.auto_reveal")
+    });
+    assert!(!ui.shows("setting-reset-appearance.theme"));
+    ui.click("setting-reset-files.auto_reveal");
+    ui.wait_for("the key gone from the file", |ui| {
+        !ui.file().contains("auto_reveal")
+    });
+    ui.wait_for("the icon gone", |ui| {
+        !ui.shows("setting-reset-files.auto_reveal")
+    });
+}
+
+#[test]
+fn a_folded_text_setting_shows_when_it_is_edited() {
+    let mut ui = open_ui("");
+    ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
+    ui.wait_for("the settings tab", |ui| ui.shows("settings-nav-git"));
+    ui.click("settings-nav-git");
+    ui.wait_for("the edit button", |ui| {
+        ui.shows(&format!("setting-edit-{GIT_TEXT}"))
+    });
+    assert!(!ui.shows(&format!("setting-edited-{GIT_TEXT}")));
+    ui.cx
+        .update(|cx| super::set_local(cx, GIT_TEXT, "my own prompt"));
+    ui.wait_for("the edited mark while folded", |ui| {
+        ui.shows(&format!("setting-edited-{GIT_TEXT}")) && !ui.shows(&format!("setting-{GIT_TEXT}"))
+    });
 }

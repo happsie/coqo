@@ -30,7 +30,7 @@ use coqo_ui::{
         IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _,
         Styled as _, Window, div, prelude::FluentBuilder as _, px,
     },
-    widgets::{Icon, TestSupportExt as _, icon, section_label},
+    widgets::{Icon, TestSupportExt as _, icon, section_label, tooltip},
 };
 
 use super::{ChatTab, composer::GiveBack, queue::Queued};
@@ -40,8 +40,10 @@ use crate::walkthrough::coverage::{
     banner_label, explain_prompt, hunk_location, incomplete, open_location,
 };
 
-/// Uncovered hunks listed in the chat card's banner.
+/// Uncovered hunks listed in the coverage chip's list.
 const CARD_HUNKS: usize = 6;
+/// Width of the coverage chip's list.
+const COVERAGE_WIDTH: f32 = 440.;
 /// Uncovered hunks listed under a session panel row.
 const ROW_HUNKS: usize = 3;
 
@@ -162,9 +164,11 @@ impl ChatTab {
         }
     }
 
-    /// The card's coverage banner (board 3): rose while hunks are
-    /// uncovered.
-    fn render_coverage_banner(
+    /// What the rose coverage chip opens (board 3's coverage guard, folded):
+    /// how many hunks are covered, the uncovered ones as links to their
+    /// lines, and "Ask <agent> to explain it". A floating card over the
+    /// transcript; a click outside it or a window that loses focus closes it.
+    fn render_coverage_list(
         &self,
         ix: usize,
         w: &WalkthroughSummary,
@@ -174,20 +178,23 @@ impl ChatTab {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let (head, body) = banner_label(c);
-        let mut banner = div()
-            .id(("chat-walkthrough-coverage", ix))
+        let mut banner = coqo_ui::popup::popup(("chat-walkthrough-coverage", ix), cx)
             .test_support()
             .flex()
             .flex_col()
             .gap(px(6.))
-            .mt(px(6.))
+            .w(px(COVERAGE_WIDTH))
             .px(px(12.))
-            .py(px(8.))
-            .rounded(px(10.))
-            .bg(p.rose.alpha(0.12))
-            .border_1()
-            .border_color(p.rose.alpha(0.3))
+            .py(px(10.))
             .text_size(m.text_sm)
+            .cursor_default()
+            // A click inside stays inside (it doesn't open the player).
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(
+                cx.listener(|this, e: &coqo_ui::gpui::MouseDownEvent, _, cx| {
+                    this.close_coverage(Some(e.position), cx);
+                }),
+            )
             .child(
                 div()
                     .flex()
@@ -217,12 +224,15 @@ impl ChatTab {
             );
         if c.uncovered_count() > 1 {
             for (k, h) in c.uncovered.iter().take(CARD_HUNKS).enumerate() {
-                banner = banner.child(hunk_link(
-                    SharedString::from(format!("chat-walkthrough-hunk-{ix}-{k}")),
-                    h,
-                    self.focus.clone(),
-                    &p,
-                    &m,
+                banner = banner.child(self.closing(
+                    hunk_link(
+                        SharedString::from(format!("chat-walkthrough-hunk-{ix}-{k}")),
+                        h,
+                        self.focus.clone(),
+                        &p,
+                        &m,
+                    ),
+                    cx,
                 ));
             }
             let listed = c.uncovered.len().min(CARD_HUNKS);
@@ -239,12 +249,15 @@ impl ChatTab {
                 );
             }
         } else if let Some(h) = c.uncovered.first() {
-            banner = banner.child(hunk_link(
-                SharedString::from(format!("chat-walkthrough-hunk-{ix}-0")),
-                h,
-                self.focus.clone(),
-                &p,
-                &m,
+            banner = banner.child(self.closing(
+                hunk_link(
+                    SharedString::from(format!("chat-walkthrough-hunk-{ix}-0")),
+                    h,
+                    self.focus.clone(),
+                    &p,
+                    &m,
+                ),
+                cx,
             ));
         }
         let summary = w.clone();
@@ -265,6 +278,7 @@ impl ChatTab {
                     .child(SharedString::from(self.ask_label()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
+                        this.close_coverage(None, cx);
                         this.ask_to_explain(&summary, window, cx);
                     })),
             ),
@@ -272,7 +286,65 @@ impl ChatTab {
         banner.into_any_element()
     }
 
-    /// The transcript's card for a published walkthrough.
+    /// `link`, closing the coverage list once its click is handled.
+    fn closing(&self, link: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .capture_any_mouse_up(cx.listener(|_, _, _, cx| {
+                cx.spawn(async move |this, cx| {
+                    this.update(cx, |this, cx| this.close_coverage(None, cx))
+                        .ok();
+                })
+                .detach();
+            }))
+            .child(link)
+            .into_any_element()
+    }
+
+    /// Esc while the coverage list is open closes it and stops there, so it
+    /// doesn't also stop the turn, answer a permission card, skip questions
+    /// or reach the composer (workbench.md, "Transient popups"). With the
+    /// list closed, Esc goes on to whatever it did before.
+    pub(super) fn coverage_takes_esc(&mut self, cx: &mut Context<Self>) {
+        if self.coverage_open.is_some() {
+            cx.stop_propagation();
+            self.close_coverage(None, cx);
+        }
+    }
+
+    /// Close the coverage list; `at` is the click that closed it, so the
+    /// chip under it doesn't open it again.
+    pub(super) fn close_coverage(
+        &mut self,
+        at: Option<coqo_ui::gpui::Point<coqo_ui::gpui::Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ix) = self.coverage_open.take() {
+            self.coverage_closed_by = at;
+            self.list.remeasure_items(ix..ix + 1);
+            cx.notify();
+        }
+    }
+
+    /// Open the first walkthrough's coverage list (screenshots).
+    #[cfg(test)]
+    pub fn set_preview_coverage_open(&mut self) {
+        self.coverage_open = self
+            .transcript
+            .entries
+            .iter()
+            .position(|e| matches!(e, super::Entry::Walkthrough(_)));
+    }
+
+    /// Whether entry `ix`'s coverage list is open (tests).
+    #[cfg(test)]
+    pub fn coverage_open(&self) -> Option<usize> {
+        self.coverage_open
+    }
+
+    /// The transcript's line for a published walkthrough: its title and
+    /// steps, the coverage on the right, opening the player. Where it starts
+    /// (and where a committed one is written) is in the tooltip. With hunks
+    /// uncovered the coverage chip is rose and opens the list of them.
     pub(super) fn render_walkthrough_card(
         &self,
         ix: usize,
@@ -281,88 +353,141 @@ impl ChatTab {
     ) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let place = w.start.as_ref().map(|s| {
-            format!(
+        let mut tip: Vec<String> = Vec::new();
+        if let Some(s) = &w.start {
+            tip.push(format!(
                 "Starts at {}:{} · Step through it",
                 s.path,
                 s.lines.start + 1
-            )
-        });
+            ));
+        }
+        if w.storage == StorageMode::Committed {
+            tip.push("Written to .coqo/walkthroughs for you to commit".into());
+        }
         let coverage = w.coverage.clone();
         let flagged = coverage.as_ref().is_some_and(incomplete);
-        let banner = coverage
+        let open = flagged && self.coverage_open == Some(ix);
+        let list = coverage
             .as_ref()
-            .filter(|c| incomplete(c))
-            .map(|c| self.render_coverage_banner(ix, w, c, cx));
-        div()
-            .id(("chat-walkthrough", ix))
+            .filter(|_| open)
+            .map(|c| self.render_coverage_list(ix, w, c, cx));
+        let chip = coverage.map(|c| {
+            let chip = div()
+                .id(("chat-walkthrough-coverage-chip", ix))
+                .test_support()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .px(px(6.))
+                .py(px(1.))
+                .rounded(px(6.))
+                .text_size(m.text_label)
+                .text_color(if flagged {
+                    p.rose.hsla()
+                } else {
+                    p.text_muted.hsla()
+                })
+                .when(flagged, |d| {
+                    d.child(icon(Icon::CircleAlert, px(11.), p.rose.hsla()))
+                })
+                .when(c.is_complete() && c.total > 0, |d| {
+                    d.child(icon(Icon::Check, px(11.), p.sage.hsla()))
+                })
+                .child(SharedString::from(coverage_label(&c)))
+                .when(flagged, |d| {
+                    d.child(icon(
+                        if open {
+                            Icon::ChevronUp
+                        } else {
+                            Icon::ChevronDown
+                        },
+                        px(11.),
+                        p.rose.hsla(),
+                    ))
+                });
+            if !flagged {
+                return chip.into_any_element();
+            }
+            let rose = p.rose.alpha(0.12);
+            // The rose chip is a button of its own: it opens the uncovered
+            // hunks, not the player.
+            div()
+                .relative()
+                .flex_none()
+                .child(
+                    chip.cursor_pointer()
+                        .bg(if open {
+                            rose
+                        } else {
+                            coqo_ui::gpui::transparent_black()
+                        })
+                        .hover(move |s| s.bg(rose))
+                        .tooltip(|_, cx| tooltip("Show the hunks no step explains", cx))
+                        .on_mouse_down(
+                            coqo_ui::gpui::MouseButton::Left,
+                            cx.listener(move |this, e: &coqo_ui::gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                // The click that just closed the list doesn't
+                                // open it again.
+                                if this.coverage_closed_by.take() == Some(e.position) {
+                                    return;
+                                }
+                                if let Some(was) = this.coverage_open.replace(ix) {
+                                    this.list.remeasure_items(was..was + 1);
+                                    if was == ix {
+                                        this.coverage_open = None;
+                                    }
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .on_click(|_, _, cx| cx.stop_propagation()),
+                )
+                .children(list.map(|list| {
+                    coqo_ui::gpui::deferred(
+                        div().absolute().top_full().right_0().mt(px(4.)).child(list),
+                    )
+                    .with_priority(4)
+                }))
+                .into_any_element()
+        });
+        let line = div()
+            .id(("chat-walkthrough-line", ix))
             .test_support()
             .flex()
-            .items_start()
-            .gap(px(10.))
-            .px(px(12.))
-            .py(px(10.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(p.surface.hsla())
-            .bg(p.panel_raised.hsla())
-            .cursor_pointer()
-            .text_size(m.text_sm)
-            .child(
-                div()
-                    .pt(px(2.))
-                    .child(icon(Icon::FileCode, px(14.), p.blue.hsla())),
-            )
+            .items_center()
+            .gap(px(8.))
+            .min_w_0()
+            .child(icon(Icon::FileCode, px(14.), p.blue.hsla()))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text.hsla())
-                            .child(SharedString::from(published_label(w))),
-                    )
-                    .when_some(place, |d, place| {
-                        d.child(
-                            div()
-                                .text_size(m.text_label)
-                                .text_color(p.text_muted.hsla())
-                                .child(SharedString::from(place)),
-                        )
-                    })
-                    .when_some(coverage.filter(|_| !flagged), |d, c| {
-                        d.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .text_size(m.text_label)
-                                .text_color(p.text_muted.hsla())
-                                .when(c.is_complete() && c.total > 0, |d| {
-                                    d.child(icon(Icon::Check, px(11.), p.sage.hsla()))
-                                })
-                                .child(SharedString::from(coverage_label(&c))),
-                        )
-                    })
-                    .when(w.storage == StorageMode::Committed, |d| {
-                        d.child(
-                            div()
-                                .text_size(m.text_label)
-                                .text_color(p.text_subtle.hsla())
-                                .child("Written to .coqo/walkthroughs for you to commit"),
-                        )
-                    })
-                    .children(banner),
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text.hsla())
+                    .child(SharedString::from(published_label(w))),
             )
-            .child(
-                div()
-                    .pt(px(2.))
-                    .child(icon(Icon::ChevronRight, px(13.), p.text_subtle.hsla())),
-            )
+            .children(chip)
+            .child(icon(Icon::ChevronRight, px(13.), p.text_subtle.hsla()))
+            .when(!tip.is_empty(), |d| {
+                let tip = tip.join("\n");
+                d.tooltip(move |_, cx| tooltip(tip.clone(), cx))
+            });
+        div()
+            .id(("chat-walkthrough", ix))
+            .test_support()
+            .flex()
+            .flex_col()
+            .px(px(12.))
+            .py(px(6.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(p.surface.hsla())
+            .cursor_pointer()
+            .text_size(m.text_sm)
+            .child(line)
             .on_click(opener(w, self.focus.clone()))
             .into_any_element()
     }

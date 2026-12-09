@@ -13,21 +13,28 @@ This page covers the review surface of board 4 ("Diff review"): a file list with
 
 ## Layout
 
-The tab is padded 10 px, with 10 px between its parts, as the board's window is.
+Since the declutter (#1170, [declutter.md](declutter.md)) the view is one `panel`: its regions are divided by `border` hairlines, not cards.
 
-- **Header card:** `panel_raised`, at the panel radius.
-  - **Left:** "Review changes" at 15 px semibold. Below it, at 12 px in `text_muted`: `<head> vs <base> · N files ·`, then the total `+a` in `green` and `−d` in `rose`, then, when an agent session changed the files, `· made by Claude in "<chat>"` (the provider's display name and the chat's title, from the daemon's record, #286; cut with an ellipsis when too long).
-  - **Right:** the layout toggle, a segmented control on `ground` (3 px padding, radius 12). It holds "Side by side" and "Unified"; the chosen one is raised in `text`, the other is flat in `text_muted`.
-- **Files card:** 280 px wide, `panel_raised`, with 12 px padding.
-  - **Head row:** the `FILES` section label, and `n of m viewed` in `text_subtle` on the right.
-  - **Rows:** radius 11, 13 px text. Each row holds:
-    - the checkbox: 16 px, radius 5, a `border_strong` hairline, or `sage` with a `ground` check mark when viewed;
-    - the file's language glyph (`files/glyph.rs`, as in the Files pane);
-    - the file name, in `text`, or `text_muted` once viewed, cut with an ellipsis when it is too long. A name that appears twice in the list gets its folder's name in front (`pricing/mod.rs`); the full path is in the diff card's header;
-    - on the right, `+a` in `green` and `−d` in `rose` (or `binary`), then the change letter in mono semibold: `M` in `sand`, `A` in `green`, `D` in `rose`, `?` in `text_subtle`, `T` in `lavender`.
+- **Header row** (about 40 px, a hairline under it), left to right:
+  - the source's title ("Review changes") at `text_md` semibold, cut with an ellipsis;
+  - in `text_muted` at `text_xs`: `<head> vs <base> · N files ·`, then the total `+a` in `green` and `−d` in `rose`, then, when an agent session changed the files, `· made by Claude in "<chat>"` (the provider's display name and the chat's title, from the daemon's record, #286; cut with an ellipsis, the whole phrase in its tooltip);
+  - the **file stepper**: a `chevron-left` button, "2 of 4" (its tooltip says "n of m viewed"), a `chevron-right` button. The buttons show the previous and next file, as `Shift K` / `Shift J` do, and are dimmed at the ends;
+  - the layout toggle, a segmented control on `ground`: "Side by side" and "Unified"; the chosen one is raised in `text`, the other is flat in `text_muted`;
+  - the overlays' header content (the pending review's count and send button, the change map).
+  - What doesn't fit in a narrow tab wraps under it rather than leave the view.
+  - An owner with a header of its own draws the stepper and the toggle there instead (`DiffView::set_own_header`, `diff::stepper`, `diff::mode_toggle`): the skeleton review does.
+- **File list:** 280 px wide (dragged from 140 to 640 px, `ui.diff.files_width`), a hairline on its right, then the drag edge.
+  - **Head row:** the `FILES` section label, `n of m viewed` in `text_subtle`, and the fold button.
+  - **Rows:** one line each, 28 px, radius 8, `text_sm`: the change letter in mono semibold (`M` in `sand`, `A` in `green`, `D` in `rose`, `?` in `text_subtle`, `T` in `lavender`), the file name (in `text`, or `text_muted` once viewed; cut with an ellipsis; a name the list has twice gets its folder's name in front, `pricing/mod.rs`), the overlays' badges ("1 pending"), `+a` in `green` and `−d` in `rose` (or `binary`), and the viewed checkbox (16 px, radius 5, a `border_strong` hairline, or `sage` with a `ground` check). The full path (`old → new` for a rename) is in the row's tooltip. The language glyph is in the file header.
   - **Row states:** the shown file is `surface_selected` with a `sage` hairline at 40%. Other rows get a `surface` hover.
   - **Clicks:** clicking a row shows that file. Clicking its checkbox only marks it.
-- **Diff card:** `panel`, at the panel radius.
+  - **Fold:** the fold button, or a view narrower than 760 px, folds the list to a slim strip with the unfold button and `viewed/total` (#769).
+- **No file list** (`DiffView::set_file_list(false)`): a caller that has a list of its own beside the view leaves it out. Every git diff tab (the working tree's or the index's changes) does, whoever opens it: the Git pane is its list ([git.md](git.md#diff-tab)). Every other view (a commit, a pull request's Files tab, a skeleton, a walkthrough, a mod's proposal) keeps it. Without it there is no fold strip and no drag edge, the diff has the full width, and what the list showed moves:
+  - the shown file's viewed checkbox sits at the start of the file header (its tooltip "Mark viewed"), and its badges after its counts;
+  - the stepper moves between files, and `Shift J` / `Shift K` still do;
+  - an overlay's note under the list sits under the body (the pending review has none: its explanation is the tooltip of its count);
+  - the Git pane's rows show each file's counts, viewed mark and badges, and the shown file's row is selected.
+- **The diff:**
   - **File header:** the glyph, the path in semibold, `+a −d`, then, on the right, `base → head` in `text_subtle` and `text_muted`. With lines selected in a stageable diff, a raised **Stage n lines** (or **Unstage n lines**) button sits before the sides. A rename's path reads `old → new`.
   - **Discard (#226):** in a diff whose source can discard (the unstaged git diff), a selection also shows a raised **Discard n lines…** in `rose` before the stage button. It never discards at once. A confirmation band opens under the header, in `surface` with a `border_strong` hairline and radius 10:
     - the `undo-2` icon in `rose`;
@@ -87,11 +94,10 @@ Threads and the pending review come from #94, sending it to the agent from #95, 
   - A `MessageCircle` marker on the thread's first line: `sand` while it has pending comments, `sage` once it is resolved, `blue` otherwise. Clicking it focuses the reply field, or opens a resolved thread.
   - Pending threads' lines are tinted `sand` at 10%.
 - **The pending review:**
-  - **Header, after the layout toggle:** "N pending" in `sand` semibold, a flat **Discard**, and the primary **Send N comments to Claude ↑** (the default chat's agent; #95).
+  - **Header, after the layout toggle:** "N pending" in `sand` semibold (its tooltip explains the pending review: "Comments collect as a pending review. Sending delivers them to the agent in one message, with the code they point at and the surrounding diff. Claude's replies appear in the same threads."; #1170), a flat **Discard**, and the primary **Send N comments to Claude ↑** (the default chat's agent; #95).
   - **Send popover** (#95), under the button, as the ask popover (#229): a `MessageCircle` in `sage` and "Send N comments to the agent"; a "To" row of pills, one per chat ("Claude · <chat title>", the default first and selected in `blue`) and **New chat**. The default is the chat whose agent last changed the commented files, as the daemon records it (#286), even when its tab is closed or after a restart; without a record, an open chat tab whose transcript edits them; then the shown chats; a muted note ("\"<chat>\" made this change. Each comment goes with its lines, the code and the thread so far; the replies land in these threads."); an error line in `rose` (a chat in a turn: "\"<chat>\" is in the middle of a turn. Wait for it to finish or pick another chat; your N comments stay pending."); raised **Cancel** and primary **Send** ("Sending…" while it goes). A click outside closes it.
   - **While the agent addresses the review:** a `lavender` pill at 14% in the header, a dot and "Claude is addressing N comments". Replies land in the cards live, with the agent's `lavender` avatar and name. A thread the agent resolves stays open until the turn ends, then folds; the folded row names the agent: `Resolved · "first" · Claude: last`.
-  - **File rows:** "N pending" in `sand` before the stats.
-  - **Note under the file list:** a `surface` card at 50% that explains the pending review (the board's text).
+  - **File rows:** "N pending" in `sand` before the stats (on the Git pane's rows, and in the shown file's header, when the view has no file list).
   - **Footer hint:** "Press + beside a line, or after selecting lines, to comment", joined to the staging hint.
   - The counts cover threads started in this diff.
 
@@ -110,6 +116,7 @@ The body's own keys also work: arrows and page keys scroll, `Ctrl C` / `Cmd C` c
 
 - **Layout:** the last one chosen, per workspace (`ui.diff.mode`).
 - **Viewed:** per workspace and diff (for example "this root's unstaged changes"). A mark holds the file's change: when the change differs (new edits, or a hunk staged out of it), the file is no longer viewed. The tab label shows `viewed/total`.
+- **No file list:** not saved: a git diff tab never has one, and a tab saved with `"files"` in its state loads without it.
 - **Viewed held by an owner (#851):** a view whose owner keeps the marks itself (`DiffView::set_external_viewed`) stores nothing; a tick is reported to the owner (`DiffViewEvent::ViewedSet`), and the owner's marks win. The skeleton review does this: the tick is its seen mark, and the source names it ("n of m seen"). An overlay can also put actions in the shown file's header (`DiffOverlay::file_actions`, the skeleton's **Edit**), and the view tells which lines are on screen (`DiffView::visible_lines`).
 
 ## In file tabs (#258)

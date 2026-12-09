@@ -436,80 +436,80 @@ impl ChatTab {
         let ask = self.ask_of(request);
         let pending = outcome.is_none() && !self.is_closed();
         let first = self.pending_asks().next().map(|r| r.id) == Some(request.id);
-        let title = div()
+        // The tool and its target on one line; who asks is in its tooltip.
+        let plan = self.plan_of(request);
+        let asks = if plan.is_some() {
+            format!("{} asks you to approve its plan", self.provider_label())
+        } else {
+            format!("{} asks for permission", self.provider_label())
+        };
+        let header = div()
+            .id(("chat-permission-head", ix))
+            .test_support()
             .flex()
-            .flex_wrap()
             .items_center()
-            .gap(px(6.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(ask.verb.clone())
+            .gap(px(8.))
+            .min_w_0()
+            .child(div().flex_none().child(icon(
+                Icon::ShieldAlert,
+                px(16.),
+                if pending {
+                    p.sand.hsla()
+                } else {
+                    p.text_subtle.hsla()
+                },
+            )))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(ask.verb.clone()),
+            )
             .children(ask.subject.clone().map(|s| {
                 div()
                     .id(("chat-permission-subject", ix))
-                    .min_w_0()
-                    .max_w_full()
                     .test_support()
+                    .min_w_0()
+                    .truncate()
                     .px(px(6.))
                     .py(px(1.))
                     .rounded(px(6.))
                     .bg(p.surface_strong.hsla())
                     .font_family(m.font_mono.clone())
-                    .font_weight(FontWeight::NORMAL)
                     .text_size(px(12.5))
                     .child(s)
-            }));
-        let plan = self.plan_of(request);
-        let subtitle = if pending && plan.is_some() {
-            format!("{} asks you to approve its plan", self.provider_label())
-        } else if pending {
-            format!("{} asks for permission", self.provider_label())
-        } else {
-            super::resolved_label(request, outcome)
-        };
+            }))
+            .child(div().flex_1())
+            .when(!pending, |d| {
+                d.child(
+                    div()
+                        .id(("chat-permission-outcome", ix))
+                        .test_support()
+                        .flex_none()
+                        .text_size(m.text_sm)
+                        .text_color(p.text_muted.hsla())
+                        .child(super::resolved_label(request, outcome)),
+                )
+            })
+            .when(pending, |d| {
+                d.tooltip(move |_, cx| tooltip(asks.clone(), cx))
+            });
         let mut card = div()
             .id(("chat-permission", ix))
             .test_support()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .px(px(16.))
-            .py(px(14.))
-            .rounded(px(16.))
+            .gap(px(10.))
+            .px(px(14.))
+            .py(px(10.))
+            .rounded(px(14.))
             .bg(if pending {
                 p.sand.alpha(0.08)
             } else {
                 p.surface.hsla()
             })
             .when(pending, |d| d.border_1().border_color(p.sand.alpha(0.3)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(icon(
-                        Icon::ShieldAlert,
-                        px(18.),
-                        if pending {
-                            p.sand.hsla()
-                        } else {
-                            p.text_subtle.hsla()
-                        },
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(title)
-                            .child(
-                                div()
-                                    .text_size(m.text_sm)
-                                    .text_color(p.text_muted.hsla())
-                                    .child(subtitle),
-                            ),
-                    ),
-            );
+            .child(header);
         if !pending {
             return card.into_any_element();
         }
@@ -575,7 +575,13 @@ impl ChatTab {
         }
         let mut options = request.options.clone();
         options.sort_by_key(|o| option_rank(o.kind));
-        let mut buttons = div().flex().flex_wrap().items_center().gap(px(6.));
+        let mut buttons = div()
+            .id(("chat-permission-buttons", ix))
+            .test_support()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.));
         for option in options {
             let base = div()
                 .flex()
@@ -603,7 +609,6 @@ impl ChatTab {
                 ),
             );
         }
-        card = card.child(buttons);
         if let Some(spec) = &request.suggested_rule {
             let ticked = self.permissions.remember.contains(&request.id);
             let request_id = request.id;
@@ -625,7 +630,7 @@ impl ChatTab {
                 .when(ticked, |d| {
                     d.child(icon(Icon::Check, px(12.), p.ground.hsla()))
                 });
-            card = card.child(
+            buttons = buttons.child(div().flex_1()).child(
                 div()
                     .id(ElementId::Name(
                         format!("chat-permission-{ix}-remember").into(),
@@ -657,6 +662,7 @@ impl ChatTab {
                     })),
             );
         }
+        card = card.child(buttons);
         if first {
             card = card
                 .key_context("ChatPermission")

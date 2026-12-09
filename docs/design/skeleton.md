@@ -35,7 +35,10 @@ The review is a workbench tab, "Skeleton · <title>", with the `list-tree` icon 
 
 ### Header
 
-- **Left:** "Skeleton review · <title>" at 15 px semibold. Under it, at 12 px in `text_muted`: `r1 · proposed by Claude in "<chat>" · nothing is written until you approve`.
+One row (#1170), with a hairline under it; the diff view's own header is folded into it (the view draws none, `DiffView::set_own_header(false)`). What doesn't fit in a narrow tab wraps.
+
+- **Left:** "Skeleton review · <title>" at `text_md` semibold, then, on the same line at `text_xs` in `text_muted`, `r1 · proposed by Claude in "<chat>" · nothing is written until you approve` (cut with an ellipsis, the whole line in its tooltip).
+- **The diff's:** "3 files +14 −2" (`<head> vs <base>`, for example "r1 proposal vs working tree", in its tooltip), the file stepper ("1 of 3", previous, next) and the layout toggle ([diff.md](diff.md#layout)).
 - **Right:**
   - a `surface` chip, "Claude Code in plan mode · read-only", while the provider's read-only mode holds the session (spike S8);
   - "2 questions" in `sand` while the proposing session has questions open (#561);
@@ -78,9 +81,9 @@ The code is board 4's review surface, the shared diff view (`crate::diff::DiffVi
 
 ### Footer
 
-The footer is a `panel_raised` card, radius 14, at the bottom of the tab.
+The footer is one action bar at the bottom of the tab, behind a hairline (#1170). While the revision is open it names what blocks approval and nothing else:
 
-- **Left:** "Your changes so far: 1 comment · 1 file edited. Sending back gives them to Claude with your answers, and Claude proposes r2." One line, ellipsised, the whole text in its tooltip (#752). When Approve is enabled: "Approving writes this code, with your edits, to the working tree."
+- **What sending back and approving do** are in the buttons' tooltips: **Send back**'s says "Your changes so far: 1 comment · 1 file edited. Sending back gives them to Claude with your answers, and Claude proposes r2."; **Approve**'s says "Approving writes this code, with your edits, to the working tree." (or what still blocks it). A closed revision has no actions, and its state stays on the bar, one line with the whole text in its tooltip (#752): "Approved. …", "Sent back. …", "A newer revision replaced this one.", "This skeleton was abandoned."
 - **The reason:** with a lock icon, in `sand` 12.5 px: "2 decisions to answer · 1 file not seen yet" (in a later revision, "1 changed file not seen yet"); for the older form, "Written as text by an older Coqo: send it back for code". When nothing is missing it reads "Every decision answered and every file seen", in `sage` with a check.
 - **Next unseen** is raised and sits before Send back while a file is unseen.
 - **Send back** is raised and always enabled. It opens a note field in the footer, then sends the note, the comments and the answers.

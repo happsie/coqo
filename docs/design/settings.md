@@ -11,31 +11,26 @@ The Settings tab (design board 8, issue #26, [ADR 0032](../adr/0032-settings.md)
 
 ## Layout
 
-The tab is filled with `ground`, with 10 px padding and a 10 px gap. It has two columns.
+The tab is filled with `ground`, with 10 px padding and a 10 px gap. It has two columns ([declutter.md](declutter.md), "Settings").
 
-**The section list** is a `panel` card 240 px wide and full height, with 14 × 10 px padding.
+**The section list** is a `panel` card 240 px wide by default (drag its edge, 160 to 420, saved as `ui.settings.nav_width`) and full height, with 14 × 10 px padding.
 
 - "Settings" heads it: 15 px, semibold.
-- Then one entry per section, 8 × 10 px padding, radius 10.
-  - The chosen entry is `raised`, `text` and semibold.
-  - The others are flat, in `text_muted`.
-- The order is the sections' own order: Appearance 10, Files 20, Questions and notes 25, Claude Code 30, Git 35, Updates 40, sections without an order after them by title. Pages of their own are placed by their order. Themes is 12, Keyboard shortcuts is 900.
-- At the bottom, in `text_xs` and `text_subtle`: "Workspace overrides are stored in `.coqo/settings.toml`", with the path in mono.
+- Then one entry per schema section, 8 × 10 px padding, radius 10. Clicking one scrolls the page to that section and highlights it until the page scrolls from there (also when the page can't bring it to the top). While the page scrolls, the list highlights the section in view (**scroll-spy**): the visible section whose header is at or above the top of the page's view and nearest it, else the first visible one. The highlighted entry is `raised`, `text` and semibold; the others are flat, in `text_muted`.
+- A 1 px `border` divider, then the **pages of their own** (Themes, Code hosts, Language servers, Mods, Keyboard shortcuts, About, and any registered through `register_page`), by their order. Clicking one shows that page in place of the sections; it stays highlighted while shown.
+- The sections are exactly what the daemon's schema reports, in its order (Appearance 10, Files 20, Questions and notes 25, Claude Code 30, Git 35, Updates 40, sections without an order after them by title). Nothing is listed that the schema doesn't have.
 
-**The main column** scrolls. From the top:
+**The main column** has a fixed header row and a scrolling page.
 
-1. **Scope bar.** A segmented track (`panel` fill on the ground, radius 12, 3 px inset) with **User** and **Workspace · <name>**. The chosen segment is `raised`. The Workspace segment is dimmed while the window has no workspace. The edited file's path is on the right, in mono `text_xs` `text_subtle`.
-2. **Problem banner**, only while the edited file has problems that aren't shown on a row:
-   - It is for file-level problems (not valid TOML, unreadable) and unknown keys.
-   - Rose at 14 % on `surface`, a 35 % rose hairline, radius 12, 14 × 10 px padding.
-   - One line per problem, "Line 7: `files.auto_reveel` is not a known setting".
-   - For a broken file it adds, muted: "Coqo keeps using the values from before the error."
-   - A failed write shows the same banner, "Couldn't save: …".
-3. **The section card.** A `panel` card, 18 px padding.
-   - The title is 16 px semibold, with the description under it in `text_muted`.
-   - One row per field, 10 px vertical padding. On the left, the title in `text`, then the description in `text_sm` `text_muted`. The control is on the right.
-   - **Reset** (`text_xs`, `text_subtle`) sits before the control when the edited file sets the value. It removes the key from the file.
-   - In Workspace scope, a field the workspace doesn't set says "From your user settings". A user-only field (the theme) says "Only in your user settings" and has no control.
+1. **Header row** (shown with the sections; a page of its own has none), one wrapping row:
+   - the **scope bar**, a segmented track (`panel` fill on the ground, radius 12, 3 px inset) with **User** and **Workspace · <name>**; the chosen segment is `raised`; Workspace is dimmed while the window has no workspace, and its tooltip says "Workspace overrides are stored in .coqo/settings.toml";
+   - **file-level problems**, in a rose banner: "Couldn't save: …", and the edited file's problems that aren't shown on a row (not valid TOML, unreadable, unknown keys: "Line 7: `files.auto_reveel` is not a known setting"). A broken file adds, muted, "Coqo keeps using the values from before the error." (Rose at 14 % on `surface`, a 35 % rose hairline, radius 12.)
+   - the edited file's **path**, on the right, mono `text_xs` `text_subtle`. It is text: opening the file from the page needs a way to open a file outside the workspace's roots, which the app doesn't have yet.
+2. **One panel with every section**, 18 px padding. The sections are in **two columns** when the main column is at least 700 px wide, and in one when narrower. 700 is two columns of 318 px, a 28 px gap and the padding; 318 is what a row needs at its least: the title's 120 px, the reset icon and the narrowest single-line field (160 px), with their 8 px gaps. A 1440 × 900 window (main column about 743 px) has two columns of about 340 px. A section never splits across columns; the next section goes to the shorter column, so the schema's order reads down each column. The page scrolls.
+3. **A section**: its title (15 px, semibold) over a 1 px `border` hairline. Its description is the title's tooltip. A section's **notice** (`SettingsSection::with_notice`, `SectionInfo.notice`; Claude Code and Codex say a change applies once the daemon restarts) stays on screen beside the title as a `text_xs` `text_subtle` note, wrapping inside the column when it goes to a line of its own. On Alerts, where macOS keeps notification permission, the platform note stays under the title, in sand.
+4. **One line per setting**, at least 28 px: the title on the left (one line; the description is its tooltip) and the control on the right. In a narrow column the single-line fields give up width first, from 260 down to 160 px; then the title truncates (it keeps at least 120 px), and its tooltip then starts with the whole title. The control is never clipped.
+   - A **reset** icon (undo, 22 px, `text_subtle`) sits before the control when the edited file sets the value, with a tooltip. It removes the key from the file.
+   - In Workspace scope, a field the workspace doesn't set says "From your user settings" under its title. A user-only field (the theme) says "Only in your user settings" and has no control. Those are the only rows with a second line.
    - A problem with the row's key shows under it in `rose`.
 
 ## Controls by field kind
@@ -43,9 +38,9 @@ The tab is filled with `ground`, with 10 px padding and a 10 px gap. It has two 
 | Kind | Control |
 |---|---|
 | boolean | Switch, 42 × 24, radius 12. On: `sage` track, `ground` knob on the right. Off: `border_strong` track, `text_muted` knob on the left. |
-| enum | Segmented choice on a `ground` track (board 8's "Mode"). Each value is a segment, labelled with the value capitalised (`on-save` → "On save"). |
-| text | A multi-line field (4 to 12 rows, then it scrolls) under the row's title and description, full width, `ground` fill, radius 9. Enter inserts a newline. It saves like the single-line fields, and keeps inner newlines. |
-| string, integer, number, string list | A single-line field, 260 px, `ground` fill, radius 9. It saves 0.7 s after the typing pauses, or on submit. A value that doesn't parse ("Enter a whole number.") shows under the row and isn't saved. Lists are comma-separated. |
+| enum | Segmented choice on a `ground` track. Each value is a segment, labelled with the value capitalised (`on-save` → "On save"). It wraps inside the row when the column is narrow. |
+| text | Folded to an **Edit** button on the row (it reads **Done** while open). Opening it shows the multi-line field (4 to 12 rows, then it scrolls) under the row, full width, `ground` fill, radius 9. Enter inserts a newline. It saves like the single-line fields, and keeps inner newlines. While folded, a sage "Edited" mark before the button says the text isn't the default (or the edited file sets it). A parse problem opens it. |
+| string, integer, number, string list | A single-line field, 260 px (160 at the least in a narrow column), `ground` fill, radius 9. It saves 0.7 s after the typing pauses, or on submit. A value that doesn't parse ("Enter a whole number.") shows under the row and isn't saved. Lists are comma-separated. |
 
 The theme row (`appearance.theme`) is the exception: a raised button with the theme's name and a `›` opens the [Themes page](themes.md), where themes are picked and made.
 
@@ -61,14 +56,14 @@ Opened from the section list, by "Open keyboard shortcuts" in the palette (Prefe
 
 One `panel` card, 18 px padding, from the top:
 
-1. **Header.** "Keyboard shortcuts" (16 px semibold) with a muted line under it, and **Reset all** (a raised button) on the right while the file overrides anything. It asks first, in a rose bar: "Reset every shortcut to its default? Your own are removed." with **Reset all** (primary) and **Cancel**.
+1. **Header.** "Keyboard shortcuts" (16 px semibold; the line about the keybindings file is its tooltip), and **Reset all** (a raised button) on the right while the file overrides anything. It asks first, in a rose bar: "Reset every shortcut to its default? Your own are removed." with **Reset all** (primary) and **Cancel**.
 2. **Problem banner**, as on the other pages (rose on `surface`): a failed write ("Couldn't save: …", for instance when the file is not valid TOML, which is then left untouched) and what the registry reports (bad keys, unknown ids, keys bound twice in one context).
 3. **Search** on a `ground` field: "Search commands or keys". It matches the title, the category, the id and the keys as shown (`ctrl k`).
-4. **The list**, every command of the registry (palette-hidden ones too), grouped by category under a `section_label`, then by title. A row has 12 × 8 px padding, radius 12:
-   - the title and, under it in mono `text_xs` `text_subtle`, the command id;
+4. **The list**, every command of the registry (palette-hidden ones too), grouped by category under a `section_label`, then by title. One line per command (12 × 4 px padding, radius 10):
+   - the title; the command id is in its tooltip (the search still matches it);
    - its keys, one `kbd` cap per key sequence (a chord shows as `Ctrl K Ctrl S`), or "Unbound";
-   - where they come from: a **DEFAULT** tag (`surface_strong`) or a **YOURS** tag (sage at 25 % on `surface`);
-   - **Reset** (`text_xs`, `text_subtle`) when the file sets the command, and **Change**.
+   - where they come from: a **DEFAULT** tag (`surface_strong`) or a **YOURS** tag (sage at 25 % on `surface`), both 68 px wide so the tags line up;
+   - **Reset** (`text_xs`, `text_subtle`) when the file sets the command, and **Change**. They show while the pointer is on the row and while the row is selected from the keyboard (Tab or a click selects a row; Enter changes it, Backspace or Delete resets it). Save and Cancel while recording are always visible.
 5. The file's path, in mono `text_sm` `text_subtle`.
 
 **Recording.** **Change** turns the row into a `panel_raised` card with a sage hairline, with the state label "Recording…" in sage and the keystrokes so far as caps. While it lasts, every keystroke is taken by the page before any binding or text field sees it (a GPUI keystroke interceptor), so nothing fires, chords included; a modifier alone is ignored. `Escape` on its own cancels. **Save** writes the keys; **Cancel** drops them. Change replaces all of the command's keys with the recorded sequence.
@@ -79,21 +74,29 @@ One `panel` card, 18 px padding, from the top:
 
 ## Language servers page
 
-`settings/language_servers.rs` (#452, [ADR 0045](../adr/0045-language-server-installs.md)), after Intellisense and before Language server commands. One `panel` card with the header ("Language servers", and a muted line: turning a language on installs its server, Coqo's copies stay in its data folder, yours always win), then one row per server in board 8's provider-row style: a `panel_raised` card, radius 16, 16 × 14 px padding.
+`settings/language_servers.rs` (#452, [ADR 0045](../adr/0045-language-server-installs.md)), after Intellisense and before Language server commands. One `panel` card with the header ("Language servers"; its tooltip says that turning a language on installs its server, that Coqo's copies stay in its data folder and that yours always win), then one `panel_raised` row per server (radius 16, 16 × 8 px padding), one line while nothing needs the user.
 
-- **Title line:** the server's name (semibold) and, under it in `text_xs` `text_muted`, its state: "Not installed", "Installing… 40%", "Installed 1.63.0 · managed by Coqo", or "Yours · on your PATH · /usr/bin/gopls" ("your setting" for `lsp.<id>.command`). On the right a tag: **MANAGED** (`surface_strong`) or **YOURS** (sage at 25 % on `surface`), as on the keyboard page.
+- **The line:** the server's name (semibold), its state in `text_xs` `text_muted` (cut with an ellipsis, whole in its tooltip): "Not installed", "Installing… 40%", "Installed 1.63.0 · managed by Coqo", or "Yours · on your PATH · /usr/bin/gopls" ("your setting" for `lsp.<id>.command`), a tag **MANAGED** (`surface_strong`) or **YOURS** (sage at 25 % on `surface`), as on the keyboard page, and its buttons (below).
 - **Installing:** a 6 px progress bar (sage on `surface_strong`, radius 3) and the current step ("Downloading kotlin-server-271.3588.0.tar.gz") in `text_xs` `text_subtle`.
 - **Confirm line**, before an install or an update, on `panel`, `text_sm` `text_muted`: what, from where and how big ("Install downloads kotlin-server-271.3588.0.tar.gz (358 MB) from https://download.jetbrains.com/…, checked against its pinned SHA-256"; npm and Go say "runs your npm/Go" and "about 45 MB").
 - **Problems**, in the rose bar: a missing runtime instead of Install ("… needs a Java runtime 25 or newer; found 21 at /usr/bin/java …"), and why the last install failed.
-- **Buttons:** **Install** or **Update** (primary), **Cancel** while installing, **Roll back** when Coqo's copy is in use and an earlier one is kept, **Remove** when Coqo has copies (raised). Yours has no buttons.
+- **Buttons**, on the line: **Install** or **Update** (primary), **Cancel** while installing, **Roll back** when Coqo's copy is in use and an earlier one is kept, **Remove** when Coqo has copies (raised). Two are buttons; when more than two apply, the rest are in a `⋯` menu (`popup::dropdown`, Remove in rose). Yours has no buttons. The confirm line, the progress bar, the note about which copy runs, the "needs / looked in" box and problems are extra lines under it only while they apply; Install is never without its confirm line.
+
+## Code hosts page
+
+`settings/code_hosts.rs` (#102, [ADR 0038](../adr/0038-code-host-sign-in.md)), after Skeleton. The header ("Code hosts"; its tooltip says where your pull requests live and that Coqo reads them with your own login) and one `panel_raised` row per host, one line: the host (semibold), the provider tag, who is signed in ("Signed in as @ana", "Token not checked", "Not signed in"; sage at 25 % when signed in) and, on the right, its main action as a button (what the state calls for: **Sign in**, else **Use gh's login**, else **Paste token** when signed out; **Paste token** when a token has a problem such as missing scopes) and a `⋯` menu with the other actions (**Sign in**, **Use gh's login**, **Paste token**, **Sign out** and **Remove** in rose; a floating `popup::dropdown`). A signed-in, healthy host has only the `⋯`. Where the token comes from and what `gh` says ("Token in Coqo's keychain · gh is logged in here") is the tooltip of the host and of the account tag. The device-code card, the paste form (its explanation of the token's scopes is the field's tooltip), missing scopes, problems and errors are extra lines only while they apply. **Add host** and its form are unchanged. The sign-in flow and where secrets are kept (the OS keychain) are untouched.
+
+## About page
+
+`settings/about.rs` (#479). One row: the logo mark, "Coqo 0.5.1" (its tooltip is the daemon's version, "Daemon 0.5.1") and **Copy version info** on the right. A rose line under it says when the running daemon is an older build.
 
 ## Mods page
 
-`settings/mods.rs` (#929, [ADR 0055](../adr/0055-process-mods.md), board 8), after Language servers (order 40). A header ("Mods", a muted intro line) with **Install mod** (primary). Its menu is a `popup::dropdown` under the button: "From a git repository…" (the git install dialog, below) and "From a local folder (development)…" (the OS folder picker). **Browse** is left out until #936.
+`settings/mods.rs` (#929, [ADR 0055](../adr/0055-process-mods.md), board 8), after Language servers (order 40). A header row ("Mods"; the intro sentence is its tooltip) with **Check for mod updates** (label and switch; the `mods.check_for_updates` setting; its description is the label's tooltip), **Browse** and **Install mod**; the row wraps in a narrow tab. **Install mod** (primary). Its menu is a `popup::dropdown` under the button: "From a git repository…" (the git install dialog, below) and "From a local folder (development)…" (the OS folder picker). **Browse** is left out until #936.
 
-One card per mod, `panel_raised`, radius 14, 16 × 14 px padding: name (semibold, muted while the mod is off), a **PROCESS** badge (`surface` mixed 16 % with `blue`), the version (`text_xs`, `text_subtle`), the switch and an overflow menu (`⋯`, the card's one place for actions: **Settings** when the mod declares any, Remove, and Show log and Restart from #930). Under them, one line each: the description (`text_sm`, `text_muted`, tooltip), the permission chips, the source line (`text_xs`, `text_subtle`: `local, unpinned · ~/code/x`, or `github.com/acme/coqo-deploys · a1b2c3d · 30 Nov` for a pinned git mod, the year added when it isn't this one), and the state when it isn't `running` or `off`: a spinner for `starting`, rose for `crashed` and `failed` with the reason, sand for `needs_consent` with **Review**, and **Needs setup** while a required setting of the mod's own has no value. Its settings open in a section under the card ([mods.md](mods.md), "A mod's own settings"). A manifest's problems are rose boxes (errors) or sand lines (warnings) under it. **Remove** is two steps: a row on the card ("Remove X?", "Also delete its data", Remove, Cancel); the data is kept unless ticked.
+One card per mod, `panel_raised`, radius 14, 16 × 8 px padding, one line: name (semibold, muted while the mod is off; its tooltip is the description and the source line `text_xs`, `text_subtle`: `local, unpinned · ~/code/x`, or `github.com/acme/coqo-deploys · a1b2c3d · 30 Nov` for a pinned git mod, the year added when it isn't this one), a **PROCESS** badge (`surface` mixed 16 % with `blue`), the version (`text_xs`, `text_subtle`), then on the right one **permissions chip** ("4 permissions"; sand when the mod can change something, `surface_strong` otherwise; its tooltip lists every permission with what it allows, under "Can change", "Can read" and "Declared by the mod"), the switch and an overflow menu (`⋯`, the card's one place for actions: **Settings** when the mod declares any, Remove, and Show log and Restart from #930). A second line only for the upstream warning with **Review changes** / **Update…**, and the state when it isn't `running` or `off`: a spinner for `starting`, rose for `crashed` and `failed` with the reason, sand for `needs_consent` with **Review**, and **Needs setup** while a required setting of the mod's own has no value. Its settings open in a section under the card ([mods.md](mods.md), "A mod's own settings"). A manifest's problems are rose boxes (errors) or sand lines (warnings) under it. **Remove** is two steps: a row on the card ("Remove X?", "Also delete its data", Remove, Cancel); the data is kept unless ticked.
 
-Chips: what it can change first, in sand ("propose changes", "change workspace files", "stage and commit", "questions in your code", "alerts"), then what it can read in `surface_strong` ("workspace files", "git", "agent chats", "open files and selection", "keychain"), then what it says it uses ("network: host", "starts processes", "files: path"), quieter, and marked as declared in their tooltips. Every chip's tooltip says what it allows.
+The consent dialog, the install-from-git dialog and the update dialog still show every permission as a chip with its line. The chips there: what it can change first, in sand ("propose changes", "change workspace files", "stage and commit", "questions in your code", "alerts"), then what it can read in `surface_strong` ("workspace files", "git", "agent chats", "open files and selection", "keychain"), then what it says it uses ("network: host", "starts processes", "files: path"), quieter, and marked as declared in their tooltips. Every chip's tooltip says what it allows.
 
 The page follows `mods/changes`. The switch turns a mod off with `mods/disable`; on, it sends the consent hash straight away when the user agreed to this very manifest (`granted`), and opens the consent dialog when not. A broken lock shows in a rose box above the list.
 
@@ -111,8 +114,10 @@ A good Check closes it and opens the consent dialog for that commit: the title i
 
 ## Screenshots
 
-Offscreen, from `settings::tests::settings_screenshots` (`#[ignore]`, needs a GPU), in dark and light, for Appearance and Claude Code: [`settings-dark.png`](screenshots/settings-dark.png), [`settings-light.png`](screenshots/settings-light.png), [`settings-claude-dark.png`](screenshots/settings-claude-dark.png), [`settings-claude-light.png`](screenshots/settings-claude-light.png).
+Offscreen, from `settings::tests::settings_screenshots` (`#[ignore]`, needs a GPU), in dark and light, for Appearance and Claude Code: [`settings-dark.png`](screenshots/settings-dark.png), [`settings-light.png`](screenshots/settings-light.png), [`settings-claude-dark.png`](screenshots/settings-claude-dark.png), [`settings-claude-light.png`](screenshots/settings-claude-light.png); and the tab at its width in a 1440 px window (1014 px: two columns, a truncated title): [`settings-narrow-dark.png`](screenshots/settings-narrow-dark.png), [`settings-narrow-light.png`](screenshots/settings-narrow-light.png).
 
 The Language servers page, from `settings::language_servers::tests::language_servers_screenshots` (`#[ignore]`): [`language-servers-dark.png`](screenshots/language-servers-dark.png), [`language-servers-light.png`](screenshots/language-servers-light.png).
 
 Keyboard shortcuts, with a recording row that has a conflict and a command with the user's own keys: [`keyboard-dark.png`](screenshots/keyboard-dark.png), [`keyboard-light.png`](screenshots/keyboard-light.png), from `settings::keybindings::tests::keybindings_screenshots` (`#[ignore]`, needs a GPU).
+
+Code hosts, with a healthy host, a signed-out one and one with a missing scope and its `⋯` menu open: [`code-hosts-dark.png`](screenshots/code-hosts-dark.png), [`code-hosts-light.png`](screenshots/code-hosts-light.png), from `settings::code_hosts::tests::code_hosts_screenshots` (`#[ignore]`, needs a GPU).

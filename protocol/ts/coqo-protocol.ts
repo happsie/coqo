@@ -5895,6 +5895,8 @@ export type SectionInfo = {
   id: string;
   /** Who contributes the section (the first field's, for a section nobody declared). The wire name `mod` is kept for compatibility. */
   mod: string;
+  /** A short note shown beside the title (that a change applies once the daemon restarts, say). Optional and additive: absent means none, and a client that doesn't know it ignores it. */
+  notice?: string | null;
   /** Its position as its provider gave it (lowest first); the list is already in order, this places the UI's own pages among the sections. */
   order?: number | null;
   /** Title in the section list. */

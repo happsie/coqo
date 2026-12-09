@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The status bar's agents item: how many agents work and how many wait for
-//! the user, across every workspace (what the agents overview lists). A
-//! click opens the overview; the tooltip lists the first sessions.
+//! the user, across every workspace (what the agents overview lists), as
+//! the overview's icon and a count per state that has any. A click opens
+//! the overview; the tooltip says it in words and lists the first sessions.
 
 use coqo_protocol::methods::agents::SessionInfo;
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
         AnyElement, App, AppContext as _, CursorStyle, InteractiveElement as _, IntoElement,
-        ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+        ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+        div, px,
     },
-    widgets::TestSupportExt as _,
+    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, status_dot},
 };
 
 use super::rail::{RailTooltip, TooltipSession};
@@ -70,6 +72,14 @@ pub fn render(_: &mut Window, cx: &mut App) -> AnyElement {
     let t = cx.tokens();
     let p = t.palette.clone();
     let (working, waiting) = summary.parts();
+    // Short (#1164): the overview's icon, then a count for each state that
+    // has any. The words ("2 agents working", "No agents") head the tooltip.
+    let name: SharedString = match (&working, &waiting) {
+        (None, None) => "No agents".into(),
+        (Some(w), None) => w.clone().into(),
+        (None, Some(w)) => w.clone().into(),
+        (Some(a), Some(b)) => format!("{a} · {b}").into(),
+    };
     let row = div()
         .id("status-agents")
         .test_support()
@@ -88,37 +98,38 @@ pub fn render(_: &mut Window, cx: &mut App) -> AnyElement {
         })
         .tooltip(move |_, cx| {
             let sessions = listed.clone();
+            let name = name.clone();
             cx.new(|_| RailTooltip {
-                name: "Agents".into(),
+                name,
                 key: None,
                 sessions,
             })
             .into()
-        });
+        })
+        .child(icon(Icon::LayoutGrid, px(12.), p.text_muted.hsla()));
     if working.is_none() && waiting.is_none() {
+        // A zero count: the icon alone.
         return row
-            .child(
-                div()
-                    .id("status-agents-none")
-                    .test_support()
-                    .child("No agents"),
-            )
+            .child(div().id("status-agents-none").test_support())
             .into_any_element();
     }
-    row.children(working.map(|text| {
+    let count = |id: &'static str, n: usize, color: coqo_ui::Rgb| {
         div()
-            .id("status-agents-working")
+            .id(id)
             .test_support()
-            .text_color(p.blue.hsla())
-            .child(text)
-    }))
-    .children(waiting.map(|text| {
-        div()
-            .id("status-agents-waiting")
-            .test_support()
-            .text_color(p.sand.hsla())
-            .child(text)
-    }))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .text_color(color.hsla())
+            .child(status_dot(color, false).size(px(6.)))
+            .child(n.to_string())
+    };
+    row.when(summary.working > 0, |row| {
+        row.child(count("status-agents-working", summary.working, p.blue))
+    })
+    .when(summary.waiting > 0, |row| {
+        row.child(count("status-agents-waiting", summary.waiting, p.sand))
+    })
     .into_any_element()
 }
 

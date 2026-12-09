@@ -24,11 +24,12 @@ use coqo_ui::{
     gpui::{
         AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight,
         InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-        StatefulInteractiveElement, Styled as _, Subscription, Task, Window, div,
+        StatefulInteractiveElement, Styled as _, Subscription, Task, Window, deferred, div,
         prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, SecretInput},
-    widgets::{TestSupportExt as _, panel},
+    popup,
+    widgets::{TestSupportExt as _, panel, tooltip},
 };
 
 use super::daemon_list::{self, DaemonList};
@@ -65,6 +66,8 @@ pub struct CodeHostsPage {
     busy: std::collections::HashSet<String>,
     /// The host whose token is being pasted.
     pasting: Option<String>,
+    /// The host whose `⋯` menu is open.
+    more: Option<String>,
     token: Entity<SecretInput>,
     adding: bool,
     provider: String,
@@ -103,6 +106,7 @@ impl CodeHostsPage {
             host_errors: HashMap::new(),
             busy: Default::default(),
             pasting: None,
+            more: None,
             token,
             adding: false,
             provider: coqo_host_auth_provider(),
@@ -345,6 +349,58 @@ fn gh_text(gh: GhState) -> &'static str {
     }
 }
 
+/// The actions a host offers, by id suffix, in order: `sign-in`, `use-gh`,
+/// `paste`, `sign-out`, `remove`.
+pub fn host_actions(host: &HostStatus) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if host.device_flow {
+        out.push("sign-in");
+    }
+    if host.gh == GhState::LoggedIn && host.origin != Some(TokenOrigin::Gh) {
+        out.push("use-gh");
+    }
+    out.push("paste");
+    if host.origin.is_some() {
+        out.push("sign-out");
+    }
+    if host.removable {
+        out.push("remove");
+    }
+    out
+}
+
+/// The one action shown as a button: what the host's state calls for. Signed
+/// out: the best way in (Sign in, then gh's login, then a pasted token). A
+/// problem with the token (missing scopes, a failed check or sign-in): paste
+/// a new one. A healthy signed-in host has none, only the `⋯` menu.
+pub fn main_action(host: &HostStatus) -> Option<&'static str> {
+    let signed_in = host.origin.is_some() && host.user.is_some();
+    let trouble =
+        host.problem.is_some() || host.sign_in_error.is_some() || !host.missing_scopes.is_empty();
+    if signed_in && !trouble {
+        return None;
+    }
+    if !signed_in && host.origin.is_none() {
+        return host_actions(host).into_iter().next();
+    }
+    Some("paste")
+}
+
+fn action_label(action: &str) -> &'static str {
+    match action {
+        "sign-in" => "Sign in",
+        "use-gh" => "Use gh's login",
+        "paste" => "Paste token",
+        "sign-out" => "Sign out",
+        _ => "Remove",
+    }
+}
+
+/// Where the token comes from and what `gh` says: the host line's tooltip.
+pub fn source_text(host: &HostStatus) -> String {
+    format!("{} · {}", origin_text(host), gh_text(host.gh))
+}
+
 impl CodeHostsPage {
     fn host_card(&self, host: &HostStatus, window: &Window, cx: &Context<Self>) -> AnyElement {
         let _ = window;
@@ -361,51 +417,47 @@ impl CodeHostsPage {
             (None, Some(_)) => "Token not checked".to_owned(),
             _ => "Not signed in".to_owned(),
         };
-        let status_line = format!("{} · {}", origin_text(host), gh_text(host.gh));
+        let status_line = source_text(host);
+        let (name_tip, who_tip) = (status_line.clone(), status_line);
 
+        // One line: host, provider, who is signed in; where the token comes
+        // from is in their tooltips. The actions share the line (and wrap
+        // under it only when the tab is narrow).
         let title = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(10.))
             .child(
                 div()
-                    .flex_1()
-                    .min_w(px(0.))
+                    .id(id("source"))
+                    .test_support()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .tooltip(move |_, cx| tooltip(name_tip.clone(), cx))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(host.host.clone()),
-                            )
-                            .child(
-                                div()
-                                    .px(px(7.))
-                                    .py(px(2.))
-                                    .rounded(px(6.))
-                                    .text_size(t.metrics.text_label)
-                                    .bg(p.surface_strong.hsla())
-                                    .text_color(p.text_muted.hsla())
-                                    .child(host.provider_name.clone()),
-                            ),
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(host.host.clone()),
                     )
                     .child(
                         div()
-                            .id(id("source"))
-                            .test_support()
-                            .mt(px(2.))
-                            .text_size(t.metrics.text_xs)
-                            .text_color(p.text_subtle.hsla())
-                            .child(status_line),
+                            .px(px(7.))
+                            .py(px(2.))
+                            .rounded(px(6.))
+                            .text_size(t.metrics.text_label)
+                            .bg(p.surface_strong.hsla())
+                            .text_color(p.text_muted.hsla())
+                            .child(host.provider_name.clone()),
                     ),
             )
             .child(
                 div()
                     .id(id("user"))
                     .test_support()
+                    .flex_none()
                     .px(px(9.))
                     .py(px(3.))
                     .rounded(px(8.))
@@ -418,11 +470,17 @@ impl CodeHostsPage {
                         d.bg(p.surface_strong.hsla())
                             .text_color(p.text_muted.hsla())
                     })
+                    .tooltip(move |_, cx| tooltip(who_tip.clone(), cx))
                     .child(who),
             );
 
         let pasting = self.pasting.as_deref() == Some(k.as_str());
-        let mut actions = div().flex().flex_wrap().items_center().gap(px(8.));
+        let mut actions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .ml_auto();
         if busy {
             actions = actions.child(
                 div()
@@ -433,45 +491,96 @@ impl CodeHostsPage {
                     .child("Working…"),
             );
         } else if host.sign_in.is_none() && !pasting {
-            let h = host.clone();
-            if host.device_flow {
-                let h = h.clone();
-                actions = actions.child(
-                    button(id("sign-in"), "Sign in", !signed_in, cx)
-                        .on_click(cx.listener(move |this, _, _, cx| this.sign_in(&h, cx))),
-                );
+            let main = main_action(host);
+            let menu: Vec<&'static str> = host_actions(host)
+                .into_iter()
+                .filter(|a| Some(*a) != main)
+                .collect();
+            let run = |action: &'static str,
+                       this: &mut Self,
+                       h: &HostStatus,
+                       window: &mut Window,
+                       cx: &mut Context<Self>| {
+                this.more = None;
+                match action {
+                    "sign-in" => this.sign_in(h, cx),
+                    "use-gh" => this.use_gh(h, cx),
+                    "paste" => this.start_paste(h, window, cx),
+                    "sign-out" => this.sign_out(h, cx),
+                    _ => this.remove(h, cx),
+                }
+            };
+            if let Some(action) = main {
+                let h = host.clone();
+                actions =
+                    actions.child(button(id(action), action_label(action), true, cx).on_click(
+                        cx.listener(move |this, _, window, cx| run(action, this, &h, window, cx)),
+                    ));
             }
-            if host.gh == GhState::LoggedIn && host.origin != Some(TokenOrigin::Gh) {
-                let h = h.clone();
-                actions = actions.child(
-                    button(
-                        id("use-gh"),
-                        "Use gh's login",
-                        !signed_in && !host.device_flow,
-                        cx,
+            if !menu.is_empty() {
+                let open = self.more.as_deref() == Some(k.as_str());
+                let toggle_key = k.clone();
+                let more = div()
+                    .relative()
+                    .child(
+                        div()
+                            .id(id("more"))
+                            .test_support()
+                            .px(px(8.))
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .text_color(p.text_muted.hsla())
+                            .hover(|d| d.bg(p.surface.hsla()))
+                            .tooltip(|_, cx| tooltip("More", cx))
+                            .child("⋯")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.more = if this.more.as_deref() == Some(toggle_key.as_str()) {
+                                    None
+                                } else {
+                                    Some(toggle_key.clone())
+                                };
+                                cx.notify();
+                            })),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.use_gh(&h, cx))),
-                );
-            }
-            {
-                let h = h.clone();
-                actions = actions.child(button(id("paste"), "Paste token", false, cx).on_click(
-                    cx.listener(move |this, _, window, cx| this.start_paste(&h, window, cx)),
-                ));
-            }
-            if host.origin.is_some() {
-                let h = h.clone();
-                actions = actions.child(
-                    button(id("sign-out"), "Sign out", false, cx)
-                        .on_click(cx.listener(move |this, _, _, cx| this.sign_out(&h, cx))),
-                );
-            }
-            if host.removable {
-                let h = h.clone();
-                actions = actions.child(
-                    button(id("remove"), "Remove", false, cx)
-                        .on_click(cx.listener(move |this, _, _, cx| this.remove(&h, cx))),
-                );
+                    .when(open, |d| {
+                        let mut card = popup::dropdown(id("more-menu"), cx)
+                            .test_support()
+                            .min_w(px(160.))
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                this.more = None;
+                                cx.notify();
+                            }));
+                        for action in menu.iter().copied() {
+                            let h = host.clone();
+                            let destructive = matches!(action, "sign-out" | "remove");
+                            card = card.child(
+                                div()
+                                    .id(id(action))
+                                    .test_support()
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .rounded(px(8.))
+                                    .cursor_pointer()
+                                    .whitespace_nowrap()
+                                    .text_size(t.metrics.text_sm)
+                                    .text_color(if destructive {
+                                        p.rose.hsla()
+                                    } else {
+                                        p.text.hsla()
+                                    })
+                                    .hover(|d| d.bg(p.surface.hsla()))
+                                    .child(action_label(action))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        run(action, this, &h, window, cx)
+                                    })),
+                            );
+                        }
+                        d.child(
+                            deferred(div().absolute().top_full().right_0().mt(px(4.)).child(card))
+                                .with_priority(4),
+                        )
+                    });
+                actions = actions.child(more);
             }
         }
 
@@ -541,16 +650,14 @@ impl CodeHostsPage {
                 .gap(px(8.))
                 .child(
                     div()
-                        .text_size(t.metrics.text_sm)
-                        .text_color(p.text_muted.hsla())
-                        .child(
-                            "A classic personal access token with the repo and read:org scopes. Coqo checks it with the host, then keeps it in your OS keychain.",
-                        ),
-                )
-                .child(
-                    div()
                         .id(id("token"))
                         .test_support()
+                        .tooltip(|_, cx| {
+                            tooltip(
+                                "A classic personal access token with the repo and read:org scopes. Coqo checks it with the host, then keeps it in your OS keychain.",
+                                cx,
+                            )
+                        })
                         .px(px(10.))
                         .py(px(6.))
                         .rounded(px(10.))
@@ -604,19 +711,18 @@ impl CodeHostsPage {
             .test_support()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(8.))
             .px(px(14.))
-            .py(px(12.))
+            .py(px(8.))
             .rounded(px(12.))
             .bg(p.panel_raised.hsla())
-            .child(title)
+            .child(title.child(actions))
             .children(pending)
             .children(paste)
             .children(missing)
             .children(problem)
             .children(sign_in_error)
             .children(action_error)
-            .child(actions)
             .into_any_element()
     }
 
@@ -735,18 +841,17 @@ impl Render for CodeHostsPage {
             .overflow_y_scroll()
             .child(
                 div()
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Code hosts"),
-                    )
-                    .child(
-                        div()
-                            .mt(px(4.))
-                            .text_color(p.text_muted.hsla())
-                            .child("Where your pull requests live. Coqo reads them with your own login: a token in your OS keychain, or the GitHub CLI's."),
-                    ),
+                    .id("ch-title")
+                    .test_support()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .tooltip(|_, cx| {
+                        tooltip(
+                            "Where your pull requests live. Coqo reads them with your own login: a token in your OS keychain, or the GitHub CLI's.",
+                            cx,
+                        )
+                    })
+                    .child("Code hosts"),
             )
             .when_some(self.list.error.clone(), |d, error| {
                 d.child(page_warn(cx).id("ch-page-error").test_support().child(error))

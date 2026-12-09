@@ -22,11 +22,11 @@ use coqo_ui::{
         AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
         InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
         Size, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
-        base::ObservedElement, div, px,
+        base::ObservedElement, div, prelude::FluentBuilder as _, px,
     },
     serde_json::{self, Value, json},
     text::markdown,
-    widgets::{Icon, TestSupportExt as _, icon, raised},
+    widgets::{Icon, TestSupportExt as _, icon, raised, tooltip},
 };
 
 use super::{
@@ -712,33 +712,44 @@ impl PrView {
         let merge_line = overview.map(|o| {
             let d = &o.details;
             let author = d.author.as_ref().map_or("someone", |a| a.login.as_str());
+            let who: SharedString =
+                format!("{author} wants to merge {} into {}", d.head_ref, d.base_ref).into();
             let checks = checks_summary(o).map(|(text, state)| {
                 let color = match state {
                     ChecksState::Failing => p.rose,
                     ChecksState::Pending => p.blue,
                     _ => p.green,
                 };
+                // Quiet when fine: passing checks are a check mark, the
+                // sentence is in the tooltip.
+                let passing = state == ChecksState::Passing;
+                let tip: SharedString = text.clone().into();
                 div()
                     .id("pr-checks")
                     .test_support()
+                    .flex()
+                    .items_center()
                     .text_color(color.hsla())
-                    .child(text)
+                    .when(passing, |d| {
+                        d.child(icon(Icon::Check, px(12.), color.hsla()))
+                    })
+                    .when(!passing, |d| d.child(text))
+                    .tooltip(move |_, cx| tooltip(tip.clone(), cx))
             });
             div()
                 .id("pr-merge-line")
                 .test_support()
-                .mt(px(6.))
                 .flex()
-                .flex_wrap()
+                .flex_none()
                 .items_center()
                 .gap(px(5.))
                 .text_size(px(12.))
                 .text_color(p.text_muted.hsla())
-                .child(format!("{author} wants to merge"))
                 .child(branch(&d.head_ref, cx))
-                .child("into")
+                .child(icon(Icon::ChevronRight, px(12.), p.text_subtle.hsla()))
                 .child(branch(&d.base_ref, cx))
-                .children(checks.map(|c| div().flex().gap(px(5.)).child("·").child(c)))
+                .children(checks)
+                .tooltip(move |_, cx| tooltip(who.clone(), cx))
         });
         let status = |dot: Rgb, label: String| {
             div()
@@ -748,14 +759,32 @@ impl PrView {
                 .flex_none()
                 .items_center()
                 .gap(px(6.))
-                .px(px(10.))
-                .py(px(6.))
+                .px(px(8.))
+                .py(px(4.))
                 .rounded(px(10.))
                 .bg(p.surface.hsla())
                 .text_size(px(12.))
                 .text_color(p.text_muted.hsla())
                 .child(div().size(px(7.)).rounded_full().bg(dot.hsla()))
                 .child(label)
+                .into_any_element()
+        };
+        // Quiet when fine: a worktree that is ready is a dot, the words are
+        // in its tooltip.
+        let ready = || {
+            let tip: SharedString = "Local worktree ready".into();
+            div()
+                .id("pr-local")
+                .test_support()
+                .flex()
+                .flex_none()
+                .items_center()
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(10.))
+                .bg(p.surface.hsla())
+                .child(div().size(px(7.)).rounded_full().bg(p.sage.hsla()))
+                .tooltip(move |_, cx| tooltip(tip.clone(), cx))
                 .into_any_element()
         };
         let failed = match &self.checkout {
@@ -779,8 +808,8 @@ impl PrView {
                     .id("pr-local")
                     .test_support()
                     .flex_none()
-                    .px(px(10.))
-                    .py(px(6.))
+                    .px(px(8.))
+                    .py(px(4.))
                     .rounded(px(10.))
                     .bg(p.surface.hsla())
                     .text_size(px(12.))
@@ -789,7 +818,7 @@ impl PrView {
                     .into_any_element(),
             ),
             (_, Checkout::Running(message)) => Some(status(p.blue, message.clone())),
-            (LocalChip::Ready, _) => Some(status(p.sage, "Local worktree ready".into())),
+            (LocalChip::Ready, _) => Some(ready()),
             (LocalChip::Dirty, _) => Some(status(p.sand, "Local worktree has changes".into())),
             (LocalChip::Behind, _) => Some(
                 div()
@@ -820,72 +849,63 @@ impl PrView {
             ),
         };
         let web_url = self.overview.ready().map(|o| o.details.url.clone());
+        let full_title: SharedString = title.clone().into();
         div()
             .id("pr-header")
             .test_support()
             .flex()
             .flex_none()
-            .flex_col()
-            .gap(px(12.))
-            .px(px(18.))
-            .py(px(16.))
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(10.))
+            .gap_y(px(6.))
+            .px(px(14.))
+            .py(px(8.))
             .rounded(px(16.))
             .bg(p.panel_raised.hsla())
             .child(
                 div()
-                    .flex()
-                    .items_start()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .id("pr-repo")
-                                    .test_support()
-                                    .text_size(px(12.))
-                                    .text_color(p.text_muted.hsla())
-                                    .child(repo),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(4.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(
-                                        div()
-                                            .id("pr-title")
-                                            .test_support()
-                                            .min_w_0()
-                                            .text_size(px(18.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(p.text.hsla())
-                                            .child(title),
-                                    )
-                                    .children(state_chip),
-                            )
-                            .children(merge_line),
-                    )
-                    .children(chip)
-                    .children(web_url.map(|url| {
-                        flat("pr-open-on-host", open_on_label(&self.id.repo.provider), cx)
-                            .test_support()
-                            .on_click(move |_, _, cx| cx.open_url(&url))
-                    }))
-                    .child(
-                        button(
-                            "pr-open-walkthrough",
-                            "Open walkthrough",
-                            ButtonKind::Raised,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.open_walkthrough(cx))),
-                    )
-                    .child(fold),
+                    .id("pr-repo")
+                    .test_support()
+                    .flex_none()
+                    .max_w(px(200.))
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(p.text_muted.hsla())
+                    .child(repo),
             )
-            .child(div().flex().flex_wrap().gap(px(4.)).children(tabs))
+            .child(
+                div()
+                    .id("pr-title")
+                    .test_support()
+                    .flex_1()
+                    .min_w(px(160.))
+                    .truncate()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text.hsla())
+                    .child(title)
+                    .tooltip(move |_, cx| tooltip(full_title.clone(), cx)),
+            )
+            .children(state_chip)
+            .children(merge_line)
+            .children(chip)
+            .children(web_url.map(|url| {
+                flat("pr-open-on-host", open_on_label(&self.id.repo.provider), cx)
+                    .test_support()
+                    .on_click(move |_, _, cx| cx.open_url(&url))
+            }))
+            .child(
+                button(
+                    "pr-open-walkthrough",
+                    "Open walkthrough",
+                    ButtonKind::Raised,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.open_walkthrough(cx))),
+            )
+            .child(div().flex().flex_none().gap(px(4.)).children(tabs))
+            .child(fold)
             .into_any_element()
     }
 
@@ -910,8 +930,8 @@ impl PrView {
             .flex()
             .items_center()
             .gap(px(6.))
-            .px(px(12.))
-            .py(px(6.))
+            .px(px(10.))
+            .py(px(4.))
             .rounded(px(10.))
             .text_size(px(12.5))
             .cursor_pointer();

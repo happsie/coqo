@@ -1168,6 +1168,7 @@ impl CardBackend for ReviewState {
             .any(|c| c.pending && c.author == Author::User);
         ThreadView {
             folded,
+            outdated_fold: false,
             stale,
             border: if has_pending {
                 p.sand.alpha(0.5)
@@ -1783,6 +1784,7 @@ impl DiffOverlay for ThreadsOverlay {
                     div()
                         .id("review-pending-count")
                         .test_support()
+                        .tooltip(|_, cx| coqo_ui::widgets::tooltip(PENDING_NOTE, cx))
                         .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.sand.hsla())
@@ -1841,32 +1843,15 @@ impl DiffOverlay for ThreadsOverlay {
         })
     }
 
-    fn files_note(&self, cx: &App) -> Option<AnyElement> {
-        let tk = cx.tokens();
-        let (p, m) = (&tk.palette, &tk.metrics);
-        Some(
-            div()
-                .id("review-note")
-                .test_support()
-                .flex_none()
-                .p_3()
-                .rounded(px(12.))
-                .bg(p.surface.alpha(0.5))
-                .text_size(m.text_xs)
-                .text_color(p.text_muted.hsla())
-                .child(
-                    "Comments collect as a pending review. Sending delivers them to the agent \
-                     in one message, with the code they point at and the surrounding diff. \
-                     Claude's replies appear in the same threads.",
-                )
-                .into_any_element(),
-        )
-    }
-
     fn hint(&self, _: &App) -> Option<SharedString> {
         Some("Press + beside a line, or after selecting lines, to comment".into())
     }
 }
+
+/// What a pending review is, in the tooltip of its count (#1170).
+pub(crate) const PENDING_NOTE: &str = "Comments collect as a pending review. Sending delivers \
+     them to the agent in one message, with the code they point at and the surrounding diff. \
+     Claude's replies appear in the same threads.";
 
 // ---- in a file tab (#258) ------------------------------------------------------------
 

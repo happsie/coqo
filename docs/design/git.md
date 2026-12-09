@@ -61,9 +61,12 @@ From top to bottom:
 - **File rows:**
   - Sizing: 26 px tall, `text_sm`, radius 9, with a `surface` hover.
   - Status letter: mono semibold, 14 px wide. `M` is `sand`, `A` is `green`, `D` and `U` are `rose`, `T` is `lavender`, `R` (renamed, #226) is `blue`, and `?` is `text_subtle`.
-  - After the letter comes the file name in `text`, then its folder in `text_subtle` at `text_xs`, then a 20 px `+` (stage) or `−` (unstage) button.
+  - After the letter comes the file name in `text`, then its folder in `text_subtle` at `text_xs`, then a 20 px `+` (stage) or `−` (unstage) button, always shown (tooltip "Stage" / "Unstage"). The full path is in the row's tooltip.
   - A rename reads `old → new`: the old name if the file stayed in its folder, else its old path. Staging or unstaging a rename moves both paths together.
-  - An unstaged row that can be discarded has a 20 px discard button (`undo-2`, `text_muted`) before `+`. Intent-to-add files, unstaged renames, conflicts and nested repositories have none.
+  - An unstaged row that can be discarded has a 20 px discard button (`undo-2`, `text_muted`) before `+`, shown on the row's hover, or while the row's diff is shown (#1170). Intent-to-add files, unstaged renames, conflicts and nested repositories have none.
+  - **Counts** (#1170): every row (not conflicts) has its `+a` in `green` and `−d` in `rose` (or `binary`) at `text_xs`, right-aligned in a 60 px slot that is there before they load, so a row does not shift when they land. They come from `git/diffFiles`, one call per side (HEAD → index for "Staged", index → work tree for "Changes"), off the UI thread: on first show, then on each `git/changes` event that touches the side (work tree or index for "Changes", index or `HEAD` for "Staged"). The rows keep the previous counts until the new ones arrive.
+  - **While the side's diff tab is open** (#1170): the tab has no file list of its own, so the rows carry what it showed: the overlays' badges ("1 pending"), its counts, and the viewed checkbox (`diff::viewed_box`; a click marks the file, as the list's did). The row of the file the active diff tab shows is `surface_selected`.
+  - **Menu** (right-click): **Open changes**, **Stage** / **Unstage**, **Discard changes…** (where discard is offered) and, while the diff tab is open, **Mark viewed** / **Mark not viewed**. A popover under the row; a click outside closes it.
   - Clicking a row opens its diff tab.
 - **Discard confirmation:** discarding always asks first, in a card under the "Changes" label. It uses the file tree's delete-card language: `surface`, a `border_strong` hairline, the field radius and 12 px padding.
   - **Title:** "Discard the changes to “a.rs”?", or "Move “new.txt” to the trash?" when only untracked files are discarded. The icon is in `rose`.
@@ -80,7 +83,7 @@ From top to bottom:
 - **Discard note:** after a discard, a `surface` band at the top of the pane shows a `green` check and says what happened, for example "Discarded the changes to “a.rs”" or "Moved “new.txt” to the trash".
   - While the trashed files are still the newest entries in the window's file history, a `sage` **Undo** link restores them. The file tree's undo does the same.
   - An `x` closes the band.
-- **Stashes:** `STASHES · n`, a "Stash changes" link (untracked files included), and one row per stash with Apply, Pop and Drop links.
+- **Stashes:** one line: a chevron and `STASHES · n` (no number when there are none), and a "Stash changes" link (untracked files included) on the right. A click on the line opens the list in place: one row per stash with Apply, Pop and Drop links. It starts folded; opening or folding it is saved in the workspace's state (`ui.git.stashes_open`, #1170).
 - **Errors:** a failed write shows git's message on a `rose` 12% band above everything else. Clicking the band dismisses it.
 
 The pane keeps itself current from `git/changes`, which covers edits, `git` runs in a terminal and other tools. A window's `GitModel` holds the state, and `GitModel::letter(root, path)` gives the same letters to the file tree (#163).
@@ -107,6 +110,7 @@ These describe the root the pane shows (`GitModel::shown_root`: the picked root 
 The `git-diff` tab kind shows a root's changes in the review surface of board 4 ([diff.md](diff.md), #93): one tab for the unstaged changes (index → working tree, untracked files included) and one for the staged ones (`HEAD` → index).
 
 - **Opening:** clicking a file row in the pane opens its side's tab, or switches to it, and shows that file.
+- **No file list (#1170):** a git diff tab has no file list, whoever opens it: the pane, a review link in a chat, **Open in diff** in a file tab, a mod, a restored layout (a tab saved with a list loads without one). The pane is its list, and the header's stepper ("2 of 4", previous, next) moves between files. When the sidebar shows another pane, or is folded, nothing opens it: the tab still names the shown file (the file header's path, the stepper's "n of m", the tab label's `viewed/total`), and the stepper reaches the others. See [diff.md](diff.md#layout).
 - **Label:** the `git-branch` icon, "Changes" or "Staged changes", and `viewed/total` in `text_subtle`.
 - **Staging:** hunk buttons and line selections stage (in "Changes") or unstage (in "Staged changes") through `git/stage` / `git/unstage`.
 - **Discarding lines:** in "Changes", a line selection also offers **Discard n lines…** ([diff.md](diff.md)).

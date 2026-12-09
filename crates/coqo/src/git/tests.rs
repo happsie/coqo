@@ -141,6 +141,11 @@ impl Ui {
         self.frame(|window, cx| window.click(id, cx));
     }
 
+    fn hover(&mut self, id: impl Into<coqo_ui::gpui::ElementId>) {
+        let id = id.into();
+        self.frame(|window, cx| window.hover(id, cx));
+    }
+
     fn diff_tabs(&mut self) -> Vec<Entity<DiffTab>> {
         let dock = self.cx.read(|cx| self.shell.read(cx).dock().clone());
         self.cx.read(|cx| {
@@ -305,6 +310,8 @@ fn branches_and_stashes_from_the_git_pane() {
             .read(|cx| model.read(cx).roots()[0].stashes.len() == 1)
             && ui.rows(Group::Unstaged).is_empty()
     });
+    // The stash list folds to one line (#1170): open it.
+    ui.click("git-stashes-fold");
     ui.click(("git-stash-pop", 0usize));
     ui.wait_for("the pop", |ui| ui.rows(Group::Unstaged).len() == 1);
     assert_eq!(repo.read("README.md"), "changed\n");
@@ -588,6 +595,123 @@ impl Ui {
     }
 }
 
+/// #1170: the diff the pane opens has no file list: the pane is its list.
+/// The rows carry the diff's counts and viewed marks, the shown file's row
+/// is selected, a row's menu stages, discard shows on hover, and the tab
+/// remembers that it has no list. The stash list folds to one line and
+/// remembers being opened.
+#[test]
+fn the_pane_is_the_file_list_of_the_diff_it_opens() {
+    let (tmp, repo) = fixture_repo();
+    repo.write("README.md", "# Demo\n\nMore words.\n");
+    repo.write("src/lib.rs", "pub fn f() {}\npub fn g() {}\n");
+    repo.git(&["stash", "push", "--", "src/lib.rs"]);
+    repo.write("src/lib.rs", "pub fn f() {}\npub fn h() {}\n");
+    let mut ui = open_ui(repo.path().to_owned(), tmp);
+    ui.click("sidebar-git");
+    ui.wait_for("the changes", |ui| ui.rows(Group::Unstaged).len() == 2);
+    ui.click(("git-unstaged-row", 1usize));
+    ui.wait_for("the review", |ui| {
+        ui.diff_tabs().len() == 1 && {
+            let view = ui.review();
+            ui.cx.read(|cx| {
+                let v = view.read(cx);
+                v.files().len() == 2 && v.selected_file() == Some("src/lib.rs")
+            })
+        }
+    });
+    let view = ui.review();
+    assert!(!ui.cx.read(|cx| view.read(cx).has_file_list()));
+    assert!(!ui.shows("diff-files") && !ui.shows("diff-files-folded"));
+    assert!(ui.shows("diff-stepper"));
+
+    // The rows have the diff's counts and viewed marks.
+    ui.wait_for("the marks on the rows", |ui| {
+        ui.shows_id(("git-viewed", 0usize)) && ui.shows_id(("git-viewed", 1usize))
+    });
+    ui.click(("git-viewed", 0usize));
+    assert!(ui.cx.read(|cx| view.read(cx).is_viewed("README.md")));
+    assert_eq!(
+        ui.cx
+            .read(|cx| view.read(cx).selected_file().map(str::to_owned)),
+        Some("src/lib.rs".to_owned()),
+        "the mark only marks"
+    );
+    // Selecting a row shows its file in the diff.
+    ui.click(("git-unstaged-row", 0usize));
+    assert_eq!(
+        ui.cx
+            .read(|cx| view.read(cx).selected_file().map(str::to_owned)),
+        Some("README.md".to_owned())
+    );
+
+    // Discard is on the row's hover; the menu stages.
+    ui.hover(("git-unstaged-row", 0usize));
+    assert!(ui.frame(|w, _| w.find(("git-discard", 0usize)).visible()));
+    ui.frame(|w, cx| w.right_click(("git-unstaged-row", 1usize), cx));
+    assert!(ui.shows("git-row-menu"));
+    assert!(ui.shows("git-menu-discard") && ui.shows("git-menu-viewed"));
+    ui.click("git-menu-stage");
+    ui.wait_for("lib.rs staged", |ui| ui.rows(Group::Staged).len() == 1);
+    assert!(!ui.shows("git-row-menu"));
+
+    // The stash list is one line until opened, and stays open.
+    assert!(ui.shows("git-stashes-fold"));
+    assert!(!ui.shows_id(("git-stash", 0usize)));
+    ui.click("git-stashes-fold");
+    assert!(ui.shows_id(("git-stash-apply", 0usize)));
+    ui.wait_for("the choice saved", |ui| {
+        ui.workspace_state("ui.git.stashes_open") == Some(coqo_ui::serde_json::Value::Bool(true))
+    });
+}
+
+/// #1170: every row has its line counts, the diff tab open or not, from
+/// one load per side; they follow the changes, and their slot keeps its
+/// width.
+#[test]
+fn the_rows_have_their_counts_without_the_diff() {
+    let (tmp, repo) = fixture_repo();
+    repo.write("README.md", "# Demo\n\nMore words.\n");
+    repo.write("src/lib.rs", "pub fn g() {}\n");
+    repo.git(&["add", "src/lib.rs"]);
+    let mut ui = open_ui(repo.path().to_owned(), tmp);
+    ui.click("sidebar-git");
+    ui.wait_for("the changes", |ui| {
+        ui.rows(Group::Unstaged).len() == 1 && ui.rows(Group::Staged).len() == 1
+    });
+    let counts = |ui: &mut Ui, staged: bool, path: &str| {
+        let pane = ui.pane();
+        ui.cx.read(|cx| pane.read(cx).counts(staged, path, cx))
+    };
+    ui.wait_for("the counts", |ui| {
+        counts(ui, false, "README.md") == Some((2, 0))
+            && counts(ui, true, "src/lib.rs") == Some((1, 1))
+    });
+    assert!(ui.diff_tabs().is_empty(), "no diff tab is open");
+    let width = ui.frame(|w, _| {
+        w.within(("git-unstaged-row", 0usize))
+            .find(("git-counts", 0usize))
+            .bounds()
+            .size
+            .width
+    });
+    assert!(width >= px(60.), "the slot keeps its width");
+
+    // A change on disk reloads the unstaged side.
+    repo.write("README.md", "# Demo\n\nMore words.\nAnd more.\n");
+    ui.wait_for("the new counts", |ui| {
+        counts(ui, false, "README.md") == Some((3, 0))
+    });
+    assert_eq!(counts(&mut ui, true, "src/lib.rs"), Some((1, 1)));
+}
+
+impl Ui {
+    fn shows_id(&mut self, id: impl Into<coqo_ui::gpui::ElementId>) -> bool {
+        let id = id.into();
+        self.frame(|window, _| window.try_find(id).is_some())
+    }
+}
+
 /// `n` numbered lines.
 fn numbered(n: u32) -> String {
     (1..=n).map(|i| format!("line {i}\n")).collect()
@@ -768,7 +892,8 @@ fn a_saved_diff_tab_restores_as_its_sides_tab() {
         })
         .unwrap()
     });
-    // A per-file tab saved before #93, and one saved since.
+    // A per-file tab saved before #93, one saved since, and one saved with
+    // the `files` flag of the first #1170 build: none has a file list now.
     for (state, path) in [
         (
             json!({"workspace": "ws", "root": 0, "path": "src/lib.rs", "staged": true}),
@@ -776,6 +901,10 @@ fn a_saved_diff_tab_restores_as_its_sides_tab() {
         ),
         (
             json!({"workspace": "ws", "root": 0, "path": null, "staged": false}),
+            None,
+        ),
+        (
+            json!({"workspace": "ws", "root": 0, "path": null, "staged": false, "files": true}),
             None,
         ),
     ] {
@@ -789,7 +918,10 @@ fn a_saved_diff_tab_restores_as_its_sides_tab() {
             let tab = tab.downcast::<DiffTab>().unwrap();
             let view = tab.read(cx).view().clone();
             assert_eq!(view.read(cx).selected_file(), path);
-            assert_eq!(tab.read(cx).save(cx), state);
+            assert!(!view.read(cx).has_file_list(), "a git diff has no list");
+            let mut saved = state.clone();
+            saved.as_object_mut().unwrap().remove("files");
+            assert_eq!(tab.read(cx).save(cx), saved);
         })
         .unwrap();
     }
@@ -987,6 +1119,46 @@ fn git_screenshots() {
                 color: None,
                 icon: None,
             };
+            // The rows' counts, as `git/diffFiles` gives them (#1170).
+            let changed = |path: &str, change, additions, deletions| {
+                let f = ChangedFile {
+                    path: path.into(),
+                    change,
+                    orig_path: None,
+                    additions,
+                    deletions,
+                    binary: false,
+                };
+                (path.to_owned(), f)
+            };
+            let mut counts = super::pane::CountsForTests::default();
+            counts.0.insert(
+                (RootId(0), true),
+                [
+                    changed("crates/coqod/src/routes.rs", FileChange::Modified, 5, 1),
+                    changed("mods/git/src/lib.rs", FileChange::Added, 42, 0),
+                    changed("mods/git/src/reader.rs", FileChange::Renamed, 3, 2),
+                    changed("docs/PLAN.md", FileChange::Modified, 12, 4),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            counts.0.insert(
+                (RootId(0), false),
+                [
+                    changed(
+                        "crates/coqod/src/workspace/mod.rs",
+                        FileChange::Modified,
+                        8,
+                        3,
+                    ),
+                    changed("docs/PLAN.md", FileChange::Modified, 2, 0),
+                    changed("scratch.txt", FileChange::Untracked, 1, 0),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            cx.set_global(counts);
             let model = GitModel::for_window(window, cx);
             model.update(cx, |m, cx| {
                 let mut root = RootGit::new(RootId(0));
@@ -1009,7 +1181,12 @@ fn git_screenshots() {
                     files: vec![sample_diff()],
                     versions: None,
                 };
-                let view = cx.new(|cx| DiffView::new(Rc::new(source), None, window, cx));
+                let view = cx.new(|cx| {
+                    // A git diff tab has no file list (#1170).
+                    let mut view = DiffView::new(Rc::new(source), None, window, cx);
+                    view.set_file_list(false, cx);
+                    view
+                });
                 let tab =
                     cx.new(|_| DiffTab::with_view(workspace.id.clone(), RootId(0), true, view));
                 shell.dock().update(cx, |dock, cx| {
@@ -1180,6 +1357,8 @@ fn discard_files_and_untracked_ones_from_the_git_pane() {
     );
 
     // Discard asks first, and says what goes; Cancel leaves it.
+    // Discard shows on the row's hover (#1170).
+    ui.hover(("git-unstaged-row", 0usize));
     ui.click(("git-discard", 0usize));
     assert!(ui.shows("git-discard-confirm"));
     ui.wait_for("the line counts", |ui| {
@@ -1203,6 +1382,8 @@ fn discard_files_and_untracked_ones_from_the_git_pane() {
     assert_eq!(repo.read("README.md"), "# Demo\n\nMore words.\n");
 
     // Yes: back to the index version, and the rename is untouched.
+    // Discard shows on the row's hover (#1170).
+    ui.hover(("git-unstaged-row", 0usize));
     ui.click(("git-discard", 0usize));
     ui.click("git-discard-ok");
     ui.wait_for("README.md discarded", |ui| {
@@ -1216,6 +1397,8 @@ fn discard_files_and_untracked_ones_from_the_git_pane() {
     assert!(!ui.shows("git-discard-undo"), "nothing to bring back");
 
     // An untracked file goes to the (test) trash, and Undo brings it back.
+    // Discard shows on the row's hover (#1170).
+    ui.hover(("git-unstaged-row", 0usize));
     ui.click(("git-discard", 0usize));
     ui.click("git-discard-ok");
     ui.wait_for("notes.txt trashed", |ui| {

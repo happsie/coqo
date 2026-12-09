@@ -67,8 +67,8 @@ use coqo_ui::{
 use futures_util::future::join_all;
 
 use super::{
-    ChatTab, Setup, Transcript, billing_label, context_fill, context_tip, queue::Queued,
-    usage_label,
+    ChatTab, Setup, Transcript, billing_label, context_fill, context_tip, cost_label,
+    queue::Queued, signed_out, usage_label,
 };
 use crate::{
     chat::{
@@ -2763,26 +2763,25 @@ impl ChatTab {
                 .as_ref()
                 .is_some_and(|open| open.same_menu(menu))
         });
-        let chip = raised(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .min_w_0()
-                .px(px(10.))
-                .py(px(5.))
-                .rounded(m.radius_control)
-                .text_size(m.text_sm)
-                .text_color(p.text.hsla()),
-            cx,
-        )
-        .id(id)
-        .test_support()
-        .tooltip(move |_, cx| tooltip(tip.clone(), cx))
-        .children(lead.map(|i| icon(i, px(13.), p.text_muted.hsla())))
-        .when(!label.is_empty(), |d| {
-            d.child(div().min_w_0().truncate().child(label))
-        });
+        let chip = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .min_w_0()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(7.))
+            .text_size(m.text_sm)
+            .text_color(p.text.hsla())
+            .when(open, |d| d.bg(p.surface_selected.hsla()))
+            .hover(|s| s.bg(p.surface_selected.hsla()))
+            .id(id)
+            .test_support()
+            .tooltip(move |_, cx| tooltip(tip.clone(), cx))
+            .children(lead.map(|i| icon(i, px(13.), p.text_muted.hsla())))
+            .when(!label.is_empty(), |d| {
+                d.child(div().min_w_0().truncate().child(label))
+            });
         let Some(menu) = menu else {
             return div().flex().min_w_0().child(chip).into_any_element();
         };
@@ -2815,6 +2814,20 @@ impl ChatTab {
             .into_any_element()
     }
 
+    /// The agent chip's tooltip: its name, and where usage is billed.
+    pub(crate) fn provider_tip(&self, provider: &str) -> String {
+        match billing_label(&self.transcript) {
+            Some(billing) => format!("{provider} · {billing}"),
+            None => provider.to_owned(),
+        }
+    }
+
+    /// The agent chip's tooltip as it shows now (tests).
+    #[cfg(test)]
+    pub fn agent_tip(&self) -> String {
+        self.provider_tip(&self.provider_label())
+    }
+
     pub(super) fn render_composer(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
@@ -2837,25 +2850,33 @@ impl ChatTab {
                 .unwrap_or(0),
         });
         let tr = &self.transcript;
-        // One row that never wraps: its chips truncate instead.
-        let mut row = div()
+        // Where usage is billed is in the agent's tooltip; signed out stays
+        // in view.
+        let billing = billing_label(tr);
+        let provider_tip = self.provider_tip(&provider);
+        // The agent, then its model and effort: one group, each with its
+        // own control.
+        let mut group = div()
+            .id("chat-agent-group")
+            .test_support()
             .flex()
             .items_center()
-            .gap(px(8.))
             .min_w_0()
-            .text_size(m.text_sm)
-            .text_color(p.text_muted.hsla())
+            .rounded(px(9.))
+            .border_1()
+            .border_color(p.border.hsla())
             .child(self.render_chip(
                 "chat-provider",
-                provider.clone(),
+                provider,
                 None,
                 provider_menu,
-                provider,
+                provider_tip,
                 cx,
             ));
+        let divider = || div().flex_none().w(px(1.)).h(px(14.)).bg(p.border.hsla());
         // The model and the settings that go with it, in one menu.
         if let Some(label) = self.model_chip_label() {
-            row = row.child(self.render_chip(
+            group = group.child(divider()).child(self.render_chip(
                 "chat-config",
                 label.clone(),
                 None,
@@ -2868,18 +2889,27 @@ impl ChatTab {
             ));
         } else if let Some(model) = tr.usage.as_ref().and_then(|u| u.model.clone()) {
             // Without a model option the model is a label, from usage reports.
-            row = row.child(
+            group = group.child(divider()).child(
                 div()
                     .id("chat-model")
                     .test_support()
                     .min_w_0()
                     .truncate()
-                    .px(px(4.))
+                    .px(px(8.))
                     .child(model),
             );
         }
-        // Toggles, the mode and the skeleton mode, in another. The mode
-        // stays in view as the button's label.
+        // One row that never wraps: its chips truncate instead.
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .min_w_0()
+            .text_size(m.text_sm)
+            .text_color(p.text_muted.hsla())
+            .child(group);
+        // Toggles, the mode, walkthrough mode and the skeleton mode, in
+        // another. The mode stays in view as the button's label.
         let badge = self.mode_badge().unwrap_or_default();
         let tip = if badge.is_empty() {
             "Session settings".to_owned()
@@ -2897,7 +2927,7 @@ impl ChatTab {
             tip,
             cx,
         ));
-        if let Some(billing) = billing_label(tr) {
+        if let Some(billing) = billing.filter(|_| signed_out(tr)) {
             row = row.child(
                 div()
                     .id("chat-billing")
@@ -2908,46 +2938,51 @@ impl ChatTab {
                     .child(billing),
             );
         }
+        row = row.child(div().flex_1());
+        // Context use: the meter, its numbers in the tooltip. A real charge
+        // stays in view.
         let meter = self.meter(cx);
         if let Some(usage) = usage_label(tr, &meter) {
-            let tip = context_tip(tr, &meter);
-            let bar = context_fill(tr, &meter).map(|fill| {
-                // Sand past 80%, rose past 92% of the limit: agents compact
-                // or stop near it.
-                let color = if fill > 0.92 {
-                    p.rose.hsla()
-                } else if fill > 0.8 {
-                    p.sand.hsla()
-                } else {
-                    p.text_subtle.hsla()
-                };
-                div()
-                    .id("chat-context-bar")
-                    .test_support()
-                    .flex_none()
-                    .w(px(28.))
-                    .h(px(4.))
-                    .rounded(px(2.))
-                    .bg(p.surface_strong.hsla())
-                    .child(div().h_full().w(relative(fill)).rounded(px(2.)).bg(color))
-            });
+            let tip = match context_tip(tr, &meter) {
+                Some(tip) => format!("{usage}\n{tip}"),
+                None => usage,
+            };
+            let fill = context_fill(tr, &meter).unwrap_or(0.);
+            // Sand past 80%, rose past 92% of the limit: agents compact or
+            // stop near it.
+            let color = if fill > 0.92 {
+                p.rose.hsla()
+            } else if fill > 0.8 {
+                p.sand.hsla()
+            } else {
+                p.text_subtle.hsla()
+            };
             row = row.child(
                 div()
                     .id("chat-usage")
                     .test_support()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(px(6.))
-                    .min_w_0()
+                    .h(px(26.))
+                    .px(px(4.))
                     .text_color(p.text_subtle.hsla())
-                    .children(bar)
-                    .child(div().truncate().child(usage))
-                    .when_some(tip, |d, tip| {
-                        d.tooltip(move |_, cx| tooltip(tip.clone(), cx))
-                    }),
+                    .child(
+                        div()
+                            .id("chat-context-bar")
+                            .test_support()
+                            .flex_none()
+                            .w(px(28.))
+                            .h(px(4.))
+                            .rounded(px(2.))
+                            .bg(p.surface_strong.hsla())
+                            .child(div().h_full().w(relative(fill)).rounded(px(2.)).bg(color)),
+                    )
+                    .children(cost_label(tr))
+                    .tooltip(move |_, cx| tooltip(tip.clone(), cx)),
             );
         }
-        row = row.child(div().flex_1());
         row = row.child(self.render_tool_toggle(cx));
         row = row.children(self.render_cli_button(cx));
         let button = div()

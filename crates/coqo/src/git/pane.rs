@@ -20,7 +20,10 @@
 //! untracked ones go to the trash, which the note after it can undo.
 
 use coqo_ui::popup::popup;
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use coqo_protocol::methods::{
     git::{self as gm, Branch, ChangedFile, FileChange, StatusEntry},
@@ -30,10 +33,10 @@ use coqo_ui::{
     ActiveTokens as _, Rgb,
     dock::{AnyTab, Dock},
     gpui::{
-        AnyElement, AnyView, App, AppContext as _, Context, Entity, FontWeight,
-        InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-        StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
-        deferred, div, px,
+        AnyElement, AnyView, App, AppContext as _, Context, Entity, EntityId, FontWeight,
+        InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
+        Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+        WeakEntity, Window, deferred, div, px,
     },
     input::{PromptInput, PromptInputEvent},
     widgets::{
@@ -42,7 +45,7 @@ use coqo_ui::{
     },
 };
 
-use crate::{daemon::Daemon, files::editor::FileEditor};
+use crate::{daemon::Daemon, diff::DiffView, files::editor::FileEditor, workspace::Workspaces};
 
 use super::{
     diff::{self, DiffTab},
@@ -53,6 +56,9 @@ use super::{
 };
 
 const ROW_HEIGHT: f32 = 26.;
+
+/// Whether the stash list is open, in the workspace's state (#1170).
+const STASHES_OPEN_KEY: &str = "ui.git.stashes_open";
 
 /// A click on the branch button right after a click outside closed the
 /// picker is that same click: it must not open it again.
@@ -138,6 +144,17 @@ fn row_paths(entry: &StatusEntry, change: Option<FileChange>) -> Vec<String> {
     paths
 }
 
+/// The width the rows keep for a file's line counts (`+120 −48`).
+const COUNTS_WIDTH: f32 = 60.;
+
+/// Each side's counts for a pane made without a daemon (screenshots).
+#[cfg(test)]
+#[derive(Default)]
+pub struct CountsForTests(pub HashMap<(RootId, bool), HashMap<String, ChangedFile>>);
+
+#[cfg(test)]
+impl coqo_ui::gpui::Global for CountsForTests {}
+
 /// The Git pane's view.
 pub struct GitPane {
     dock: WeakEntity<Dock>,
@@ -155,7 +172,34 @@ pub struct GitPane {
     pending_discard: Option<PendingDiscard>,
     /// Untracked folders: which are open, a trash waiting for a yes (#457).
     pub(super) folders: super::folders::Folders,
+    /// The file row whose menu is open (right-click), by group and path.
+    row_menu: Option<(Group, String)>,
+    /// The open diff tabs the rows follow (#1170).
+    watched: Vec<(EntityId, Subscription)>,
+    /// The window's workspaces, which keep whether the stash list is open
+    /// (#1170).
+    workspaces: Option<WeakEntity<Workspaces>>,
+    /// The user's last open or close of the stash list, until the saved
+    /// state has it.
+    stashes_open: Option<bool>,
+    /// Each side's line counts per file, by root and side (`true`:
+    /// staged), for the rows (#1170). Kept until the next load lands.
+    counts: HashMap<(RootId, bool), HashMap<String, ChangedFile>>,
+    /// The loads in flight, one per side: a newer one replaces (and
+    /// cancels) the last.
+    count_loads: HashMap<(RootId, bool), Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What a file row's menu acts on.
+struct RowMenu {
+    group: Group,
+    entry: StatusEntry,
+    /// What staging the row takes (a rename's old path too).
+    paths: Vec<String>,
+    can_discard: bool,
+    /// The row's side's diff tab, when open.
+    view: Option<Entity<DiffView>>,
 }
 
 impl std::fmt::Debug for GitPane {
@@ -196,10 +240,22 @@ impl GitPane {
                 cx.notify();
             }),
             cx.subscribe(&model, |this, _, event, cx| {
-                if let GitModelEvent::Changed { root, kinds } = event
-                    && kinds.contains(&coqo_protocol::methods::git::GitChangeKind::Worktree)
-                {
+                use coqo_protocol::methods::git::GitChangeKind as Kind;
+                let GitModelEvent::Changed { root, kinds } = event else {
+                    return;
+                };
+                if kinds.contains(&Kind::Worktree) {
                     this.refresh_folders(*root, cx);
+                }
+                // The rows' counts: one load per side the change touches.
+                if kinds
+                    .iter()
+                    .any(|k| matches!(k, Kind::Worktree | Kind::Index))
+                {
+                    this.load_counts(*root, false, cx);
+                }
+                if kinds.iter().any(|k| matches!(k, Kind::Index | Kind::Head)) {
+                    this.load_counts(*root, true, cx);
                 }
             }),
             cx.observe(&drafter, |_, _, cx| cx.notify()),
@@ -240,6 +296,19 @@ impl GitPane {
             picker_closed_at: None,
             pending_discard: None,
             folders: Default::default(),
+            row_menu: None,
+            watched: Vec::new(),
+            workspaces: Workspaces::for_window(window, cx).map(|w| w.downgrade()),
+            stashes_open: None,
+            #[cfg(not(test))]
+            counts: HashMap::new(),
+            // Screenshots, without a daemon, set the counts beforehand.
+            #[cfg(test)]
+            counts: cx
+                .try_global::<CountsForTests>()
+                .map(|c| c.0.clone())
+                .unwrap_or_default(),
+            count_loads: HashMap::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -549,12 +618,12 @@ impl GitPane {
         let key = diff::key(&workspace, root, staged);
         let path = entry.path.clone();
         if let Some(open) = dock.read(cx).find_tab(diff::KIND, &key, cx) {
-            let view = dock
+            let tab = dock
                 .read(cx)
                 .tab(open)
-                .and_then(|t| t.downcast::<DiffTab>())
-                .map(|tab| tab.read(cx).view().clone());
-            if let Some(view) = view {
+                .and_then(|t| t.downcast::<DiffTab>());
+            if let Some(tab) = tab {
+                let view = tab.read(cx).view().clone();
                 view.update(cx, |v, cx| v.select_file(&path, cx));
             }
             dock.update(cx, |dock, cx| dock.activate_tab(open, window, cx));
@@ -1211,7 +1280,62 @@ impl GitPane {
             _ => ("git-stage", "+"),
         };
         let paths = row_paths(&entry, change);
-        let discard = (group == Group::Unstaged && discardable(&entry)).then(|| {
+        let can_discard = group == Group::Unstaged && discardable(&entry);
+        // The diff tab of this side, when open: its counts, viewed marks
+        // and badges show on the rows, since a diff the pane opens has no
+        // file list of its own (#1170).
+        let shown = match group {
+            Group::Conflicts => None,
+            _ => self.diff_view(staged, cx),
+        };
+        let (stats, viewed, badges, selected) = match &shown {
+            Some((view, active)) => {
+                let v = view.read(cx);
+                let file = v.files().iter().find(|f| f.path == entry.path);
+                (
+                    file.map(|f| crate::diff::file_stats(f, cx)),
+                    file.map(|f| v.is_viewed(&f.path)),
+                    v.file_badges(&entry.path, cx),
+                    *active && v.selected_file() == Some(entry.path.as_str()),
+                )
+            }
+            None => (None, None, Vec::new(), false),
+        };
+        // Without the tab, the side's own counts (#1170): every row has them.
+        let stats = stats.or_else(|| {
+            let counts = self.counts.get(&(root?, staged))?;
+            let f = counts.get(&entry.path)?;
+            Some(crate::diff::stats(f.additions, f.deletions, f.binary, cx))
+        });
+        // The counts' slot keeps its width, so a row does not shift when
+        // they land.
+        let stats = (group != Group::Conflicts).then(|| {
+            div()
+                .id(("git-counts", ix))
+                .test_support()
+                .flex_none()
+                .min_w(px(COUNTS_WIDTH))
+                .flex()
+                .justify_end()
+                .text_size(m.text_xs)
+                .children(stats)
+        });
+        let viewed = viewed.zip(shown.as_ref()).map(|(viewed, (view, _))| {
+            let (view, path) = (view.clone(), entry.path.clone());
+            let tip: SharedString = if viewed {
+                "Viewed".into()
+            } else {
+                "Mark viewed".into()
+            };
+            crate::diff::viewed_box(("git-viewed", ix), viewed, cx)
+                .tooltip(move |_, cx| tooltip(tip.clone(), cx))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    view.update(cx, |v, cx| v.toggle_viewed(&path, cx));
+                })
+        });
+        let group_name: SharedString = format!("{}-{ix}", group.id()).into();
+        let discard = can_discard.then(|| {
             let entry = entry.clone();
             div()
                 .id(("git-discard", ix))
@@ -1223,6 +1347,12 @@ impl GitPane {
                 .justify_center()
                 .rounded(px(6.))
                 .cursor_pointer()
+                // On hover (or on the row whose diff is shown), and in the
+                // row's menu (#1170).
+                .when(!selected, |d| {
+                    d.opacity(0.)
+                        .group_hover(group_name.clone(), |s| s.opacity(1.))
+                })
                 .hover(|s| s.bg(p.surface_strong.hsla()))
                 .tooltip(|_, cx| tooltip("Discard changes…".into(), cx))
                 .child(icon(Icon::Undo, px(13.), p.text_muted.hsla()))
@@ -1231,6 +1361,7 @@ impl GitPane {
                     this.request_discard(vec![entry.clone()], cx);
                 }))
         });
+        let stage_paths = paths.clone();
         let action = div()
             .id((button_id, ix))
             .test_support()
@@ -1245,23 +1376,39 @@ impl GitPane {
             .text_color(p.text_muted.hsla())
             .cursor_pointer()
             .hover(|s| s.bg(p.surface_strong.hsla()).text_color(p.text.hsla()))
+            .tooltip(move |_, cx| tooltip(if staged { "Unstage" } else { "Stage" }.into(), cx))
             .child(button_icon_text)
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                let Some(root) = root else { return };
-                let paths = paths.clone();
-                this.model.update(cx, |m, cx| {
-                    if staged {
-                        m.unstage(root, paths, cx);
-                    } else {
-                        m.stage(root, paths, cx);
-                    }
-                });
+                this.stage_paths(root, staged, stage_paths.clone(), cx);
             }));
         let color = letter_color(letter, cx);
+        let full: SharedString = match (&entry.orig_path, change) {
+            (Some(orig), Some(FileChange::Renamed)) => format!("{orig} → {}", entry.path).into(),
+            _ => entry.path.clone().into(),
+        };
+        let menu_open = self
+            .row_menu
+            .as_ref()
+            .is_some_and(|(g, path)| *g == group && *path == entry.path);
+        let menu = menu_open.then(|| {
+            self.render_row_menu(
+                RowMenu {
+                    group,
+                    entry: entry.clone(),
+                    paths,
+                    can_discard,
+                    view: shown.as_ref().map(|(v, _)| v.clone()),
+                },
+                cx,
+            )
+        });
+        let menu_key = (group, entry.path.clone());
         div()
             .id((group.id(), ix))
             .test_support()
+            .group(group_name)
+            .relative()
             .w_full()
             .h(px(ROW_HEIGHT))
             .flex()
@@ -1272,7 +1419,9 @@ impl GitPane {
             .rounded(px(9.))
             .text_size(m.text_sm)
             .cursor_pointer()
-            .hover(|s| s.bg(p.surface.hsla()))
+            .when(selected, |d| d.bg(p.surface_selected.hsla()))
+            .when(!selected, |d| d.hover(|s| s.bg(p.surface.hsla())))
+            .tooltip(move |_, cx| tooltip(full.clone(), cx))
             .child(
                 div()
                     .w(px(14.))
@@ -1302,12 +1451,259 @@ impl GitPane {
                             .child(d)
                     })),
             )
+            .children(badges.into_iter().map(|b| {
+                div()
+                    .flex_none()
+                    .text_size(m.text_xs)
+                    .child(b)
+                    .into_any_element()
+            }))
+            .children(stats)
+            .children(viewed)
             .children(discard)
             .child(action)
+            .children(menu)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    this.row_menu = Some(menu_key.clone());
+                    cx.notify();
+                }),
+            )
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_diff(&entry, staged, window, cx);
             }))
             .into_any_element()
+    }
+
+    /// Stage (or unstage, from the staged list) `paths` of `root`.
+    fn stage_paths(
+        &mut self,
+        root: Option<RootId>,
+        staged: bool,
+        paths: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = root else { return };
+        self.model.update(cx, |m, cx| {
+            if staged {
+                m.unstage(root, paths, cx);
+            } else {
+                m.stage(root, paths, cx);
+            }
+        });
+    }
+
+    /// Load the line counts of `root`'s `staged` side for the rows: one
+    /// `git/diffFiles` call, off the UI thread. The rows keep the last
+    /// counts until it lands.
+    fn load_counts(&mut self, root: RootId, staged: bool, cx: &mut Context<Self>) {
+        let Some((workspace, daemon)) = self
+            .model
+            .read(cx)
+            .workspace()
+            .map(|w| w.id.clone())
+            .zip(Daemon::global(cx))
+        else {
+            return;
+        };
+        let (base, head) = if staged {
+            (gm::DiffSide::head(), gm::DiffSide::Index)
+        } else {
+            (gm::DiffSide::Index, gm::DiffSide::Worktree)
+        };
+        let call = daemon
+            .read(cx)
+            .request::<gm::DiffFiles>(gm::DiffFilesParams {
+                workspace,
+                root,
+                base,
+                head,
+            });
+        let task = cx.spawn(async move |this, cx| {
+            let result = call.await;
+            this.update(cx, |this, cx| {
+                this.count_loads.remove(&(root, staged));
+                if let Ok(r) = result {
+                    let files = r.files.into_iter().map(|f| (f.path.clone(), f)).collect();
+                    this.counts.insert((root, staged), files);
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        self.count_loads.insert((root, staged), task);
+    }
+
+    /// A row's counts, as the shown root's `staged` side has them.
+    #[cfg(test)]
+    pub fn counts(&self, staged: bool, path: &str, cx: &App) -> Option<(u32, u32)> {
+        let root = self.model.read(cx).shown_root()?;
+        let f = self.counts.get(&(root, staged))?.get(path)?;
+        Some((f.additions, f.deletions))
+    }
+
+    /// Load the shown root's counts the first time the rows need them.
+    fn ensure_counts(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.model.read(cx).shown_root() else {
+            return;
+        };
+        for staged in [false, true] {
+            let key = (root, staged);
+            if !self.counts.contains_key(&key) && !self.count_loads.contains_key(&key) {
+                self.load_counts(root, staged, cx);
+            }
+        }
+    }
+
+    /// The open diff tab of the shown root's `staged` side, and whether it
+    /// is the active tab.
+    fn diff_view(&self, staged: bool, cx: &App) -> Option<(Entity<DiffView>, bool)> {
+        let dock = self.dock.upgrade()?;
+        let model = self.model.read(cx);
+        let root = model.shown_root()?;
+        let key = diff::key(&model.workspace()?.id, root, staged);
+        let dock = dock.read(cx);
+        let id = dock.find_tab(diff::KIND, &key, cx)?;
+        let view = dock.tab(id)?.downcast::<DiffTab>()?.read(cx).view().clone();
+        Some((view, dock.active_tab() == Some(id)))
+    }
+
+    /// Redraw when an open diff tab's marks or files change: the rows show
+    /// them.
+    fn watch_diffs(&mut self, cx: &mut Context<Self>) {
+        let views: Vec<Entity<DiffView>> = [false, true]
+            .into_iter()
+            .filter_map(|staged| self.diff_view(staged, cx).map(|(v, _)| v))
+            .collect();
+        self.watched
+            .retain(|(id, _)| views.iter().any(|v| v.entity_id() == *id));
+        for view in views {
+            if !self.watched.iter().any(|(id, _)| *id == view.entity_id()) {
+                let sub = cx.observe(&view, |_, _, cx| cx.notify());
+                self.watched.push((view.entity_id(), sub));
+            }
+        }
+    }
+
+    /// The menu of a file row (right-click): what its buttons do, and its
+    /// diff's viewed mark.
+    fn render_row_menu(&self, menu: RowMenu, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let root = self.root(cx);
+        let staged = menu.group == Group::Staged;
+        let item = |id: &'static str, glyph: Icon, label: SharedString, color: Rgb| {
+            div()
+                .id(id)
+                .test_support()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .mx(px(6.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .text_color(color.hsla())
+                .hover(|s| s.bg(p.surface_selected.hsla()))
+                .child(icon(glyph, px(14.), p.text_muted.hsla()))
+                .child(label)
+        };
+        let open_entry = menu.entry.clone();
+        let mut items = vec![
+            item(
+                "git-menu-open",
+                Icon::FileCode,
+                "Open changes".into(),
+                p.text,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.row_menu = None;
+                this.open_diff(&open_entry, staged, window, cx);
+            }))
+            .into_any_element(),
+        ];
+        {
+            let paths = menu.paths.clone();
+            items.push(
+                item(
+                    "git-menu-stage",
+                    if staged { Icon::ArrowDown } else { Icon::Plus },
+                    if staged { "Unstage" } else { "Stage" }.into(),
+                    p.text,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.row_menu = None;
+                    this.stage_paths(root, staged, paths.clone(), cx);
+                }))
+                .into_any_element(),
+            );
+        }
+        if menu.can_discard {
+            let entry = menu.entry.clone();
+            items.push(
+                item(
+                    "git-menu-discard",
+                    Icon::Undo,
+                    "Discard changes…".into(),
+                    p.rose,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.row_menu = None;
+                    this.request_discard(vec![entry.clone()], cx);
+                }))
+                .into_any_element(),
+            );
+        }
+        if let Some(view) = menu.view {
+            let path = menu.entry.path.clone();
+            let listed = view.read(cx).files().iter().any(|f| f.path == path);
+            if listed {
+                let viewed = view.read(cx).is_viewed(&path);
+                items.push(
+                    item(
+                        "git-menu-viewed",
+                        Icon::Eye,
+                        if viewed {
+                            "Mark not viewed"
+                        } else {
+                            "Mark viewed"
+                        }
+                        .into(),
+                        p.text,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.row_menu = None;
+                        view.update(cx, |v, cx| v.toggle_viewed(&path, cx));
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
+            }
+        }
+        deferred(
+            div().absolute().top(px(ROW_HEIGHT)).right(px(4.)).child(
+                popover(cx)
+                    .id("git-row-menu")
+                    .occlude()
+                    .test_support()
+                    .min_w(px(180.))
+                    .py(px(6.))
+                    .text_size(m.text_sm)
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.row_menu = None;
+                        cx.notify();
+                    }))
+                    .children(items),
+            ),
+        )
+        .with_priority(3)
+        .into_any_element()
     }
 
     fn render_stashes(&self, repo: &RootGit, cx: &mut Context<Self>) -> AnyElement {
@@ -1403,6 +1799,50 @@ impl GitPane {
                     .into_any_element()
             })
             .collect();
+        // Folded to one line with the count (#1170); a click opens the
+        // list in place.
+        let n = repo.stashes.len();
+        let open = self.stashes_open(cx);
+        let title = if n == 0 {
+            "Stashes".to_owned()
+        } else {
+            format!("Stashes · {n}")
+        };
+        let head = div()
+            .id("git-stashes-fold")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .when(n > 0, |d| {
+                d.cursor_pointer()
+                    .child(icon(
+                        if open {
+                            Icon::ChevronDown
+                        } else {
+                            Icon::ChevronRight
+                        },
+                        px(12.),
+                        p.text_subtle.hsla(),
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_stashes_open(!open, cx);
+                    }))
+                    .tooltip(move |_, cx| {
+                        tooltip(
+                            if open {
+                                "Hide the stashes"
+                            } else {
+                                "Show the stashes"
+                            }
+                            .into(),
+                            cx,
+                        )
+                    })
+            })
+            .child(section_label(title, cx));
         div()
             .flex()
             .flex_col()
@@ -1410,15 +1850,40 @@ impl GitPane {
                 div()
                     .flex()
                     .items_center()
-                    .child(section_label(
-                        format!("Stashes · {}", repo.stashes.len()),
-                        cx,
-                    ))
-                    .child(div().flex_1())
+                    .h(px(ROW_HEIGHT))
+                    .child(head)
                     .child(push),
             )
-            .children(rows)
+            .when(open, |d| d.children(rows))
             .into_any_element()
+    }
+
+    /// Whether the stash list is open: the user's last choice, kept in the
+    /// workspace's state; folded at first.
+    pub fn stashes_open(&self, cx: &App) -> bool {
+        self.stashes_open.unwrap_or_else(|| {
+            self.workspaces
+                .as_ref()
+                .and_then(WeakEntity::upgrade)
+                .and_then(|w| w.read(cx).state(STASHES_OPEN_KEY).and_then(|v| v.as_bool()))
+                .unwrap_or(false)
+        })
+    }
+
+    /// Open or fold the stash list, and remember it.
+    pub fn set_stashes_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.stashes_open = Some(open);
+        cx.notify();
+        let Some(workspaces) = self.workspaces.as_ref().and_then(WeakEntity::upgrade) else {
+            return;
+        };
+        let write = workspaces.update(cx, |w, cx| w.set_state(STASHES_OPEN_KEY, open.into(), cx));
+        cx.background_spawn(async move {
+            if let Err(err) = write.await {
+                eprintln!("coqo: couldn't save the stash list's state: {err}");
+            }
+        })
+        .detach();
     }
 
     /// The active tab, if it is a file tab of `root`.
@@ -1835,6 +2300,8 @@ fn rows(repo: &RootGit, group: Group) -> Vec<&StatusEntry> {
 
 impl Render for GitPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.watch_diffs(cx);
+        self.ensure_counts(cx);
         let model = self.model.read(cx);
         let root = self.root(cx);
         let repo = root.and_then(|r| model.root(r)).cloned();

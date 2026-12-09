@@ -104,7 +104,8 @@ pub fn init(cx: &mut App) {
         cx,
         SidebarPane::new(PANE, "Search", 2, |dock, window, cx| {
             cx.new(|cx| pane::SearchPane::new(dock, window, cx)).into()
-        }),
+        })
+        .with_icon(coqo_ui::widgets::Icon::Search),
     );
 }
 

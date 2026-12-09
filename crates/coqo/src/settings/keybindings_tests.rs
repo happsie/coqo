@@ -466,3 +466,31 @@ fn a_long_list_scrolls_with_the_search_staying_put() {
     assert!(last.bottom() <= list.bottom() + px(1.), "{last:?} {list:?}");
     assert_eq!(search, search_before);
 }
+
+#[test]
+fn a_row_selected_from_the_keyboard_changes_and_resets_without_the_mouse() {
+    let mut ui = open_ui("\"test.beta\" = \"alt+shift+b\"\n");
+    let select = |ui: &mut Ui, id: &str| {
+        let handle = ui
+            .cx
+            .read(|cx| ui.editor.read(cx).row_focus.get(id).cloned());
+        let handle = handle.expect("every row has a focus handle");
+        ui.frame(|window, cx| window.focus(&handle, cx));
+        ui.settle();
+    };
+    // Enter on a selected row starts recording its keys.
+    select(&mut ui, "test.alpha");
+    assert!(ui.strokes().is_none());
+    ui.keys("enter");
+    assert_eq!(ui.strokes(), Some(vec![]), "recording for the row");
+    ui.cx.update(|cx| ui.editor.update(cx, |e, cx| e.stop(cx)));
+    ui.settle();
+    // Backspace on a row with the user's keys puts the default back; on a
+    // row that has the defaults it does nothing.
+    select(&mut ui, "test.alpha");
+    ui.keys("backspace");
+    assert_eq!(ui.keys_of("test.alpha"), vec!["ctrl-alt-a"]);
+    select(&mut ui, "test.beta");
+    ui.keys("backspace");
+    assert_eq!(ui.keys_of("test.beta"), vec!["ctrl-alt-b"]);
+}

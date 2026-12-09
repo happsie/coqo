@@ -143,6 +143,19 @@ impl Ui {
         self.frame(|window, cx| window.click(id, cx));
     }
 
+    /// The text of the tooltip `id` shows on hover.
+    fn tooltip_of(&mut self, id: impl Into<coqo_ui::gpui::ElementId>) -> Option<String> {
+        let id = id.into();
+        self.frame(|window, cx| window.hover(id, cx));
+        self.cx.executor().advance_clock(Duration::from_secs(1));
+        self.cx.run_until_parked();
+        self.frame(|window, _| {
+            window
+                .try_find("tooltip")
+                .and_then(|t| t.label().map(str::to_owned))
+        })
+    }
+
     fn has(&mut self, id: impl Into<coqo_ui::gpui::ElementId>) -> bool {
         let id = id.into();
         self.frame(|window, _| window.try_find(id).is_some())
@@ -228,7 +241,6 @@ fn comment_on_a_line_reply_resolve_and_find_it_after_a_restart() {
         ui.cx
             .read(|cx| review.read(cx).store().read(cx).is_loaded())
     });
-    assert!(ui.has("review-note"), "the pending review is explained");
     assert!(!ui.has("review-send"), "nothing pending yet");
 
     // "+" on the changed line (the body calls `on_add` with it).
@@ -259,6 +271,13 @@ fn comment_on_a_line_reply_resolve_and_find_it_after_a_restart() {
     assert!(ui.has("review-pending-count"));
     assert!(ui.has("review-send"));
     assert_eq!(ui.cx.read(|cx| review.read(cx).pending_count(cx)), 1);
+    // The count's tooltip explains the pending review (#1170); no note
+    // takes a line of its own.
+    assert!(!ui.has("review-note"));
+    assert_eq!(
+        ui.tooltip_of("review-pending-count"),
+        Some(super::overlay::PENDING_NOTE.to_owned())
+    );
     assert!(ui.has(("thread-marker", t.id.0 as usize)));
 
     // Reply.
@@ -1321,6 +1340,12 @@ fn a_review_comment_started_in_a_file_tab_is_pending_in_the_diff() {
         ui.has(("thread", t.id.0 as usize)) && ui.has("review-pending-count")
     });
     assert!(ui.has("review-send"));
+    // Opened from the file tab, the git diff has no file list either (#1170).
+    assert!(
+        !ui.cx
+            .read(|cx| diff.read(cx).view().read(cx).has_file_list())
+    );
+    assert!(!ui.has("diff-files") && ui.has("diff-stepper"));
 
     // Alt-click on the ask button: the composer again, on its line (the
     // cursor's, or the one under the mouse); `Esc` in the field cancels it
