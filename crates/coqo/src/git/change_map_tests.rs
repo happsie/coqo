@@ -405,3 +405,126 @@ fn layers_open_further_out_and_fold_away() {
     cx.update_window(window, |_, window, cx| window.render_frame(cx))
         .unwrap();
 }
+
+type Opened = (
+    TestAppContext,
+    coqo_ui::gpui::AnyWindowHandle,
+    coqo_ui::gpui::Entity<ChangeMapTab>,
+);
+
+/// A map with `layers` extra caller layers on the left, so its columns do
+/// not fit a narrow tab, in a window `width` wide.
+fn wide_map(width: f32, layers: usize) -> Opened {
+    let cx = TestAppContext::single();
+    let (window, tab) = cx.update(|cx| {
+        coqo_ui::init(Appearance::Dark, cx);
+        coqo_ui::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(width), px(700.)),
+                })),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| {
+                cx.new(|cx| ChangeMapTab::new(WorkspaceId("ws".into()), RootId(0), window, cx))
+            },
+        )
+        .unwrap()
+    });
+    cx.update(|cx| {
+        tab.update(cx, |t, _| {
+            let total = node("total", "src/cart.rs", 10, ChangeRole::Changed);
+            let first = node("c0", "src/c0.rs", 1, ChangeRole::Caller);
+            t.set_map(result(vec![total, first], vec![edge(1, 0)]));
+            let mut last = 1;
+            for i in 1..=layers {
+                let n = node(
+                    &format!("c{i}"),
+                    &format!("src/c{i}.rs"),
+                    1,
+                    ChangeRole::Caller,
+                );
+                let prev = t.map().unwrap().nodes[last].clone();
+                t.add_layer(
+                    last,
+                    NeighbourDirection::Callers,
+                    result(vec![prev, n], vec![edge(1, 0)]),
+                );
+                last = t.map().unwrap().nodes.len() - 1;
+            }
+        })
+    });
+    (cx, window, tab)
+}
+
+fn wheel(
+    cx: &mut TestAppContext,
+    window: coqo_ui::gpui::AnyWindowHandle,
+    delta: coqo_ui::gpui::ScrollDelta,
+) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.scroll("change-map-scroll", delta, cx)
+    })
+    .unwrap();
+}
+
+/// A map wider than its tab scrolls sideways (#1151).
+#[test]
+fn a_map_wider_than_the_tab_scrolls_sideways() {
+    use coqo_ui::gpui::ScrollDelta;
+    let (mut cx, window, tab) = wide_map(900., 3);
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    let max = cx.update(|cx| tab.read(cx).max_scroll());
+    assert!(max.x > px(100.), "the content should be wider: {max:?}");
+    wheel(
+        &mut cx,
+        window,
+        ScrollDelta::Pixels(Point::new(px(-150.), px(0.))),
+    );
+    let at = cx.update(|cx| tab.read(cx).scroll_offset());
+    assert_eq!(at.x, px(-150.));
+    // All the way: the last column is reached, and no further.
+    wheel(
+        &mut cx,
+        window,
+        ScrollDelta::Pixels(Point::new(px(-100_000.), px(0.))),
+    );
+    let at = cx.update(|cx| tab.read(cx).scroll_offset());
+    assert_eq!(at.x, -max.x);
+}
+
+/// Shift and a vertical wheel scroll sideways too, for a mouse with no
+/// horizontal wheel, and a plain vertical wheel does not (#1151).
+#[test]
+fn shift_and_the_wheel_scroll_a_wide_map_sideways() {
+    use coqo_ui::gpui::{InputEvent as _, Modifiers, ScrollDelta, ScrollEvent};
+    let (mut cx, window, tab) = wide_map(900., 3);
+    let mut wheel_at = |shift: bool, dy: f32| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.dispatch_event(
+                ScrollEvent {
+                    position: Point::new(px(450.), px(300.)),
+                    delta: ScrollDelta::Pixels(Point::new(px(0.), px(dy))),
+                    modifiers: Modifiers {
+                        shift,
+                        ..Modifiers::default()
+                    },
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.update(|cx| tab.read(cx).scroll_offset().x)
+    };
+    assert_eq!(wheel_at(false, -120.), px(0.));
+    assert_eq!(wheel_at(true, -120.), px(-120.));
+    assert_eq!(wheel_at(true, 500.), px(0.));
+}
