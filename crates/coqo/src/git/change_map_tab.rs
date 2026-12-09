@@ -32,9 +32,10 @@ use coqo_ui::{
     dock::{AnyTab, TabItem},
     gpui::{
         AnyElement, App, AppContext as _, Bounds, Context, FocusHandle, FontWeight, Hsla,
-        InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Pixels, Point,
-        Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, canvas,
-        div, point, px,
+        InteractiveElement as _, IntoElement, IsZero as _, ParentElement as _, PathBuilder, Pixels,
+        Point, Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+        Styled as _, Task, Window, canvas, component::scroll::ScrollableElement as _, div, point,
+        px,
     },
     serde_json::{Value, json},
     widgets::{FluentBuilder as _, Glyph, Icon, TestSupportExt as _, glyph, icon},
@@ -330,6 +331,8 @@ pub struct ChangeMapTab {
     loading: bool,
     error: Option<String>,
     hovered: Option<usize>,
+    /// The map's scroll position, both ways.
+    scroll: ScrollHandle,
     focus: FocusHandle,
     _load: Option<Task<()>>,
     _layers: HashMap<(NodeId, NeighbourDirection), Task<()>>,
@@ -362,6 +365,7 @@ impl ChangeMapTab {
             loading: false,
             error: None,
             hovered: None,
+            scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             _load: None,
             _layers: HashMap::new(),
@@ -426,6 +430,34 @@ impl ChangeMapTab {
         let depth: Vec<i32> = self.slots.iter().map(|s| s.depth).collect();
         self.laid_for = self.avail.get();
         self.layout = layout(map, &depth, self.laid_for);
+    }
+
+    /// Shift and a vertical wheel scroll sideways, for a mouse without a
+    /// horizontal wheel. Some platforms turn it into a horizontal wheel
+    /// themselves (then there is no vertical delta left to take).
+    fn shift_wheel(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let delta = e.delta.pixel_delta(window.line_height());
+        if !e.modifiers.shift || !delta.x.is_zero() || delta.y.is_zero() {
+            return;
+        }
+        let at = self.scroll.offset();
+        let max = self.scroll.max_offset().x;
+        let x = (at.x + delta.y).clamp(-max, px(0.));
+        self.scroll.set_offset(point(x, at.y));
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// How far the map is scrolled (zero or negative, as GPUI keeps it).
+    #[cfg(test)]
+    pub fn scroll_offset(&self) -> Point<Pixels> {
+        self.scroll.offset()
+    }
+
+    /// How far the map can scroll in each direction.
+    #[cfg(test)]
+    pub fn max_scroll(&self) -> Point<Pixels> {
+        self.scroll.max_offset()
     }
 
     /// The map shown, if any.
@@ -1173,6 +1205,11 @@ impl ChangeMapTab {
                     .test_support()
                     .size_full()
                     .overflow_scroll()
+                    .track_scroll(&self.scroll)
+                    .on_scroll(cx.listener(|this, e: &ScrollEvent, window, cx| {
+                        this.shift_wheel(e, window, cx)
+                    }))
+                    .horizontal_scrollbar(&self.scroll)
                     .child(
                         div()
                             .relative()
