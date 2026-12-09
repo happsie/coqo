@@ -583,6 +583,59 @@ fn the_code_is_reviewed_in_the_diff_with_the_intent_and_decisions_beside_it() {
     assert_eq!(tinted, [8, 9]);
 }
 
+/// #1170: one header row (the diff's own is folded into the review's: its
+/// counts, the file stepper and the layout toggle) and one action bar that
+/// names what blocks approval, with what Send back and Approve do in their
+/// tooltips.
+#[test]
+fn the_review_has_one_header_row_and_one_action_bar() {
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui(&project, &daemon);
+    let (_, id) = proposed(&mut ui, &daemon, &project);
+    let review = ui.open_review(&id);
+    assert!(
+        !ui.exists("diff-header"),
+        "the diff's header is the review's"
+    );
+    for id in [
+        "skeleton-title",
+        "skeleton-facts",
+        "skeleton-diff-summary",
+        "diff-stepper",
+        "diff-mode-split",
+    ] {
+        assert!(ui.exists(id), "{id} is in the header");
+    }
+    let header = ui.frame(|w, _| w.find("skeleton-header").bounds());
+    for id in ["skeleton-title", "diff-stepper", "diff-mode-split"] {
+        let b = ui.frame(|w, _| w.find(id).bounds());
+        assert!(
+            b.origin.y >= header.origin.y
+                && b.origin.y + b.size.height <= header.origin.y + header.size.height,
+            "{id} is inside the header row"
+        );
+    }
+    assert!(header.size.height <= px(48.), "one row: {header:?}");
+    // The stepper moves through the outline.
+    let shown = |ui: &mut Ui| {
+        ui.cx.read(|cx| {
+            review
+                .read(cx)
+                .view()
+                .read(cx)
+                .selected_file()
+                .map(str::to_owned)
+        })
+    };
+    let first = shown(&mut ui);
+    ui.click("diff-step-next");
+    assert_ne!(shown(&mut ui), first);
+    // The action bar: the reason and the actions, nothing else.
+    assert!(ui.exists("skeleton-reason"));
+    assert!(!ui.exists("skeleton-changes"));
+    assert!(ui.exists("skeleton-send-back") && ui.exists("skeleton-approve"));
+}
+
 #[test]
 fn approve_waits_for_every_decision_and_every_file_seen() {
     let (_tmp, project, daemon) = fixture();

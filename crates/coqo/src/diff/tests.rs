@@ -1198,6 +1198,90 @@ class DiscountService(
         h.settle();
     }
 
+    /// #1170: the header is one row, with the stepper; a view whose caller
+    /// leaves the file list out (the Git pane's diff) has no list, no fold
+    /// strip and no drag edge, and its header and file header carry what the
+    /// list did. At 900 × 600 nothing leaves the view.
+    #[test]
+    fn without_a_file_list_the_header_steps_and_the_file_header_marks() {
+        let mut h = open(
+            vec![
+                file_diff("a.rs", 30, &[(4, &["four"])], 10_000),
+                file_diff("b.rs", 30, &[(9, &["nine"])], 10_000),
+                file_diff("c.rs", 30, &[(2, &["two"])], 10_000),
+            ],
+            (1440., 900.),
+        );
+        let shows = |h: &mut Harness, id: &'static str| {
+            h.frame(|w, _| w.try_find(id).is_some_and(|e| e.visible()))
+        };
+        // With the list (the default): one header row, the stepper in it.
+        let header = h.frame(|w, _| w.find("diff-header").bounds());
+        assert!(header.size.height <= px(48.), "one row: {header:?}");
+        assert!(shows(&mut h, "diff-files"));
+        assert!(shows(&mut h, "diff-stepper"));
+        h.frame(|w, cx| w.click("diff-step-next", cx));
+        assert_eq!(h.selected().as_deref(), Some("b.rs"));
+        h.frame(|w, cx| w.click("diff-step-previous", cx));
+        assert_eq!(h.selected().as_deref(), Some("a.rs"));
+
+        // Without it.
+        let view = h.view.clone();
+        h.cx.update(|cx| view.update(cx, |v, cx| v.set_file_list(false, cx)));
+        h.settle();
+        for id in ["diff-files", "diff-files-folded", "diff-files-handle"] {
+            assert!(!shows(&mut h, id), "{id} is gone");
+        }
+        let body = h.frame(|w, _| w.find("diff-body").bounds());
+        let all = h.frame(|w, _| w.find("diff-view").bounds());
+        assert!(
+            body.size.width > all.size.width - px(60.),
+            "the diff has the width: {body:?} in {all:?}"
+        );
+        // The stepper moves between files and says where it is.
+        h.frame(|w, cx| w.click("diff-step-next", cx));
+        h.frame(|w, cx| w.click("diff-step-next", cx));
+        assert_eq!(h.selected().as_deref(), Some("c.rs"));
+        h.frame(|w, cx| w.click("diff-step-next", cx));
+        assert_eq!(h.selected().as_deref(), Some("c.rs"), "no wrap");
+        // The keys still do.
+        h.focus_body();
+        h.press("shift-k");
+        assert_eq!(h.selected().as_deref(), Some("b.rs"));
+        // The shown file's header has its viewed mark.
+        h.frame(|w, cx| w.click(("diff-viewed", 1usize), cx));
+        assert!(h.cx.read(|cx| view.read(cx).is_viewed("b.rs")));
+        assert_eq!(h.cx.read(|cx| view.read(cx).viewed_count()), (1, 3));
+
+        // A small window: everything stays inside the view.
+        h.cx.simulate_window_resize(h.window, size(px(900.), px(600.)));
+        h.settle();
+        let all = h.frame(|w, _| w.find("diff-view").bounds());
+        for id in [
+            "diff-header",
+            "diff-stepper",
+            "diff-step-next",
+            "diff-mode-unified",
+            "diff-path",
+            "diff-body",
+        ] {
+            let b = h.frame(|w, _| w.find(id).bounds());
+            assert!(
+                b.origin.x >= all.origin.x
+                    && b.origin.y >= all.origin.y
+                    && b.origin.x + b.size.width <= all.origin.x + all.size.width + px(0.5)
+                    && b.origin.y + b.size.height <= all.origin.y + all.size.height + px(0.5),
+                "{id} leaves the view: {b:?} in {all:?}"
+            );
+        }
+        let header = h.frame(|w, _| w.find("diff-header").bounds());
+        let path = h.frame(|w, _| w.find("diff-path").bounds());
+        assert!(
+            header.origin.y + header.size.height <= path.origin.y,
+            "the header doesn't overlap the file's header"
+        );
+    }
+
     /// The review surface offscreen, for visual review against board 4.
     /// Needs a GPU:
     /// `COQO_SHOT_DIR=<dir> cargo test -p coqo -- --ignored diff_screenshots`.

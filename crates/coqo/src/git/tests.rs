@@ -141,6 +141,11 @@ impl Ui {
         self.frame(|window, cx| window.click(id, cx));
     }
 
+    fn hover(&mut self, id: impl Into<coqo_ui::gpui::ElementId>) {
+        let id = id.into();
+        self.frame(|window, cx| window.hover(id, cx));
+    }
+
     fn diff_tabs(&mut self) -> Vec<Entity<DiffTab>> {
         let dock = self.cx.read(|cx| self.shell.read(cx).dock().clone());
         self.cx.read(|cx| {
@@ -305,6 +310,8 @@ fn branches_and_stashes_from_the_git_pane() {
             .read(|cx| model.read(cx).roots()[0].stashes.len() == 1)
             && ui.rows(Group::Unstaged).is_empty()
     });
+    // The stash list folds to one line (#1170): open it.
+    ui.click("git-stashes-fold");
     ui.click(("git-stash-pop", 0usize));
     ui.wait_for("the pop", |ui| ui.rows(Group::Unstaged).len() == 1);
     assert_eq!(repo.read("README.md"), "changed\n");
@@ -585,6 +592,88 @@ impl Ui {
                 Workspaces::for_window(window, cx).and_then(|w| w.read(cx).state(key).cloned())
             })
             .unwrap()
+    }
+}
+
+/// #1170: the diff the pane opens has no file list: the pane is its list.
+/// The rows carry the diff's counts and viewed marks, the shown file's row
+/// is selected, a row's menu stages, discard shows on hover, and the tab
+/// remembers that it has no list. The stash list folds to one line and
+/// remembers being opened.
+#[test]
+fn the_pane_is_the_file_list_of_the_diff_it_opens() {
+    let (tmp, repo) = fixture_repo();
+    repo.write("README.md", "# Demo\n\nMore words.\n");
+    repo.write("src/lib.rs", "pub fn f() {}\npub fn g() {}\n");
+    repo.git(&["stash", "push", "--", "src/lib.rs"]);
+    repo.write("src/lib.rs", "pub fn f() {}\npub fn h() {}\n");
+    let mut ui = open_ui(repo.path().to_owned(), tmp);
+    ui.click("sidebar-git");
+    ui.wait_for("the changes", |ui| ui.rows(Group::Unstaged).len() == 2);
+    ui.click(("git-unstaged-row", 1usize));
+    ui.wait_for("the review", |ui| {
+        ui.diff_tabs().len() == 1 && {
+            let view = ui.review();
+            ui.cx.read(|cx| {
+                let v = view.read(cx);
+                v.files().len() == 2 && v.selected_file() == Some("src/lib.rs")
+            })
+        }
+    });
+    let view = ui.review();
+    assert!(!ui.cx.read(|cx| view.read(cx).has_file_list()));
+    assert!(!ui.shows("diff-files") && !ui.shows("diff-files-folded"));
+    assert!(ui.shows("diff-stepper"));
+    let tab = ui.diff_tabs().remove(0);
+    let saved = ui
+        .cx
+        .read(|cx| coqo_ui::dock::TabItem::save(tab.read(cx), cx));
+    assert_eq!(saved["files"], coqo_ui::serde_json::Value::Bool(false));
+
+    // The rows have the diff's counts and viewed marks.
+    ui.wait_for("the marks on the rows", |ui| {
+        ui.shows_id(("git-viewed", 0usize)) && ui.shows_id(("git-viewed", 1usize))
+    });
+    ui.click(("git-viewed", 0usize));
+    assert!(ui.cx.read(|cx| view.read(cx).is_viewed("README.md")));
+    assert_eq!(
+        ui.cx
+            .read(|cx| view.read(cx).selected_file().map(str::to_owned)),
+        Some("src/lib.rs".to_owned()),
+        "the mark only marks"
+    );
+    // Selecting a row shows its file in the diff.
+    ui.click(("git-unstaged-row", 0usize));
+    assert_eq!(
+        ui.cx
+            .read(|cx| view.read(cx).selected_file().map(str::to_owned)),
+        Some("README.md".to_owned())
+    );
+
+    // Discard is on the row's hover; the menu stages.
+    ui.hover(("git-unstaged-row", 0usize));
+    assert!(ui.frame(|w, _| w.find(("git-discard", 0usize)).visible()));
+    ui.frame(|w, cx| w.right_click(("git-unstaged-row", 1usize), cx));
+    assert!(ui.shows("git-row-menu"));
+    assert!(ui.shows("git-menu-discard") && ui.shows("git-menu-viewed"));
+    ui.click("git-menu-stage");
+    ui.wait_for("lib.rs staged", |ui| ui.rows(Group::Staged).len() == 1);
+    assert!(!ui.shows("git-row-menu"));
+
+    // The stash list is one line until opened, and stays open.
+    assert!(ui.shows("git-stashes-fold"));
+    assert!(!ui.shows_id(("git-stash", 0usize)));
+    ui.click("git-stashes-fold");
+    assert!(ui.shows_id(("git-stash-apply", 0usize)));
+    ui.wait_for("the choice saved", |ui| {
+        ui.workspace_state("ui.git.stashes_open") == Some(coqo_ui::serde_json::Value::Bool(true))
+    });
+}
+
+impl Ui {
+    fn shows_id(&mut self, id: impl Into<coqo_ui::gpui::ElementId>) -> bool {
+        let id = id.into();
+        self.frame(|window, _| window.try_find(id).is_some())
     }
 }
 
@@ -1009,7 +1098,12 @@ fn git_screenshots() {
                     files: vec![sample_diff()],
                     versions: None,
                 };
-                let view = cx.new(|cx| DiffView::new(Rc::new(source), None, window, cx));
+                let view = cx.new(|cx| {
+                    // Opened from the pane: no file list (#1170).
+                    let mut view = DiffView::new(Rc::new(source), None, window, cx);
+                    view.set_file_list(false, cx);
+                    view
+                });
                 let tab =
                     cx.new(|_| DiffTab::with_view(workspace.id.clone(), RootId(0), true, view));
                 shell.dock().update(cx, |dock, cx| {
@@ -1180,6 +1274,8 @@ fn discard_files_and_untracked_ones_from_the_git_pane() {
     );
 
     // Discard asks first, and says what goes; Cancel leaves it.
+    // Discard shows on the row's hover (#1170).
+    ui.hover(("git-unstaged-row", 0usize));
     ui.click(("git-discard", 0usize));
     assert!(ui.shows("git-discard-confirm"));
     ui.wait_for("the line counts", |ui| {
@@ -1203,6 +1299,8 @@ fn discard_files_and_untracked_ones_from_the_git_pane() {
     assert_eq!(repo.read("README.md"), "# Demo\n\nMore words.\n");
 
     // Yes: back to the index version, and the rename is untouched.
+    // Discard shows on the row's hover (#1170).
+    ui.hover(("git-unstaged-row", 0usize));
     ui.click(("git-discard", 0usize));
     ui.click("git-discard-ok");
     ui.wait_for("README.md discarded", |ui| {
@@ -1216,6 +1314,8 @@ fn discard_files_and_untracked_ones_from_the_git_pane() {
     assert!(!ui.shows("git-discard-undo"), "nothing to bring back");
 
     // An untracked file goes to the (test) trash, and Undo brings it back.
+    // Discard shows on the row's hover (#1170).
+    ui.hover(("git-unstaged-row", 0usize));
     ui.click(("git-discard", 0usize));
     ui.click("git-discard-ok");
     ui.wait_for("notes.txt trashed", |ui| {
