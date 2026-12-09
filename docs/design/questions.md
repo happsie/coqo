@@ -74,9 +74,10 @@ What the popover contains, top to bottom:
   - *Clarification:* a reply field.
   - *Confirmation:* a Yes / No row.
   - *Info and notes:* no controls.
-- **Footer:**
-  - on the left: **Open in chat**, **Dismiss**;
-  - on the right: **Later**, and the primary button (**Send answer**, **OK** for info, **Dismiss** for a note). The primary button is disabled until there is an answer.
+- **Compact layout (declutter):**
+  - **Open in chat**, **Dismiss** (**Resolve** in a thread) and **Dismiss all from this message** are small links in the header row, left of "Blocking the agent".
+  - Each decision option is one line: letter, label and the first line of its description, clipped to the width. The label and the whole description are in the option's tooltip.
+  - The last row is the reply field with **Later** and the primary button (**Send answer**, **OK** for info, **Dismiss** for a note) beside it. The primary button is disabled until there is an answer. The reply's own label ("Or reply in your own words", "Comment") is gone; its placeholder says it.
 
 ## Keyboard
 
@@ -94,14 +95,12 @@ The Questions pane is a sidebar pane, between Files and Git, showing the current
 
 - **Tabs:** **Open N** and **Answered N**. The answered history is behind the second tab.
 - **Open list:** grouped under file headers (mono, `text_subtle`), in F8 order.
-- **Cards:**
-  - the kind label in the kind colour, with "· BLOCKING" while an agent waits;
-  - the age;
-  - the title;
-  - the location.
-  - A waiting question's card has a `sand` border. A confirmation's card has inline Yes / No buttons.
-  - A click on a card opens it in the editor.
-- **Answered cards:** "Answered: …" or "Dismissed".
+- **Rows (declutter):** one line each: a dot in the kind colour (full while unread, dim once read, with a halo while an agent waits), the title (first line, markdown), the line (`:16-17` under a file header; the whole `path:line` in the Answered list) and a chevron that opens the whole text under the row.
+  - The tooltip has the kind (with "BLOCKING"), the location with "+N anchors", unread, the age and the whole text.
+  - A waiting question's row has a `sand` border. A confirmation's row has inline Yes / No buttons beneath it.
+  - A click on a row opens it in the editor.
+  - There is no explainer text at the bottom; it is the tooltip of the "Questions" header. The empty state keeps its sentence.
+- **Answered rows:** a second line, "Answered: …" or "Dismissed".
 
 The board shows these cards in a right-hand column of the editor. Coqo puts them in a sidebar pane, so the editor keeps its width and the list works with any tab.
 
