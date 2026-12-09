@@ -57,8 +57,9 @@ use coqo_ui::{
         AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, ExternalPaths,
         FocusHandle, Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement,
         ListAlignment, ListState, ParentElement as _, Render, SharedString,
-        StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, list,
-        prelude::FluentBuilder as _, px, relative,
+        StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+        component::input::Escape as InputEscape, div, list, prelude::FluentBuilder as _, px,
+        relative,
     },
     input::{PromptInput, PromptInputEvent},
     resize::{Axis, edge},
@@ -68,8 +69,8 @@ use coqo_ui::{
 };
 
 use super::{
-    CancelTurn, ForkChat, KIND, RenameChat, RetryPrompt, RunInTerminal, StartFromChat, agent_dot,
-    attention_label,
+    CancelTurn, ForkChat, KIND, RejectPermission, RenameChat, RetryPrompt, RunInTerminal,
+    SkipQuestions, StartFromChat, agent_dot, attention_label,
     diff::{DiffLine, DiffPreview, LineKind, file_name},
     list::ChatList,
     rename::{self, Place},
@@ -2304,6 +2305,18 @@ impl Render for ChatTab {
                     this.mention_entry(entry, window, cx)
                 },
             ))
+            // While the coverage card is open, Esc closes it and nothing
+            // else: whatever has focus (the composer, a permission or
+            // question card, the transcript), the capture phase reaches this
+            // root first.
+            .capture_action(cx.listener(|this, _: &InputEscape, _, cx| this.coverage_takes_esc(cx)))
+            .capture_action(cx.listener(|this, _: &CancelTurn, _, cx| this.coverage_takes_esc(cx)))
+            .capture_action(
+                cx.listener(|this, _: &RejectPermission, _, cx| this.coverage_takes_esc(cx)),
+            )
+            .capture_action(
+                cx.listener(|this, _: &SkipQuestions, _, cx| this.coverage_takes_esc(cx)),
+            )
             .on_action(cx.listener(|this, _: &CancelTurn, _, cx| this.cancel(cx)))
             .on_action(cx.listener(|this, _: &RetryPrompt, window, cx| this.retry(window, cx)))
             .on_action(cx.listener(|this, _: &ForkChat, window, cx| {

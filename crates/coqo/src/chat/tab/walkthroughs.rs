@@ -300,6 +300,17 @@ impl ChatTab {
             .into_any_element()
     }
 
+    /// Esc while the coverage list is open closes it and stops there, so it
+    /// doesn't also stop the turn, answer a permission card, skip questions
+    /// or reach the composer (workbench.md, "Transient popups"). With the
+    /// list closed, Esc goes on to whatever it did before.
+    pub(super) fn coverage_takes_esc(&mut self, cx: &mut Context<Self>) {
+        if self.coverage_open.is_some() {
+            cx.stop_propagation();
+            self.close_coverage(None, cx);
+        }
+    }
+
     /// Close the coverage list; `at` is the click that closed it, so the
     /// chip under it doesn't open it again.
     pub(super) fn close_coverage(
