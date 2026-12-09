@@ -47,9 +47,9 @@ use coqo_ui::{
     gpui::{
         Action, App, AppContext as _, Div, Entity, FontWeight, InteractiveElement as _,
         ParentElement as _, SharedString, Stateful, Styled as _, Window, base::ObservedElement,
-        div, px,
+        div,
     },
-    widgets::{TestSupportExt as _, raised},
+    widgets::{ButtonKind as Kind, TestSupportExt as _, button_frame},
 };
 
 #[allow(unused_imports)]
@@ -167,31 +167,19 @@ pub(crate) enum ButtonKind {
     Quiet,
 }
 
-/// A button of the PR view's header and panels.
+/// A button of the PR view's header and panels: the shared 28 px button.
 pub(crate) fn button(
     id: &'static str,
     label: impl Into<SharedString>,
     kind: ButtonKind,
     cx: &App,
 ) -> ObservedElement<Stateful<Div>> {
-    let p = &cx.tokens().palette;
-    let base = div()
-        .px(px(12.))
-        .py(px(7.))
-        .rounded(px(10.))
-        .text_size(px(12.))
-        .cursor_pointer();
     let base = match kind {
-        ButtonKind::Go => raised(base, cx)
-            .text_color(p.text.hsla())
-            .font_weight(FontWeight::SEMIBOLD),
-        ButtonKind::Raised => raised(base, cx).text_color(p.text.hsla()),
-        ButtonKind::Quiet => base
-            .border_1()
-            .border_color(p.border.hsla())
-            .text_color(p.text_muted.hsla()),
+        ButtonKind::Go => button_frame(Kind::Raised, false, cx).font_weight(FontWeight::SEMIBOLD),
+        ButtonKind::Raised => button_frame(Kind::Raised, false, cx),
+        ButtonKind::Quiet => button_frame(Kind::Quiet, false, cx),
     };
-    base.id(id).test_support().flex_none().child(label.into())
+    base.id(id).test_support().child(label.into())
 }
 
 /// A text link.

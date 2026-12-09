@@ -700,8 +700,9 @@ impl Dock {
             .flex()
             .items_center()
             .gap(px(6.))
-            .p(px(8.))
-            .min_h(px(48.))
+            .px(px(8.))
+            .py(px(6.))
+            .min_h(m.tab_height + px(12.))
             .on_drop(cx.listener(move |this, drag: &DraggedTab, window, cx| {
                 this.drop_on_strip(drag.tab, gid, window, cx);
             }))
@@ -743,15 +744,15 @@ impl Dock {
             div()
                 .id(("split", gid.0))
                 .test_support()
-                .size(px(32.))
+                .size(m.icon_button)
                 .flex()
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .rounded(m.radius_control)
+                .rounded(px(7.))
                 .cursor_pointer()
                 .hover(|s| s.bg(p.surface.hsla()))
-                .child(icon(Icon::Columns, px(16.), p.text_muted.hsla()))
+                .child(icon(Icon::Columns, px(14.), p.text_muted.hsla()))
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     this.active_group = gid;
                     let edge = if e.modifiers().shift {

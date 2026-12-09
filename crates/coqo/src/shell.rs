@@ -1365,7 +1365,7 @@ impl Shell {
             self.more_panes_open = false;
         }
 
-        let mut strip = div().flex().items_center().gap_1().p(m.gap);
+        let mut strip = div().flex().items_center().gap_1().px(m.gap).py(px(6.));
         for pane in panes
             .iter()
             .zip(&shown)

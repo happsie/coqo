@@ -706,7 +706,7 @@ impl Render for HierarchyTab {
             .size_full()
             .flex()
             .flex_col()
-            .p(px(12.))
+            .p(px(8.))
             .gap(px(8.))
             .child(
                 div()

@@ -24,7 +24,9 @@ use coqo_ui::{
         Subscription, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
     },
     text::markdown,
-    widgets::{Icon, TestSupportExt as _, icon, raised, status_dot, tab, tooltip},
+    widgets::{
+        ButtonKind, Icon, TestSupportExt as _, button_frame, icon, status_dot, tab, tooltip,
+    },
 };
 
 use super::{
@@ -308,14 +310,9 @@ impl QuestionsPane {
                 let option_id = option.id.clone();
                 let qid = q.id;
                 row = row.child(
-                    raised(div(), cx)
+                    button_frame(ButtonKind::Raised, true, cx)
                         .id(("question-card-option", id as usize * 4 + row_ix(&option.id)))
                         .test_support()
-                        .px(px(10.))
-                        .py(px(2.))
-                        .rounded(px(8.))
-                        .text_size(m.text_sm)
-                        .cursor_pointer()
                         .child(option.label.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();

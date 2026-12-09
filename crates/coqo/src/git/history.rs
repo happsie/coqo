@@ -135,7 +135,7 @@ pub fn change_map_button(
     let action = OpenChangeMap { workspace, root };
     raised(
         div()
-            .size(px(28.))
+            .size(m.control_height)
             .flex()
             .flex_none()
             .items_center()

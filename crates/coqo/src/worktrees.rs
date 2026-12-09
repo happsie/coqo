@@ -60,7 +60,10 @@ use coqo_ui::{
         prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
-    widgets::{Icon, TestSupportExt as _, icon, primary, raised, tooltip},
+    widgets::{
+        ButtonKind, Icon, TestSupportExt as _, button_frame, field_frame, icon, menu_item, raised,
+        section_label, tooltip,
+    },
 };
 
 use crate::{
@@ -1182,19 +1185,10 @@ impl WorktreeSwitcher {
         let mut card = popup("worktree-popover", cx)
             .test_support()
             .w(px(320.))
-            .py(px(6.))
+            .py(px(4.))
             .text_size(m.text_sm)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
-            .child(
-                div()
-                    .px(px(16.))
-                    .pt(px(6.))
-                    .pb(px(6.))
-                    .text_size(m.text_label)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text_subtle.hsla())
-                    .child("WORKTREES"),
-            )
+            .child(section_label("Worktrees", cx).px(px(12.)))
             .child(
                 // Long lists scroll inside the card; the card never grows
                 // past the window.
@@ -1210,8 +1204,8 @@ impl WorktreeSwitcher {
             .when(self.list.is_none() && self.loading, |card| {
                 card.child(
                     div()
-                        .px(px(16.))
-                        .py(px(6.))
+                        .px(px(12.))
+                        .py(px(4.))
                         .text_color(p.text_subtle.hsla())
                         .child("Loading…"),
                 )
@@ -1234,26 +1228,16 @@ impl WorktreeSwitcher {
         card = card.child(
             div()
                 .h(px(1.))
-                .mx(px(12.))
-                .my(px(5.))
+                .mx(px(8.))
+                .my(px(4.))
                 .bg(p.border_strong.hsla()),
         );
         card = match &self.form {
             Some(form) => card.child(self.render_form(form, cx)),
             None => card.child(
-                div()
-                    .id("worktree-new")
+                menu_item("worktree-new", cx)
                     .test_support()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .mx(px(6.))
-                    .px(px(10.))
-                    .py(px(7.))
-                    .rounded(px(8.))
-                    .cursor_pointer()
                     .text_color(p.text.hsla())
-                    .hover(|s| s.bg(p.surface_selected.hsla()))
                     .child(icon(Icon::Plus, px(14.), p.text.hsla()))
                     .child("New worktree…")
                     .on_click(cx.listener(|this, _, window, cx| this.start_new(window, cx))),
@@ -1315,10 +1299,11 @@ impl WorktreeSwitcher {
             .flex()
             .items_center()
             .gap(px(8.))
-            .mx(px(6.))
-            .px(px(10.))
-            .py(px(6.))
-            .rounded(px(8.))
+            .min_h(px(28.))
+            .mx(px(4.))
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(px(6.))
             .cursor_pointer()
             .when(current, |d| d.bg(p.surface_selected.hsla()))
             .hover(|s| s.bg(p.surface_selected.hsla()))
@@ -1525,10 +1510,10 @@ impl WorktreeSwitcher {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .mx(px(10.))
+            .mx(px(8.))
             .my(px(4.))
             .p(px(10.))
-            .rounded(px(10.))
+            .rounded(px(9.))
             .bg(p.ground.mix(p.sand, 0.12).hsla())
             .border_1()
             .border_color(p.sand.alpha(0.4))
@@ -1592,8 +1577,8 @@ impl WorktreeSwitcher {
                 .flex()
                 .items_center()
                 .gap(px(8.))
+                .h(m.control_height)
                 .px(px(10.))
-                .py(px(6.))
                 .rounded(m.radius_control),
             cx,
         )
@@ -1625,8 +1610,8 @@ impl WorktreeSwitcher {
                             .flex()
                             .items_center()
                             .gap(px(8.))
+                            .h(px(26.))
                             .px(px(8.))
-                            .py(px(4.))
                             .rounded(px(6.))
                             .cursor_pointer()
                             .when(chosen, |d| d.bg(p.surface_selected.hsla()))
@@ -1674,7 +1659,12 @@ impl WorktreeSwitcher {
                 // switcher (#795).
                 dropdown("worktree-base-picker", cx)
                     .test_support()
-                    .child(div().px(px(6.)).py(px(4.)).child(picker.filter.clone()))
+                    .child(
+                        div()
+                            .px(px(4.))
+                            .py(px(4.))
+                            .child(field_frame(cx).w_full().child(picker.filter.clone())),
+                    )
                     .child(
                         div()
                             .id("worktree-base-items")
@@ -1713,16 +1703,7 @@ impl WorktreeSwitcher {
                         .text_color(p.text_subtle.hsla())
                         .child(label),
                 )
-                .child(
-                    div()
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(m.radius_control)
-                        .bg(p.panel_raised.hsla())
-                        .border_1()
-                        .border_color(p.border_strong.hsla())
-                        .child(input),
-                )
+                .child(field_frame(cx).w_full().child(input))
         };
         let dir = self
             .list
@@ -1733,16 +1714,10 @@ impl WorktreeSwitcher {
             .test_support()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .px(px(14.))
-            .py(px(6.))
-            .child(
-                div()
-                    .text_size(m.text_label)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text_subtle.hsla())
-                    .child("NEW WORKTREE"),
-            )
+            .gap(px(6.))
+            .px(px(12.))
+            .py(px(4.))
+            .child(section_label("New worktree", cx).px_0())
             .child(field("Branch", form.branch.clone()))
             .child(self.render_base(form, cx))
             .children(dir.map(|dir| {
@@ -1761,11 +1736,9 @@ impl WorktreeSwitcher {
                     .text_color(p.text_subtle.hsla())
                     .child(div().flex_1())
                     .child(
-                        primary(div().px(px(12.)).py(px(4.)).rounded(px(8.)), cx)
+                        button_frame(ButtonKind::Primary, false, cx)
                             .id("worktree-create")
                             .test_support()
-                            .cursor_pointer()
-                            .font_weight(FontWeight::SEMIBOLD)
                             .child(if self.busy { "Creating…" } else { "Create" })
                             .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
                     ),

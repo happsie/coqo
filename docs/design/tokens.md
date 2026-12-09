@@ -59,23 +59,59 @@ Every text token meets WCAG AA (4.5:1) on every background token in both appeara
 
 When you add or change a colour, keep it in `Palette::text_pairs` so the test covers it.
 
-## Metrics
+## Metrics: the thin scale
+
+These are the sizes of every surface ([declutter.md](declutter.md), "The thin scale"). Views take them from `cx.tokens().metrics`, or from the widgets built on them (below), and never hard-code a size of their own.
 
 | Token | Value | Used for |
 |---|---|---|
-| `gap` | 10 px | Gap between panels, and window padding |
-| `radius_panel` | 16 px | Floating panels |
-| `radius_control` | 10 px | Tabs, buttons |
-| `radius_field` | 12 px | Command search, pills, bolt button |
-| `radius_rail` | 14 px | Workspace-rail buttons |
-| `rail_width` / `rail_button` | 52 / 42 px | Workspace rail |
+| `gap` | 8 px | Gap between panels, and window padding |
+| `radius_panel` | 14 px | Floating panels |
+| `radius_control` | 9 px | Tabs, buttons |
+| `radius_field` | 8 px | Text and number fields, command search, pills |
+| `radius_rail` | 11 px | Workspace-rail project tiles |
+| `rail_width` / `rail_button` | 44 / 36 px | Workspace rail |
 | `sidebar_width` | 250 px | Sidebar panel |
-| `text_md` / `text_sm` / `text_xs` / `text_label` | 13 / 12.5 / 11.5 / 11 px | Body / controls / status bar / upper-case labels |
+| `text_md` | 13 px | Body text, the chat composer and transcript |
+| `text_sm` | 12.5 px | Rows, controls, tabs, fields |
+| `text_xs` | 11.5 px | Meta text, the status bar |
+| `text_label` | 11.5 px | Section captions (sentence case, `text_subtle`), chips and badges |
+| `header_height` | 38 px | A view's header row (36 to 40) |
+| `row_height` | 28 px | One-line list rows (26 to 30) |
+| `row_pad_x` | 8 px | A row's sideways padding |
+| `tab_height` | 28 px | Dock and sidebar tabs; the strip pads them 6 × 8 px |
+| `control_height` | 28 px | Buttons (12 px sideways) |
+| `control_height_sm` | 22 px | Small buttons inside a row, segments of a segmented choice |
+| `icon_button` / `icon_button_sm` | 26 / 22 px | Icon buttons, and icon buttons inside a row |
+| `field_height` | 26 px | Single-line text and number fields (24 to 28) |
+| `status_bar_height` | 20 px | Status bar |
+
+GPUI sets text at 1.618 × its size, so a 12.5 px label is about 20 px tall: a control gets its height from the token (`.h(...)`), not from vertical padding. No clickable control is under 22 px.
+
+## Controls
+
+The shared controls in [`crates/ui/src/widgets.rs`](../../crates/ui/src/widgets.rs) carry the scale, so a surface composes them instead of sizing its own:
+
+| Widget | Size |
+|---|---|
+| `button` / `button_frame(kind, false)` | 28 px high, 12 px sideways, radius 9, 12.5 px text; `ButtonKind::{Raised, Primary, Quiet, Ghost}` |
+| `small_button` / `button_frame(kind, true)` | 22 px high, 8 px sideways, radius 7, 12 px text |
+| `icon_button(id, icon, small)` | 26 px square, 14 px icon; 22 px and 13 px inside a row |
+| `tab` / `tab_frame` | 28 px high, 11 px sideways, radius 9 |
+| `field_frame` | 26 px high, 8 px sideways, radius 8, 12.5 px text, `ground` fill and a `border` hairline. Width at the call site: about 56 px for a number, 160 to 220 px for text |
+| `switch` | 30 × 18 track, 14 px knob, in a 22 px high hit box |
+| `segmented` / `segment` | 2 px track padding, 22 px segments with 12 px text, on one line |
+| `chip` | 11.5 px text, 1 px above and below, 6 px sideways |
+| `list_row` | 28 px high, 8 px sideways, 12.5 px text |
+| `header_row` | 38 px high, 12 px sideways, a hairline under it |
+| `menu_item` | 26 px high, 8 px sideways, inset 4 px in the menu |
+| `section_label` | 11.5 px, `text_subtle`, sentence case (never upper-cased) |
+| `popover` | radius 12; tooltips pad 8 × 5 px |
 
 ## Surfaces
 
 These are built in [`crates/ui/src/widgets.rs`](../../crates/ui/src/widgets.rs):
-- **Panel:** `panel_raised` or `panel` fill, 16 px radius, soft drop shadow (`0 4 14`, 25% black in dark, 8% in light).
+- **Panel:** `panel_raised` or `panel` fill, 14 px radius, soft drop shadow (`0 4 14`, 25% black in dark, 8% in light).
 - **Raised control:** the `raised_top` → `raised_bottom` gradient, a `border_strong` hairline, an inner 1 px top highlight (7% white in dark, 90% in light), and a `0 1 3` drop shadow.
 - **Inset field:** `panel_raised` fill, `border` hairline, inner shadow.
 

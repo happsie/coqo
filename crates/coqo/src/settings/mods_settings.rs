@@ -459,27 +459,23 @@ impl ModsPage {
                 .test_support()
                 .flex()
                 .flex_col()
-                .px(px(14.))
-                .py(px(6.))
-                .rounded(px(10.))
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(9.))
                 .bg(p.panel.hsla())
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .pt(px(4.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_size(t.metrics.text_label)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text_subtle.hsla())
-                                .child("SETTINGS"),
-                        )
+                        .pt(px(2.))
+                        .child(section_label("Settings", cx).flex_1().px_0())
                         .child(
                             div()
                                 .id(id("own-settings-close"))
                                 .test_support()
+                                .flex()
+                                .items_center()
+                                .h(t.metrics.control_height_sm)
                                 .px(px(6.))
                                 .rounded(px(6.))
                                 .cursor_pointer()
@@ -541,15 +537,14 @@ impl ModsPage {
             }
             ModSettingType::Secret => self.secret_control(m, own, s, cx),
             ModSettingType::String | ModSettingType::Number => {
-                let field = div()
-                    .id(fid("setting"))
-                    .test_support()
-                    .w(px(260.))
-                    .px(px(10.))
-                    .py(px(5.))
-                    .rounded(px(9.))
-                    .bg(p.ground.hsla())
-                    .text_size(t.metrics.text_sm);
+                // A number is narrow, a text field 220 px. The number keeps
+                // room for its "Default: …" placeholder.
+                let width = if s.kind == ModSettingType::Number {
+                    px(96.)
+                } else {
+                    px(220.)
+                };
+                let field = field_frame(cx).id(fid("setting")).test_support().w(width);
                 match own.inputs.get(&s.key) {
                     Some(input) => field.child(input.clone()).into_any_element(),
                     None => field.into_any_element(),
@@ -571,14 +566,15 @@ impl ModsPage {
         div()
             .flex()
             .flex_col()
-            .gap(px(4.))
-            .py(px(10.))
+            .gap(px(2.))
+            .py(px(4.))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(12.))
+                    .min_h(t.metrics.row_height)
+                    .gap(px(8.))
                     .child(
                         div()
                             .flex_1()
@@ -651,15 +647,10 @@ impl ModsPage {
                 .items_center()
                 .gap(px(8.))
                 .child(
-                    div()
+                    field_frame(cx)
                         .id(fid("secret-field"))
                         .test_support()
                         .w(px(220.))
-                        .px(px(10.))
-                        .py(px(5.))
-                        .rounded(px(9.))
-                        .bg(p.ground.hsla())
-                        .text_size(t.metrics.text_sm)
                         .child(input),
                 )
                 .child(

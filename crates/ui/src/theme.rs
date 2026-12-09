@@ -485,7 +485,10 @@ impl TerminalPalette {
     }
 }
 
-/// Spacing, radii and type scale shared by both appearances.
+/// Spacing, radii, control sizes and type scale shared by both appearances:
+/// the thin scale (docs/design/declutter.md, "The thin scale"). Views take
+/// their sizes from here, or from the widgets in [`crate::widgets`] built on
+/// it, and never hard-code them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Metrics {
     /// Gap between floating panels, and the window padding around them.
@@ -494,7 +497,7 @@ pub struct Metrics {
     pub radius_panel: Pixels,
     /// Corner radius of tabs and buttons.
     pub radius_control: Pixels,
-    /// Corner radius of fields (command search) and pills.
+    /// Corner radius of fields (command search, text and number fields) and pills.
     pub radius_field: Pixels,
     /// Corner radius of workspace-rail buttons.
     pub radius_rail: Pixels,
@@ -510,19 +513,39 @@ pub struct Metrics {
     pub text_md: Pixels,
     /// Tabs, controls and list rows.
     pub text_sm: Pixels,
-    /// Status bar.
+    /// Meta text, chips and the status bar.
     pub text_xs: Pixels,
-    /// Upper-case section labels.
+    /// Section captions and badges.
     pub text_label: Pixels,
+    /// Height of a view's header row.
+    pub header_height: Pixels,
+    /// Height of a one-line list row.
+    pub row_height: Pixels,
+    /// Sideways padding of a list row.
+    pub row_pad_x: Pixels,
+    /// Height of a tab in a tab strip.
+    pub tab_height: Pixels,
+    /// Height of a button.
+    pub control_height: Pixels,
+    /// Height of a small button inside a row.
+    pub control_height_sm: Pixels,
+    /// Size of an icon button.
+    pub icon_button: Pixels,
+    /// Size of an icon button inside a row.
+    pub icon_button_sm: Pixels,
+    /// Height of a single-line text or number field.
+    pub field_height: Pixels,
+    /// Height of the status bar.
+    pub status_bar_height: Pixels,
 }
 
 impl Default for Metrics {
     fn default() -> Self {
         Self {
             gap: px(8.),
-            radius_panel: px(16.),
-            radius_control: px(10.),
-            radius_field: px(12.),
+            radius_panel: px(14.),
+            radius_control: px(9.),
+            radius_field: px(8.),
             radius_rail: px(11.),
             rail_width: px(44.),
             rail_button: px(36.),
@@ -532,7 +555,17 @@ impl Default for Metrics {
             text_md: px(13.),
             text_sm: px(12.5),
             text_xs: px(11.5),
-            text_label: px(11.),
+            text_label: px(11.5),
+            header_height: px(38.),
+            row_height: px(28.),
+            row_pad_x: px(8.),
+            tab_height: px(28.),
+            control_height: px(28.),
+            control_height_sm: px(22.),
+            icon_button: px(26.),
+            icon_button_sm: px(22.),
+            field_height: px(26.),
+            status_bar_height: px(20.),
         }
     }
 }

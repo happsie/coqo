@@ -35,7 +35,7 @@ The tab is padded 10 px, with 10 px between its parts, as the board's window is.
   - The `STEPS · READING ORDER` label.
   - One 28 px line per step: its number, the title (truncated), a dot in the step's worst risk colour for medium and high, and `✓` in `sage` (understood) or `?` in `sand` (asked about). The full title, kind and file, risk and state are its tooltip.
   - The shown step is `surface_selected` with a `sage` hairline at 45%; other rows get a `surface` hover. A click goes to the step.
-  - At the bottom, on `surface`: **ACCEPTANCE CRITERIA**, each with its status glyph (as in the session panel), its id in `blue`, "Met · steps 1, 3", and its text. The board has one line ("AC1 steps 1, 3"); the status and text were added because the scope asks for the criteria with their status.
+  - At the bottom, on `surface`: **Acceptance criteria**, each with its status glyph (as in the session panel), its id in `blue`, "Met · steps 1, 3", and its text. The board has one line ("AC1 steps 1, 3"); the status and text were added because the scope asks for the criteria with their status.
 - **Main card:** a `border` hairline at the panel radius.
   - **Bar:** "Step n of m" in `text_subtle`, the anchor as `path:start–end` in mono on `surface`, **Open file** (a file tab at the lines), and on the right the segmented **Editor | Diff view** toggle.
   - **Body:** the step's file in an editor (the file's live buffer: it can be edited, and its questions show), or the walkthrough's diff.
@@ -63,7 +63,7 @@ A file opened on its own (Files, Open file, a link) shows the steps too, so the 
 - **Popover in a file tab:** the player's popover with these differences:
   - the header says "<walkthrough> · Step n of m" and shows the anchor without the ‹ › arrows;
   - the buttons are **Open in player** (raised; the player at this step, see `OpenWalkthrough { step }`), a flat **Close** and the primary **Mark understood** / **✓ Understood**;
-  - there is no Previous / Next and no asking (the player's). **View as diff** and the **READ FIRST** links open the player at that step;
+  - there is no Previous / Next and no asking (the player's). **View as diff** and the **Read first** links open the player at that step;
   - `Esc` closes it and `u` marks the step understood (key context `StepPopover`).
   Understood calls `walkthroughs/setStepState`: the player, the session panel and other windows follow through `walkthroughs/changes`.
 - **Toggle:** **Toggle walkthrough markers** in the command palette (Walkthrough category, no default key) hides or shows them in the current workspace's file tabs. Hidden is kept in the workspace's state (`ui.walkthrough.markers: false`).
@@ -91,9 +91,9 @@ A `popover` card (radius 18, 20 × 18 px padding, 14 px gaps), under the step's 
 - **Question field** while asking (see below).
 - **Content**, which scrolls when the card is taller than the editor, so the buttons stay in sight: the editor gives the card the room under the step's lines (`overlay_room`), and the content takes what the header, title, question field and buttons leave of it, as laid out:
   - **Code moved:** when the anchor is fuzzy or orphaned, a `panel` box with a `sand` alert, "Code moved: …", **View as diff**, and the code as published in mono. An orphaned anchor has no marker; its popover sits at the top of the editor.
-  - **WHAT IT DOES** and **WHY IT'S DONE THIS WAY** side by side (each at least 240 px, wrapping), markdown.
-  - **RISKS:** a row per risk on `panel_raised`, radius 12, with its badge: `HIGH` `rose`, `MEDIUM` `sand`, `LOW` `sage`, as text in the colour on a 22% tint of it. The board uses dark tinted badges with pastel text; this keeps them legible in the light appearance.
-  - **MEETS:** the criteria the step refers to, with status glyph, id in `blue` and text. **READ FIRST:** the steps it depends on, as links.
+  - **What it does** and **Why it's done this way** side by side (each at least 240 px, wrapping), markdown.
+  - **Risks:** a row per risk on `panel_raised`, radius 8, with its badge: `HIGH` `rose`, `MEDIUM` `sand`, `LOW` `sage`, as text in the colour on a 22% tint of it. The board uses dark tinted badges with pastel text; this keeps them legible in the light appearance.
+  - **Meets:** the criteria the step refers to, with status glyph, id in `blue` and text. **Read first:** the steps it depends on, as links.
 - **Buttons:** **← Previous**, **Ask** ("Ask <provider> about this step" in its tooltip; raised, `sand` text and hairline, as the board's amber button), then on the right **Mark understood** / **✓ Understood** and the primary **Next step →**. Previous and Next dim at the ends.
 
 ### Asking about a step

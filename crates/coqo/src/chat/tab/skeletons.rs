@@ -26,7 +26,7 @@ use coqo_ui::{
         ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
         div, prelude::FluentBuilder as _, px,
     },
-    widgets::{Icon, TestSupportExt as _, icon, primary, section_label},
+    widgets::{ButtonKind, Icon, TestSupportExt as _, button_frame, icon, section_label},
 };
 
 use super::ChatTab;
@@ -133,9 +133,9 @@ impl ChatTab {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .px(px(14.))
-            .py(px(12.))
-            .rounded(px(14.))
+            .px(px(12.))
+            .py(px(10.))
+            .rounded(px(10.))
             .bg(p.panel_raised.hsla())
             .text_size(m.text_sm)
             .child(section_label("Skeleton", cx));
@@ -249,10 +249,10 @@ impl ChatTab {
             .test_support()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .px(px(12.))
-            .py(px(10.))
-            .rounded(px(12.))
+            .gap(px(8.))
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(10.))
             .border_1()
             .border_color(border.hsla())
             .bg(fill.hsla())
@@ -284,15 +284,9 @@ impl ChatTab {
             )
             .when(reviewing, |d| {
                 d.child(
-                    primary(div(), cx)
+                    button_frame(ButtonKind::Primary, false, cx)
                         .id(("chat-skeleton-review", ix))
                         .test_support()
-                        .flex_none()
-                        .px(px(14.))
-                        .py(px(6.))
-                        .rounded(px(10.))
-                        .cursor_pointer()
-                        .text_size(px(12.5))
                         .child("Review")
                         .on_click(open.clone()),
                 )

@@ -15,7 +15,7 @@ use coqo_ui::{
         AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
         StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
     },
-    widgets::{Icon, TestSupportExt as _, icon, primary, raised, tooltip},
+    widgets::{ButtonKind, Icon, TestSupportExt as _, button_frame, icon, tooltip},
 };
 
 use super::ChatTab;
@@ -142,7 +142,7 @@ impl ChatTab {
                 .justify_center()
                 .size(px(26.))
                 .rounded(px(7.))
-                .child(icon(Icon::Terminal, px(15.), p.text_muted.hsla()))
+                .child(icon(Icon::Terminal, px(14.), p.text_muted.hsla()))
                 .tooltip(move |_, cx| tooltip(tip, cx))
                 .when(blocked.is_some(), |d| d.opacity(0.4))
                 .when(blocked.is_none(), |d| {
@@ -180,7 +180,7 @@ impl ChatTab {
             .hover(|s| s.bg(p.surface_selected.hsla()))
             .child(icon(
                 Icon::Wrench,
-                px(15.),
+                px(14.),
                 (if hidden { p.text } else { p.text_muted }).hsla(),
             ))
             .tooltip(move |_, cx| tooltip(tip, cx))
@@ -199,17 +199,7 @@ impl ChatTab {
     ) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let button = || {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .px(px(12.))
-                .py(px(5.))
-                .rounded(px(8.))
-                .text_size(m.text_sm)
-        };
-        let show = raised(button(), cx)
+        let show = button_frame(ButtonKind::Raised, false, cx)
             .id("chat-show-terminal")
             .test_support()
             .cursor_pointer()
@@ -219,7 +209,7 @@ impl ChatTab {
             .on_click(move |_, window, cx| {
                 window.dispatch_action(Box::new(OpenTerminal { id: terminal.0 }), cx);
             });
-        let back = primary(button(), cx)
+        let back = button_frame(ButtonKind::Primary, false, cx)
             .id("chat-back-to-chat")
             .test_support()
             .when(self.handing_off, |d| d.opacity(0.8))
@@ -235,9 +225,9 @@ impl ChatTab {
             .flex_wrap()
             .items_center()
             .gap(px(8.))
-            .px(px(14.))
-            .py(px(12.))
-            .rounded(px(18.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(12.))
             .bg(p.surface.hsla())
             .text_size(m.text_sm)
             .text_color(p.text_subtle.hsla())

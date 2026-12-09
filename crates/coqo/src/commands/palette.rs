@@ -43,8 +43,11 @@ use coqo_ui::{
 /// The palette's key context.
 pub const KEY_CONTEXT: &str = "CommandPalette";
 
-/// The palette is as wide as the top bar's command search, but not narrower
-/// than this.
+/// The palette is centred under the dock's tab strip, at most this wide (the
+/// top bar's command search used to give it its width; without the top bar
+/// it would take the whole window)...
+const MAX_WIDTH: f32 = 560.;
+/// ...and not narrower than this.
 const MIN_WIDTH: f32 = 420.;
 /// How tall the list gets before it scrolls.
 const LIST_MAX: f32 = 380.;
@@ -756,10 +759,10 @@ impl Palette {
             .test_support()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .px(px(10.))
-            .py(px(7.))
-            .rounded(m.radius_control)
+            .gap(px(8.))
+            .h(px(30.))
+            .px(px(8.))
+            .rounded(px(7.))
             .cursor_pointer()
             .when(selected, |row| row.bg(p.surface_selected.hsla()))
             .when(!selected, |row| {
@@ -831,9 +834,9 @@ impl Render for Palette {
                     div()
                         .id(("palette-section", ix))
                         .test_support()
-                        .px(px(10.))
-                        .pt(px(if ix == 0 { 2. } else { 10. }))
-                        .pb(px(3.))
+                        .px(px(8.))
+                        .pt(px(if ix == 0 { 2. } else { 8. }))
+                        .pb(px(2.))
                         .text_size(m.text_xs)
                         .text_color(p.text_subtle.hsla())
                         .child(title)
@@ -868,10 +871,12 @@ impl Render for Palette {
                         )))
                         .test_support()
                         .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .h(m.control_height_sm)
                         .px(px(9.))
-                        .py(px(2.))
                         .rounded_full()
-                        .text_size(m.text_sm)
+                        .text_size(px(12.))
                         .when(on, |c| {
                             c.bg(p.surface_selected.hsla()).text_color(p.text.hsla())
                         })
@@ -894,8 +899,8 @@ impl Render for Palette {
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .px(px(10.))
-                .py(px(7.))
+                .px(px(8.))
+                .py(px(5.))
                 .border_b_1()
                 .border_color(p.border.hsla())
                 .children(chips)
@@ -911,11 +916,12 @@ impl Render for Palette {
         let field = div()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .px(px(14.))
-            .py(px(10.))
+            .gap(px(8.))
+            .h(m.header_height)
+            .px(px(12.))
             .border_b_1()
             .border_color(p.border.hsla())
+            .text_size(m.text_md)
             .child(icon(Icon::Search, px(14.), p.text_muted.hsla()))
             .child(
                 div()
@@ -930,7 +936,7 @@ impl Render for Palette {
             .test_support()
             .flex()
             .flex_col()
-            .p(px(6.))
+            .p(px(4.))
             .max_h(px(LIST_MAX))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
@@ -974,8 +980,9 @@ impl Render for Palette {
             .key_context(KEY_CONTEXT)
             .occlude()
             .w_full()
+            .max_w(px(MAX_WIDTH))
             .min_w(px(MIN_WIDTH))
-            .text_size(m.text_md)
+            .text_size(m.text_sm)
             .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close(window, cx)))
             // Before the field, which would take it as a submit.
             .capture_action(cx.listener(|this, enter: &InputEnter, window, cx| {

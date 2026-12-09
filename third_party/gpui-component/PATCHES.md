@@ -63,3 +63,12 @@ scrolled strip, wider than the viewport when a line is long, and their buttons f
 change in `src/diff/mod.rs`, `render_file_header`, marked "Coqo patch (#851)": without the header
 bar, the file's cards take the viewport's width and cancel the strip's offset, as they already do
 inside the bar.
+
+## The fourth patch (#1163)
+
+Coqo's text fields wrap a `Textarea` in a frame of their own that sets the field's padding (the thin
+scale, `docs/design/declutter.md`). A multi-line editor took its padding from its `Size` (10 × 8 px
+at `Medium`) on top of that frame, so every field was about 18 px taller and 20 px wider inset than
+its frame asked for. One additive builder, `editor_padding(Edges<Pixels>)`, on `Input`
+(`src/input/input.rs`) and `Textarea` (`src/input/textarea.rs`), marked "Coqo patch (#1163)": when
+set, a multi-line editor is padded by it instead of by its size. Nothing changes when it isn't set.

@@ -35,7 +35,7 @@ use coqo_ui::{
         SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
         anchored, canvas, deferred, div, point, px,
     },
-    widgets::{FluentBuilder as _, TestSupportExt as _, raised},
+    widgets::{ButtonKind, FluentBuilder as _, TestSupportExt as _, button_frame},
 };
 
 use super::{
@@ -847,15 +847,9 @@ impl Render for BlameCard {
             .map(|c| c.to_uppercase().collect())
             .unwrap_or_else(|| "?".into());
         let button = |id: &'static str, label: SharedString, cx: &App| {
-            raised(div(), cx)
+            button_frame(ButtonKind::Raised, false, cx)
                 .id(id)
                 .test_support()
-                .px(px(10.))
-                .py(px(5.))
-                .rounded(px(9.))
-                .text_size(px(12.))
-                .text_color(p.text.hsla())
-                .cursor_pointer()
                 .child(label)
         };
         let can_step_back = self.can_step_back();
@@ -865,7 +859,7 @@ impl Render for BlameCard {
             .font_family(m.font_ui.clone())
             .child(
                 div()
-                    .p(px(14.))
+                    .p(px(12.))
                     .flex()
                     .flex_col()
                     .gap(px(8.))
@@ -952,7 +946,7 @@ impl Render for BlameCard {
                                     .py(px(1.))
                                     .rounded(px(6.))
                                     .bg(p.blue.alpha(0.14))
-                                    .text_size(px(11.))
+                                    .text_size(m.text_label)
                                     .text_color(p.blue.hsla())
                                     .child(r)
                             }),
@@ -961,8 +955,8 @@ impl Render for BlameCard {
             )
             .child(
                 div()
-                    .px(px(14.))
-                    .py(px(10.))
+                    .px(px(12.))
+                    .py(px(8.))
                     .bg(p.panel_raised.hsla())
                     .flex()
                     .flex_wrap()
@@ -988,17 +982,9 @@ impl Render for BlameCard {
                         ),
                     )
                     .child(
-                        div()
+                        button_frame(ButtonKind::Quiet, false, cx)
                             .id("blame-card-copy")
                             .test_support()
-                            .px(px(10.))
-                            .py(px(5.))
-                            .rounded(px(9.))
-                            .border_1()
-                            .border_color(p.border.hsla())
-                            .text_size(px(12.))
-                            .text_color(p.text_muted.hsla())
-                            .cursor_pointer()
                             .child(if self.copied { "Copied" } else { "Copy hash" })
                             .on_click(cx.listener(|this, _, _, cx| this.copy_hash(cx))),
                     ),

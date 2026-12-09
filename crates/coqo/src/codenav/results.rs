@@ -358,14 +358,14 @@ impl Render for ResultsTab {
             .size_full()
             .flex()
             .flex_col()
-            .p(px(12.))
-            .gap(px(6.))
+            .p(px(8.))
+            .gap(px(4.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(section_label(header.to_uppercase(), cx))
+                    .child(section_label(header, cx))
                     .when(self.approximate, |row| {
                         row.child(
                             div()

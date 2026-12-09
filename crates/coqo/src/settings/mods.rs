@@ -47,12 +47,14 @@ use coqo_ui::{
     },
     input::{PromptInput, PromptInputEvent},
     popup,
-    widgets::{Icon, TestSupportExt as _, icon, panel, spinner, tooltip},
+    widgets::{
+        Icon, TestSupportExt as _, field_frame, icon, panel, section_label, spinner, tooltip,
+    },
 };
 
 use super::daemon_list::{self, DaemonList};
 use super::page::{CustomPage, choice_label, register_page, switch};
-use super::widgets::{button, page_warn, warn};
+use super::widgets::{button, page_warn, small_button, warn};
 use super::{get, set};
 use crate::daemon::{Daemon, DaemonError};
 use browse::Browse;
@@ -1073,9 +1075,9 @@ impl ModsPage {
         let base = div()
             .id(SharedString::from(format!("{id}-{}", chip.key)))
             .test_support()
-            .px(px(8.))
-            .py(px(2.))
-            .rounded(px(8.))
+            .px(px(6.))
+            .py(px(1.))
+            .rounded(px(6.))
             .text_size(t.metrics.text_label)
             .child(chip.label.clone());
         let base = match chip.tone {
@@ -1110,11 +1112,11 @@ impl ModsPage {
         let badge = div()
             .id(id("badge"))
             .test_support()
-            .px(px(7.))
+            .px(px(6.))
             .py(px(1.))
-            .rounded(px(7.))
+            .rounded(px(6.))
             .text_size(t.metrics.text_label)
-            .font_weight(FontWeight::BOLD)
+            .font_weight(FontWeight::SEMIBOLD)
             .bg(p.surface.mix(p.blue, 0.16).hsla())
             .text_color(p.blue.hsla())
             .child("PROCESS");
@@ -1129,8 +1131,11 @@ impl ModsPage {
                 div()
                     .id(id("more"))
                     .test_support()
-                    .px(px(8.))
-                    .rounded(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(t.metrics.icon_button_sm)
+                    .rounded(px(6.))
                     .cursor_pointer()
                     .text_color(p.text_muted.hsla())
                     .hover(|d| d.bg(p.surface.hsla()))
@@ -1151,9 +1156,11 @@ impl ModsPage {
                     div()
                         .id(id(what))
                         .test_support()
-                        .px(px(10.))
-                        .py(px(5.))
-                        .rounded(px(8.))
+                        .flex()
+                        .items_center()
+                        .h(px(26.))
+                        .px(px(8.))
+                        .rounded(px(6.))
                         .cursor_pointer()
                         .whitespace_nowrap()
                         .text_size(t.metrics.text_sm)
@@ -1184,9 +1191,11 @@ impl ModsPage {
                             div()
                                 .id(id("check"))
                                 .test_support()
-                                .px(px(10.))
-                                .py(px(5.))
-                                .rounded(px(8.))
+                                .flex()
+                                .items_center()
+                                .h(px(26.))
+                                .px(px(8.))
+                                .rounded(px(6.))
                                 .cursor_pointer()
                                 .whitespace_nowrap()
                                 .text_size(t.metrics.text_sm)
@@ -1220,9 +1229,11 @@ impl ModsPage {
                         div()
                             .id(id("remove"))
                             .test_support()
-                            .px(px(10.))
-                            .py(px(5.))
-                            .rounded(px(8.))
+                            .flex()
+                            .items_center()
+                            .h(px(26.))
+                            .px(px(8.))
+                            .rounded(px(6.))
                             .cursor_pointer()
                             .whitespace_nowrap()
                             .text_size(t.metrics.text_sm)
@@ -1253,9 +1264,9 @@ impl ModsPage {
                 .id(id("chips"))
                 .test_support()
                 .flex_none()
-                .px(px(8.))
-                .py(px(2.))
-                .rounded(px(8.))
+                .px(px(6.))
+                .py(px(1.))
+                .rounded(px(6.))
                 .whitespace_nowrap()
                 .text_size(t.metrics.text_label)
                 .child(permissions_label(&chips));
@@ -1273,7 +1284,8 @@ impl ModsPage {
         let title = div()
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(8.))
+            .min_h(t.metrics.row_height)
             .child(
                 div()
                     .id(id("name"))
@@ -1337,11 +1349,11 @@ impl ModsPage {
             .anchor_scroll(anchor)
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .px(px(16.))
-            .py(px(8.))
-            .rounded(px(14.))
-            .bg(p.panel_raised.hsla())
+            .gap(px(4.))
+            .px(t.metrics.row_pad_x)
+            .py(px(4.))
+            .border_b_1()
+            .border_color(p.border.hsla())
             .child(title)
             .children(upstream_row)
             .children(state_row)
@@ -1522,11 +1534,11 @@ impl ModsPage {
             .test_support()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .px(px(12.))
-            .py(px(8.))
-            .rounded(px(10.))
-            .bg(p.panel.hsla())
+            .gap(px(8.))
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(9.))
+            .bg(p.surface.hsla())
             .text_size(t.metrics.text_sm)
             .child(div().flex_1().child(format!("Remove {}?", m.name)))
             .child(
@@ -1598,7 +1610,7 @@ impl ModsPage {
                             .id("mods-title")
                             .flex_1()
                             .min_w(px(80.))
-                            .text_size(px(16.))
+                            .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .tooltip(|_, cx| {
                                 tooltip(
@@ -1671,9 +1683,11 @@ impl ModsPage {
                                             div()
                                                 .id("mod-install-git")
                                                 .test_support()
-                                                .px(px(10.))
-                                                .py(px(5.))
-                                                .rounded(px(8.))
+                                                .flex()
+                                                .items_center()
+                                                .h(px(26.))
+                                                .px(px(8.))
+                                                .rounded(px(6.))
                                                 .cursor_pointer()
                                                 .text_size(t.metrics.text_sm)
                                                 .hover(|d| d.bg(p.surface.hsla()))
@@ -1686,9 +1700,11 @@ impl ModsPage {
                                             div()
                                                 .id("mod-install-local")
                                                 .test_support()
-                                                .px(px(10.))
-                                                .py(px(5.))
-                                                .rounded(px(8.))
+                                                .flex()
+                                                .items_center()
+                                                .h(px(26.))
+                                                .px(px(8.))
+                                                .rounded(px(6.))
                                                 .cursor_pointer()
                                                 .text_size(t.metrics.text_sm)
                                                 .hover(|d| d.bg(p.surface.hsla()))
@@ -1719,14 +1735,7 @@ impl ModsPage {
                 .collect::<Vec<_>>()
         };
         let (writes, reads, declared) = (of(Tone::Write), of(Tone::Read), of(Tone::Declared));
-        let heading = |text: &'static str| {
-            div()
-                .mt(px(6.))
-                .text_size(t.metrics.text_label)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.text_subtle.hsla())
-                .child(text.to_uppercase())
-        };
+        let heading = |text: &'static str| section_label(text, cx).px_0().mt(px(4.));
         let chip_row = |id: &'static str, list: &[Chip]| {
             div()
                 .id(id)
@@ -1799,12 +1808,12 @@ impl ModsPage {
             .test_support()
             .w(px(560.))
             .max_w(relative_full())
-            .gap(px(8.))
-            .px(px(20.))
-            .py(px(18.))
+            .gap(px(6.))
+            .px(px(16.))
+            .py(px(14.))
             .child(
                 div()
-                    .text_size(px(16.))
+                    .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if git_install {
                         format!("Install {}?", d.name)
@@ -1820,9 +1829,9 @@ impl ModsPage {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(9.))
+                        .min_h(t.metrics.field_height)
+                        .px(px(8.))
+                        .rounded(t.metrics.radius_field)
                         .bg(p.ground.hsla())
                         .text_size(t.metrics.text_sm)
                         .child(
@@ -1879,9 +1888,9 @@ impl ModsPage {
                 div()
                     .id("mod-consent-run")
                     .test_support()
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(9.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(t.metrics.radius_field)
                     .bg(p.ground.hsla())
                     .font_family(t.metrics.font_mono.clone())
                     .text_size(t.metrics.text_sm)
@@ -1960,7 +1969,7 @@ impl ModsPage {
             })
             .child(
                 div()
-                    .mt(px(8.))
+                    .mt(px(6.))
                     .flex()
                     .justify_end()
                     .gap(px(8.))
@@ -2026,16 +2035,10 @@ impl ModsPage {
                         .child(label),
                 )
                 .child(
-                    div()
+                    field_frame(cx)
                         .id(id)
                         .test_support()
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(9.))
-                        .bg(p.ground.hsla())
-                        .border_1()
-                        .border_color(p.border.hsla())
-                        .text_size(t.metrics.text_sm)
+                        .w_full()
                         .child(input.clone()),
                 )
         };
@@ -2043,12 +2046,12 @@ impl ModsPage {
             .test_support()
             .w(px(560.))
             .max_w(relative_full())
-            .gap(px(10.))
-            .px(px(20.))
-            .py(px(18.))
+            .gap(px(8.))
+            .px(px(16.))
+            .py(px(14.))
             .child(
                 div()
-                    .text_size(px(16.))
+                    .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Install from a git repository"),
             )
@@ -2062,7 +2065,7 @@ impl ModsPage {
             .child(
                 div()
                     .flex()
-                    .gap(px(10.))
+                    .gap(px(8.))
                     .child(field("mod-git-ref", "Branch, tag or commit", &self.git_ref))
                     .child(field("mod-git-folder", "Folder", &self.git_folder)),
             )
@@ -2249,9 +2252,9 @@ impl Render for ModsPage {
                     .id("settings-mods-scroll")
                     .track_scroll(&self.scroll)
                     .size_full()
-                    .px(px(18.))
-                    .py(px(18.))
-                    .gap(px(12.))
+                    .px(px(16.))
+                    .py(px(12.))
+                    .gap(px(8.))
                     .overflow_y_scroll()
                     .child(self.header(cx))
                     .when_some(self.list.error.clone(), |d, error| {
@@ -2286,7 +2289,9 @@ impl Render for ModsPage {
                                 .child("No mods installed."),
                         )
                     })
-                    .when(!browsing, |d| d.children(cards)),
+                    .when(!browsing, |d| {
+                        d.child(div().flex().flex_col().children(cards))
+                    }),
             )
             .children(git)
             .children(dialog)

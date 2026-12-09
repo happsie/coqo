@@ -27,7 +27,7 @@ use coqo_ui::{
         Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
         prelude::FluentBuilder as _, px,
     },
-    widgets::{Icon, TestSupportExt as _, icon, primary, raised},
+    widgets::{ButtonKind, Icon, TestSupportExt as _, button_frame, icon, small_button},
 };
 
 use super::{
@@ -718,16 +718,7 @@ fn dot_color(state: AgentState, cx: &App) -> Rgb {
 }
 
 fn button(id: (&'static str, usize), label: &'static str, cx: &App) -> Stateful<Div> {
-    raised(div(), cx)
-        .id(id)
-        .flex_none()
-        .px(px(10.))
-        .py(px(2.))
-        .rounded(px(7.))
-        .cursor_pointer()
-        .text_size(cx.tokens().metrics.text_xs)
-        .text_color(cx.tokens().palette.text.hsla())
-        .child(label)
+    small_button(id, label, ButtonKind::Raised, cx)
 }
 
 /// Board 6's **Answer**: a raised button tinted sand.
@@ -736,9 +727,11 @@ fn sand_button(id: (&'static str, usize), label: &'static str, cx: &App) -> Stat
     let base = p.panel_raised;
     div()
         .id(id)
+        .flex()
         .flex_none()
-        .px(px(10.))
-        .py(px(2.))
+        .items_center()
+        .h(cx.tokens().metrics.control_height_sm)
+        .px(px(8.))
         .rounded(px(7.))
         .cursor_pointer()
         .bg(coqo_ui::gpui::linear_gradient(
@@ -750,7 +743,8 @@ fn sand_button(id: (&'static str, usize), label: &'static str, cx: &App) -> Stat
         .border_color(base.mix(p.sand, 0.3).hsla())
         .text_color(p.sand.mix(p.text, 0.45).hsla())
         .font_weight(FontWeight::SEMIBOLD)
-        .text_size(cx.tokens().metrics.text_xs)
+        .text_size(px(12.))
+        .whitespace_nowrap()
         .child(label)
 }
 
@@ -764,8 +758,11 @@ fn icon_button(
     let p = &cx.tokens().palette;
     div()
         .id(id)
+        .flex()
         .flex_none()
-        .p(px(4.))
+        .items_center()
+        .justify_center()
+        .size(cx.tokens().metrics.icon_button_sm)
         .rounded(px(6.))
         .cursor_pointer()
         .when(!selected, |b| {
@@ -955,15 +952,9 @@ impl AgentsTab {
                 let (allow, deny) = (id.clone(), id.clone());
                 actions = actions
                     .child(
-                        primary(div(), cx)
+                        button_frame(ButtonKind::Primary, true, cx)
                             .id(("agents-primary", ix))
                             .test_support()
-                            .flex_none()
-                            .px(px(10.))
-                            .py(px(2.))
-                            .rounded(px(7.))
-                            .cursor_pointer()
-                            .text_size(m.text_xs)
                             .child("Allow once")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -1079,8 +1070,8 @@ impl AgentsTab {
             .flex()
             .items_center()
             .gap(px(10.))
-            .h(px(30.))
-            .px(px(10.))
+            .h(m.row_height)
+            .px(m.row_pad_x)
             .rounded(px(8.))
             .when(tinted, |d| d.bg(fill.hsla()))
             .border_1()
@@ -1296,7 +1287,7 @@ impl Render for AgentsTab {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .p(px(16.))
+            .p(px(12.))
             .text_size(m.text_md)
             .text_color(p.text.hsla())
             .child(

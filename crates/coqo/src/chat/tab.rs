@@ -65,7 +65,9 @@ use coqo_ui::{
     resize::{Axis, edge},
     serde_json::{Value, json},
     text::markdown,
-    widgets::{Icon, TestSupportExt as _, icon, primary, raised, section_label, tooltip},
+    widgets::{
+        ButtonKind, Icon, TestSupportExt as _, button_frame, icon, raised, section_label, tooltip,
+    },
 };
 
 use super::{
@@ -228,6 +230,8 @@ impl ChatTab {
             );
             input.set_paste_images(true);
             input.set_links(true);
+            // The composer's text stays readable (the thin scale).
+            input.set_text_size(px(13.5));
             input
         });
         let list = ListState::new(0, ListAlignment::Top, px(600.));
@@ -1018,10 +1022,10 @@ impl ChatTab {
                     .w(px(COLUMN * 0.8))
                     .flex()
                     .flex_col()
-                    .gap(px(10.))
-                    .px(px(16.))
-                    .py(px(14.))
-                    .rounded(px(18.))
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .py(px(10.))
+                    .rounded(px(14.))
                     .bg(p.panel_raised.hsla())
                     .border_1()
                     .border_color(p.sage.alpha(0.35))
@@ -1065,14 +1069,9 @@ impl ChatTab {
                             )
                             .when_some(opener, |d, action| {
                                 d.child(
-                                    raised(div(), cx)
+                                    button_frame(ButtonKind::Raised, false, cx)
                                         .id(("chat-review-open", ix))
                                         .test_support()
-                                        .px(px(12.))
-                                        .py(px(6.))
-                                        .rounded(px(9.))
-                                        .text_size(m.text_sm)
-                                        .cursor_pointer()
                                         .child("Open diff")
                                         .on_click(move |_, window, cx| {
                                             window.focus(&focus, cx);
@@ -1081,17 +1080,9 @@ impl ChatTab {
                                 )
                             })
                             .child(
-                                div()
+                                button_frame(ButtonKind::Quiet, false, cx)
                                     .id(("chat-review-show", ix))
                                     .test_support()
-                                    .px(px(10.))
-                                    .py(px(6.))
-                                    .rounded(px(9.))
-                                    .border_1()
-                                    .border_color(p.border.hsla())
-                                    .text_size(m.text_sm)
-                                    .text_color(p.text_muted.hsla())
-                                    .cursor_pointer()
                                     .child(if open { "Hide" } else { "Show" })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if !this.expanded.remove(&ix) {
@@ -1185,11 +1176,11 @@ impl ChatTab {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .px(px(16.))
-                        .py(px(12.))
-                        .rounded_tl(px(18.))
-                        .rounded_tr(px(18.))
-                        .rounded_bl(px(18.))
+                        .px(px(14.))
+                        .py(px(10.))
+                        .rounded_tl(px(14.))
+                        .rounded_tr(px(14.))
+                        .rounded_bl(px(14.))
                         .rounded_br(px(4.))
                         .bg(p.sage.alpha(0.16))
                         .line_height(px(21.))
@@ -1244,11 +1235,11 @@ impl ChatTab {
             .flex()
             .flex_col()
             .gap_2()
-            .px(px(16.))
-            .py(px(12.))
-            .rounded_tl(px(18.))
-            .rounded_tr(px(18.))
-            .rounded_bl(px(18.))
+            .px(px(14.))
+            .py(px(10.))
+            .rounded_tl(px(14.))
+            .rounded_tr(px(14.))
+            .rounded_bl(px(14.))
             .rounded_br(px(4.))
             .bg(p.sage.alpha(0.16))
             .line_height(px(21.))
@@ -1271,18 +1262,9 @@ impl ChatTab {
                             .child(asked_summary(asked)),
                     )
                     .child(
-                        div()
+                        button_frame(ButtonKind::Quiet, true, cx)
                             .id(("chat-asked-show", ix))
                             .test_support()
-                            .flex_none()
-                            .px(px(10.))
-                            .py(px(2.))
-                            .rounded(px(9.))
-                            .border_1()
-                            .border_color(p.border.hsla())
-                            .text_size(m.text_sm)
-                            .text_color(p.text_muted.hsla())
-                            .cursor_pointer()
                             .child(if open { "Hide" } else { "Show" })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !this.expanded.remove(&ix) {
@@ -1624,10 +1606,10 @@ impl ChatTab {
             .test_support()
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .px(px(14.))
-            .py(px(12.))
-            .rounded(px(14.))
+            .gap(px(4.))
+            .px(px(12.))
+            .py(px(10.))
+            .rounded(px(10.))
             .bg(p.surface.hsla())
             .cursor_pointer()
             .on_click(move |_, window, cx| {
@@ -1702,10 +1684,10 @@ impl ChatTab {
                     ProviderActionRun::Daemon | ProviderActionRun::ChatCommand { .. } => None,
                 });
             let button = sign_in.map(|(label, action)| {
-                primary(div().mt_1().px(px(10.)).py(px(4.)).rounded(px(8.)), cx)
+                button_frame(ButtonKind::Primary, false, cx)
+                    .mt_1()
                     .id("chat-sign-in-terminal")
                     .test_support()
-                    .cursor_pointer()
                     .child(label)
                     .on_click(move |_, window, cx| {
                         window.dispatch_action(Box::new(action.clone()), cx);
@@ -1717,10 +1699,10 @@ impl ChatTab {
                     .test_support()
                     .flex()
                     .items_start()
-                    .gap(px(12.))
-                    .px(px(16.))
-                    .py(px(12.))
-                    .rounded(px(14.))
+                    .gap(px(10.))
+                    .px(px(12.))
+                    .py(px(10.))
+                    .rounded(px(10.))
                     .bg(p.sand.alpha(0.08))
                     .border_1()
                     .border_color(p.sand.alpha(0.3))
@@ -1767,10 +1749,9 @@ impl ChatTab {
                     .child(icon(Icon::CircleAlert, px(13.), p.rose.hsla()))
                     .child(error.clone())
                     .children(sign_in.map(|(label, action)| {
-                        primary(div().px(px(10.)).py(px(2.)).rounded(px(8.)), cx)
+                        button_frame(ButtonKind::Primary, true, cx)
                             .id("chat-error-sign-in")
                             .test_support()
-                            .cursor_pointer()
                             .child(label)
                             .on_click(move |_, window, cx| {
                                 window.dispatch_action(Box::new(action.clone()), cx);
@@ -1823,10 +1804,10 @@ impl ChatTab {
             .test_support()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .px(px(14.))
-            .py(px(12.))
-            .rounded(px(14.))
+            .gap(px(6.))
+            .px(px(12.))
+            .py(px(10.))
+            .rounded(px(10.))
             .bg(p.panel_raised.hsla())
             .text_size(m.text_sm)
             .children(self.render_started_by(cx))
@@ -1835,14 +1816,14 @@ impl ChatTab {
                     div()
                         .id("chat-status-pill")
                         .test_support()
-                        .px(px(9.))
-                        .py(px(3.))
-                        .rounded(px(8.))
+                        .px(px(7.))
+                        .py(px(1.))
+                        .rounded(px(7.))
                         .bg(color.alpha(0.18))
                         .text_color(color.hsla())
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::BOLD)
-                        .child(state_name(state).to_uppercase()),
+                        .text_size(m.text_label)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(state_name(state)),
                 ),
             )
             .child(
@@ -1945,10 +1926,10 @@ impl ChatTab {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.))
-                .px(px(14.))
-                .py(px(12.))
-                .rounded(px(14.))
+                .gap(px(4.))
+                .px(px(12.))
+                .py(px(10.))
+                .rounded(px(10.))
                 .bg(p.panel_raised.hsla())
                 .text_size(m.text_sm)
         };
@@ -2011,9 +1992,9 @@ impl ChatTab {
             .border_color(p.surface.hsla())
             .flex()
             .flex_col()
-            .gap(px(14.))
-            .px(px(16.))
-            .py(px(14.))
+            .gap(px(10.))
+            .px(px(12.))
+            .py(px(12.))
             .child(self.render_status(cx))
             .children(team)
             .child(plan)

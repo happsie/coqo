@@ -169,6 +169,10 @@ pub struct Input {
 
     /// The list offered under the field while typing; see [`Input::list`].
     list: Option<Rc<dyn super::list_popup::InputList>>,
+
+    /// Coqo patch (#1163): the multi-line editor's padding, in place of the
+    /// size's, so a framing view decides it; see [`Input::editor_padding`].
+    editor_padding: Option<Edges<gpui::Pixels>>,
 }
 
 impl Sizable for Input {
@@ -273,6 +277,7 @@ impl Input {
             role: RoleOverride::default(),
             accessibility_id: None,
             aria_label: None,
+            editor_padding: None,
             context_menu_builder: None,
             paste_handler: None,
             token_renderer: None,
@@ -350,6 +355,13 @@ impl Input {
     /// Set height of the input (Multi-line only).
     pub fn h(mut self, height: impl Into<DefiniteLength>) -> Self {
         self.height = Some(height.into());
+        self
+    }
+
+    /// Coqo patch (#1163): pad a multi-line editor by `padding` instead of
+    /// the size's own padding.
+    pub fn editor_padding(mut self, padding: Edges<gpui::Pixels>) -> Self {
+        self.editor_padding = Some(padding);
         self
     }
 
@@ -648,7 +660,12 @@ impl RenderOnce for Input {
             cx,
         );
         state.set_editor_paddings(
-            if state.presentation(cx).is_multi_line() {
+            if let Some(padding) = self
+                .editor_padding
+                .filter(|_| state.presentation(cx).is_multi_line())
+            {
+                padding
+            } else if state.presentation(cx).is_multi_line() {
                 Edges {
                     top: self.size.input_py(),
                     right: self.size.input_px(),

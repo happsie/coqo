@@ -28,7 +28,9 @@ use coqo_ui::{
         WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px, relative,
     },
     serde_json::Value,
-    widgets::{Icon, TestSupportExt as _, icon, raised, tooltip},
+    widgets::{
+        ButtonKind, Icon, TestSupportExt as _, header_row, icon, icon_button, small_button, tooltip,
+    },
 };
 
 use super::{ChatTab, editor_tools_label};
@@ -169,7 +171,8 @@ fn fit(width: f32, summary: &Summary, state: Option<&str>, right: f32) -> Fit {
         return Fit::Full;
     }
     const GAP: f32 = 16.;
-    const PAD: f32 = 32.;
+    // `header_row`'s 12 px each side.
+    const PAD: f32 = 24.;
     let need = |fit: Fit| {
         let labels = fit <= Fit::NoBar;
         let mut items: Vec<f32> = Vec::new();
@@ -415,18 +418,13 @@ impl ChatTab {
                     this.open_panel_at(card, cx)
                 }))
         };
-        let mut row = div()
+        // The view's header row (the thin scale), its facts 16 px apart in
+        // 12 px text, which `fit` measures.
+        let mut row = header_row(cx)
             .id("chat-summary")
             .test_support()
             .relative()
-            .flex()
-            .flex_none()
-            .items_center()
             .gap(px(16.))
-            .h(px(36.))
-            .px(px(16.))
-            .border_b_1()
-            .border_color(p.border.hsla())
             .text_size(px(12.))
             .text_color(p.text_muted.hsla())
             .whitespace_nowrap()
@@ -610,58 +608,29 @@ impl ChatTab {
         row = row.child(div().flex_1().min_w_0());
         let review = review.map(|action| {
             let focus = self.focus.clone();
-            raised(
-                div()
-                    .flex_none()
-                    .px(px(10.))
-                    .py(px(4.))
-                    .rounded(px(9.))
-                    .text_size(px(12.)),
-                cx,
-            )
-            .id("chat-review-diff")
-            .test_support()
-            .cursor_pointer()
-            .text_color(p.text.hsla())
-            .child("Review diff")
-            .tooltip(|_, cx| tooltip("Open the unstaged changes in a diff", cx))
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                window.focus(&focus, cx);
-                window.dispatch_action(Box::new(action.clone()), cx);
-            })
+            small_button("chat-review-diff", "Review diff", ButtonKind::Raised, cx)
+                .test_support()
+                .tooltip(|_, cx| tooltip("Open the unstaged changes in a diff", cx))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&focus, cx);
+                    window.dispatch_action(Box::new(action.clone()), cx);
+                })
         });
         let toggle_tip: SharedString = if open {
             "Hide session".into()
         } else {
             "Show session".into()
         };
-        let toggle = div()
-            .id("chat-panel-toggle")
+        let toggle = icon_button("chat-panel-toggle", Icon::PanelRight, false, cx)
             .test_support()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(26.))
-            .rounded(px(8.))
-            .cursor_pointer()
             .border_1()
             .border_color(coqo_ui::gpui::transparent_black())
-            .hover(|s| s.bg(p.surface_selected.hsla()))
             .when(open, |d| {
                 d.bg(p.surface_selected.hsla())
                     .border_color(p.border_strong.hsla())
+                    .text_color(p.text.hsla())
             })
-            .child(icon(
-                Icon::PanelRight,
-                px(15.),
-                if open {
-                    p.text.hsla()
-                } else {
-                    p.text_muted.hsla()
-                },
-            ))
             .tooltip(move |_, cx| tooltip(toggle_tip.clone(), cx))
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();

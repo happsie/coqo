@@ -163,7 +163,7 @@ pub fn buttons(model: &Entity<GitModel>, repo: &RootGit, cx: &App) -> AnyElement
             let model = model.clone();
             raised(
                 div()
-                    .size(px(28.))
+                    .size(m.control_height)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -237,18 +237,26 @@ pub fn notice(
     let tone = if notice.failed { p.rose } else { p.green };
     let offers = notice.offers.iter().enumerate().map(|(ix, offer)| {
         let (offer, model) = (*offer, model.clone());
-        raised(div().px(px(8.)).py(px(3.)).rounded(px(7.)), cx)
-            .id(ElementId::NamedInteger(
-                format!("{prefix}-offer").into(),
-                ix as u64,
-            ))
-            .test_support()
-            .flex_none()
-            .cursor_pointer()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(p.text.hsla())
-            .child(offer.label())
-            .on_click(move |_, _, cx| model.update(cx, |m, cx| m.take_offer(offer, cx)))
+        raised(
+            div()
+                .flex()
+                .items_center()
+                .h(m.control_height_sm)
+                .px(px(8.))
+                .rounded(px(7.)),
+            cx,
+        )
+        .id(ElementId::NamedInteger(
+            format!("{prefix}-offer").into(),
+            ix as u64,
+        ))
+        .test_support()
+        .flex_none()
+        .cursor_pointer()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.text.hsla())
+        .child(offer.label())
+        .on_click(move |_, _, cx| model.update(cx, |m, cx| m.take_offer(offer, cx)))
     });
     let close = {
         let model = model.clone();

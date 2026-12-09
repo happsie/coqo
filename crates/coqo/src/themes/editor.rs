@@ -28,7 +28,7 @@ use coqo_ui::{
     },
     input::{PromptInput, PromptInputEvent},
     theme::Theme,
-    widgets::{TestSupportExt as _, section_label, tooltip},
+    widgets::{TestSupportExt as _, field_frame, section_label, tooltip},
 };
 
 use super::file::{self, EDITOR_SYNTAX, GROUPS};
@@ -440,10 +440,10 @@ impl ThemeEditor {
             .min_w(px(320.))
             .flex()
             .items_center()
-            .gap(px(10.))
-            .px(px(10.))
-            .py(px(6.))
-            .rounded(px(10.))
+            .gap(px(8.))
+            .px(m.row_pad_x)
+            .py(px(3.))
+            .rounded(px(7.))
             .hover(|s| s.bg(p.surface.hsla()))
             .child(
                 div()
@@ -477,21 +477,11 @@ impl ThemeEditor {
             .children(weak)
             .children(reset)
             .child(
-                div()
-                    .w(px(124.))
-                    .flex_none()
-                    .px(px(8.))
-                    .py(px(4.))
-                    .rounded(px(9.))
-                    .bg(p.ground.hsla())
-                    .border_1()
-                    .border_color(if invalid {
-                        p.rose.hsla()
-                    } else {
-                        gpui::transparent_black()
-                    })
+                // Wide enough for `#RRGGBB`.
+                field_frame(cx)
+                    .w(px(96.))
+                    .when(invalid, |d| d.border_color(p.rose.hsla()))
                     .font_family(m.font_mono.clone())
-                    .text_size(m.text_sm)
                     .child(input.clone()),
             )
             .into_any_element()
@@ -562,24 +552,20 @@ impl Render for ThemeEditor {
             .test_support()
             .flex()
             .flex_col()
-            .gap(px(14.))
+            .gap(px(10.))
             .child(back)
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(12.))
+                    .gap(px(8.))
                     .child(
-                        div()
+                        field_frame(cx)
                             .id("theme-name")
                             .test_support()
-                            .w(px(260.))
-                            .px(px(10.))
-                            .py(px(5.))
-                            .rounded(px(9.))
-                            .bg(p.ground.hsla())
-                            .text_size(px(15.))
+                            .w(px(220.))
+                            .text_size(m.text_md)
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.name.clone()),
                     )

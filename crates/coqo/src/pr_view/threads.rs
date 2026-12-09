@@ -1336,14 +1336,14 @@ fn render_composer(
     div()
         .id("pr-composer")
         .test_support()
-        .mx(px(14.))
-        .my(px(8.))
+        .mx(px(12.))
+        .my(px(6.))
         .max_w(px(760.))
         .flex()
         .flex_col()
-        .gap(px(10.))
-        .p(px(14.))
-        .rounded(px(14.))
+        .gap(px(8.))
+        .p(px(10.))
+        .rounded(px(12.))
         .bg(p.surface.hsla())
         .border_1()
         .border_color(p.sand.alpha(0.45))
@@ -1363,9 +1363,9 @@ fn render_composer(
                 .child(
                     div()
                         .text_size(m.text_label)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text_muted.hsla())
-                        .child("SUGGESTED CHANGE"),
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text_subtle.hsla())
+                        .child("Suggested change"),
                 )
                 .child(
                     div().id("pr-composer-suggestion").test_support().child(

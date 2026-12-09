@@ -95,9 +95,9 @@ impl ChatTab {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .px(px(14.))
-            .py(px(12.))
-            .rounded(px(14.))
+            .px(px(12.))
+            .py(px(10.))
+            .rounded(px(10.))
             .bg(p.panel_raised.hsla())
             .text_size(m.text_sm)
             .child(

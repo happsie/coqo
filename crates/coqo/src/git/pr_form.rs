@@ -31,8 +31,8 @@ use coqo_ui::{
     input::{PromptInput, PromptInputEvent},
     popup::{below, dropdown},
     widgets::{
-        FluentBuilder as _, Glyph, Icon, TestSupportExt as _, glyph, icon, primary, raised,
-        section_label, spinner,
+        FluentBuilder as _, Glyph, Icon, TestSupportExt as _, field_frame, glyph, icon, primary,
+        raised, section_label, spinner,
     },
 };
 
@@ -723,8 +723,8 @@ impl Render for PrForm {
             div()
                 .id(id(name))
                 .test_support()
-                .px_2()
-                .py_1()
+                .px(px(8.))
+                .py(px(3.))
                 .rounded(m.radius_field)
                 .bg(p.ground.hsla())
                 .border_1()
@@ -736,7 +736,7 @@ impl Render for PrForm {
             .flex()
             .items_center()
             .justify_between()
-            .child(section_label("NEW PULL REQUEST", cx))
+            .child(section_label("New pull request", cx).px_0())
             .child(
                 div()
                     .id(id("close"))
@@ -842,8 +842,8 @@ impl Render for PrForm {
                             .flex()
                             .items_center()
                             .gap(px(8.))
+                            .h(px(26.))
                             .px(px(8.))
-                            .py(px(4.))
                             .rounded(px(6.))
                             .cursor_pointer()
                             .text_size(m.text_sm)
@@ -873,7 +873,12 @@ impl Render for PrForm {
                 Some(
                     dropdown(id("bases"), cx)
                         .test_support()
-                        .child(div().px(px(6.)).py(px(4.)).child(picker.filter.clone()))
+                        .child(
+                            div()
+                                .px(px(4.))
+                                .py(px(4.))
+                                .child(field_frame(cx).w_full().child(picker.filter.clone())),
+                        )
                         .child(
                             div()
                                 .id(id("base-items"))
@@ -907,8 +912,8 @@ impl Render for PrForm {
                 .flex_none()
                 .items_center()
                 .gap(px(6.))
+                .h(m.control_height)
                 .px(px(10.))
-                .py(px(5.))
                 .rounded(m.radius_control)
                 .text_size(m.text_sm),
             cx,
@@ -983,7 +988,7 @@ impl Render for PrForm {
             .items_center()
             .justify_center()
             .gap(px(6.))
-            .py(px(6.))
+            .h(m.control_height)
             .rounded(m.radius_control)
             .text_size(m.text_sm);
         let create = if cannot_create.is_none() {
@@ -1020,9 +1025,11 @@ impl Render for PrForm {
             .into();
         let cancel = raised(
             div()
+                .flex()
                 .flex_none()
+                .items_center()
+                .h(m.control_height)
                 .px(px(10.))
-                .py(px(6.))
                 .rounded(m.radius_control)
                 .text_size(m.text_sm),
             cx,
@@ -1043,8 +1050,8 @@ impl Render for PrForm {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .p(px(12.))
-            .rounded(m.radius_field)
+            .p(px(10.))
+            .rounded(m.radius_control)
             .bg(p.surface.hsla())
             .border_1()
             .border_color(p.border_strong.hsla())

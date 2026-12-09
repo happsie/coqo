@@ -29,12 +29,12 @@ use coqo_ui::{
     },
     input::{PromptInput, SecretInput},
     popup,
-    widgets::{TestSupportExt as _, panel, tooltip},
+    widgets::{TestSupportExt as _, field_frame, panel, tooltip},
 };
 
 use super::daemon_list::{self, DaemonList};
 use super::page::{CustomPage, register_page};
-use super::widgets::{button, page_warn, warn};
+use super::widgets::{button, page_warn, small_button, warn};
 use crate::daemon::{Daemon, DaemonError};
 
 /// The page's id in the section list.
@@ -427,7 +427,8 @@ impl CodeHostsPage {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(10.))
+            .min_h(t.metrics.row_height)
+            .gap(px(8.))
             .child(
                 div()
                     .id(id("source"))
@@ -444,8 +445,8 @@ impl CodeHostsPage {
                     )
                     .child(
                         div()
-                            .px(px(7.))
-                            .py(px(2.))
+                            .px(px(6.))
+                            .py(px(1.))
                             .rounded(px(6.))
                             .text_size(t.metrics.text_label)
                             .bg(p.surface_strong.hsla())
@@ -458,10 +459,10 @@ impl CodeHostsPage {
                     .id(id("user"))
                     .test_support()
                     .flex_none()
-                    .px(px(9.))
-                    .py(px(3.))
-                    .rounded(px(8.))
-                    .text_size(t.metrics.text_sm)
+                    .px(px(6.))
+                    .py(px(1.))
+                    .rounded(px(6.))
+                    .text_size(t.metrics.text_xs)
                     .when(signed_in, |d| {
                         d.bg(p.surface.mix(p.sage, 0.25).hsla())
                             .text_color(p.text.hsla())
@@ -512,10 +513,11 @@ impl CodeHostsPage {
             };
             if let Some(action) = main {
                 let h = host.clone();
-                actions =
-                    actions.child(button(id(action), action_label(action), true, cx).on_click(
+                actions = actions.child(
+                    small_button(id(action), action_label(action), true, cx).on_click(
                         cx.listener(move |this, _, window, cx| run(action, this, &h, window, cx)),
-                    ));
+                    ),
+                );
             }
             if !menu.is_empty() {
                 let open = self.more.as_deref() == Some(k.as_str());
@@ -526,8 +528,11 @@ impl CodeHostsPage {
                         div()
                             .id(id("more"))
                             .test_support()
-                            .px(px(8.))
-                            .rounded(px(8.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(t.metrics.icon_button_sm)
+                            .rounded(px(6.))
                             .cursor_pointer()
                             .text_color(p.text_muted.hsla())
                             .hover(|d| d.bg(p.surface.hsla()))
@@ -557,9 +562,11 @@ impl CodeHostsPage {
                                 div()
                                     .id(id(action))
                                     .test_support()
-                                    .px(px(10.))
-                                    .py(px(5.))
-                                    .rounded(px(8.))
+                                    .flex()
+                                    .items_center()
+                                    .h(px(26.))
+                                    .px(px(8.))
+                                    .rounded(px(6.))
                                     .cursor_pointer()
                                     .whitespace_nowrap()
                                     .text_size(t.metrics.text_sm)
@@ -593,10 +600,10 @@ impl CodeHostsPage {
                 .test_support()
                 .flex()
                 .flex_col()
-                .gap(px(8.))
-                .px(px(12.))
-                .py(px(10.))
-                .rounded(px(10.))
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(9.))
                 .bg(p.panel_raised.hsla())
                 .border_1()
                 .border_color(p.sage.alpha(0.5))
@@ -658,9 +665,13 @@ impl CodeHostsPage {
                                 cx,
                             )
                         })
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(10.))
+                        .flex()
+                        .items_center()
+                        .h(t.metrics.field_height)
+                        .px(px(8.))
+                        .rounded(t.metrics.radius_field)
+                        .border_1()
+                        .border_color(p.border.hsla())
                         .bg(p.ground.hsla())
                         .text_size(t.metrics.text_sm)
                         .child(self.token.clone()),
@@ -711,11 +722,11 @@ impl CodeHostsPage {
             .test_support()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .px(px(14.))
-            .py(px(8.))
-            .rounded(px(12.))
-            .bg(p.panel_raised.hsla())
+            .gap(px(4.))
+            .px(t.metrics.row_pad_x)
+            .py(px(4.))
+            .border_b_1()
+            .border_color(p.border.hsla())
             .child(title.child(actions))
             .children(pending)
             .children(paste)
@@ -751,14 +762,10 @@ impl CodeHostsPage {
             .find(|pr| pr.id == self.provider)
             .map_or("Address".to_owned(), |pr| pr.add_host_label.clone());
         let field = |id: &'static str, input: &Entity<PromptInput>| {
-            div()
+            field_frame(cx)
                 .id(id)
                 .test_support()
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(10.))
-                .bg(p.ground.hsla())
-                .text_size(t.metrics.text_sm)
+                .w_full()
                 .child(input.clone())
         };
         div()
@@ -766,10 +773,10 @@ impl CodeHostsPage {
             .test_support()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .px(px(14.))
-            .py(px(12.))
-            .rounded(px(12.))
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(9.))
             .bg(p.panel_raised.hsla())
             .child(
                 div()
@@ -780,7 +787,7 @@ impl CodeHostsPage {
                     .children(providers.iter().map(|pr| {
                         let chosen = pr.id == self.provider;
                         let pick = pr.id.clone();
-                        button(
+                        small_button(
                             SharedString::from(format!("ch-provider-{}", pr.id)),
                             pr.name.clone(),
                             chosen,
@@ -835,15 +842,15 @@ impl Render for CodeHostsPage {
             .id("settings-code-hosts")
             .test_support()
             .size_full()
-            .px(px(18.))
-            .py(px(18.))
-            .gap(px(12.))
+            .px(px(16.))
+            .py(px(12.))
+            .gap(px(8.))
             .overflow_y_scroll()
             .child(
                 div()
                     .id("ch-title")
                     .test_support()
-                    .text_size(px(16.))
+                    .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .tooltip(|_, cx| {
                         tooltip(
@@ -863,7 +870,7 @@ impl Render for CodeHostsPage {
                         .child("Loading…"),
                 )
             })
-            .children(cards)
+            .child(div().flex().flex_col().children(cards))
             .child(self.add_form(cx))
     }
 }

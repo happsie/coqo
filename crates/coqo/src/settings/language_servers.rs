@@ -33,7 +33,7 @@ use coqo_ui::{
 
 use super::daemon_list::{self, DaemonList};
 use super::page::{CustomPage, register_page};
-use super::widgets::{button, page_warn, warn};
+use super::widgets::{page_warn, small_button, warn};
 use crate::daemon::{Daemon, DaemonError};
 use crate::intellisense::bytes;
 
@@ -362,7 +362,8 @@ impl LanguageServersPage {
         let title = div()
             .flex()
             .items_center()
-            .gap(px(12.))
+            .min_h(t.metrics.row_height)
+            .gap(px(8.))
             .child(
                 div()
                     .flex_none()
@@ -387,11 +388,11 @@ impl LanguageServersPage {
                         .id(id("badge"))
                         .test_support()
                         .flex_none()
-                        .px(px(9.))
-                        .py(px(3.))
-                        .rounded(px(8.))
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(px(6.))
                         .text_size(t.metrics.text_label)
-                        .font_weight(FontWeight::BOLD)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .when(sage, |d| {
                             d.bg(p.surface.mix(p.sage, 0.25).hsla())
                                 .text_color(p.text.hsla())
@@ -440,9 +441,9 @@ impl LanguageServersPage {
             div()
                 .id(id("confirm"))
                 .test_support()
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(10.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(9.))
                 .bg(p.panel.hsla())
                 .text_size(t.metrics.text_sm)
                 .text_color(p.text_muted.hsla())
@@ -458,9 +459,9 @@ impl LanguageServersPage {
             div()
                 .id(id("searched"))
                 .test_support()
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(10.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(9.))
                 .bg(p.panel.hsla())
                 .text_size(t.metrics.text_sm)
                 .text_color(p.text_muted.hsla())
@@ -480,10 +481,11 @@ impl LanguageServersPage {
         for action in visible {
             let server = s.id.clone();
             let strong = matches!(action, "install" | "update");
-            buttons =
-                buttons.child(button(id(action), label(action), strong, cx).on_click(
+            buttons = buttons.child(
+                small_button(id(action), label(action), strong, cx).on_click(
                     cx.listener(move |this, _, _, cx| this.act(action, server.clone(), cx)),
-                ));
+                ),
+            );
         }
         if !menu.is_empty() {
             let open = self.more.as_deref() == Some(s.id.as_str());
@@ -494,8 +496,11 @@ impl LanguageServersPage {
                     div()
                         .id(id("more"))
                         .test_support()
-                        .px(px(8.))
-                        .rounded(px(8.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(t.metrics.icon_button_sm)
+                        .rounded(px(6.))
                         .cursor_pointer()
                         .text_color(p.text_muted.hsla())
                         .hover(|d| d.bg(p.surface.hsla()))
@@ -524,9 +529,11 @@ impl LanguageServersPage {
                             div()
                                 .id(id(action))
                                 .test_support()
-                                .px(px(10.))
-                                .py(px(5.))
-                                .rounded(px(8.))
+                                .flex()
+                                .items_center()
+                                .h(px(26.))
+                                .px(px(8.))
+                                .rounded(px(6.))
                                 .cursor_pointer()
                                 .whitespace_nowrap()
                                 .text_size(t.metrics.text_sm)
@@ -556,11 +563,11 @@ impl LanguageServersPage {
             .test_support()
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .px(px(16.))
-            .py(px(8.))
-            .rounded(px(16.))
-            .bg(p.panel_raised.hsla())
+            .gap(px(4.))
+            .px(t.metrics.row_pad_x)
+            .py(px(2.))
+            .border_b_1()
+            .border_color(p.border.hsla())
             .child(title)
             .children(note)
             .children(bar)
@@ -582,15 +589,15 @@ impl Render for LanguageServersPage {
             .id("settings-language-servers")
             .test_support()
             .size_full()
-            .px(px(18.))
-            .py(px(18.))
-            .gap(px(12.))
+            .px(px(16.))
+            .py(px(12.))
+            .gap(px(8.))
             .overflow_y_scroll()
             .child(
                 div()
                     .id("ls-title")
                     .test_support()
-                    .text_size(px(16.))
+                    .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .tooltip(|_, cx| {
                         tooltip(
@@ -606,7 +613,7 @@ impl Render for LanguageServersPage {
             .when(loading, |d| {
                 d.child(div().text_color(p.text_muted.hsla()).child("Loading…"))
             })
-            .children(rows)
+            .child(div().flex().flex_col().children(rows))
     }
 }
 

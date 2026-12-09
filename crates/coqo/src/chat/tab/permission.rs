@@ -40,7 +40,7 @@ use coqo_ui::{
     },
     serde_json::Value,
     text::markdown,
-    widgets::{Icon, TestSupportExt as _, icon, primary, raised, section_label, tooltip},
+    widgets::{ButtonKind, Icon, TestSupportExt as _, button_frame, icon, section_label, tooltip},
 };
 
 use super::{ChatTab, kind_icon, option_rank};
@@ -499,10 +499,10 @@ impl ChatTab {
             .test_support()
             .flex()
             .flex_col()
-            .gap(px(10.))
-            .px(px(14.))
+            .gap(px(8.))
+            .px(px(12.))
             .py(px(10.))
-            .rounded(px(14.))
+            .rounded(px(10.))
             .bg(if pending {
                 p.sand.alpha(0.08)
             } else {
@@ -532,9 +532,9 @@ impl ChatTab {
                 div()
                     .id(("chat-permission-command", ix))
                     .test_support()
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(8.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(7.))
                     .bg(p.panel.hsla())
                     .font_family(m.font_mono.clone())
                     .text_size(px(12.))
@@ -566,9 +566,9 @@ impl ChatTab {
                     .test_support()
                     .max_h(px(PLAN_MAX_HEIGHT))
                     .overflow_y_scroll()
-                    .px(px(14.))
-                    .py(px(10.))
-                    .rounded(px(10.))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(7.))
                     .bg(p.panel.hsla())
                     .child(markdown(("chat-permission-plan-md", ix), plan)),
             );
@@ -583,20 +583,15 @@ impl ChatTab {
             .items_center()
             .gap(px(6.));
         for option in options {
-            let base = div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(14.))
-                .py(px(7.))
-                .rounded(m.radius_control)
-                .text_size(m.text_sm)
-                .cursor_pointer();
-            let base = if option.kind == PermissionOptionKind::AllowOnce {
-                primary(base, cx)
-            } else {
-                raised(base, cx).text_color(p.text.hsla())
-            };
+            let base = button_frame(
+                if option.kind == PermissionOptionKind::AllowOnce {
+                    ButtonKind::Primary
+                } else {
+                    ButtonKind::Raised
+                },
+                false,
+                cx,
+            );
             let (id, request_id) = (option.id.clone(), request.id);
             buttons = buttons.child(
                 base.id(ElementId::Name(
@@ -709,9 +704,9 @@ impl ChatTab {
                 div()
                     .id(("chat-permission-body", ix))
                     .test_support()
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(8.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(7.))
                     .bg(p.panel.hsla())
                     .font_family(m.font_mono.clone())
                     .text_size(px(12.))
@@ -749,9 +744,9 @@ impl ChatTab {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .px(px(14.))
-            .py(px(12.))
-            .rounded(px(14.))
+            .px(px(12.))
+            .py(px(10.))
+            .rounded(px(10.))
             .bg(p.panel_raised.hsla())
             .text_size(m.text_sm)
             .child(section_label("Remembered permissions", cx))

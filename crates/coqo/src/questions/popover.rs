@@ -45,7 +45,10 @@ use coqo_ui::{
     },
     input::{PromptInput, PromptInputEvent},
     text::markdown,
-    widgets::{Icon, TestSupportExt as _, icon, popover, primary, raised},
+    widgets::{
+        ButtonKind, Icon, TestSupportExt as _, button_frame, button_frame_enabled, icon, popover,
+        raised,
+    },
 };
 
 use super::{
@@ -411,7 +414,7 @@ impl QuestionPopover {
         let mut col = div()
             .id("thread")
             .test_support()
-            .px(px(18.))
+            .px(px(14.))
             .pt(px(10.))
             .max_h(px(THREAD_MAX_HEIGHT))
             .overflow_y_scroll()
@@ -478,9 +481,9 @@ impl QuestionPopover {
                     .child(
                         div()
                             .text_size(m.text_label)
-                            .font_weight(FontWeight::BOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text_subtle.hsla())
-                            .child(self.store.read(cx).asker(&q.session, cx).to_uppercase()),
+                            .child(self.store.read(cx).asker(&q.session, cx)),
                     )
                     .child(
                         div()
@@ -526,9 +529,9 @@ impl QuestionPopover {
                 div()
                     .id("question-kind")
                     .test_support()
-                    .px(px(8.))
-                    .py(px(3.))
-                    .rounded(px(8.))
+                    .px(px(7.))
+                    .py(px(1.))
+                    .rounded(px(7.))
                     .bg(kind_color(q, cx).hsla())
                     .text_color(p.panel.hsla())
                     .text_size(m.text_label)
@@ -591,9 +594,9 @@ impl QuestionPopover {
             .gap(px(6.))
             .child(
                 div()
-                    .text_size(px(15.))
+                    .text_size(px(13.5))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(px(22.))
+                    .line_height(px(20.))
                     .child(markdown(("question-title", self.id.0 as usize), title)),
             )
             .when(!rest.is_empty(), |d| {
@@ -675,10 +678,10 @@ impl QuestionPopover {
         let mut block = div()
             .id(id)
             .test_support()
-            .mx(px(18.))
-            .mt(px(12.))
-            .py(px(8.))
-            .rounded(px(12.))
+            .mx(px(14.))
+            .mt(px(10.))
+            .py(px(6.))
+            .rounded(px(9.))
             .bg(p.panel.hsla())
             .flex()
             .flex_col()
@@ -757,10 +760,10 @@ impl QuestionPopover {
                         .test_support()
                         .flex()
                         .items_center()
-                        .gap(px(10.))
+                        .gap(px(8.))
+                        .h(m.control_height)
                         .px(px(10.))
-                        .py(px(5.))
-                        .rounded(px(10.))
+                        .rounded(px(9.))
                         .cursor_pointer()
                         .when(selected, |d| d.border_color(p.sand.hsla()))
                         .tooltip(move |_, cx| coqo_ui::widgets::tooltip(full.clone(), cx))
@@ -806,13 +809,10 @@ impl QuestionPopover {
                     let selected = self.selected.as_deref() == Some(option.id.as_str());
                     let id = option.id.clone();
                     row = row.child(
-                        raised(div(), cx)
+                        button_frame(ButtonKind::Raised, false, cx)
                             .id(("question-option", ix))
                             .test_support()
-                            .px(px(16.))
-                            .py(px(5.))
-                            .rounded(px(10.))
-                            .cursor_pointer()
+                            .px(px(14.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .when(selected, |d| d.border_color(p.sand.hsla()))
                             .child(option.label.clone())
@@ -918,12 +918,14 @@ impl QuestionPopover {
                 .test_support()
                 .flex_1()
                 .min_w_0()
-                .px(px(10.))
-                .py(px(5.))
-                .rounded(px(10.))
-                .bg(p.panel.hsla())
+                .min_h(m.control_height)
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(m.radius_field)
+                .bg(p.ground.hsla())
                 .border_1()
                 .border_color(p.border.hsla())
+                .text_size(m.text_sm)
                 .child(reply)
         });
         let no_field = field.is_none();
@@ -937,29 +939,16 @@ impl QuestionPopover {
             .children(field)
             .when(no_field, |d| d.child(div().flex_1()))
             .child(
-                raised(div(), cx)
+                button_frame(ButtonKind::Raised, false, cx)
                     .id("question-later")
                     .test_support()
-                    .flex_none()
-                    .px(px(12.))
-                    .py(px(5.))
-                    .rounded(px(10.))
-                    .text_size(m.text_sm)
-                    .cursor_pointer()
                     .child("Later")
                     .on_click(cx.listener(|this, _, _, cx| this.later(cx))),
             )
             .child(
-                primary(div(), cx)
+                button_frame_enabled(ButtonKind::Primary, false, valid && !self.sending, cx)
                     .id("question-send")
                     .test_support()
-                    .flex_none()
-                    .px(px(14.))
-                    .py(px(5.))
-                    .rounded(px(10.))
-                    .text_size(m.text_sm)
-                    .cursor_pointer()
-                    .when(!valid || self.sending, |d| d.opacity(0.55))
                     .child(if self.sending {
                         "Sending…"
                     } else {
@@ -989,14 +978,14 @@ impl Render for QuestionPopover {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &SendAnswer, window, cx| this.send(window, cx)))
             .on_action(cx.listener(|this, _: &Later, _, cx| this.later(cx)))
-            .rounded(px(18.))
+            .rounded(px(12.))
             .w_full()
             .font_family(m.font_ui.clone())
             .text_size(m.text_md)
             .text_color(p.text.hsla());
         let Some(q) = self.store.read(cx).get(self.id).cloned() else {
             return root
-                .p(px(18.))
+                .p(px(14.))
                 .text_color(p.text_muted.hsla())
                 .child("This question is gone.");
         };

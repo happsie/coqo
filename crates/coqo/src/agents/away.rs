@@ -34,7 +34,7 @@ use coqo_ui::{
         linear_color_stop, linear_gradient, px,
     },
     serde_json,
-    widgets::{Icon, TestSupportExt as _, icon, primary, raised},
+    widgets::{ButtonKind, Icon, TestSupportExt as _, button_frame, icon},
 };
 
 use super::{Group, group, ordered, title, workspace_name};
@@ -533,9 +533,9 @@ pub fn banner(welcome: &WelcomeBack, actions: &BannerActions, cx: &App) -> AnyEl
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .px(px(10.))
-                .py(px(4.))
-                .rounded(px(9.))
+                .h(px(24.))
+                .px(px(8.))
+                .rounded(px(7.))
                 .bg(p.surface.hsla())
                 .cursor_pointer()
                 .hover(|s| s.bg(p.surface_selected.hsla()))
@@ -558,9 +558,11 @@ pub fn banner(welcome: &WelcomeBack, actions: &BannerActions, cx: &App) -> AnyEl
         div()
             .id("welcome-back-alerts")
             .test_support()
-            .px(px(10.))
-            .py(px(4.))
-            .rounded(px(9.))
+            .flex()
+            .items_center()
+            .h(px(24.))
+            .px(px(8.))
+            .rounded(px(7.))
             .cursor_pointer()
             .text_size(m.text_sm)
             .text_color(p.blue.hsla())
@@ -572,14 +574,9 @@ pub fn banner(welcome: &WelcomeBack, actions: &BannerActions, cx: &App) -> AnyEl
     let go = first.map(|info| {
         let open = Rc::clone(&actions.open);
         let dismiss = Rc::clone(&actions.dismiss);
-        primary(div(), cx)
+        button_frame(ButtonKind::Primary, false, cx)
             .id("welcome-back-go")
             .test_support()
-            .px(px(16.))
-            .py(px(8.))
-            .rounded(px(10.))
-            .cursor_pointer()
-            .text_size(px(12.5))
             .child("Go to the first one")
             .on_click(move |_, window, cx| {
                 open(&info, window, cx);
@@ -595,10 +592,10 @@ pub fn banner(welcome: &WelcomeBack, actions: &BannerActions, cx: &App) -> AnyEl
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(16.))
-        .px(px(20.))
-        .py(px(18.))
-        .rounded(px(18.))
+        .gap(px(12.))
+        .px(px(14.))
+        .py(px(12.))
+        .rounded(px(14.))
         .bg(linear_gradient(
             135.,
             linear_color_stop(tint.hsla(), 0.),
@@ -612,17 +609,17 @@ pub fn banner(welcome: &WelcomeBack, actions: &BannerActions, cx: &App) -> AnyEl
             inset: false,
         }])
         .text_color(p.text.hsla())
-        .child(icon(Icon::History, px(28.), p.sage.hsla()))
+        .child(icon(Icon::History, px(20.), p.sage.hsla()))
         .child(
             div()
                 .flex_1()
                 .min_w(px(380.))
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(px(2.))
                 .child(
                     div()
-                        .text_size(px(15.))
+                        .text_size(m.text_md)
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(welcome.headline()),
                 )
@@ -630,8 +627,8 @@ pub fn banner(welcome: &WelcomeBack, actions: &BannerActions, cx: &App) -> AnyEl
                     div()
                         .id("welcome-back-summary")
                         .test_support()
+                        .text_size(m.text_sm)
                         .text_color(p.text_muted.hsla())
-                        .line_height(px(19.5))
                         .child(welcome.sentence()),
                 )
                 .child(
@@ -646,14 +643,9 @@ pub fn banner(welcome: &WelcomeBack, actions: &BannerActions, cx: &App) -> AnyEl
         )
         .child(
             div().flex().gap(px(8.)).children(go).child(
-                raised(div(), cx)
+                button_frame(ButtonKind::Raised, false, cx)
                     .id("welcome-back-dismiss")
                     .test_support()
-                    .px(px(14.))
-                    .py(px(8.))
-                    .rounded(px(10.))
-                    .cursor_pointer()
-                    .text_size(px(12.5))
                     .child("Dismiss")
                     .on_click(move |_, window, cx| dismiss(window, cx)),
             ),

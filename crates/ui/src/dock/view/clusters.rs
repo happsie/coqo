@@ -222,14 +222,16 @@ impl Dock {
                     .text_size(m.text_label)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text_subtle.hsla())
-                    .child("NAME THE GROUP"),
+                    .child("Name the group"),
             )
             .child(
                 div()
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(m.radius_control)
-                    .bg(p.panel_raised.hsla())
+                    .flex()
+                    .items_center()
+                    .min_h(m.field_height)
+                    .px(px(8.))
+                    .rounded(m.radius_field)
+                    .bg(p.ground.hsla())
                     .border_1()
                     .border_color(p.blue.alpha(0.6))
                     .child(renaming.input.clone()),
@@ -388,8 +390,8 @@ impl Dock {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .px(px(16.))
-                            .py(px(8.))
+                            .px(px(12.))
+                            .py(px(6.))
                             .children(ClusterColor::ALL.into_iter().enumerate().map(
                                 |(ix, color)| {
                                     let accent = p.cluster(color);
@@ -472,11 +474,11 @@ fn menu_item(
         .id(id)
         .flex()
         .items_center()
-        .gap(px(10.))
-        .mx(px(6.))
-        .px(px(10.))
-        .py(px(7.))
-        .rounded(px(8.))
+        .gap(px(8.))
+        .h(px(26.))
+        .mx(px(4.))
+        .px(px(8.))
+        .rounded(px(6.))
         .cursor_pointer()
         .text_color(color.hsla())
         .hover(|s| s.bg(p.surface_selected.hsla()))

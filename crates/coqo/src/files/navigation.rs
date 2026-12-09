@@ -18,13 +18,12 @@ use coqo_ui::{
     ActiveTokens as _,
     editor::{CodeEditor, Symbol, SymbolKind},
     gpui::{
-        AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
-        InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-        ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-        Window, deferred, div, px,
+        AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
+        IntoElement, MouseButton, ParentElement as _, Render, ScrollHandle, SharedString,
+        StatefulInteractiveElement as _, Styled as _, Subscription, Window, deferred, div, px,
     },
     input::{PromptInput, PromptInputEvent},
-    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon},
+    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, field_frame, icon, section_label},
 };
 
 #[allow(unused_imports)]
@@ -633,8 +632,8 @@ impl Render for OutlinePanel {
                     .h(px(ROW_HEIGHT))
                     .pl(px(8. + 12. * row.depth as f32))
                     .pr(px(8.))
-                    .mx(px(6.))
-                    .rounded(px(8.))
+                    .mx(px(4.))
+                    .rounded(px(6.))
                     .text_size(m.text_sm)
                     .text_color(if active { p.text } else { p.text_muted }.hsla())
                     .cursor_pointer()
@@ -672,28 +671,17 @@ impl Render for OutlinePanel {
             .bg(p.panel.hsla())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                div()
+                section_label("Outline", cx)
                     .flex_none()
-                    .px(px(14.))
-                    .pt(px(10.))
-                    .pb(px(6.))
-                    .text_size(m.text_label)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text_subtle.hsla())
-                    .child("OUTLINE"),
+                    .px(px(12.))
+                    .pt(px(8.))
+                    .pb(px(4.)),
             )
             .child(
-                div()
-                    .flex_none()
-                    .mx(px(10.))
+                field_frame(cx)
+                    .mx(px(8.))
                     .mb(px(6.))
-                    .px(px(8.))
-                    .py(px(3.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(p.border.hsla())
-                    .text_size(m.text_sm)
-                    .child(self.filter.clone()),
+                    .child(div().flex_1().min_w_0().child(self.filter.clone())),
             )
             .child(
                 div()

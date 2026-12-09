@@ -34,6 +34,9 @@ pub struct Textarea {
     context_menu_builder: Option<Rc<dyn Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu>>,
 
     paste_handler: Option<Rc<dyn Fn(&gpui::ClipboardItem, &mut Window, &mut App) -> bool>>,
+
+    /// Coqo patch (#1163): see [`Input::editor_padding`].
+    editor_padding: Option<gpui::Edges<gpui::Pixels>>,
 }
 
 impl Textarea {
@@ -83,6 +86,7 @@ impl Textarea {
             aria_label: None,
             context_menu_builder: None,
             paste_handler: None,
+            editor_padding: None,
             token_renderer: None,
             token_click_listener: None,
             token_hover_listener: None,
@@ -91,6 +95,13 @@ impl Textarea {
 
     pub fn h(mut self, height: impl Into<DefiniteLength>) -> Self {
         self.height = Some(height.into());
+        self
+    }
+
+    /// Coqo patch (#1163): pad the text by `padding` instead of the size's
+    /// own padding, so a framing view decides it.
+    pub fn editor_padding(mut self, padding: gpui::Edges<gpui::Pixels>) -> Self {
+        self.editor_padding = Some(padding);
         self
     }
 
@@ -203,6 +214,7 @@ impl Textarea {
             .tab_index(self.tab_index)
             .role(self.role)
             .with_size(self.size)
+            .when_some(self.editor_padding, |this, padding| this.editor_padding(padding))
             .when_some(self.height, |this, height| this.h(height))
             .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .when_some(self.aria_label, |this, label| this.aria_label(label))

@@ -252,9 +252,9 @@ impl BoltItem {
             .when_some(coqo_ui::popup::room(48., cx), |d, h| d.max_h(h))
             .test_support()
             .w(px(360.))
-            .rounded(m.radius_panel)
-            .p(px(16.))
-            .gap(px(12.))
+            .rounded(px(12.))
+            .p(px(12.))
+            .gap(px(10.))
             .text_size(m.text_md)
             .text_color(p.text.hsla())
             .on_mouse_down_out(move |_, _, cx| close.update(cx, |b, cx| b.close(cx)))
@@ -263,7 +263,7 @@ impl BoltItem {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(14.))
+                            .text_size(m.text_md)
                             .child("Language intelligence"),
                     )
                     .child(
@@ -285,7 +285,7 @@ impl BoltItem {
                     .test_support()
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
+                    .gap(px(4.))
                     .children(rows)
                     .when(empty, |d| {
                         d.child(
@@ -343,10 +343,12 @@ impl BoltItem {
                 let url = needs.url.clone();
                 raised(
                     div()
-                        .px(px(12.))
-                        .py(px(3.))
-                        .rounded(m.radius_control)
-                        .text_size(m.text_sm)
+                        .flex()
+                        .items_center()
+                        .h(m.control_height_sm)
+                        .px(px(8.))
+                        .rounded(px(7.))
+                        .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text.hsla()),
                     cx,
@@ -366,10 +368,12 @@ impl BoltItem {
                 let (ws, id) = (ws.clone(), lang.id.clone());
                 raised(
                     div()
-                        .px(px(12.))
-                        .py(px(3.))
-                        .rounded(m.radius_control)
-                        .text_size(m.text_sm)
+                        .flex()
+                        .items_center()
+                        .h(m.control_height_sm)
+                        .px(px(8.))
+                        .rounded(px(7.))
+                        .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text.hsla()),
                     cx,
@@ -407,10 +411,11 @@ impl BoltItem {
             .test_support()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .px(px(12.))
-            .py(px(8.))
-            .rounded(px(12.))
+            .gap(px(8.))
+            .min_h(px(32.))
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(px(9.))
             .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
             .bg(if running {
                 p.surface_selected
@@ -420,16 +425,16 @@ impl BoltItem {
             .hsla())
             .child(
                 div()
-                    .size(px(28.))
+                    .size(px(22.))
                     .flex_none()
-                    .rounded(px(8.))
+                    .rounded(px(6.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .bg(p.surface.mix(accent, 0.18).hsla())
                     .text_color(accent.hsla())
                     .font_weight(FontWeight::BOLD)
-                    .text_size(if letter.len() > 2 { px(10.) } else { px(12.) })
+                    .text_size(if letter.len() > 2 { px(9.5) } else { px(11.) })
                     .child(letter),
             )
             .child(
@@ -476,10 +481,12 @@ impl BoltItem {
                 d.child(
                     raised(
                         div()
-                            .px(px(10.))
-                            .py(px(3.))
-                            .rounded(m.radius_control)
-                            .text_size(m.text_sm)
+                            .flex()
+                            .items_center()
+                            .h(m.control_height_sm)
+                            .px(px(8.))
+                            .rounded(px(7.))
+                            .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text.hsla()),
                         cx,
@@ -626,8 +633,9 @@ fn language_glyph(lang: &LanguageInfo, p: &coqo_ui::Palette) -> (String, Rgb) {
     }
 }
 
-/// A switch (board 1): a 42 × 24 track in the bolt's colour, the knob dark
-/// and right, when on; muted, the knob left, when off.
+/// A switch (board 1): a 30 × 18 track in the bolt's colour, the knob dark
+/// and right, when on; muted, the knob left, when off. The clickable box is
+/// 22 px high, as the shared switch's.
 fn switch(
     id: SharedString,
     on: bool,
@@ -635,28 +643,35 @@ fn switch(
 ) -> coqo_ui::gpui::Stateful<coqo_ui::gpui::Div> {
     div()
         .id(id)
-        .relative()
-        .w(px(42.))
-        .h(px(24.))
+        .flex()
         .flex_none()
-        .rounded(px(12.))
+        .items_center()
+        .w(px(30.))
+        .h(px(22.))
         .cursor_pointer()
-        .bg(if on { p.bolt } else { p.border_strong }.hsla())
-        .shadow(vec![BoxShadow {
-            color: hsla(0., 0., 0., 0.3),
-            offset: point(px(0.), px(1.)),
-            blur_radius: px(2.),
-            spread_radius: px(0.),
-            inset: true,
-        }])
         .child(
             div()
-                .absolute()
-                .top(px(3.))
-                .when(on, |k| k.right(px(3.)))
-                .when(!on, |k| k.left(px(3.)))
-                .size(px(18.))
-                .rounded_full()
-                .bg(if on { p.ground } else { p.text_muted }.hsla()),
+                .relative()
+                .w(px(30.))
+                .h(px(18.))
+                .rounded(px(9.))
+                .bg(if on { p.bolt } else { p.border_strong }.hsla())
+                .shadow(vec![BoxShadow {
+                    color: hsla(0., 0., 0., 0.3),
+                    offset: point(px(0.), px(1.)),
+                    blur_radius: px(2.),
+                    spread_radius: px(0.),
+                    inset: true,
+                }])
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(2.))
+                        .when(on, |k| k.right(px(2.)))
+                        .when(!on, |k| k.left(px(2.)))
+                        .size(px(14.))
+                        .rounded_full()
+                        .bg(if on { p.ground } else { p.text_muted }.hsla()),
+                ),
         )
 }

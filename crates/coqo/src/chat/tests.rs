@@ -2753,8 +2753,8 @@ fn chat_screenshots() {
         ("composer-dark", Appearance::Dark, true),
         ("composer-light", Appearance::Light, true),
         ("setup-dark", Appearance::Dark, false),
-        ("settings-dark", Appearance::Dark, false),
-        ("settings-light", Appearance::Light, false),
+        ("chat-model-menu-dark", Appearance::Dark, false),
+        ("chat-model-menu-light", Appearance::Light, false),
         ("session-dark", Appearance::Dark, false),
         ("session-light", Appearance::Light, false),
         ("rename-tab-dark", Appearance::Dark, false),
@@ -2938,7 +2938,7 @@ fn chat_screenshots() {
                 config_options: screenshot_config_options(),
             });
         }
-        let settings = name.starts_with("settings");
+        let settings = name.starts_with("chat-model-menu");
         let session_menu = name.starts_with("session");
         let coverage = name.starts_with("coverage");
         let (ended, history) = (name == "ended-dark", name == "history-light");

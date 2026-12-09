@@ -319,11 +319,11 @@ impl GitChrome {
                     .test_support()
                     .flex()
                     .items_center()
-                    .gap(px(10.))
-                    .mx(px(6.))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(8.))
+                    .gap(px(8.))
+                    .h(px(26.))
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .rounded(px(6.))
                     .text_color(if enabled { p.text } else { p.text_subtle }.hsla())
                     .child(glyph(
                         "status-git-op-spinner",
@@ -369,7 +369,7 @@ impl GitChrome {
             .when_some(coqo_ui::popup::room(48., cx), |d, h| d.max_h(h))
             .test_support()
             .w(px(300.))
-            .py(px(6.))
+            .py(px(4.))
             .text_size(m.text_sm)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 if this.menu_open {
