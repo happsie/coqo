@@ -41,6 +41,7 @@ Coqo is an agent-first desktop editor written in Rust: a GPUI UI plus a backgrou
 - Branch: `issue-<n>-<short-slug>`, created from `main`.
 - Stay inside the issue's **Scope**. If you find extra work, **open a new issue** (use the task template, link it to the right epic and dependencies) instead of growing the PR.
 - Read the PLAN sections and any ADRs linked from the issue first. If the issue links a design board, match it.
+- **Any UI change follows [`docs/design/declutter.md`](docs/design/declutter.md)**: the compact layout rules, and its first rule, that no existing action, state or information is removed. If a change can't be made without dropping something, ask the maintainer.
 - **Design canvas (private):** https://claude.ai/artifact/8oQ9MtXi4nJNA51jW2oN2m. It stays private on purpose. Read it with the **Artifact tool** (`action: "read"`, that `url`, and `path` set to the board file), **not** with WebFetch or curl. Board files, matching the "Board" names in issues:
   - `project/Main.dc.html`: 1 · Workbench (rail, files, full-width chat tab, ⚡ bolt popover)
   - `project/AnchoredQuestion.dc.html`: 2 · Anchored question
