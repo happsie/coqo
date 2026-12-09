@@ -60,12 +60,13 @@ use coqo_ui::{
         Styled as _, Subscription, Task, UniformListScrollHandle, WeakEntity, Window,
         base::ObservedElement, div, px, uniform_list,
     },
+    resize::{Axis, edge},
     widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, raised, section_label},
 };
 
 pub use source::{DiffSource, SourceFile, Staging};
 
-use crate::{files::glyph, workspace::Workspaces};
+use crate::{files::glyph, resize::PanelSize, workspace::Workspaces};
 
 #[allow(unused_imports)]
 use coqo_ui::gpui; // The action derive spells its paths `gpui::…`.
@@ -295,8 +296,7 @@ pub struct DiffView {
     forced: HashSet<String>,
     file_scroll: UniformListScrollHandle,
     /// The files list's width, dragged by the handle beside it.
-    files_width: Pixels,
-    _save_files_width: Option<Task<()>>,
+    files_width: PanelSize,
     /// Whether the files list is folded away (#769).
     files_fold: SharedCollapse,
     selected: Option<String>,
@@ -378,7 +378,7 @@ impl DiffView {
         cx: &mut Context<Self>,
     ) -> Self {
         let workspaces = Workspaces::for_window(window, cx);
-        let (mode, viewed, files_width) = workspaces
+        let (mode, viewed) = workspaces
             .as_ref()
             .map(|w| {
                 let w = w.read(cx);
@@ -387,10 +387,9 @@ impl DiffView {
                         .and_then(|v| v.as_str())
                         .and_then(DiffMode::parse),
                     viewed::Viewed::from_value(w.state(&viewed::viewed_key(&source.identity()))),
-                    viewed::files_width(w.state(viewed::FILES_WIDTH_KEY)),
                 )
             })
-            .unwrap_or((None, viewed::Viewed::default(), viewed::FILES_WIDTH));
+            .unwrap_or((None, viewed::Viewed::default()));
         let viewer = DiffViewer::new(mode.unwrap_or_default(), cx);
         let mut subscriptions = vec![viewer.subscribe(cx, |this, event, cx| {
             if let DiffViewerEvent::SelectionChanged(range) = event {
@@ -421,8 +420,7 @@ impl DiffView {
             stale: HashSet::new(),
             forced: HashSet::new(),
             file_scroll: UniformListScrollHandle::new(),
-            files_width: px(files_width),
-            _save_files_width: None,
+            files_width: PanelSize::load(&viewed::FILES_WIDTH, window, cx),
             files_fold: SharedCollapse::default(),
             selected: select,
             shown: None,
@@ -980,30 +978,11 @@ impl DiffView {
     /// The files list's width on screen.
     #[cfg(test)]
     pub fn files_width(&self) -> Pixels {
-        self.files_width
+        self.files_width.get()
     }
 
     fn resize_files(&mut self, e: &DragMoveEvent<DraggedFilesEdge>, cx: &mut Context<Self>) {
-        // The row starts at the list; the handle's half is under the pointer.
-        let left = e.bounds.left() + px(5.);
-        let width = (e.event.position.x - left)
-            .clamp(px(viewed::FILES_WIDTH_MIN), px(viewed::FILES_WIDTH_MAX));
-        if width == self.files_width {
-            return;
-        }
-        self.files_width = width;
-        // Saved once the drag settles, not on every move.
-        self._save_files_width = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(300))
-                .await;
-            this.update(cx, |this, cx| {
-                let value = f64::from(this.files_width.as_f32()).into();
-                this.write_state(viewed::FILES_WIDTH_KEY, value, cx);
-            })
-            .ok();
-        }));
-        cx.notify();
+        self.files_width.drag_from_start(e, FILES_GRIP, cx);
     }
 
     pub fn toggle_mode(&mut self, cx: &mut Context<Self>) {
@@ -1608,8 +1587,8 @@ impl DiffView {
         div()
             .id("diff-files")
             .test_support()
-            .w(self.files_width)
-            .min_w(px(viewed::FILES_WIDTH_MIN))
+            .w(self.files_width.get())
+            .min_w(self.files_width.min())
             .flex_shrink_1()
             .flex()
             .flex_col()
@@ -2146,14 +2125,13 @@ impl Render for DiffView {
                                 .child(div().w(px(10.)).flex_none());
                         }
                         row.child(self.render_files(cx)).child(
-                            div()
-                                .id("diff-files-handle")
-                                .test_support()
-                                .w(px(10.))
-                                .h_full()
-                                .flex_none()
-                                .cursor_col_resize()
-                                .on_drag(DraggedFilesEdge, |_, _, _, cx| cx.new(|_| EmptyDrag)),
+                            edge(
+                                "diff-files-handle",
+                                Axis::Width,
+                                FILES_GRIP,
+                                DraggedFilesEdge,
+                            )
+                            .test_support(),
                         )
                     })
                     .child(self.render_main(window, cx)),
@@ -2164,18 +2142,12 @@ impl Render for DiffView {
 /// The files list folds on its own in a view narrower than this (#769).
 const FILES_FOLD_BELOW: Pixels = px(760.);
 
+/// The width of the files list's resize handle.
+const FILES_GRIP: Pixels = px(10.);
+
 /// The drag payload of the files list's resize handle.
 #[derive(Clone, Copy, Debug)]
 struct DraggedFilesEdge;
-
-/// What a drag shows under the pointer: nothing.
-struct EmptyDrag;
-
-impl Render for EmptyDrag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
-}
 
 impl coqo_ui::gpui::Focusable for DiffView {
     fn focus_handle(&self, _: &App) -> FocusHandle {

@@ -29,6 +29,7 @@ mod pr_view;
 mod problems;
 mod providers;
 mod questions;
+mod resize;
 mod resume;
 mod search;
 mod settings;

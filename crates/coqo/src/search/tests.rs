@@ -419,6 +419,7 @@ fn search_screenshots() {
                 width: 320.,
                 pane: Some(PANE.into()),
                 collapsed: None,
+                chats_height: None,
             };
             let store = Rc::new(MemoryLayoutStore::default());
             store.save(DEFAULT_WORKSPACE, &layout).unwrap();

@@ -47,6 +47,10 @@ pub struct SidebarLayout {
     /// leaves it to the window's width (#769).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collapsed: Option<bool>,
+    /// The height the user dragged the Chats section to; `None` lets it take
+    /// what its rows need.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chats_height: Option<f32>,
 }
 
 /// Waits for saves still in flight; see [`LayoutStore::flush`].
@@ -200,6 +204,7 @@ mod tests {
                 width: 300.,
                 pane: Some("files".into()),
                 collapsed: None,
+                chats_height: None,
             },
             dock: tree.root().clone(),
         }

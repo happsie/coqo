@@ -59,6 +59,7 @@ use coqo_ui::{
         div, list, prelude::FluentBuilder as _, pulsating_between, px, relative,
     },
     input::{PromptInput, PromptInputEvent},
+    resize::{Axis, edge},
     serde_json::{Value, json},
     text::markdown,
     widgets::{Icon, TestSupportExt as _, icon, primary, raised, section_label, tooltip},
@@ -75,6 +76,7 @@ use super::{
 };
 use crate::activity::AgentActivity;
 use crate::daemon::{Daemon, DaemonError, DaemonEvent};
+use crate::resize::PanelSize;
 use crate::resume::{Failed, Resumable, Stage, Update};
 
 /// A provider's setup action in the agent dropdown.
@@ -109,8 +111,7 @@ pub struct ChatTab {
     /// Acceptance criteria the user unfolded, by id.
     criteria_open: HashSet<String>,
     /// The session panel's width; the user drags its left edge.
-    panel_width: coqo_ui::gpui::Pixels,
-    _save_panel_width: Option<Task<()>>,
+    panel_width: PanelSize,
     /// The last failed request, shown above the composer.
     error: Option<String>,
     /// A sign-in button for `error`, when it is a provider's "needs you to
@@ -264,8 +265,7 @@ impl ChatTab {
             composer,
             expanded: HashSet::new(),
             criteria_open: HashSet::new(),
-            panel_width: Self::stored_panel_width(window, cx),
-            _save_panel_width: None,
+            panel_width: PanelSize::load(&resize::PANEL_WIDTH, window, cx),
             error: None,
             error_sign_in: None,
             setup: HashMap::new(),
@@ -1956,23 +1956,22 @@ impl ChatTab {
         div()
             .relative()
             .flex_shrink(1.)
-            .w(self.panel_width)
+            .w(self.panel_width.get())
             .min_w_0()
             .min_h_0()
             .child(scroller)
             .child(
-                div()
-                    .id("chat-panel-handle")
-                    .test_support()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(-3.))
-                    .w(px(6.))
-                    .cursor_col_resize()
-                    .on_drag(resize::DraggedPanelEdge, |_, _, _, cx| {
-                        cx.new(|_| resize::EmptyDrag)
-                    }),
+                edge(
+                    "chat-panel-handle",
+                    Axis::Width,
+                    px(6.),
+                    resize::DraggedPanelEdge,
+                )
+                .test_support()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(-3.)),
             )
             .into_any_element()
     }
@@ -2225,9 +2224,7 @@ impl Render for ChatTab {
             )
             .on_file_drop_exit(cx.listener(|this, _, _, cx| this.drag_files_gone(cx)))
             .on_drag_move(cx.listener(
-                |this, e: &DragMoveEvent<resize::DraggedPanelEdge>, window, cx| {
-                    this.resize_panel(e, window, cx)
-                },
+                |this, e: &DragMoveEvent<resize::DraggedPanelEdge>, _, cx| this.resize_panel(e, cx),
             ))
             // A row from the file tree is mentioned (#748).
             .on_drop(cx.listener(

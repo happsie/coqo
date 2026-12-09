@@ -33,11 +33,12 @@ use coqo_ui::{
     diff::{LineRef, Side},
     dock::{AnyTab, TabItem},
     gpui::{
-        AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight,
-        InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
-        Size, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-        prelude::FluentBuilder as _, px,
+        AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, FocusHandle,
+        Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+        Pixels, Render, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
+        Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
     },
+    resize::{Axis, edge},
     serde_json::{Value, json},
     text::markdown,
     widgets::{Icon, TestSupportExt as _, icon, raised, section_label},
@@ -54,8 +55,24 @@ use crate::{
     diff::DiffView,
     files::editor::{FileEditor, STEP_MARKER_BASE, StepMark, StepMarkerClicked},
     questions,
+    resize::{PanelSize, Spec},
     workspace::Workspaces,
 };
+
+/// The steps column's width: kept in the workspace state, 160 to 560, 320 by
+/// default.
+pub const NAV_WIDTH: Spec = Spec {
+    key: "ui.walkthrough.nav_width",
+    default: 320.,
+    min: 160.,
+    max: 560.,
+};
+
+/// The width of the steps column's resize handle, and its drag payload.
+const NAV_GRIP: Pixels = px(10.);
+
+#[derive(Clone, Copy, Debug)]
+struct DraggedNavEdge;
 
 /// The tab kind. Persisted: never change it.
 pub const KIND: &str = "walkthrough";
@@ -160,6 +177,7 @@ pub struct WalkthroughPlayer {
     header_fold: SharedCollapse,
     /// Whether the step list is folded away (#769).
     nav_fold: SharedCollapse,
+    nav_width: PanelSize,
     _attaching: Option<Task<()>>,
     /// The questions in flight, by step id: asking on another step must not
     /// drop one that is still on its way.
@@ -235,6 +253,7 @@ impl WalkthroughPlayer {
             attach_dismissed: false,
             header_fold: SharedCollapse::default(),
             nav_fold: SharedCollapse::default(),
+            nav_width: PanelSize::load(&NAV_WIDTH, window, cx),
             criteria_open: false,
             attaching: false,
             _attaching: None,
@@ -945,6 +964,12 @@ impl WalkthroughPlayer {
             prompt: coverage::explain_prompt(&w.title, &w.id, c),
         };
         window.dispatch_action(Box::new(action), cx);
+    }
+
+    /// The steps column's width on screen, for tests.
+    #[cfg(test)]
+    pub fn nav_width(&self) -> Pixels {
+        self.nav_width.get()
     }
 
     /// Open the current anchor in a file tab of its own.
@@ -1690,11 +1715,11 @@ impl WalkthroughPlayer {
         div()
             .id("walkthrough-nav")
             .test_support()
-            // 320 px, giving way in a narrow tab so the code keeps some
-            // width.
+            // Dragged to its width, giving way in a narrow tab so the code
+            // keeps some width.
             .flex_shrink_1()
-            .min_w(px(160.))
-            .w(px(320.))
+            .min_w(self.nav_width.min())
+            .w(self.nav_width.get())
             .min_h_0()
             // In a short window the steps and the criteria stack at their
             // own height and the column scrolls, instead of the criteria
@@ -1996,8 +2021,24 @@ impl Render for WalkthroughPlayer {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .gap(px(10.))
+                    .on_drag_move(
+                        cx.listener(|this, e: &DragMoveEvent<DraggedNavEdge>, _, cx| {
+                            this.nav_width.drag_from_start(e, NAV_GRIP, cx);
+                        }),
+                    )
                     .child(self.render_steps(&w, cx))
+                    .child(if self.nav_fold.get().collapsed() {
+                        div().w(NAV_GRIP).flex_none().into_any_element()
+                    } else {
+                        edge(
+                            "walkthrough-nav-handle",
+                            Axis::Width,
+                            NAV_GRIP,
+                            DraggedNavEdge,
+                        )
+                        .test_support()
+                        .into_any_element()
+                    })
                     .child(self.render_main(&w, cx)),
             )
     }

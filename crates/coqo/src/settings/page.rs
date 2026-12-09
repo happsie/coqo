@@ -36,19 +36,24 @@ use coqo_ui::{
     ActiveTokens as _,
     dock::{AnyTab, TabItem, register_tab_kind},
     gpui::{
-        AnyElement, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
-        FontWeight, Global, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-        SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
-        Window, deferred, div, prelude::FluentBuilder as _, px,
+        AnyElement, AnyView, App, AppContext as _, Context, DragMoveEvent, Entity, FocusHandle,
+        Focusable as _, FontWeight, Global, InteractiveElement as _, IntoElement,
+        ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
+        Styled as _, Subscription, Task, WeakEntity, Window, deferred, div,
+        prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
     popup::popup,
+    resize::{Axis, edge},
     widgets::{Icon, TestSupportExt as _, panel, raised, tooltip},
 };
 use serde_json::Value;
 
 use super::{Settings, fonts, get, set};
-use crate::workspace::Workspaces;
+use crate::{
+    resize::{PanelSize, Spec},
+    workspace::Workspaces,
+};
 
 #[allow(unused_imports)]
 use coqo_ui::gpui; // The action derive spells its paths `gpui::…`.
@@ -258,8 +263,24 @@ pub enum Scope {
 }
 
 /// The Settings tab. See the module docs.
+/// The section list's width: kept in the workspace state, 160 to 420, 240 by
+/// default.
+pub const NAV_WIDTH: Spec = Spec {
+    key: "ui.settings.nav_width",
+    default: 240.,
+    min: 160.,
+    max: 420.,
+};
+
+/// The width of the section list's resize handle, and its drag payload.
+const NAV_GRIP: Pixels = px(10.);
+
+#[derive(Clone, Copy, Debug)]
+struct DraggedNavEdge;
+
 pub struct SettingsPage {
     focus: FocusHandle,
+    nav_width: PanelSize,
     selected: Option<SharedString>,
     scope: Scope,
     workspaces: Option<Entity<Workspaces>>,
@@ -342,6 +363,7 @@ impl SettingsPage {
         subscriptions.push(cx.on_release(|this, cx| flush(std::mem::take(&mut this.typing), cx)));
         Self {
             focus: cx.focus_handle(),
+            nav_width: PanelSize::load(&NAV_WIDTH, window, cx),
             selected: None,
             scope: Scope::User,
             workspaces,
@@ -794,7 +816,7 @@ impl SettingsPage {
                 .on_click(cx.listener(move |this, _, _, cx| this.select(id.clone(), cx)))
         });
         panel(p.panel, cx)
-            .w(px(240.))
+            .w(self.nav_width.get())
             .flex_none()
             .h_full()
             .px(px(10.))
@@ -1437,24 +1459,36 @@ impl Render for SettingsPage {
             .test_support()
             .track_focus(&self.focus)
             .size_full()
-            .flex()
-            .gap(px(10.))
             .p(px(10.))
             .bg(p.ground.hsla())
             .text_color(p.text.hsla())
             .text_size(cx.tokens().metrics.text_md)
-            .child(nav)
             .child(
                 div()
-                    .id("settings-main")
-                    .flex_1()
-                    .min_w(px(0.))
-                    .h_full()
-                    .overflow_y_scroll()
+                    .size_full()
                     .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .children(main),
+                    .on_drag_move(
+                        cx.listener(|this, e: &DragMoveEvent<DraggedNavEdge>, _, cx| {
+                            this.nav_width.drag_from_start(e, NAV_GRIP, cx);
+                        }),
+                    )
+                    .child(nav)
+                    .child(
+                        edge("settings-nav-handle", Axis::Width, NAV_GRIP, DraggedNavEdge)
+                            .test_support(),
+                    )
+                    .child(
+                        div()
+                            .id("settings-main")
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.))
+                            .children(main),
+                    ),
             )
     }
 }

@@ -47,12 +47,13 @@ use coqo_ui::{
     dock::{AnyTab, TabItem},
     editor::CodeEditor,
     gpui::{
-        AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight,
-        Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-        ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-        Task, Window, div, prelude::FluentBuilder as _, px,
+        AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, FocusHandle,
+        Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+        Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+        Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
+    resize::{Axis, edge},
     serde_json::{Value, json},
     widgets::{Icon, TestSupportExt as _, icon, popover, primary, raised, section_label},
 };
@@ -67,7 +68,23 @@ use crate::{
     diff::{DiffView, DiffViewEvent},
     files::glyph,
     questions::WorkspaceQuestions,
+    resize::{PanelSize, Spec},
 };
+
+/// The side panel's width: kept in the workspace state, 160 to 560, 280 by
+/// default.
+pub const SIDE_WIDTH: Spec = Spec {
+    key: "ui.skeleton.side_width",
+    default: 280.,
+    min: 160.,
+    max: 560.,
+};
+
+/// The width of the side panel's resize handle, and its drag payload.
+const SIDE_GRIP: Pixels = px(8.);
+
+#[derive(Clone, Copy, Debug)]
+struct DraggedSideEdge;
 
 mod asked;
 mod card;
@@ -199,6 +216,7 @@ pub struct SkeletonReview {
     side_scroll: ScrollHandle,
     /// Whether the side panel is folded away (#871).
     side_fold: SharedCollapse,
+    side_width: PanelSize,
     /// Time on screen, by probe key.
     seen_time: HashMap<String, Duration>,
     /// Elements reported seen (and maybe not yet in the daemon's copy).
@@ -286,6 +304,7 @@ impl SkeletonReview {
             busy: None,
             side_scroll: ScrollHandle::new(),
             side_fold: SharedCollapse::default(),
+            side_width: PanelSize::load(&SIDE_WIDTH, window, cx),
             seen_time: HashMap::new(),
             reported: HashSet::new(),
             unmarked: HashSet::new(),
@@ -2125,6 +2144,12 @@ impl SkeletonReview {
     /// Beside the code: the intent, the decisions, the agent's open
     /// questions, and an older revision's steps.
     /// Fold or unfold the side panel, as the user asked.
+    /// The side panel's width on screen, for tests.
+    #[cfg(test)]
+    pub fn side_width(&self) -> Pixels {
+        self.side_width.get()
+    }
+
     fn set_side_folded(&mut self, folded: bool, cx: &mut Context<Self>) {
         let mut c = self.side_fold.get();
         c.set(folded);
@@ -2246,8 +2271,8 @@ impl SkeletonReview {
             .track_scroll(&self.side_scroll)
             .overflow_y_scroll()
             .flex_shrink_1()
-            .min_w(px(160.))
-            .w(px(280.))
+            .min_w(self.side_width.min())
+            .w(self.side_width.get())
             .h_full()
             .p(px(12.))
             .rounded(px(14.))
@@ -2721,17 +2746,34 @@ impl Render for SkeletonReview {
                 .into_any_element()
         };
         let footer = self.render_footer(&s, cx);
+        let folded = self.side_fold.get().collapsed();
         root.child(header)
             .children(banners)
             .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .gap(px(2.))
-                    .px(px(12.))
-                    .child(side)
-                    .child(main),
+                div().flex_1().min_h_0().px(px(12.)).child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .on_drag_move(cx.listener(
+                            |this, e: &DragMoveEvent<DraggedSideEdge>, _, cx| {
+                                this.side_width.drag_from_start(e, SIDE_GRIP, cx);
+                            },
+                        ))
+                        .child(side)
+                        .child(if folded {
+                            div().w(px(2.)).flex_none().into_any_element()
+                        } else {
+                            edge(
+                                "skeleton-side-handle",
+                                Axis::Width,
+                                SIDE_GRIP,
+                                DraggedSideEdge,
+                            )
+                            .test_support()
+                            .into_any_element()
+                        })
+                        .child(main),
+                ),
             )
             .child(footer)
     }
