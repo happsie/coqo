@@ -142,11 +142,23 @@ impl Ui {
                 });
                 ui.cx.run_until_parked();
             };
+            // In the list whole, so its centre (where the click lands) is
+            // not clipped by the list's edge.
+            let inside = |ui: &mut Self| {
+                let (entry, list) = (name(id), name("settings-nav-list"));
+                ui.frame(|window, _| {
+                    let Some(entry) = window.try_find(entry).filter(|e| e.visible()) else {
+                        return false;
+                    };
+                    let (entry, list) = (entry.bounds(), window.find(list).bounds());
+                    entry.top() >= list.top() && entry.bottom() <= list.bottom()
+                })
+            };
             scroll(self, 100_000.);
-            if !self.visible(id) {
+            if !inside(self) {
                 scroll(self, -100_000.);
                 for _ in 0..30 {
-                    if self.visible(id) {
+                    if inside(self) {
                         break;
                     }
                     scroll(self, -120.);

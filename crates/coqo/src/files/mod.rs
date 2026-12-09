@@ -146,7 +146,8 @@ pub fn init(cx: &mut App) {
         cx,
         SidebarPane::new("files", "Files", 0, |dock, window, cx| {
             cx.new(|cx| tree::FileTree::new(dock, window, cx)).into()
-        }),
+        })
+        .with_icon(coqo_ui::widgets::Icon::Folder),
     );
 }
 

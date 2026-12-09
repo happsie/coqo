@@ -13,12 +13,12 @@ use std::rc::Rc;
 
 use gpui_kit::{AnyElement, AnyView, App, Global, SharedString, WeakEntity, Window};
 
-use crate::dock::Dock;
+use crate::{dock::Dock, widgets::Icon};
 
 /// A place in the top bar or status bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Slot {
-    /// Top bar, after the workspace name.
+    /// Top bar, left of the command search.
     TopBarStart,
     /// Top bar, right-aligned (the bolt, the daemon pill).
     TopBarEnd,
@@ -108,14 +108,15 @@ impl Slots {
 /// Builds a sidebar pane's view for a window, given that window's dock.
 pub type PaneBuilder = Rc<dyn Fn(WeakEntity<Dock>, &mut Window, &mut App) -> AnyView>;
 
-/// Renders a sidebar tab's badge, right after its title ("Git 5"); the badge
+/// Renders a sidebar tab's badge, right after its icon or title; the badge
 /// brings its own leading space. It runs each time the shell renders; return
 /// a view's element (an [`AnyView`] kept per window) for a badge that
 /// updates on its own. `None` shows no badge.
 pub type BadgeFn = Rc<dyn Fn(&mut Window, &mut App) -> Option<AnyElement>>;
 
-/// A pane of the sidebar panel, shown under its title in the sidebar's tab
-/// strip ("Files", "Git", …).
+/// A pane of the sidebar panel, shown in the sidebar's tab strip as its
+/// icon (the title in the tab's tooltip), or as its title when it has no
+/// icon ("Files", "Git", …).
 #[derive(Clone)]
 pub struct SidebarPane {
     pub id: SharedString,
@@ -131,6 +132,9 @@ pub struct SidebarPane {
     /// Contributed by a mod. When the sidebar's tab strip runs out of room,
     /// these move into the "More" list before Coqo's own panes do.
     pub from_mod: bool,
+    /// The tab's icon. `None` (the default, and every mod's pane) shows the
+    /// title instead.
+    pub icon: Option<Icon>,
 }
 
 impl SidebarPane {
@@ -147,7 +151,16 @@ impl SidebarPane {
             build: Rc::new(build),
             badge: None,
             from_mod: false,
+            icon: None,
         }
+    }
+
+    /// Show `icon` on the pane's tab in place of its title, which moves to
+    /// the tab's tooltip (see [`SidebarPane::icon`]).
+    #[must_use]
+    pub fn with_icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     /// Mark the pane as a mod's (see [`SidebarPane::from_mod`]).
@@ -189,6 +202,7 @@ impl std::fmt::Debug for SidebarPane {
             .field("title", &self.title)
             .field("order", &self.order)
             .field("badge", &self.badge.is_some())
+            .field("icon", &self.icon)
             .finish_non_exhaustive()
     }
 }

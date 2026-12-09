@@ -165,8 +165,14 @@ impl Render for StatusItem {
                     .update(cx, |_, window, cx| open_tab(&ws, window, cx))
                     .ok();
             })
+            // Short (#1164): the dot and the count, the dot alone for none;
+            // the words in the tooltip.
+            .tooltip({
+                let label = SharedString::from(counts.label());
+                move |_, cx| coqo_ui::widgets::tooltip(label.clone(), cx)
+            })
             .child(status_dot(colour, false))
-            .child(SharedString::from(counts.label()))
+            .when(counts.total() > 0, |d| d.child(counts.total().to_string()))
     }
 }
 

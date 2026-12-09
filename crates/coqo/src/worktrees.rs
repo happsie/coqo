@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The worktree switcher (#92, ADR 0028), at the top of the sidebar under
-//! the project's name.
+//! The worktree switcher (#92, ADR 0028), the first row of the sidebar: one
+//! button with the project's name and the window's branch.
 //!
 //! Each worktree of a repository is its own workspace (files, chats,
 //! terminals, git state), and the rail shows the repository once. The
@@ -901,7 +901,7 @@ impl Render for WorktreeSwitcher {
             return render_home_header(&p, &m).into_any_element();
         }
         let Some(project) = current.project.clone() else {
-            return div().into_any_element();
+            return render_folder_header(&current, &p, &m).into_any_element();
         };
         let root = current
             .roots
@@ -922,13 +922,22 @@ impl Render for WorktreeSwitcher {
             Some(b) => (b, Some(folder)),
             None => (folder, None),
         };
+        // Everything the row may cut short, whole.
+        let tip: SharedString = match &detail {
+            Some(d) => format!("{} · {label} · {d}\nSwitch worktree", project.name),
+            None => format!("{} · {label}\nSwitch worktree", project.name),
+        }
+        .into();
+        // One row: the project's name, then the window's branch (and its
+        // folder when that says something else), then the chevron.
         let button = raised(
             div()
+                .h(HEADER_ROW)
+                .w_full()
                 .flex()
                 .items_center()
                 .gap_2()
                 .px(px(10.))
-                .py(px(5.))
                 .rounded(m.radius_control)
                 .text_size(m.text_sm),
             cx,
@@ -936,6 +945,7 @@ impl Render for WorktreeSwitcher {
         .id("worktree-switcher")
         .test_support()
         .cursor_pointer()
+        .tooltip(move |_, cx| tooltip(tip.clone(), cx))
         .child(icon(Icon::GitBranch, px(13.), p.text_muted.hsla()))
         .child(
             div()
@@ -947,18 +957,28 @@ impl Render for WorktreeSwitcher {
                 .whitespace_nowrap()
                 .child(
                     div()
-                        .id("worktree-branch")
+                        .id("workspace-name")
                         .test_support()
-                        .min_w_0()
+                        .min_w(px(24.))
                         .text_ellipsis()
                         .overflow_hidden()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text.hsla())
+                        .child(project.name.clone()),
+                )
+                .child(
+                    div()
+                        .id("worktree-branch")
+                        .test_support()
+                        .min_w(px(24.))
+                        .text_ellipsis()
+                        .overflow_hidden()
+                        .text_color(p.text_muted.hsla())
                         .child(label),
                 )
                 .children(detail.map(|d| {
                     div()
-                        .flex_none()
+                        .min_w_0()
                         .max_w(px(120.))
                         .text_ellipsis()
                         .overflow_hidden()
@@ -968,52 +988,81 @@ impl Render for WorktreeSwitcher {
         )
         .child(icon(Icon::ChevronDown, px(12.), p.text_muted.hsla()))
         .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)));
-        let mut slot = div().relative().child(button);
+        let mut slot = div().relative().w_full().child(button);
         if self.open {
             // What the card spends on rows: the window less the card's header,
             // footer, form or removal card and the top bar above it.
             let rows = (window.viewport_size().height - px(260.)).clamp(px(96.), px(360.));
             slot = slot.child(self.render_list(&root, rows, cx));
         }
-        div()
-            .id("worktree-header")
-            .test_support()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .px(m.gap)
-            .pt(m.gap)
-            .child(
-                div()
-                    .px(px(4.))
-                    // Room for the sidebar's close button in the corner.
-                    .pr(px(28.))
-                    .text_size(m.text_label)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text_subtle.hsla())
-                    .truncate()
-                    .child(project.name.to_uppercase()),
-            )
+        header_row("worktree-header", &m)
             .child(slot)
+            .test_support()
             .into_any_element()
     }
+}
+
+/// The height of the sidebar header's one row (the switcher, Home or a
+/// folder's name); the shell centres its close button on it.
+pub const HEADER_ROW: Pixels = px(28.);
+
+/// The sidebar header's row, under the sidebar's padding, with room at its
+/// end for the sidebar's close button.
+fn header_row(
+    id: &'static str,
+    m: &coqo_ui::theme::Metrics,
+) -> coqo_ui::gpui::Stateful<coqo_ui::gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .px(m.gap)
+        .pt(m.gap)
+        // Room for the sidebar's close button in the corner.
+        .pr(px(34.))
+}
+
+/// The header of a folder in no repository: its name, as the top bar
+/// used to show it (it has no worktrees to switch).
+fn render_folder_header(
+    current: &WorkspaceInfo,
+    p: &coqo_ui::Palette,
+    m: &coqo_ui::theme::Metrics,
+) -> impl IntoElement {
+    let name: SharedString = current.name.clone().into();
+    header_row("folder-header", m)
+        .child(
+            div()
+                .id("workspace-name")
+                .test_support()
+                .h(HEADER_ROW)
+                .px(px(4.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(m.text_sm)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.text.hsla())
+                .tooltip({
+                    let name = name.clone();
+                    move |_, cx| tooltip(name.clone(), cx)
+                })
+                .min_w_0()
+                .child(icon(Icon::Folder, px(14.), p.text_muted.hsla()))
+                .child(div().min_w_0().truncate().child(name)),
+        )
+        .test_support()
 }
 
 /// The header of the Home window's sidebar: **Home** with a house glyph, in
 /// the place of a project's name and worktree switcher (Home has no
 /// worktrees; `design/home.md`).
 fn render_home_header(p: &coqo_ui::Palette, m: &coqo_ui::theme::Metrics) -> impl IntoElement {
-    div()
-        .id("home-header")
-        .test_support()
-        .flex()
+    header_row("home-header", m)
+        .flex_row()
         .items_center()
         .gap_2()
-        .px(m.gap)
-        .pt(m.gap)
-        .pb(px(2.))
-        // Room for the sidebar's close button in the corner.
-        .pr(px(34.))
+        .h(m.gap + HEADER_ROW)
         .child(
             div()
                 .px(px(4.))
@@ -1026,6 +1075,7 @@ fn render_home_header(p: &coqo_ui::Palette, m: &coqo_ui::theme::Metrics) -> impl
                 .child(icon(Icon::Home, px(14.), p.text_muted.hsla()))
                 .child("Home"),
         )
+        .test_support()
 }
 
 impl WorktreeSwitcher {
@@ -1134,9 +1184,15 @@ impl WorktreeSwitcher {
                     .on_click(cx.listener(|this, _, window, cx| this.start_new(window, cx))),
             ),
         };
-        deferred(div().absolute().left(px(0.)).top(px(36.)).child(card))
-            .with_priority(3)
-            .into_any_element()
+        deferred(
+            div()
+                .absolute()
+                .left(px(0.))
+                .top(HEADER_ROW + px(4.))
+                .child(card),
+        )
+        .with_priority(3)
+        .into_any_element()
     }
 
     fn render_row(

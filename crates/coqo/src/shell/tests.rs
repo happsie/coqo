@@ -583,18 +583,94 @@ fn mods_fill_the_status_bar_and_top_bar_slots() {
     });
 }
 
+/// The slim top bar (#1164): 32 px, the search, the bolt and the `coqod`
+/// control inside it, and a window with no workspace says so there, left of
+/// the search, in both themes.
 #[test]
-fn the_coqo_mark_sits_left_of_the_project_name_in_both_themes() {
+fn the_slim_top_bar_holds_its_controls_and_says_when_no_workspace_is_open() {
     for appearance in [Appearance::Light, Appearance::Dark] {
         let mut h = open(appearance);
         h.frame(|window, _| {
-            let mark = window.find("top-bar-mark").bounds();
             let top = window.find("top-bar").bounds();
-            assert!(top.contains(&mark.center()));
-            assert!(mark.size.width > px(0.) && mark.size.height <= top.size.height);
-            assert!(mark.right() <= window.find("workspace-name").bounds().left());
+            assert_eq!(top.size.height, px(32.));
+            for id in ["command-search", "bolt", "daemon-status"] {
+                let b = window.find(id).bounds();
+                assert!(
+                    b.top() >= top.top() && b.bottom() <= top.bottom(),
+                    "{id} {b:?} leaves the top bar {top:?}"
+                );
+            }
+            let name = window.find("workspace-name");
+            assert!(name.visible());
+            assert!(top.contains(&name.bounds().center()));
+            assert!(name.bounds().right() <= window.find("command-search").bounds().left());
+            assert!(window.try_find("top-bar-mark").is_none());
         });
     }
+}
+
+/// Pane tabs are icons (#1164): narrower than their titles, the title in
+/// the tooltip; a mod's pane, with no icon, keeps its title.
+#[test]
+fn pane_tabs_are_icons_and_a_pane_without_one_keeps_its_title() {
+    let mut h = open(Appearance::Dark);
+    register_long_panes(&mut h, &[("mod:a:recent", "Recent things")]);
+    // Wide enough for the mod's tab too (at the default it waits in More).
+    let from = h.bounds("sidebar-handle").center();
+    h.drag(from, point(from.x + px(120.), from.y));
+    let sidebar = h.bounds("sidebar");
+    let mut right = sidebar.left();
+    for id in ["files", "search", "questions", "git"] {
+        let tab = h.bounds(format!("sidebar-{id}"));
+        assert!(tab.size.width <= px(40.), "{id} is an icon: {tab:?}");
+        assert!(tab.left() >= right, "{id} overlaps its neighbour");
+        right = tab.right();
+    }
+    let titled = h.bounds("sidebar-mod:a:recent");
+    assert!(
+        titled.size.width > px(60.),
+        "the mod's pane shows its title"
+    );
+    assert!(titled.right() <= sidebar.right());
+    h.frame(|window, cx| window.hover("sidebar-git", cx));
+    h.cx.executor().advance_clock(Duration::from_secs(1));
+    h.cx.run_until_parked();
+    h.frame(|window, _| {
+        assert_eq!(
+            window.find("tooltip").label(),
+            Some("Git"),
+            "the title is in the tooltip"
+        );
+    });
+}
+
+/// At 900x600 with the sidebar opened by hand, the frame's rows stay
+/// inside the window and apart.
+#[test]
+fn the_frame_fits_a_small_window() {
+    let mut h = open(Appearance::Dark);
+    h.cx.simulate_window_resize(h.window, size(px(900.), px(600.)));
+    h.frame(|window, cx| window.click("rail-sidebar", cx));
+    h.frame(|window, _| {
+        let view = window.viewport_size();
+        let top = window.find("top-bar").bounds();
+        let sidebar = window.find("sidebar").bounds();
+        let status = window.find("status-bar").bounds();
+        for (id, b) in [
+            ("top-bar", top),
+            ("sidebar", sidebar),
+            ("status-bar", status),
+        ] {
+            assert!(
+                b.right() <= view.width && b.bottom() <= view.height,
+                "{id} {b:?} leaves the window"
+            );
+        }
+        assert!(top.bottom() <= sidebar.top());
+        assert!(sidebar.bottom() <= status.top());
+        let close = window.find("sidebar-close").bounds();
+        assert!(sidebar.contains(&close.center()));
+    });
 }
 
 /// A sidebar pane that opens a note tab, as the file tree will open files.
@@ -672,9 +748,11 @@ fn the_sidebar_opens_wide_enough_for_all_its_tabs() {
     });
     h.frame(|_, _| ());
     let wide = h.bounds("sidebar").size.width;
-    // The panes of the window already need more than 250 px; it grows to
-    // 340 px at most, and the extra tabs wait in More past it.
-    assert!(default > px(250.), "{default:?} fits the panes' tabs");
+    // Coqo's own panes are icons (#1164) and fit the default 250 px; the
+    // long titled ones need more, so it grows, to 340 px at most, and the
+    // extra tabs wait in More past it.
+    assert_eq!(default, px(250.), "the icon tabs fit the default");
+    assert!(wide > default, "{wide:?}: it grows for the titled tabs");
     assert_eq!(wide, px(340.).min(wide.max(default)));
     assert!(wide <= px(340.), "the default grows to 340 px at most");
     let sidebar = h.bounds("sidebar");
