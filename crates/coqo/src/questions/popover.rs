@@ -501,7 +501,8 @@ impl QuestionPopover {
         col.into_any_element()
     }
 
-    fn render_header(&self, q: &Question, cx: &App) -> AnyElement {
+    fn render_header(&self, q: &Question, cx: &mut Context<Self>) -> AnyElement {
+        let links = self.render_links(q, cx);
         let t = cx.tokens();
         let (p, m) = (&t.palette, &t.metrics);
         let store = self.store.read(cx);
@@ -518,9 +519,9 @@ impl QuestionPopover {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(10.))
-            .px(px(18.))
-            .pt(px(16.))
+            .gap(px(8.))
+            .px(px(14.))
+            .pt(px(10.))
             .child(
                 div()
                     .id("question-kind")
@@ -541,6 +542,7 @@ impl QuestionPopover {
                     .child(meta),
             )
             .child(div().flex_1());
+        row = row.children(links);
         if q.waiting {
             row = row.child(
                 div()
@@ -582,8 +584,8 @@ impl QuestionPopover {
         div()
             .id("question-body")
             .test_support()
-            .px(px(18.))
-            .pt(px(10.))
+            .px(px(14.))
+            .pt(px(6.))
             .flex()
             .flex_col()
             .gap(px(6.))
@@ -741,44 +743,57 @@ impl QuestionPopover {
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         match q.kind {
             QuestionKind::Decision => {
-                let mut list = div().px(px(18.)).pt(px(14.)).flex().flex_col().gap(px(8.));
+                let mut list = div().px(px(14.)).pt(px(8.)).flex().flex_col().gap(px(4.));
                 for (ix, option) in q.options.iter().enumerate() {
                     let selected = self.selected.as_deref() == Some(option.id.as_str());
                     let letter = char::from(b'A' + (ix % 26) as u8).to_string();
                     let id = option.id.clone();
+                    let full = match &option.description {
+                        Some(d) => format!("{}: {d}", option.label),
+                        None => option.label.clone(),
+                    };
                     let button = raised(div(), cx)
                         .id(("question-option", ix))
                         .test_support()
                         .flex()
-                        .items_start()
-                        .gap(px(12.))
-                        .px(px(14.))
-                        .py(px(11.))
-                        .rounded(px(12.))
+                        .items_center()
+                        .gap(px(10.))
+                        .px(px(10.))
+                        .py(px(5.))
+                        .rounded(px(10.))
                         .cursor_pointer()
                         .when(selected, |d| d.border_color(p.sand.hsla()))
+                        .tooltip(move |_, cx| coqo_ui::widgets::tooltip(full.clone(), cx))
                         .child(
                             div()
+                                .flex_none()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(p.sand.hsla())
                                 .child(letter),
                         )
                         .child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
                                 .child(
                                     div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(option.label.clone()),
-                                )
-                                .children(option.description.clone().map(|d| {
-                                    div()
-                                        .text_size(m.text_sm)
-                                        .text_color(p.text_muted.hsla())
-                                        .child(d)
-                                })),
+                                        .flex()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(option.label.clone()),
+                                        )
+                                        .children(option.description.clone().map(|d| {
+                                            div()
+                                                .text_size(m.text_sm)
+                                                .text_color(p.text_muted.hsla())
+                                                .child(d.lines().next().unwrap_or("").to_owned())
+                                        })),
+                                ),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| this.select(&id, cx)));
                     list = list.child(button);
@@ -786,7 +801,7 @@ impl QuestionPopover {
                 Some(list.into_any_element())
             }
             QuestionKind::Confirmation => {
-                let mut row = div().px(px(18.)).pt(px(14.)).flex().gap(px(8.));
+                let mut row = div().px(px(14.)).pt(px(8.)).flex().gap(px(6.));
                 for (ix, option) in q.options.iter().enumerate() {
                     let selected = self.selected.as_deref() == Some(option.id.as_str());
                     let id = option.id.clone();
@@ -794,8 +809,8 @@ impl QuestionPopover {
                         raised(div(), cx)
                             .id(("question-option", ix))
                             .test_support()
-                            .px(px(18.))
-                            .py(px(8.))
+                            .px(px(16.))
+                            .py(px(5.))
                             .rounded(px(10.))
                             .cursor_pointer()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -810,62 +825,12 @@ impl QuestionPopover {
         }
     }
 
-    fn render_reply(&self, q: &Question, cx: &App) -> Option<AnyElement> {
-        let reply = self.reply.clone()?;
-        let t = cx.tokens();
-        let (p, m) = (&t.palette, &t.metrics);
-        let label = match q.kind {
-            _ if self.replies.is_some() => "",
-            QuestionKind::Decision => "Or reply in your own words",
-            QuestionKind::Confirmation => "Comment",
-            _ => "Your answer",
-        };
-        Some(
-            div()
-                .px(px(18.))
-                .pt(px(12.))
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .when(!label.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .text_size(m.text_sm)
-                            .text_color(p.text_muted.hsla())
-                            .child(label),
-                    )
-                })
-                .child(
-                    div()
-                        .id("question-reply")
-                        .test_support()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .rounded(px(12.))
-                        .bg(p.panel.hsla())
-                        .border_1()
-                        .border_color(p.border.hsla())
-                        .child(reply),
-                )
-                .into_any_element(),
-        )
-    }
-
-    fn render_footer(&self, q: &Question, cx: &mut Context<Self>) -> AnyElement {
+    /// Open in chat, Dismiss / Resolve and Dismiss all, as small links in
+    /// the header row.
+    fn render_links(&self, q: &Question, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let thread = self.replies.is_some();
-        let valid = if thread {
-            self.reply_text(cx).is_some()
-        } else {
-            q.kind == QuestionKind::Annotation || self.params(q, cx).is_ok()
-        };
-        let send_label = match q.kind {
-            _ if thread => "Send",
-            QuestionKind::Info => "OK",
-            QuestionKind::Annotation => "Dismiss",
-            _ => "Send answer",
-        };
         let link = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
@@ -884,62 +849,100 @@ impl QuestionPopover {
                 .len()
         });
         let (session, message) = (q.session.clone(), q.origin.map(|o| o.message));
-        div()
-            .px(px(18.))
-            .pt(px(12.))
-            .pb(px(16.))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(10.))
-            .child(
-                link("question-open-chat", "Open in chat").on_click(move |_, window, cx| {
+        let mut out = vec![
+            link("question-open-chat", "Open in chat")
+                .on_click(move |_, window, cx| {
                     window.dispatch_action(Box::new(OpenQuestionChat { id }), cx)
-                }),
-            )
-            .when(siblings > 1, |d| {
-                let store = self.store.clone();
-                d.child(
-                    link("question-dismiss-all", "Dismiss all from this message")
-                        .text_color(p.text_subtle.hsla())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(message) = message {
-                                this.error = None;
-                                let task = crate::questions::dismiss_message(
-                                    &store, &session, message, cx,
-                                );
-                                cx.spawn(async move |this, cx| {
-                                    if let Err(e) = task.await {
-                                        this.update(cx, |this, cx| {
-                                            this.error =
-                                                Some(format!("Couldn't dismiss them: {e}"));
-                                            cx.notify();
-                                        })
-                                        .ok();
-                                    }
-                                })
-                                .detach();
-                            }
-                        })),
-                )
-            })
-            .when(q.kind.is_question(), |d| {
-                d.child(
-                    link(
-                        "question-dismiss",
-                        if thread { "Resolve" } else { "Dismiss" },
-                    )
+                })
+                .into_any_element(),
+        ];
+        if siblings > 1 {
+            let store = self.store.clone();
+            out.push(
+                link("question-dismiss-all", "Dismiss all from this message")
                     .text_color(p.text_subtle.hsla())
-                    .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(message) = message {
+                            this.error = None;
+                            let task =
+                                crate::questions::dismiss_message(&store, &session, message, cx);
+                            cx.spawn(async move |this, cx| {
+                                if let Err(e) = task.await {
+                                    this.update(cx, |this, cx| {
+                                        this.error = Some(format!("Couldn't dismiss them: {e}"));
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                }
+                            })
+                            .detach();
+                        }
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if q.kind.is_question() {
+            out.push(
+                link(
+                    "question-dismiss",
+                    if thread { "Resolve" } else { "Dismiss" },
                 )
-            })
-            .child(div().flex_1())
+                .text_color(p.text_subtle.hsla())
+                .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx)))
+                .into_any_element(),
+            );
+        }
+        out
+    }
+
+    /// The reply field (when the kind takes one) with Later and Send on the
+    /// same row.
+    fn render_actions(&self, q: &Question, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let thread = self.replies.is_some();
+        let valid = if thread {
+            self.reply_text(cx).is_some()
+        } else {
+            q.kind == QuestionKind::Annotation || self.params(q, cx).is_ok()
+        };
+        let send_label = match q.kind {
+            _ if thread => "Send",
+            QuestionKind::Info => "OK",
+            QuestionKind::Annotation => "Dismiss",
+            _ => "Send answer",
+        };
+        let field = self.reply.clone().map(|reply| {
+            div()
+                .id("question-reply")
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .px(px(10.))
+                .py(px(5.))
+                .rounded(px(10.))
+                .bg(p.panel.hsla())
+                .border_1()
+                .border_color(p.border.hsla())
+                .child(reply)
+        });
+        let no_field = field.is_none();
+        div()
+            .px(px(14.))
+            .pt(px(8.))
+            .pb(px(12.))
+            .flex()
+            .items_end()
+            .gap(px(8.))
+            .children(field)
+            .when(no_field, |d| d.child(div().flex_1()))
             .child(
                 raised(div(), cx)
                     .id("question-later")
                     .test_support()
-                    .px(px(14.))
-                    .py(px(8.))
+                    .flex_none()
+                    .px(px(12.))
+                    .py(px(5.))
                     .rounded(px(10.))
                     .text_size(m.text_sm)
                     .cursor_pointer()
@@ -950,8 +953,9 @@ impl QuestionPopover {
                 primary(div(), cx)
                     .id("question-send")
                     .test_support()
-                    .px(px(18.))
-                    .py(px(8.))
+                    .flex_none()
+                    .px(px(14.))
+                    .py(px(5.))
                     .rounded(px(10.))
                     .text_size(m.text_sm)
                     .cursor_pointer()
@@ -1005,24 +1009,22 @@ impl Render for QuestionPopover {
         };
         let snippets = self.render_snippets(&q, cx);
         let options = self.render_options(&q, cx);
-        let reply = self.render_reply(&q, cx);
         let error = self.error.clone().map(|e| {
             div()
                 .id("question-error")
                 .test_support()
-                .px(px(18.))
-                .pt(px(10.))
+                .px(px(14.))
+                .pt(px(6.))
                 .text_size(m.text_sm)
                 .text_color(p.rose.hsla())
                 .child(SharedString::from(e))
         });
-        let footer = self.render_footer(&q, cx);
+        let actions = self.render_actions(&q, cx);
         root.child(header)
             .child(body)
             .children(snippets)
             .children(options)
-            .children(reply)
             .children(error)
-            .child(footer)
+            .child(actions)
     }
 }

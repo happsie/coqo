@@ -725,6 +725,56 @@ fn answering_the_last_chat_question_shows_the_sessions_question_in_code() {
     assert!(ui.popover_focused(&tab), "its reply field has the keyboard");
 }
 
+/// The compact card (declutter): each option is one line, and the reply
+/// field, Later and Send share one row; the pane's rows are one line.
+#[test]
+fn the_card_and_the_pane_are_compact() {
+    let fixture = Fixture::new();
+    let mut ui = open_ui(&fixture);
+    let tab = ui.open_file("src/cart.rs");
+    let q = ask(
+        &fixture,
+        &mut ui,
+        QuestionKind::Decision,
+        "Should the cap apply first?\n\nA long explanation that the card shows below the title.",
+        &["Cap last", "Cap first", "Separate caps"],
+        "src/cart.rs",
+        (6, 6),
+    );
+    ui.press("f8");
+    ui.wait_for("the popover", |ui| ui.popover(&tab).is_some());
+    let (a, b) = ui.frame(|window, _| {
+        (
+            window.find(("question-option", 0usize)).bounds(),
+            window.find(("question-option", 1usize)).bounds(),
+        )
+    });
+    assert_eq!(
+        a.size.height, b.size.height,
+        "the options are one line each"
+    );
+    assert!(a.size.height < px(40.), "{:?}", a.size);
+    let (reply, later, send) = ui.frame(|window, _| {
+        (
+            window.find("question-reply").bounds(),
+            window.find("question-later").bounds(),
+            window.find("question-send").bounds(),
+        )
+    });
+    let overlaps = |x: Bounds<coqo_ui::gpui::Pixels>, y: Bounds<coqo_ui::gpui::Pixels>| {
+        x.origin.y < y.origin.y + y.size.height && y.origin.y < x.origin.y + x.size.height
+    };
+    assert!(overlaps(reply, later) && overlaps(later, send), "one row");
+    assert!(reply.right() <= later.left() && later.right() <= send.left());
+
+    ui.press("escape");
+    ui.click("sidebar-questions");
+    let id = q.id.0 as usize;
+    ui.wait_for("the row", |ui| ui.exists(("question-card", id)));
+    let row = ui.frame(|window, _| window.find(("question-card", id)).bounds());
+    assert!(row.size.height < px(36.), "one line: {:?}", row.size);
+}
+
 #[test]
 fn the_questions_pane_renders_markdown_and_marks_unread() {
     let fixture = Fixture::new();

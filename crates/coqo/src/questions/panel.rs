@@ -135,7 +135,7 @@ impl QuestionsPane {
         cx.notify();
     }
 
-    fn render_card(&self, q: &Question, cx: &mut Context<Self>) -> AnyElement {
+    fn render_card(&self, q: &Question, under_file: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let blocking = q.waiting && q.status == QuestionStatus::Open;
@@ -146,7 +146,13 @@ impl QuestionsPane {
         let body = q.body.trim().to_owned();
         let expanded = self.expanded.contains(&q.id.0);
         let unread = q.status == QuestionStatus::Open && !self.seen.contains(&q.id.0);
-        let mut place = primary_anchor(q).map(location).unwrap_or_default();
+        let full_place = primary_anchor(q).map(location).unwrap_or_default();
+        // Under a file header the path is already said; the row keeps the line.
+        let row_place = match (under_file, full_place.rsplit_once(':')) {
+            (true, Some((_, lines))) => format!(":{lines}"),
+            _ => full_place.clone(),
+        };
+        let mut place = full_place.clone();
         if q.anchors.len() > 1 {
             let more = q.anchors.len() - 1;
             place.push_str(&format!(
@@ -162,7 +168,7 @@ impl QuestionsPane {
         let color = kind_color(q, cx);
         let tip = format!(
             "{} · {}{}",
-            kind_label(q),
+            kind,
             if place.is_empty() {
                 "not anchored"
             } else {
@@ -170,15 +176,34 @@ impl QuestionsPane {
             },
             if unread { " · unread" } else { "" }
         );
+        let first_line = body
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches('#')
+            .trim()
+            .to_owned();
+        let dot = if unread {
+            status_dot(color, blocking)
+                .id(("question-card-unread", id as usize))
+                .test_support()
+        } else {
+            status_dot(color, blocking)
+                .opacity(0.45)
+                .id(("question-card-read", id as usize))
+                .test_support()
+        };
+        let when_text = when.clone();
+        let tip = format!("{tip} · {when_text}\n\n{body}");
         let mut card = div()
             .id(("question-card", id as usize))
             .test_support()
-            .px(px(14.))
-            .py(px(12.))
-            .rounded(px(14.))
+            .px(px(8.))
+            .py(px(5.))
+            .rounded(px(8.))
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(px(2.))
             .cursor_pointer()
             .bg(if blocking {
                 p.sand.alpha(0.08)
@@ -196,23 +221,34 @@ impl QuestionsPane {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .text_size(m.text_label)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .when(unread, |d| {
-                        d.child(
-                            status_dot(color, false)
-                                .id(("question-card-unread", id as usize))
-                                .test_support(),
-                        )
-                    })
-                    .child(div().text_color(color.hsla()).child(kind))
-                    .child(div().flex_1())
-                    .child(div().text_color(p.text_subtle.hsla()).child(when))
+                    .gap(px(8.))
+                    .text_size(m.text_md)
+                    .child(dot)
+                    .child(
+                        div()
+                            .id(("question-card-body", id as usize))
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(19.))
+                            .line_height(px(19.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(markdown(("question-card-md", id as usize), first_line)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(m.font_mono.clone())
+                            .text_size(m.text_xs)
+                            .text_color(p.text_muted.hsla())
+                            .child(row_place),
+                    )
                     .child(
                         div()
                             .id(("question-card-expand", id as usize))
                             .test_support()
+                            .flex_none()
                             .cursor_pointer()
                             .tooltip(move |_, cx| {
                                 tooltip(if expanded { "Show less" } else { "Show all" }, cx)
@@ -236,23 +272,20 @@ impl QuestionsPane {
                             })),
                     ),
             )
-            .child(
-                div()
-                    .id(("question-card-body", id as usize))
-                    .test_support()
-                    .text_size(m.text_md)
-                    .line_height(px(19.))
-                    .overflow_hidden()
-                    .when(!expanded, |d| d.max_h(px(38.)))
-                    .child(markdown(("question-card-md", id as usize), body)),
-            )
-            .child(
-                div()
-                    .font_family(m.font_mono.clone())
-                    .text_size(m.text_xs)
-                    .text_color(p.text_muted.hsla())
-                    .child(place),
-            );
+            .when(expanded, |d| {
+                d.child(
+                    div()
+                        .id(("question-card-full", id as usize))
+                        .test_support()
+                        .pl(px(16.))
+                        .text_size(m.text_md)
+                        .line_height(px(19.))
+                        .child(markdown(
+                            ("question-card-full-md", id as usize),
+                            body.clone(),
+                        )),
+                )
+            });
         if q.status != QuestionStatus::Open {
             let outcome = match q.status {
                 QuestionStatus::Dismissed => "Dismissed".to_owned(),
@@ -264,12 +297,13 @@ impl QuestionsPane {
                     .test_support()
                     .text_size(m.text_sm)
                     .text_color(p.text_muted.hsla())
+                    .pl(px(16.))
                     .overflow_hidden()
-                    .when(!expanded, |d| d.max_h(px(36.)))
+                    .when(!expanded, |d| d.max_h(px(18.)).whitespace_nowrap())
                     .child(markdown(("question-card-outcome-md", id as usize), outcome)),
             );
         } else if q.kind == QuestionKind::Confirmation {
-            let mut row = div().flex().gap(px(6.)).mt(px(4.));
+            let mut row = div().flex().gap(px(6.)).pl(px(16.));
             for option in &q.options {
                 let option_id = option.id.clone();
                 let qid = q.id;
@@ -277,9 +311,9 @@ impl QuestionsPane {
                     raised(div(), cx)
                         .id(("question-card-option", id as usize * 4 + row_ix(&option.id)))
                         .test_support()
-                        .px(px(12.))
-                        .py(px(5.))
-                        .rounded(px(9.))
+                        .px(px(10.))
+                        .py(px(2.))
+                        .rounded(px(8.))
                         .text_size(m.text_sm)
                         .cursor_pointer()
                         .child(option.label.clone())
@@ -425,7 +459,7 @@ impl Render for QuestionsPane {
             );
         }
 
-        let mut list = div().flex().flex_col().gap(px(8.));
+        let mut list = div().flex().flex_col().gap(px(3.));
         let shown = match showing {
             Showing::Open => &open,
             Showing::Answered => &closed,
@@ -464,7 +498,11 @@ impl Render for QuestionsPane {
                     last_file = file;
                 }
             }
-            list = list.child(self.render_card(q, cx));
+            list = list.child(self.render_card(
+                q,
+                showing == Showing::Open && primary_anchor(q).is_some(),
+                cx,
+            ));
         }
 
         div()
@@ -478,10 +516,18 @@ impl Render for QuestionsPane {
             .overflow_y_scroll()
             .child(
                 div()
+                    .id("questions-header")
+                    .test_support()
                     .flex()
                     .items_baseline()
                     .justify_between()
                     .px(px(4.))
+                    .tooltip(|_, cx| {
+                        tooltip(
+                            "Answers go back to the agent as the result of its question, and are saved in the chat with a link to the code.",
+                            cx,
+                        )
+                    })
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -498,20 +544,5 @@ impl Render for QuestionsPane {
             .child(tabs)
             .child(filters)
             .child(list)
-            .child(
-                div()
-                    .mt(px(4.))
-                    .mb(px(8.))
-                    .px(px(14.))
-                    .py(px(12.))
-                    .rounded(px(14.))
-                    .bg(p.surface.alpha(0.6))
-                    .text_size(m.text_sm)
-                    .line_height(px(18.))
-                    .text_color(p.text_muted.hsla())
-                    .child(
-                        "Answers go back to the agent as the result of its question, and are saved in the chat with a link to the code.",
-                    ),
-            )
     }
 }
