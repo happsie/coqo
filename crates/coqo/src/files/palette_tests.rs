@@ -284,36 +284,32 @@ fn go_to_file_stays_on_files() {
     assert!(ui.headers().is_empty());
 }
 
+/// No top bar (#1163): the search is a button at the end of the tab strip;
+/// the palette it opens is centred on the window, under the strip.
 #[test]
-fn the_top_bar_search_and_the_palette_are_centred_on_the_window() {
+fn the_palette_is_centred_on_the_window_under_the_tab_strip() {
     use coqo_ui::gpui::{px, size};
     let fixture = Fixture::new();
     let mut ui = open_ui(&fixture);
     for width in [1440., 1000.] {
         ui.frame(|window, _| window.resize(size(px(width), px(900.))));
         ui.settle();
-        let (field, window_width) = ui.frame(|window, _| {
-            let b = window.find("command-search").bounds();
+        let (search, window_width) = ui.frame(|window, _| {
             (
-                f32::from(b.origin.x + b.size.width / 2.),
+                window.find("command-search").bounds(),
                 f32::from(window.viewport_size().width),
             )
         });
-        assert!(
-            (field - window_width / 2.).abs() <= 1.,
-            "search centre {field}, window centre {}",
-            window_width / 2.
-        );
+        assert!(f32::from(search.left()) > window_width / 2., "{search:?}");
         ui.open_palette();
-        let card = ui.frame(|window, _| {
-            let b = window.find("command-palette").bounds();
-            f32::from(b.origin.x + b.size.width / 2.)
-        });
+        let card = ui.frame(|window, _| window.find("command-palette").bounds());
+        let centre = f32::from(card.origin.x + card.size.width / 2.);
         assert!(
-            (card - window_width / 2.).abs() <= 1.,
-            "palette centre {card}, window centre {}",
+            (centre - window_width / 2.).abs() <= 1.,
+            "palette centre {centre}, window centre {}",
             window_width / 2.
         );
+        assert!(card.top() >= search.bottom(), "{card:?} over {search:?}");
         ui.press("escape");
     }
 }

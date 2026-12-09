@@ -5,14 +5,18 @@
 //! handles, tabs drag between groups and onto group edges, and an emptied group
 //! closes and collapses its split.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, DragMoveEvent, ElementId, Empty,
     Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement,
     MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    anchored, deferred, div, prelude::FluentBuilder, px, relative,
+    anchored, canvas, deferred, div, prelude::FluentBuilder, px, relative,
 };
 
 use crate::resize::{Axis, edge};
@@ -96,6 +100,7 @@ struct ClusterRename {
 
 type ElementFactory = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 type TabFactory = Rc<dyn Fn(&mut Window, &mut App) -> AnyTab>;
+type CornerFactory = Rc<dyn Fn(Option<Pixels>, &mut Window, &mut App) -> AnyElement>;
 
 /// The main tab area: tab groups in resizable splits.
 pub struct Dock {
@@ -111,6 +116,10 @@ pub struct Dock {
     tab_scroll: RefCell<HashMap<NodeId, (ScrollHandle, Option<TabId>)>>,
     menu: Option<DockMenu>,
     renaming: Option<ClusterRename>,
+    /// Items at the end of the top-right group's strip ([`Dock::set_corner_items`]).
+    corner: Option<CornerFactory>,
+    /// That strip's width at the last frame.
+    corner_width: Rc<Cell<Option<Pixels>>>,
 }
 
 impl EventEmitter<DockEvent> for Dock {}
@@ -150,6 +159,8 @@ impl Dock {
             tab_scroll: RefCell::new(HashMap::new()),
             menu: None,
             renaming: None,
+            corner: None,
+            corner_width: Rc::new(Cell::new(None)),
         }
     }
 
@@ -195,6 +206,42 @@ impl Dock {
         render: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
     ) {
         self.empty_state = Some(Rc::new(render));
+    }
+
+    /// Draws items at the end of the tab strip of the group in the dock's
+    /// top-right corner ([`Dock::corner_group`]), after its tabs and before
+    /// its split button: the window's controls, as the workbench has no top
+    /// bar (#1163). `render` gets that strip's width at the last frame (`None`
+    /// before the first), to fold what does not fit. The items move with the
+    /// corner as groups are split, closed, moved or resized; a tab dropped on
+    /// them lands at the end of the strip.
+    pub fn set_corner_items(
+        &mut self,
+        render: impl Fn(Option<Pixels>, &mut Window, &mut App) -> AnyElement + 'static,
+    ) {
+        self.corner = Some(Rc::new(render));
+    }
+
+    /// The group whose tab strip touches the dock's top-right corner: the
+    /// last child of a side-by-side split, the first of a stacked one, down to
+    /// a group.
+    pub fn corner_group(&self) -> NodeId {
+        let mut node = self.tree.root();
+        loop {
+            match node {
+                PaneNode::Group(group) => return group.id,
+                PaneNode::Split { axis, children, .. } => {
+                    let next = match axis {
+                        SplitAxis::Row => children.last(),
+                        SplitAxis::Column => children.first(),
+                    };
+                    match next {
+                        Some(child) => node = child,
+                        None => return node.id(),
+                    }
+                }
+            }
+        }
     }
 
     /// Makes the tab a split opens when the active tab can't be duplicated (or
@@ -642,6 +689,11 @@ impl Dock {
             handle.clone()
         };
         let tabs = tabs.track_scroll(&scroll);
+        let corner = self
+            .corner
+            .clone()
+            .filter(|_| gid == self.corner_group())
+            .map(|render| render(self.corner_width.get(), window, cx));
         let strip = div()
             .id(("tab-strip", gid.0))
             .test_support()
@@ -653,7 +705,40 @@ impl Dock {
             .on_drop(cx.listener(move |this, drag: &DraggedTab, window, cx| {
                 this.drop_on_strip(drag.tab, gid, window, cx);
             }))
-            .child(tabs.child(div().flex_1()));
+            .child(tabs.child(div().flex_1()))
+            .when_some(corner, |strip, items| {
+                // The corner's strip is measured for its items: when its width
+                // changes, the dock draws again so they can fold or unfold.
+                let width = self.corner_width.clone();
+                let dock = cx.entity_id();
+                strip
+                    .relative()
+                    .child(
+                        canvas(
+                            move |bounds, _, cx| {
+                                if width.replace(Some(bounds.size.width)) != Some(bounds.size.width)
+                                {
+                                    cx.defer(move |cx| cx.notify(dock));
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    )
+                    .child(
+                        div()
+                            .id("dock-corner")
+                            .test_support()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(items),
+                    )
+            });
         let strip = strip.child(
             div()
                 .id(("split", gid.0))

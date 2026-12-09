@@ -42,7 +42,7 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Coqo plugin.** Coqo's own Claude Code plugin (`integrations/claude-code/coqo-plugin`) carrying the `coqo-walkthrough`, `coqo-skeleton`, `coqo-mods` and `coqo-orchestrate` skills. Coqo loads it into its Claude sessions and installs nothing into the user's Claude setup. See *Harness*.
 
-**coqod.** The background daemon. It owns workspaces, buffers, agent sessions, terminals, git, the inbox poller and alerts; the UI and the `coqo` CLI are clients over a local socket. It keeps running when the window closes. The top bar's **coqod badge** shows connection state (an open issue adds Restart and Stop). Code: `crates/coqod`, `crates/client`, `crates/protocol`. [ADR 0003](adr/0003-coqo-protocol-v0.md), [0007](adr/0007-daemon-lifecycle.md).
+**coqod.** The background daemon. It owns workspaces, buffers, agent sessions, terminals, git, the inbox poller and alerts; the UI and the `coqo` CLI are clients over a local socket. It keeps running when the window closes. The **coqod control** at the end of the dock's top-right tab strip shows connection state (an open issue adds Restart and Stop). Code: `crates/coqod`, `crates/client`, `crates/protocol`. [ADR 0003](adr/0003-coqo-protocol-v0.md), [0007](adr/0007-daemon-lifecycle.md).
 
 **Change map.** A map of a change, prototyped by spike #798: the changed symbols in the middle (grouped by file), the code that calls them on the left, what they call on the right, from the *symbol index* (no language server); each link is **certain** (proven, drawn solid) or **likely** (matched by name, an import or the package; drawn dashed, and a card known only through likely links says so). A caller's ◀ or a callee's ▶ adds one more layer of callers or calls (`symbols/neighbours`). UI: the palette's **Change map** tab (no design board yet). Code: `crates/symbols/src/changemap.rs`, `crates/coqod/src/change_map.rs`, `crates/coqo/src/git/change_map_tab.rs`. [ADR 0053](adr/0052-change-map.md).
 
@@ -100,7 +100,7 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Orchestrator.** A chat that starts and follows *child agents* in worktrees (and, when the user asks, pushes and merges their branches) with the orchestrator tools (`list_projects`, `create_worktree`, `start_agent`, `agent_status`, `send_to_agent`, `await_agent`, ...). A Home chat reaches every project, any other chat only its own. The daemon wakes it with a note when a child is done or waiting; its session panel shows the *team card*. Code: `crates/coqod/src/orchestrator/`, `crates/coqo/src/chat/tab/team.rs`. [ADR 0057](adr/0057-home-orchestrator.md).
 
-**Palette (command palette).** The popup opened from the top bar's search: commands, file finder and symbol search. Code: `crates/coqo/src/commands/`. [design](design/palette.md), [ADR 0023](adr/0023-commands-and-keybindings.md).
+**Palette (command palette).** The popup opened from the search button at the end of the dock's top-right tab strip: commands, file finder and symbol search. Code: `crates/coqo/src/commands/`. [design](design/palette.md), [ADR 0023](adr/0023-commands-and-keybindings.md).
 
 **Pending review.** Review comments you have written but not yet sent. In a local diff they build up until "Send to agent"; in a PR, until you submit Approve / Request changes / Comment (an open issue adds a pending state to Submit). UI: boards 4, 5. Code: `crates/coqo/src/threads/`, `crates/coqod/src/threads/`. [ADR 0022](adr/0022-review-threads.md).
 
@@ -154,7 +154,7 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Welcome back.** The summary banner of what happened while the UI was away; part of the *Agents overview*. Code: `crates/coqo/src/agents/away.rs`.
 
-**Workbench.** The main window: top bar, rail, sidebar, dock, status bar. UI: board 1. Code: `crates/coqo/src/shell.rs`. [design](design/workbench.md).
+**Workbench.** The main window: rail, sidebar, dock (its top-right tab strip ends with the window's controls), status bar. UI: board 1. Code: `crates/coqo/src/shell.rs`. [design](design/workbench.md).
 
 **Workspace.** One folder (or several roots) the daemon tracks, with its own files, chats, terminals, git state and saved layout. In a git repository each *worktree* is its own workspace. A window shows one workspace; background ones keep their agents running. Code: `crates/coqod/src/workspace/`, `crates/kernel/src/workspace.rs`. [ADR 0028](adr/0028-worktrees-and-projects.md).
 

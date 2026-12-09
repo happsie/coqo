@@ -1,6 +1,6 @@
 # Command palette and keybindings
 
-The command palette opens from the top bar's command search (design board 1). Every command, its keys and the user's `keybindings.toml` are covered here. The code is in `crates/coqo/src/commands/`, and the decisions are in [ADR 0023](../adr/0023-commands-and-keybindings.md).
+The command palette opens from the command search button at the end of the dock's top-right tab strip (design board 1; there is no top bar, #1163). Every command, its keys and the user's `keybindings.toml` are covered here. The code is in `crates/coqo/src/commands/`, and the decisions are in [ADR 0023](../adr/0023-commands-and-keybindings.md).
 
 ![The default mode: every kind of result in sections](screenshots/palette-dark.png)
 
@@ -15,7 +15,7 @@ The command palette opens from the top bar's command search (design board 1). Ev
 ## Layout
 
 - **Card:** a popover (`surface`, `border_strong` hairline, 14 px radius, deep shadow). It hangs 44 px below the top of the command search, as wide as the search (at least 420 px), and above everything else in the window.
-- **Placement:** the top bar's search is centred on the window (the two sides of the bar share the rest equally, so sidebar and rail widths don't move it), 520 px wide at most. The card hangs under it with the same width and centre.
+- **Placement:** the card is centred on the window, its top 44 px under the window's padding (below the tab strip), whichever group's strip holds the search button and however narrow it is.
 - **Chips:** a row of mode chips at the top of the card, above the field: All, Files, Commands, Settings, Agents, Text (and Symbols once a provider registers). A click on one switches the mode and keeps the query. The lit chip follows the field, so typing a prefix lights its chip. They are controls, not key hints, and explain no keys. Go to file lights Files.
 - **Field:** a search icon in `text_muted` and a one-line field at `text_md`, 14 px side padding, with a `border` hairline under it. The placeholder belongs to the default mode ("Search files by name (add :line to go to a line)").
 - **Rows:** 10 px padding and a `radius_control` corner.
@@ -133,7 +133,7 @@ commands::register(cx, [
 | `walkthrough.toggle_understood` | Mark step understood | `U` | `WalkthroughPlayer` |
 | `walkthrough.toggle_diff` | Show the step in the editor or the diff | `D` | `WalkthroughPlayer` |
 
-The key cap in the top bar shows the current key, including the user's. The empty state and the Welcome tab show no keys.
+The key cap on the search button shows the current key, including the user's. The empty state and the Welcome tab show no keys.
 
 ## `keybindings.toml`
 

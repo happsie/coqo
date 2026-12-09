@@ -21,7 +21,7 @@ use coqo_ui::{
     widgets::TestSupportExt as _,
 };
 
-use super::{DEFAULT_WORKSPACE, Shell};
+use super::{CORNER_FOLD_MIN, CORNER_SEARCH_FULL_MIN, DEFAULT_WORKSPACE, Shell};
 use crate::welcome;
 
 /// A second tab kind, so tests mix kinds. Keyed by name.
@@ -137,6 +137,14 @@ impl Harness {
         self.frame(|window, cx| window.drag(from, to, cx));
     }
 
+    /// Two frames: the dock measures its corner strip in one and folds its
+    /// controls to fit in the next.
+    fn settle(&mut self) {
+        self.frame(|_, _| ());
+        self.cx.run_until_parked();
+        self.frame(|_, _| ());
+    }
+
     fn press(&mut self, keys: &'static str) {
         self.frame(|window, cx| {
             window.dispatch_keystroke(Keystroke::parse(keys).unwrap(), cx);
@@ -191,7 +199,6 @@ fn renders_board_one_chrome() {
         assert!(window.find(("tab-strip", group.0)).visible());
         assert!(window.find(("split", group.0)).visible());
 
-        let top = window.find("top-bar").bounds();
         let rail = window.find("workspace-rail").bounds();
         let sidebar = window.find("sidebar").bounds();
         let main = window.find("main").bounds();
@@ -201,9 +208,15 @@ fn renders_board_one_chrome() {
         // Rail, sidebar and main sit left to right, 8 px apart.
         assert_eq!(sidebar.left() - rail.right(), px(8.));
         assert_eq!(main.left() - sidebar.right(), px(8.));
-        // The top bar is above the panels and the status bar below them.
-        assert_eq!(rail.top() - top.bottom(), px(8.));
+        // No top bar (#1163): the panels start at the window's padding, the
+        // status bar is below them, and the controls end the tab strip.
+        assert_eq!(rail.top(), rail.left());
+        assert_eq!(main.top(), rail.left());
         assert_eq!(status.top() - main.bottom(), px(8.));
+        let strip = window.find(("tab-strip", group.0)).bounds();
+        let controls = window.find("top-bar").bounds();
+        assert!(strip.contains(&controls.center()));
+        assert!(controls.right() <= window.find(("split", group.0)).bounds().left());
         // 8 px window padding, fixed rail and sidebar widths, main takes the rest.
         assert_eq!(rail.left(), px(8.));
         assert_eq!(rail.size.width, px(44.));
@@ -576,37 +589,206 @@ fn mods_fill_the_status_bar_and_top_bar_slots() {
         let memory = window.find("test-memory").bounds();
         let status = window.find("status-bar").bounds();
         assert!(status.contains(&memory.center()));
+        // On the tab strip, after the search and before the bolt (#1163).
         let branch = window.find("test-branch").bounds();
         let top = window.find("top-bar").bounds();
         assert!(top.contains(&branch.center()));
-        assert!(branch.right() < window.find("command-search").bounds().left());
+        assert!(branch.left() > window.find("command-search").bounds().right());
+        assert!(branch.right() < window.find("bolt").bounds().left());
     });
 }
 
-/// The slim top bar (#1164): 32 px, the search, the bolt and the `coqod`
-/// control inside it, and a window with no workspace says so there, left of
-/// the search, in both themes.
+/// The group whose tab strip holds the window's controls, checking they are
+/// on exactly one strip (#1163).
+fn controls_group(h: &mut Harness) -> NodeId {
+    h.settle();
+    let groups = h.groups();
+    let owners: Vec<NodeId> = h.frame(|window, _| {
+        assert_eq!(window.find_all("command-search").len(), 1);
+        let search = window.find("command-search").bounds().center();
+        groups
+            .iter()
+            .copied()
+            .filter(|g| window.find(("tab-strip", g.0)).bounds().contains(&search))
+            .collect()
+    });
+    assert_eq!(owners.len(), 1, "the controls are on one strip: {owners:?}");
+    owners[0]
+}
+
+/// No top bar (#1163): the window's controls end the tab strip, in order,
+/// and a window with no workspace says so in the sidebar's header and, with
+/// the sidebar folded, in the empty dock.
 #[test]
-fn the_slim_top_bar_holds_its_controls_and_says_when_no_workspace_is_open() {
+fn the_controls_end_the_tab_strip_and_no_workspace_is_said() {
     for appearance in [Appearance::Light, Appearance::Dark] {
         let mut h = open(appearance);
+        let group = controls_group(&mut h);
         h.frame(|window, _| {
-            let top = window.find("top-bar").bounds();
-            assert_eq!(top.size.height, px(32.));
+            let strip = window.find(("tab-strip", group.0)).bounds();
+            let mut left = px(0.);
             for id in ["command-search", "bolt", "daemon-status"] {
                 let b = window.find(id).bounds();
-                assert!(
-                    b.top() >= top.top() && b.bottom() <= top.bottom(),
-                    "{id} {b:?} leaves the top bar {top:?}"
-                );
+                assert!(strip.contains(&b.center()), "{id} {b:?} is off the strip");
+                assert!(b.left() >= left, "{id} is out of order");
+                left = b.right();
             }
+            assert!(left <= window.find(("split", group.0)).bounds().left());
             let name = window.find("workspace-name");
             assert!(name.visible());
-            assert!(top.contains(&name.bounds().center()));
-            assert!(name.bounds().right() <= window.find("command-search").bounds().left());
-            assert!(window.try_find("top-bar-mark").is_none());
+            assert!(
+                window
+                    .find("sidebar")
+                    .bounds()
+                    .contains(&name.bounds().center())
+            );
+        });
+        // The search is a compact button that opens the palette.
+        h.frame(|window, cx| window.click("command-search", cx));
+        h.settle();
+        assert!(h.frame(|window, _| window.try_find("command-palette").is_some()));
+        h.press("escape");
+        h.frame(|window, cx| window.click("sidebar-close", cx));
+        h.settle();
+        h.frame(|window, _| {
+            assert!(window.try_find("sidebar").is_none());
+            assert_eq!(
+                window.find("empty-state-title").label(),
+                Some("No workspace open")
+            );
+            assert!(window.find("command-search").visible());
+            assert!(window.find("bolt").visible());
+            assert!(window.find("daemon-status").visible());
         });
     }
+}
+
+/// The controls stay on the group in the dock's top-right corner as it is
+/// split right or down and its group closed.
+#[test]
+fn the_controls_follow_the_top_right_group() {
+    let mut h = open(Appearance::Dark);
+    h.dock(|d, window, cx| d.open_tab(note("a.md", cx), window, cx));
+    let first = controls_group(&mut h);
+    // Split right: the new group, on the right, has them.
+    h.dock(|d, window, cx| d.split(Edge::Right, window, cx));
+    assert_eq!(h.groups().len(), 2);
+    let right = controls_group(&mut h);
+    assert_ne!(right, first);
+    assert!(h.group_bounds(right).left() > h.group_bounds(first).left());
+    // Split the right group down: the top one keeps them.
+    h.frame(|window, cx| window.click(("group-content", right.0), cx));
+    assert_eq!(h.dock(|d, _, _| d.active_group()), right);
+    h.dock(|d, window, cx| d.split(Edge::Bottom, window, cx));
+    assert_eq!(h.groups().len(), 3);
+    assert_eq!(controls_group(&mut h), right);
+    // Close it: the group below it, now in the corner, takes them.
+    h.dock(|d, _, cx| d.close_group(right, cx));
+    let groups = h.groups();
+    assert_eq!(groups.len(), 2);
+    let corner = controls_group(&mut h);
+    assert_ne!(corner, first);
+    assert!(groups.contains(&corner));
+    // Close that too: the one group left has them.
+    h.dock(|d, _, cx| d.close_group(corner, cx));
+    let only = h.groups()[0];
+    assert_eq!(controls_group(&mut h), only);
+}
+
+/// A tab dropped on the controls lands at the end of their strip.
+#[test]
+fn a_tab_dropped_on_the_search_joins_the_end_of_its_strip() {
+    let mut h = open(Appearance::Dark);
+    let a = h.dock(|d, window, cx| d.open_tab(note("a.md", cx), window, cx));
+    h.dock(|d, window, cx| d.split(Edge::Right, window, cx));
+    h.dock(|d, window, cx| d.open_tab(note("b.md", cx), window, cx));
+    let right = controls_group(&mut h);
+    let in_right = |h: &mut Harness| {
+        h.dock(|d, _, _| {
+            d.tree()
+                .group(right)
+                .unwrap()
+                .tabs
+                .iter()
+                .map(|t| t.id)
+                .collect::<Vec<_>>()
+        })
+    };
+    assert!(!in_right(&mut h).contains(&a));
+    let from = h.bounds(("tab", a.0)).center();
+    let to = h.bounds("command-search").center();
+    h.drag(from, to);
+    let tabs = in_right(&mut h);
+    assert_eq!(tabs.last(), Some(&a), "{tabs:?}");
+    assert!(h.frame(|window, _| window.try_find("command-palette").is_none()));
+}
+
+/// Many tabs scroll in the room the controls leave: the active tab is in
+/// view and never under the search.
+#[test]
+fn many_tabs_scroll_without_covering_the_search() {
+    let mut h = open(Appearance::Dark);
+    for i in 0..30 {
+        h.dock(|d, window, cx| d.open_tab(note(&format!("notes-{i:02}.md"), cx), window, cx));
+    }
+    let group = controls_group(&mut h);
+    let active = h.dock(|d, _, _| d.active_tab().unwrap());
+    h.frame(|window, _| {
+        let tabs = window.find(("tab-scroll", group.0)).bounds();
+        let search = window.find("command-search").bounds();
+        let tab = window.find(("tab", active.0)).bounds();
+        assert!(
+            tabs.right() <= search.left(),
+            "{tabs:?} runs under {search:?}"
+        );
+        assert!(tab.right() <= search.left() && tab.left() >= tabs.left());
+        // Wide enough for the whole button, "Search" and its keys.
+        assert!(search.size.width > px(60.));
+    });
+}
+
+/// A narrow corner group folds the search to its icon, then a mod's slot
+/// items into a `⋯` menu; the bolt and coqod's control stay.
+#[test]
+fn a_narrow_group_folds_the_search_then_the_slot_items() {
+    let mut h = open(Appearance::Dark);
+    h.cx.update(|cx| {
+        Slots::register(cx, Slot::TopBarStart, "test.branch", 0, |_, _| {
+            div()
+                .id("test-branch")
+                .test_support()
+                .child("main")
+                .into_any_element()
+        });
+    });
+    h.dock(|d, window, cx| d.open_tab(note("a.md", cx), window, cx));
+    h.dock(|d, window, cx| d.split(Edge::Right, window, cx));
+    let group = controls_group(&mut h);
+    let strip = h.bounds(("tab-strip", group.0)).size.width;
+    assert!(
+        strip < CORNER_SEARCH_FULL_MIN && strip >= CORNER_FOLD_MIN,
+        "{strip:?}"
+    );
+    h.frame(|window, _| {
+        assert_eq!(window.find("command-search").bounds().size.width, px(26.));
+        assert!(window.find("test-branch").visible());
+        assert!(window.try_find("corner-more").is_none());
+    });
+    // Narrower still: a third group.
+    h.dock(|d, window, cx| d.split(Edge::Right, window, cx));
+    let group = controls_group(&mut h);
+    assert!(h.bounds(("tab-strip", group.0)).size.width < CORNER_FOLD_MIN);
+    h.frame(|window, _| {
+        assert!(window.try_find("test-branch").is_none());
+        assert!(window.find("bolt").visible());
+        assert!(window.find("daemon-status").visible());
+    });
+    h.frame(|window, cx| window.click("corner-more", cx));
+    h.settle();
+    h.frame(|window, _| {
+        let list = window.find("corner-more-list").bounds();
+        assert!(list.contains(&window.find("test-branch").bounds().center()));
+    });
 }
 
 /// Pane tabs are icons (#1164): narrower than their titles, the title in
@@ -654,10 +836,12 @@ fn the_frame_fits_a_small_window() {
     h.frame(|window, _| {
         let view = window.viewport_size();
         let top = window.find("top-bar").bounds();
+        let search = window.find("command-search").bounds();
         let sidebar = window.find("sidebar").bounds();
         let status = window.find("status-bar").bounds();
         for (id, b) in [
             ("top-bar", top),
+            ("command-search", search),
             ("sidebar", sidebar),
             ("status-bar", status),
         ] {
@@ -666,7 +850,8 @@ fn the_frame_fits_a_small_window() {
                 "{id} {b:?} leaves the window"
             );
         }
-        assert!(top.bottom() <= sidebar.top());
+        // The controls are on the strip, beside the sidebar.
+        assert!(top.left() >= sidebar.right());
         assert!(sidebar.bottom() <= status.top());
         let close = window.find("sidebar-close").bounds();
         assert!(sidebar.contains(&close.center()));

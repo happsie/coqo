@@ -37,11 +37,11 @@ use coqo_ui::{
         store::{LAYOUT_VERSION, LayoutStore, SidebarLayout, WorkbenchLayout},
     },
     gpui::{
-        AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, BoxShadow, Context, Div,
-        DragMoveEvent, ElementId, Entity, Focusable as _, FontWeight, Global,
-        InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+        AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, Context, Div, DragMoveEvent,
+        ElementId, Entity, Focusable as _, FontWeight, Global, InteractiveElement as _,
+        IntoElement, ParentElement as _, Pixels, Render, SharedString,
         StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
-        deferred, div, hsla, point, px,
+        deferred, div, px,
     },
     resize::{Axis, edge},
     slots::{PaneBuilder, SidebarPanes, Slot, Slots},
@@ -249,6 +249,8 @@ pub struct Shell {
     sidebar_pane: Option<SharedString>,
     /// Whether the sidebar's "More" list of panes is open (#1012).
     more_panes_open: bool,
+    /// The `⋯` menu of the controls folded off a narrow tab strip is open.
+    corner_more_open: bool,
     /// Whether the sidebar is folded, by choice or by the window's width.
     sidebar_fold: Collapse,
     /// Built pane views, with the builder that made them: a pane registered
@@ -457,6 +459,7 @@ impl Shell {
                 .map(chats_height),
             sidebar_pane: sidebar.and_then(|s| s.pane).map(Into::into),
             more_panes_open: false,
+            corner_more_open: false,
             pane_views: HashMap::new(),
             pending_save: None,
             palette: None,
@@ -1000,9 +1003,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let has_workspace = self.workspaces.read(cx).current().is_some();
         let palette = self.palette.as_ref().map(|(palette, _)| palette.clone());
-        let top = top_bar(has_workspace, palette, window, cx);
         self.sidebar_fold
             .fit(window.viewport_size().width < SIDEBAR_FOLD_BELOW);
         let folded = self.sidebar_fold.collapsed();
@@ -1114,7 +1115,6 @@ impl Render for Shell {
             .font_family(m.font_ui.clone())
             .text_size(m.text_md)
             .text_color(p.text.hsla())
-            .child(top)
             .child(
                 div()
                     .id("body")
@@ -1153,6 +1153,18 @@ impl Render for Shell {
             )
             .child(status)
             .children(toast)
+            // The command palette, centred near the window's top: its search
+            // button sits in a tab strip, which may be narrow (#1163).
+            .children(palette.map(|palette| {
+                div()
+                    .absolute()
+                    .top(m.gap + PALETTE_TOP)
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(deferred(palette).with_priority(2))
+            }))
             .child(self.navigator.clone())
     }
 }
@@ -1335,12 +1347,10 @@ impl Shell {
         let active_ix = active
             .as_ref()
             .and_then(|id| panes.iter().position(|p| &p.id == id));
-        // With a workspace open the header row holds the close button;
-        // without one, it ends the strip.
-        let header_shown = self.workspaces.read(cx).current().is_some();
+        // The header row (a workspace's name, Home, or "No workspace open")
+        // holds the close button, so the strip has the whole width.
         let avail = self.shown_sidebar_width(window, cx).as_f32()
             - (m.gap * 2.).as_f32()
-            - if header_shown { 0. } else { SIDEBAR_CLOSE_BUTTON }
             - 2.
             // Text widths are fractions of a pixel: a strip that fits to the pixel fits.
             + 0.5;
@@ -1400,17 +1410,14 @@ impl Shell {
             strip = strip.child(self.more_panes(&overflow, cx));
         }
 
-        // The close button sits in the sidebar's top-right corner: at the end
-        // of the header's row (the worktree switcher, Home, or a folder's
-        // name), or at the end of the tab strip when there is no header (no
-        // workspace open).
-        let mut strip = strip.child(div().flex_1());
-        let mut header = div().relative().child(self.switcher.clone());
-        if header_shown {
-            header = header.child(self.close_sidebar_button(true, cx));
-        } else {
-            strip = strip.child(self.close_sidebar_button(false, cx));
-        }
+        // The close button sits in the sidebar's top-right corner, at the
+        // end of the header's row (the worktree switcher, Home, a folder's
+        // name, or "No workspace open").
+        let strip = strip.child(div().flex_1());
+        let header = div()
+            .relative()
+            .child(self.switcher.clone())
+            .child(self.close_sidebar_button(true, cx));
         let content = active.and_then(|id| self.pane_view(&id, window, cx));
 
         panel(p.panel_raised, cx)
@@ -1628,47 +1635,48 @@ fn new_dock(layout: Option<&WorkbenchLayout>, window: &mut Window, cx: &mut App)
         };
         dock.set_empty_state(empty_state);
         dock.set_new_tab(|_, cx| welcome::new(cx));
+        dock.set_corner_items(corner_items);
         dock
     })
 }
 
-/// A click on the top bar's search this soon after the palette closed is the
+/// The command palette's top, under the window's padding: below the tab
+/// strip that holds its search button.
+const PALETTE_TOP: Pixels = px(44.);
+
+/// A click on the search button this soon after the palette closed is the
 /// click that closed it, from outside: it must not open it again.
 const PALETTE_REOPEN_GUARD: Duration = Duration::from_millis(250);
 
-/// The top bar's height (#1164): slim, its controls 26 px.
-pub const TOP_BAR_HEIGHT: Pixels = px(32.);
+/// The window's controls sit at the end of the tab strip of the dock's
+/// top-right group (#1163: no top bar, as the boards). Below this strip
+/// width the command search is its icon alone, leaving the tabs room for
+/// about two of them beside the controls.
+pub const CORNER_SEARCH_FULL_MIN: Pixels = px(560.);
 
-fn top_bar(
-    has_workspace: bool,
-    palette: Option<Entity<Palette>>,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let start = Slots::render(Slot::TopBarStart, window, cx);
-    let end = Slots::render(Slot::TopBarEnd, window, cx);
+/// Below this strip width the slot items other than the bolt and coqod's
+/// control fold into a `⋯` menu.
+pub const CORNER_FOLD_MIN: Pixels = px(440.);
+
+/// The slot items that never fold: each is one small icon button with its
+/// own popover.
+const CORNER_KEEP: [&str; 2] = ["bolt", "daemon-status"];
+
+/// What the dock draws at the end of its top-right strip: the command
+/// search, the `TopBarStart` and `TopBarEnd` slot items, folded to fit
+/// `width` (the strip's, at the last frame).
+fn corner_items(width: Option<Pixels>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let full_search = width.is_none_or(|w| w >= CORNER_SEARCH_FULL_MIN);
+    let fold = width.is_some_and(|w| w < CORNER_FOLD_MIN);
+    let shell = Shell::of_window(window.window_handle(), cx);
+    let more_open = shell.as_ref().is_some_and(|s| s.read(cx).corner_more_open);
+    let mut items = Slots::render_with_ids(Slot::TopBarStart, window, cx);
+    items.extend(Slots::render_with_ids(Slot::TopBarEnd, window, cx));
+    let (kept, folded): (Vec<_>, Vec<_>) = items
+        .into_iter()
+        .partition(|(id, _)| !fold || CORNER_KEEP.contains(&id.as_ref()));
     let t = cx.tokens();
-    let (p, m) = (&t.palette, &t.metrics);
-
-    // The sidebar's header names the workspace; a window with none says so
-    // here, where it shows with the sidebar folded too.
-    let start = div()
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .when(!has_workspace, |d| {
-            d.child(
-                div()
-                    .id("workspace-name")
-                    .test_support()
-                    .flex_none()
-                    .px(px(4.))
-                    .text_size(m.text_sm)
-                    .text_color(p.text_subtle.hsla())
-                    .child("No workspace open"),
-            )
-        })
-        .children(start);
+    let (p, m) = (t.palette.clone(), t.metrics.clone());
 
     let search_keys = commands::keys_label(commands::OPEN_SEARCH, cx);
     let search = div()
@@ -1689,85 +1697,93 @@ fn top_bar(
                 });
             }
         })
-        .w_full()
+        .tooltip(|_, cx| tooltip("Search files, commands, settings, agents", cx))
         .h(px(26.))
         .flex()
+        .flex_none()
         .items_center()
-        .gap(px(10.))
-        .px(px(12.))
-        .rounded(m.radius_field)
-        .bg(p.panel_raised.hsla())
+        .rounded(m.radius_control)
+        .bg(p.ground.hsla())
         .border_1()
         .border_color(p.border.hsla())
-        .shadow(vec![BoxShadow {
-            color: hsla(0., 0., 0., 0.35),
-            offset: point(px(0.), px(1.)),
-            blur_radius: px(2.),
-            spread_radius: px(0.),
-            inset: true,
-        }])
-        .text_size(m.text_sm)
+        .text_size(m.text_xs)
         .text_color(p.text_muted.hsla())
-        .child(icon(Icon::Search, px(14.), p.text_muted.hsla()))
-        .child(
-            div()
-                .flex_1()
-                .child("Search files, commands, settings, agents"),
-        )
-        .children(search_keys.map(|keys| kbd(keys, cx)));
-    // The command palette opens right under the search, as wide.
-    let search = div()
-        .relative()
-        .id("command-search-slot")
-        .test_support()
-        .flex_none()
-        .w(px(520.))
-        .min_w_0()
-        .child(search)
-        .children(palette.map(|palette| {
-            div()
-                .absolute()
-                .top(px(30.))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(deferred(palette).with_priority(2))
-        }));
+        .hover(|s| s.border_color(p.border_strong.hsla()))
+        .child(icon(Icon::Search, px(13.), p.text_muted.hsla()))
+        .map(|d| {
+            if full_search {
+                d.gap(px(8.))
+                    .pl(px(10.))
+                    .pr(px(6.))
+                    .child("Search")
+                    .children(search_keys.map(|keys| kbd(keys, cx)))
+            } else {
+                d.w(px(26.)).justify_center()
+            }
+        });
 
-    region(
-        "top-bar",
-        div()
-            .h(TOP_BAR_HEIGHT)
+    let more = (!folded.is_empty()).then(|| {
+        let button = div()
+            .id("corner-more")
+            .test_support()
+            .size(px(26.))
             .flex()
-            .flex_none()
             .items_center()
-            .gap(px(14.))
-            .px(px(6.))
-            // The two sides share the rest equally, so the search sits in
-            // the middle of the window, not of what is left between them.
-            .child(
-                div()
-                    .flex_1()
-                    .flex_basis(px(0.))
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(start),
-            )
-            .child(search)
-            .child(
-                div()
-                    .id("top-bar-end")
-                    .flex_1()
-                    .flex_basis(px(0.))
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(10.))
-                    .children(end),
-            ),
-    )
+            .justify_center()
+            .gap(px(2.))
+            .rounded(m.radius_control)
+            .cursor_pointer()
+            .hover(|s| s.bg(p.surface.hsla()))
+            .when(more_open, |d| d.bg(p.surface.hsla()))
+            .tooltip(|_, cx| tooltip("More controls", cx))
+            .children((0..3).map(|_| div().size(px(3.)).rounded_full().bg(p.text_muted.hsla())))
+            .on_click(|_, window, cx| {
+                if let Some(shell) = Shell::of_window(window.window_handle(), cx) {
+                    shell.update(cx, |s, cx| {
+                        s.corner_more_open = !s.corner_more_open;
+                        cx.notify();
+                    });
+                }
+            });
+        let mut anchor = div().relative().flex_none().child(button);
+        if more_open {
+            let card = coqo_ui::popup::dropdown("corner-more-list", cx)
+                .test_support()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(px(6.))
+                .p(px(6.))
+                .on_mouse_down_out(|_, window, cx| {
+                    if let Some(shell) = Shell::of_window(window.window_handle(), cx) {
+                        shell.update(cx, |s, cx| {
+                            if s.corner_more_open {
+                                s.corner_more_open = false;
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .children(folded.into_iter().map(|(_, el)| el));
+            anchor = anchor.child(
+                deferred(div().absolute().top_full().right_0().mt(px(4.)).child(card))
+                    .with_priority(4),
+            );
+        }
+        anchor
+    });
+
+    div()
+        .id("top-bar")
+        .test_support()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .child(search)
+        .children(more)
+        .children(kept.into_iter().map(|(_, el)| el))
+        .into_any_element()
 }
 
 /// The status bar's height: its tallest item, the navigation source chip.
@@ -1817,6 +1833,7 @@ fn empty_state(window: &mut Window, cx: &mut App) -> AnyElement {
         .or_else(|| Workspaces::global(cx))
         .and_then(|w| w.read(cx).current().cloned());
     let has_folder = current.as_ref().is_some_and(|w| !w.roots.is_empty());
+    let no_workspace = current.is_none();
     let home = current.is_some_and(|w| w.home);
     let t = cx.tokens();
     let p = &t.palette;
@@ -1838,11 +1855,20 @@ fn empty_state(window: &mut Window, cx: &mut App) -> AnyElement {
         .gap_3()
         .child(icon(Icon::MessageCircle, px(28.), p.text_subtle.hsla()))
         .when(!home, |el| {
+            // With the sidebar folded, this says there is no workspace (#1163).
+            let title = if no_workspace {
+                "No workspace open"
+            } else {
+                "Nothing open yet"
+            };
             el.child(
                 div()
+                    .id("empty-state-title")
+                    .aria_label(title)
+                    .test_support()
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Nothing open yet"),
+                    .child(title),
             )
         })
         .child(
