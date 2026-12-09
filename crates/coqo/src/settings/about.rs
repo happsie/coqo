@@ -4,7 +4,8 @@
 //! installed. The app's version (the updater's [`crate::update::VERSION`]),
 //! the running daemon's version (its handshake build id), a plain line when
 //! they differ (an old daemon after an update), and **Copy version info**:
-//! one line for a bug report.
+//! one line for a bug report. The version and the button share one row; the
+//! daemon's version is the version's tooltip.
 
 use coqo_ui::{
     ActiveTokens as _,
@@ -13,7 +14,7 @@ use coqo_ui::{
         IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
         Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
     },
-    widgets::{TestSupportExt as _, logo_mark, panel, raised},
+    widgets::{TestSupportExt as _, logo_mark, panel, raised, tooltip},
 };
 
 use super::page::{CustomPage, OpenSettingsAt, register_page};
@@ -68,6 +69,14 @@ pub fn info_line(app_build: &str, daemon_build: Option<&str>, os: &str, arch: &s
         "Coqo {app_build}, coqod {}, {os} {arch}",
         daemon_build.unwrap_or("not connected")
     )
+}
+
+/// The daemon line, in the version's tooltip: "Daemon 0.5.1".
+pub fn daemon_text(daemon_build: Option<&str>) -> String {
+    match daemon_build {
+        Some(d) => format!("Daemon {d}"),
+        None => "Daemon not connected".to_owned(),
+    }
 }
 
 /// The build id of the daemon we are connected to.
@@ -129,10 +138,7 @@ impl Render for AboutPage {
         let p = &t.palette;
         let daemon = self.daemon(cx);
         let note = mismatch(BUILD, daemon.as_deref());
-        let daemon_text = match &daemon {
-            Some(d) => format!("Daemon {d}"),
-            None => "Daemon not connected".to_owned(),
-        };
+        let daemon_text = daemon_text(daemon.as_deref());
         let copy = raised(
             div()
                 .px(px(12.))
@@ -166,25 +172,16 @@ impl Render for AboutPage {
                     .child(logo_mark(px(44.), cx).id("about-mark").test_support())
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .id("about-app")
-                                    .test_support()
-                                    .text_size(px(16.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(SharedString::from(app_line())),
-                            )
-                            .child(
-                                div()
-                                    .id("about-daemon")
-                                    .test_support()
-                                    .text_color(p.text_muted.hsla())
-                                    .child(daemon_text),
-                            ),
-                    ),
+                            .id("about-app")
+                            .test_support()
+                            .flex_1()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            // The daemon's version is the secondary fact.
+                            .tooltip(move |_, cx| tooltip(daemon_text.clone(), cx))
+                            .child(SharedString::from(app_line())),
+                    )
+                    .child(copy),
             )
             .when_some(note, |d, note| {
                 d.child(
@@ -201,7 +198,6 @@ impl Render for AboutPage {
                         .child(note),
                 )
             })
-            .child(div().flex().child(copy))
     }
 }
 

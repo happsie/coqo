@@ -25,7 +25,7 @@ use coqo_ui::{
         prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
-    widgets::{TestSupportExt as _, kbd, panel, section_label},
+    widgets::{TestSupportExt as _, kbd, panel, section_label, tooltip},
 };
 
 use super::page::{CustomPage, KEYBOARD_PAGE, OpenSettingsAt, register_page};
@@ -105,6 +105,9 @@ pub struct KeybindingsEditor {
     focus: gpui::FocusHandle,
     /// Takes every keystroke while recording.
     intercept: Option<Subscription>,
+    /// One focus handle per command's row: Tab (or a click) selects a row, and
+    /// a selected row shows its Change and Reset like a hovered one does.
+    row_focus: std::collections::HashMap<SharedString, gpui::FocusHandle>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -123,6 +126,7 @@ impl KeybindingsEditor {
             error: None,
             focus: cx.focus_handle(),
             intercept: None,
+            row_focus: std::collections::HashMap::new(),
             _subscriptions: vec![sub],
         }
     }
@@ -305,8 +309,19 @@ fn title_of(id: &str, cx: &App) -> SharedString {
 }
 
 impl Render for KeybindingsEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focus = self.focus.clone();
+        let ids: Vec<SharedString> = cx
+            .global::<CommandRegistry>()
+            .commands()
+            .iter()
+            .map(|c| c.id.clone())
+            .collect();
+        for id in ids {
+            self.row_focus
+                .entry(id)
+                .or_insert_with(|| cx.focus_handle().tab_stop(true));
+        }
         let t = cx.tokens();
         let p = &t.palette;
         let registry = cx.global::<CommandRegistry>();
@@ -336,7 +351,7 @@ impl Render for KeybindingsEditor {
                 category = Some(&command.category);
                 rows.push(section_label(command.category.clone(), cx).into_any_element());
             }
-            rows.push(self.row(command, keys, recording, registry, cx));
+            rows.push(self.row(command, keys, recording, registry, window, cx));
         }
         let empty = rows.is_empty();
         let overridden = registry.has_overrides();
@@ -361,19 +376,18 @@ impl Render for KeybindingsEditor {
                     .gap(px(12.))
                     .child(
                         div()
+                            .id("kb-title")
+                            .test_support()
                             .flex_1()
-                            .child(
-                                div()
-                                    .text_size(px(16.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Keyboard shortcuts"),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(4.))
-                                    .text_color(p.text_muted.hsla())
-                                    .child("Every command and the keys that run it. Changes are saved to your keybindings file."),
-                            ),
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .tooltip(|_, cx| {
+                                tooltip(
+                                    "Every command and the keys that run it. Changes are saved to your keybindings file.",
+                                    cx,
+                                )
+                            })
+                            .child("Keyboard shortcuts"),
                     )
                     .when(overridden && !self.confirm_reset_all, |d| {
                         d.child(button("kb-reset-all", "Reset all", false, cx).on_click(
@@ -471,6 +485,7 @@ impl KeybindingsEditor {
         keys: Vec<String>,
         recording: Option<&Recording>,
         registry: &CommandRegistry,
+        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = cx.tokens();
@@ -479,7 +494,10 @@ impl KeybindingsEditor {
         let own = registry.is_overridden(&id);
         let tag = |label: &'static str, mine: bool| {
             div()
-                .px(px(7.))
+                .flex_none()
+                .w(px(68.))
+                .flex()
+                .justify_center()
                 .py(px(2.))
                 .rounded(px(6.))
                 .text_size(t.metrics.text_label)
@@ -519,7 +537,16 @@ impl KeybindingsEditor {
             None => shown.children(keys.into_iter().map(|k| kbd(k, cx))),
         };
 
-        let actions = div().flex().items_center().gap(px(8.));
+        let row_focus = self.row_focus.get(&id);
+        let selected = row_focus.is_some_and(|f| f.contains_focused(window, cx));
+        let group = SharedString::from(format!("kb-group-{id}"));
+        let actions = div()
+            .flex()
+            .flex_none()
+            .w(px(150.))
+            .justify_end()
+            .items_center()
+            .gap(px(8.));
         let actions = match recording {
             Some(r) if r.conflicts.is_empty() => actions
                 .child(
@@ -534,7 +561,13 @@ impl KeybindingsEditor {
             None => {
                 let change_id = id.clone();
                 let reset_id = id.clone();
+                // Change and Reset show while the pointer is on the row or the
+                // row is selected from the keyboard; the primary action while
+                // recording (Save) is never hover-only.
+                let group = group.clone();
                 actions
+                    .opacity(if selected { 1. } else { 0. })
+                    .group_hover(group, |s| s.opacity(1.))
                     .when(own, |d| {
                         d.child(
                             div()
@@ -586,15 +619,42 @@ impl KeybindingsEditor {
                 )
         });
 
+        let title_tip = id.to_string();
+        let key_id = id.clone();
         div()
             .id(SharedString::from(format!("kb-row-{id}")))
             .test_support()
+            .group(group)
+            .when_some(row_focus.cloned(), |d, f| d.track_focus(&f))
+            .on_key_down(
+                cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                    // A selected row: Enter changes its keys, Backspace or Delete
+                    // puts them back to the default.
+                    if this.recording.is_some() {
+                        return;
+                    }
+                    let k = &event.keystroke;
+                    if k.modifiers.modified() {
+                        return;
+                    }
+                    match k.key.as_str() {
+                        "enter" => this.record(key_id.clone(), window, cx),
+                        "backspace" | "delete"
+                            if cx.global::<CommandRegistry>().is_overridden(&key_id) =>
+                        {
+                            this.reset(&key_id, cx)
+                        }
+                        _ => {}
+                    }
+                }),
+            )
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(4.))
             .px(px(12.))
-            .py(px(8.))
-            .rounded(px(12.))
+            .py(px(4.))
+            .rounded(px(10.))
+            .when(selected && recording.is_none(), |d| d.bg(p.surface.hsla()))
             .when(recording.is_some(), |d| {
                 d.bg(p.panel_raised.hsla())
                     .border_1()
@@ -607,16 +667,12 @@ impl KeybindingsEditor {
                     .gap(px(12.))
                     .child(
                         div()
+                            .id(SharedString::from(format!("kb-title-{id}")))
                             .flex_1()
                             .min_w(px(0.))
-                            .child(div().child(command.title.clone()))
-                            .child(
-                                div()
-                                    .text_size(t.metrics.text_xs)
-                                    .font_family(t.metrics.font_mono.clone())
-                                    .text_color(p.text_subtle.hsla())
-                                    .child(id.clone()),
-                            ),
+                            .truncate()
+                            .tooltip(move |_, cx| tooltip(title_tip.clone(), cx))
+                            .child(command.title.clone()),
                     )
                     .child(div().flex_1().min_w(px(0.)).child(shown))
                     .child(tag(if own { "YOURS" } else { "DEFAULT" }, own))

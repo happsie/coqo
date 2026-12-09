@@ -28,7 +28,7 @@ use coqo_ui::{
         prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, SecretInput},
-    widgets::{TestSupportExt as _, panel},
+    widgets::{TestSupportExt as _, panel, tooltip},
 };
 
 use super::daemon_list::{self, DaemonList};
@@ -345,6 +345,11 @@ fn gh_text(gh: GhState) -> &'static str {
     }
 }
 
+/// Where the token comes from and what `gh` says: the host line's tooltip.
+pub fn source_text(host: &HostStatus) -> String {
+    format!("{} · {}", origin_text(host), gh_text(host.gh))
+}
+
 impl CodeHostsPage {
     fn host_card(&self, host: &HostStatus, window: &Window, cx: &Context<Self>) -> AnyElement {
         let _ = window;
@@ -361,51 +366,47 @@ impl CodeHostsPage {
             (None, Some(_)) => "Token not checked".to_owned(),
             _ => "Not signed in".to_owned(),
         };
-        let status_line = format!("{} · {}", origin_text(host), gh_text(host.gh));
+        let status_line = source_text(host);
+        let (name_tip, who_tip) = (status_line.clone(), status_line);
 
+        // One line: host, provider, who is signed in; where the token comes
+        // from is in their tooltips. The actions share the line (and wrap
+        // under it only when the tab is narrow).
         let title = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(10.))
             .child(
                 div()
-                    .flex_1()
-                    .min_w(px(0.))
+                    .id(id("source"))
+                    .test_support()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .tooltip(move |_, cx| tooltip(name_tip.clone(), cx))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(host.host.clone()),
-                            )
-                            .child(
-                                div()
-                                    .px(px(7.))
-                                    .py(px(2.))
-                                    .rounded(px(6.))
-                                    .text_size(t.metrics.text_label)
-                                    .bg(p.surface_strong.hsla())
-                                    .text_color(p.text_muted.hsla())
-                                    .child(host.provider_name.clone()),
-                            ),
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(host.host.clone()),
                     )
                     .child(
                         div()
-                            .id(id("source"))
-                            .test_support()
-                            .mt(px(2.))
-                            .text_size(t.metrics.text_xs)
-                            .text_color(p.text_subtle.hsla())
-                            .child(status_line),
+                            .px(px(7.))
+                            .py(px(2.))
+                            .rounded(px(6.))
+                            .text_size(t.metrics.text_label)
+                            .bg(p.surface_strong.hsla())
+                            .text_color(p.text_muted.hsla())
+                            .child(host.provider_name.clone()),
                     ),
             )
             .child(
                 div()
                     .id(id("user"))
                     .test_support()
+                    .flex_none()
                     .px(px(9.))
                     .py(px(3.))
                     .rounded(px(8.))
@@ -418,11 +419,17 @@ impl CodeHostsPage {
                         d.bg(p.surface_strong.hsla())
                             .text_color(p.text_muted.hsla())
                     })
+                    .tooltip(move |_, cx| tooltip(who_tip.clone(), cx))
                     .child(who),
             );
 
         let pasting = self.pasting.as_deref() == Some(k.as_str());
-        let mut actions = div().flex().flex_wrap().items_center().gap(px(8.));
+        let mut actions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .ml_auto();
         if busy {
             actions = actions.child(
                 div()
@@ -541,16 +548,14 @@ impl CodeHostsPage {
                 .gap(px(8.))
                 .child(
                     div()
-                        .text_size(t.metrics.text_sm)
-                        .text_color(p.text_muted.hsla())
-                        .child(
-                            "A classic personal access token with the repo and read:org scopes. Coqo checks it with the host, then keeps it in your OS keychain.",
-                        ),
-                )
-                .child(
-                    div()
                         .id(id("token"))
                         .test_support()
+                        .tooltip(|_, cx| {
+                            tooltip(
+                                "A classic personal access token with the repo and read:org scopes. Coqo checks it with the host, then keeps it in your OS keychain.",
+                                cx,
+                            )
+                        })
                         .px(px(10.))
                         .py(px(6.))
                         .rounded(px(10.))
@@ -604,19 +609,18 @@ impl CodeHostsPage {
             .test_support()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(8.))
             .px(px(14.))
-            .py(px(12.))
+            .py(px(8.))
             .rounded(px(12.))
             .bg(p.panel_raised.hsla())
-            .child(title)
+            .child(title.child(actions))
             .children(pending)
             .children(paste)
             .children(missing)
             .children(problem)
             .children(sign_in_error)
             .children(action_error)
-            .child(actions)
             .into_any_element()
     }
 
@@ -735,18 +739,17 @@ impl Render for CodeHostsPage {
             .overflow_y_scroll()
             .child(
                 div()
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Code hosts"),
-                    )
-                    .child(
-                        div()
-                            .mt(px(4.))
-                            .text_color(p.text_muted.hsla())
-                            .child("Where your pull requests live. Coqo reads them with your own login: a token in your OS keychain, or the GitHub CLI's."),
-                    ),
+                    .id("ch-title")
+                    .test_support()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .tooltip(|_, cx| {
+                        tooltip(
+                            "Where your pull requests live. Coqo reads them with your own login: a token in your OS keychain, or the GitHub CLI's.",
+                            cx,
+                        )
+                    })
+                    .child("Code hosts"),
             )
             .when_some(self.list.error.clone(), |d, error| {
                 d.child(page_warn(cx).id("ch-page-error").test_support().child(error))
