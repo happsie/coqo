@@ -616,13 +616,15 @@ impl Transcript {
                 self.state = state;
                 self.state_reason = reason.clone();
                 changes.meta = true;
-                // The question card says it already, and so does the card
+                // The question card says it already (the agent's own
+                // question, or one it pinned to code), and so does the card
                 // of a skeleton under review: the review is not the chat's
                 // to wait on.
                 let asking = state == AgentState::NeedsInput
                     && (self
                         .pending_permissions()
                         .any(PermissionRequest::is_question)
+                        || self.code_question_waits()
                         || self.skeleton_under_review());
                 if let Some(reason) = reason.filter(|_| !asking) {
                     match state {
@@ -690,7 +692,7 @@ impl Transcript {
                 }
             }
             // A question card, updated in place when it is answered or
-            // dismissed. The waiting state already shows as a notice.
+            // dismissed. While it waits, the card is the state.
             SessionUpdate::Question(question) => match self.questions.get(&question.id) {
                 Some(&ix) => {
                     self.entries[ix] = Entry::Question(question);
@@ -976,6 +978,15 @@ impl Transcript {
             .find(|m| m.id == modes.current_mode_id)
             .map(|m| m.name.as_str())
             .or(Some(modes.current_mode_id.as_str()))
+    }
+
+    /// Whether a question the agent pinned to code waits for the user: its
+    /// card is the state, so no notice repeats it.
+    pub fn code_question_waits(&self) -> bool {
+        self.entries.iter().any(|e| {
+            matches!(e, Entry::Question(q) if q.waiting
+                && q.status == coqo_protocol::methods::questions::QuestionStatus::Open)
+        })
     }
 
     /// Whether a skeleton revision's card says it is under review.
@@ -1416,9 +1427,26 @@ mod tests {
         let mut t = Transcript::default();
         let c = t.apply_all([(1, SessionUpdate::Question(Box::new(asked)))]);
         assert_eq!(c.appended_from, Some(0));
-        let c = t.apply_all([(2, SessionUpdate::Question(Box::new(answered.clone())))]);
+        // While it waits the card is the state: no notice repeats it.
+        let waits = |reason: &str| SessionUpdate::State {
+            state: AgentState::NeedsInput,
+            reason: Some(reason.into()),
+        };
+        t.apply_all([(2, waits("Waiting for your answer: Which rounding mode?"))]);
+        assert_eq!(t.entries.len(), 1, "{:?}", t.entries);
+        assert_eq!(t.state, AgentState::NeedsInput);
+        let c = t.apply_all([(3, SessionUpdate::Question(Box::new(answered.clone())))]);
         assert_eq!((c.appended_from, c.updated), (None, vec![0]));
         assert_eq!(t.entries, vec![Entry::Question(Box::new(answered))]);
+        // Once it is answered, a wait is someone else's and says so.
+        t.apply_all([(4, waits("Waiting on the build"))]);
+        assert!(matches!(
+            t.entries.last(),
+            Some(Entry::Notice {
+                kind: NoticeKind::Attention,
+                ..
+            })
+        ));
     }
 
     #[test]

@@ -108,7 +108,7 @@ The board shows these cards in a right-hand column of the editor. Coqo puts them
 
 The chat card shows a `SessionUpdate::Question` in the asking chat's transcript. A later state of the same question replaces the card in place.
 
-- **Contents:** a diamond, the kind label, "Asked about src/cart.rs:42 · Open in editor" ("Note on" for notes), the title, and the state ("Waiting for your answer", "Answered: …" or "Dismissed").
+- **Contents:** a diamond, the kind label, "Asked about src/cart.rs:42 · Open in editor" ("Note on" for notes), the title (the first line, Markdown markers dropped), and the state ("Answered: …" or "Dismissed"). While an agent's question waits there is no state line: the card is the state, and no notice under it repeats the session's "Waiting for your answer: …" (whose question is plain text too).
 - **Click:** opens the popover.
 
 ## Asking about code (#229)

@@ -1265,7 +1265,12 @@ fn waiting_event(fold: &Fold) -> Option<Event> {
         .questions
         .first()
         .map_or(request.title.as_str(), |q| q.question.as_str());
-    let line = question.lines().map(str::trim).find(|l| !l.is_empty());
+    // One line of plain text: the agent writes Markdown, the places that
+    // show the reason (a row, an alert) show text.
+    let line = question
+        .lines()
+        .map(|l| coqo_protocol::text::plain(l).trim().to_owned())
+        .find(|l| !l.is_empty());
     Some(Event::PermissionAsked {
         question: Some(match line {
             Some(line) => format!("Waiting for your answer: {line}"),

@@ -17,6 +17,16 @@ pub fn markdown(id: impl Into<ElementId>, source: impl Into<SharedString>) -> im
     TextView::markdown(id, source).selectable(true).w_full()
 }
 
+/// Markdown `source` inside a control (a choice, a row that is clicked):
+/// [`markdown`] without text selection, so a click on the words is the
+/// control's. Links still open.
+pub fn markdown_label(
+    id: impl Into<ElementId>,
+    source: impl Into<SharedString>,
+) -> impl IntoElement {
+    TextView::markdown(id, source).w_full()
+}
+
 type LinkFn = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;
 type ImageFn = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
 

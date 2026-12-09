@@ -73,6 +73,7 @@ pub mod modwire;
 pub mod secret;
 pub mod server;
 pub mod subscription;
+pub mod text;
 mod transport;
 #[cfg(unix)]
 pub mod unix;

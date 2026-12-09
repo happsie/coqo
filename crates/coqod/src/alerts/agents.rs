@@ -114,12 +114,10 @@ pub fn skeleton_alert(info: &SessionInfo, agent: &str, skeleton: &OpenSkeleton) 
 
 /// The first line of `text`, markdown emphasis and code marks dropped.
 fn first_line(text: &str) -> String {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty());
-    line.unwrap_or_default()
-        .trim_start_matches('#')
-        .replace(['*', '`'], "")
-        .trim()
-        .to_owned()
+    text.lines()
+        .map(|l| coqo_protocol::text::plain(l).trim().to_owned())
+        .find(|l| !l.is_empty())
+        .unwrap_or_default()
 }
 
 /// What `info`'s alert should be now: `None` if it needs none. `agent` is
