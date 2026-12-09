@@ -350,6 +350,31 @@ pub fn title_or_new(info: &SessionInfo) -> String {
         .unwrap_or_else(|| "New chat".into())
 }
 
+/// What a CHATS row shows on its right for a chat with a status line
+/// ([`crate::chat::status_line`]): its progress ("2 of 5"), else a state that
+/// needs the user ("blocked"), else the agent's words, which the row cuts
+/// short. The whole line is in the row's tooltip.
+pub fn short_status(info: &SessionInfo, p: &coqo_ui::Palette) -> String {
+    if let Some(progress) = info.status.as_ref().and_then(|s| s.progress) {
+        return format!("{} of {}", progress.current, progress.total);
+    }
+    if let Some((label, _)) = crate::chat::attention_label(info.state, p) {
+        return label.to_owned();
+    }
+    info.status
+        .as_ref()
+        .map(|s| s.text.clone())
+        .unwrap_or_default()
+}
+
+/// The colour of a row's short status: the state's when it needs the user.
+fn state_tone(
+    state: coqo_protocol::methods::agents::AgentState,
+    p: &coqo_ui::Palette,
+) -> coqo_ui::Rgb {
+    crate::chat::attention_label(state, p).map_or(p.text_subtle, |(_, color)| color)
+}
+
 /// At most this many closed chats under HISTORY.
 const HISTORY: usize = 10;
 
@@ -429,9 +454,25 @@ pub fn render_section(dock: WeakEntity<Dock>, window: &Window, cx: &App) -> AnyE
         let line = status_line(&info);
         let group: SharedString = format!("chat-row-group-{ix}").into();
         let close = info.id.clone();
-        let name = match field_of(&info.id) {
+        let renaming = field_of(&info.id);
+        // One line (#1164): what the row cuts short is in its tooltip, whole.
+        let tip: Option<SharedString> = renaming.is_none().then(|| {
+            match (&line, crate::chat::attention_label(info.state, &p)) {
+                (Some(line), _) => format!("{title}\n{line}"),
+                (None, Some((state, _))) => format!("{title}\n{state}"),
+                (None, None) => title.clone(),
+            }
+            .into()
+        });
+        let short = line.as_ref().map(|_| short_status(&info, &p));
+        let name = match renaming {
             Some(input) => rename::field(input, "chat-row-rename", None, cx),
-            None => div().truncate().child(title.clone()).into_any_element(),
+            None => div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(title.clone())
+                .into_any_element(),
         };
         section = section.child(
             div()
@@ -439,29 +480,35 @@ pub fn render_section(dock: WeakEntity<Dock>, window: &Window, cx: &App) -> AnyE
                 .flex()
                 .items_center()
                 .gap(px(8.))
+                .h(px(28.))
                 .px(px(8.))
-                .py(px(6.))
                 .rounded(px(9.))
                 .cursor_pointer()
                 .group(group.clone())
                 .when_selected(selected, &p)
                 .test_support()
+                .when_some(tip, |row, tip| {
+                    row.tooltip(move |_, cx| tooltip(tip.clone(), cx))
+                })
                 .child(agent_dot(info.state, ("chat-row-dot", ix), cx))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
-                        .flex_col()
+                        .items_center()
+                        .gap(px(6.))
                         .child(name)
-                        .children(line.map(|line| {
+                        .children(short.map(|short| {
                             div()
                                 .id(("chat-row-status", ix))
                                 .test_support()
+                                .flex_none()
+                                .max_w(px(96.))
                                 .truncate()
-                                .text_size(m.text_label)
-                                .text_color(p.text_subtle.hsla())
-                                .child(line)
+                                .text_size(m.text_xs)
+                                .text_color(state_tone(info.state, &p).hsla())
+                                .child(short)
                         })),
                 )
                 // Close the chat, as the agents overview's × does (#883):

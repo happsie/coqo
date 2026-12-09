@@ -151,7 +151,9 @@ pub fn init(cx: &mut App) {
         SidebarPane::new("questions", "Questions", 5, |dock, window, cx| {
             cx.new(|cx| panel::QuestionsPane::new(dock, window, cx))
                 .into()
-        }),
+        })
+        // The gutter's question marker.
+        .with_icon(coqo_ui::widgets::Icon::MarkerDiamond),
     );
 }
 

@@ -55,7 +55,7 @@ use coqo_ui::{
     popup::popup,
     serde_json,
     slots::{Slot, Slots},
-    widgets::{Icon, TestSupportExt as _, icon, status_dot},
+    widgets::{Icon, TestSupportExt as _, icon, status_dot, tooltip},
 };
 use futures_util::StreamExt as _;
 use tokio::{
@@ -973,7 +973,9 @@ pub(crate) fn register_status_slot(cx: &mut App) {
         let (p, m) = (&t.palette, &t.metrics);
         let connected = matches!(state, Some(ConnectionState::Connected { .. }));
         let (dot, label, button) = match &state {
-            Some(ConnectionState::Connected { .. }) => (status_dot(p.sage, true), "coqod", None),
+            Some(ConnectionState::Connected { .. }) => {
+                (status_dot(p.sage, true), "coqod · connected", None)
+            }
             Some(ConnectionState::Connecting) => {
                 (status_dot(p.text_subtle, false), "coqod · connecting", None)
             }
@@ -993,27 +995,34 @@ pub(crate) fn register_status_slot(cx: &mut App) {
                 None,
             ),
         };
+        // Quiet when fine (#1164): connected, the pill is its dot alone, with
+        // the words in its tooltip; every other state keeps its words.
         let mut pill = div()
             .id("daemon-status")
             .test_support()
+            .h(px(26.))
             .flex()
             .items_center()
+            .justify_center()
             .gap(px(7.))
-            .px(px(12.))
-            .py(px(7.))
             .rounded(m.radius_field)
-            .bg(p.panel_raised.hsla())
             .text_size(px(12.))
             .text_color(p.text_muted.hsla())
-            .child(dot)
-            .child(label);
+            .child(dot);
         if connected {
             let daemon = daemon.clone();
-            pill = pill.cursor_pointer().on_click(move |_, _, cx| {
-                if let Some(daemon) = &daemon {
-                    daemon.update(cx, |d, cx| d.toggle_menu(handle, cx));
-                }
-            });
+            pill = pill
+                .w(px(26.))
+                .cursor_pointer()
+                .hover(|s| s.bg(p.panel_raised.hsla()))
+                .tooltip(move |_, cx| tooltip(label, cx))
+                .on_click(move |_, _, cx| {
+                    if let Some(daemon) = &daemon {
+                        daemon.update(cx, |d, cx| d.toggle_menu(handle, cx));
+                    }
+                });
+        } else {
+            pill = pill.px(px(12.)).bg(p.panel_raised.hsla()).child(label);
         }
         if let Some((id, text)) = button {
             pill = pill.child(
@@ -1048,7 +1057,7 @@ pub(crate) fn register_status_slot(cx: &mut App) {
                     div()
                         .absolute()
                         .right_0()
-                        .top(px(34.))
+                        .top(px(30.))
                         .child(menu_card(&menu, &daemon, cx)),
                 )
                 .with_priority(3),

@@ -69,7 +69,8 @@ pub fn init(cx: &mut App) {
         SidebarPane::new(PANE, "Git", 10, |dock, window, cx| {
             cx.new(|cx| pane::GitPane::new(dock, window, cx)).into()
         })
-        .with_badge(chrome::badge),
+        .with_badge(chrome::badge)
+        .with_icon(coqo_ui::widgets::Icon::GitBranch),
     );
     Slots::register(cx, Slot::StatusBarStart, "branch", 0, chrome::status_branch);
     crate::commands::register(

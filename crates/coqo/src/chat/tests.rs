@@ -907,6 +907,31 @@ fn the_agents_status_shows_in_the_panel_the_list_and_the_tab() {
     });
     let row = crate::chat::status_line(&ui.listed()[0]);
     assert_eq!(row.as_deref(), Some("Running the tests · 2 of 5"));
+    // The row is one line (#1164): the progress on its right, the whole
+    // status line in its tooltip.
+    let p = coqo_ui::Palette::DARK;
+    assert_eq!(
+        crate::chat::list::short_status(&ui.listed()[0], &p),
+        "2 of 5"
+    );
+    let row_id = coqo_ui::gpui::ElementId::Name(format!("chat-row-{}", ui.listed()[0].id).into());
+    ui.frame(|window, _| {
+        let row = window.find(row_id.clone()).bounds();
+        let status = window.find(("chat-row-status", 0usize)).bounds();
+        assert!(row.size.height <= px(30.), "{row:?}");
+        assert!(row.contains(&status.center()), "on the row's line");
+    });
+    ui.frame(|window, cx| window.hover(row_id.clone(), cx));
+    ui.cx.executor().advance_clock(Duration::from_secs(1));
+    ui.cx.run_until_parked();
+    ui.frame(|window, _| {
+        let tip = window.find("tooltip").label().map(str::to_owned);
+        assert!(
+            tip.as_deref()
+                .is_some_and(|t| t.ends_with("\nRunning the tests · 2 of 5")),
+            "{tip:?}"
+        );
+    });
 
     // Blocked: the tab asks for attention, the row says why.
     fixture
@@ -3486,11 +3511,18 @@ fn dragging_the_panel_edge_resizes_the_session_panel_within_limits() {
     // No narrower than the minimum, no wider than the maximum.
     drag_to(&mut ui, 1430.);
     assert_eq!(panel(&mut ui), px(220.));
-    // Dragged all the way left, the transcript keeps its 320.
+    // Dragged all the way left, the transcript keeps its 320: the panel
+    // stops there, or at its 720 if the tab is wide enough to leave more
+    // (with the slim sidebar of #1164 it is, at 1440 px).
     drag_to(&mut ui, 0.);
-    assert!(ui.cx.read(|cx| chat.read(cx).panel_width()) <= px(720.));
+    let width = ui.cx.read(|cx| chat.read(cx).panel_width());
+    assert!(width <= px(720.));
     let transcript = ui.frame(|w, _| w.find("chat-transcript").bounds().size.width);
-    assert!((transcript - px(320.)).abs() <= px(1.), "{transcript:?}");
+    assert!(transcript >= px(319.), "{transcript:?}");
+    assert!(
+        (transcript - px(320.)).abs() <= px(1.) || width == px(720.),
+        "{transcript:?} {width:?}"
+    );
 }
 
 #[test]

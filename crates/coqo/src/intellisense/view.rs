@@ -167,8 +167,9 @@ impl BoltItem {
             .flex()
             .items_center()
             .gap(px(8.))
-            .px(px(10.))
-            .py(px(7.))
+            // A 26 px icon button in the slim top bar (#1164).
+            .size(px(26.))
+            .justify_center()
             .rounded(m.radius_field)
             .text_size(m.text_sm)
             .font_weight(FontWeight::SEMIBOLD);
@@ -212,7 +213,7 @@ impl BoltItem {
                 deferred(
                     div()
                         .absolute()
-                        .top(px(46.))
+                        .top(px(30.))
                         .right(px(0.))
                         .child(self.render_popover(&ws, cx)),
                 )
@@ -564,11 +565,22 @@ impl BoltItem {
 
     fn render_memory(&self, ws: Option<WorkspaceId>, cx: &mut Context<Self>) -> AnyElement {
         match self.list(ws.as_ref(), cx).and_then(total_memory) {
-            Some(total) => div()
-                .id("status-bolt-memory")
-                .test_support()
-                .child(format!("{} language servers", super::bytes(total)))
-                .into_any_element(),
+            // Short (#1164): the chip and the size; the words in the tooltip.
+            Some(total) => {
+                let size = super::bytes(total);
+                let tip = SharedString::from(format!("{size} language servers"));
+                let p = cx.tokens().palette.clone();
+                div()
+                    .id("status-bolt-memory")
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
+                    .child(icon(Icon::Cpu, px(12.), p.text_muted.hsla()))
+                    .child(size)
+                    .into_any_element()
+            }
             None => Empty.into_any_element(),
         }
     }
