@@ -17570,6 +17570,13 @@
           "description": "Who contributes the section (the first field's, for a section\nnobody declared). The wire name `mod` is kept for compatibility.",
           "type": "string"
         },
+        "notice": {
+          "description": "A short note shown beside the title (that a change applies once the\ndaemon restarts, say). Optional and additive: absent means none, and\na client that doesn't know it ignores it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "order": {
           "description": "Its position as its provider gave it (lowest first); the list is already\nin order, this places the UI's own pages among the sections.",
           "format": "int32",

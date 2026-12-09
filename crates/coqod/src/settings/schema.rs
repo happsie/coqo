@@ -92,6 +92,7 @@ impl Schema {
                         id: id.clone(),
                         title: s.title,
                         description: s.description,
+                        notice: s.notice,
                         order: s.order,
                         provider,
                         fields: Vec::new(),
@@ -119,6 +120,7 @@ impl Schema {
                         id: first.clone(),
                         title: title_of(&first),
                         description: None,
+                        notice: None,
                         order: None,
                         provider,
                         fields: Vec::new(),
@@ -389,7 +391,9 @@ mod tests {
         Schema::build(
             vec![
                 (
-                    SettingsSection::new(id("files"), "Files").with_order(20),
+                    SettingsSection::new(id("files"), "Files")
+                        .with_order(20)
+                        .with_notice("Applies after a restart."),
                     "coqo.workbench".into(),
                 ),
                 (
@@ -432,6 +436,13 @@ mod tests {
         assert_eq!(s.sections[2].provider, "coqo.claude");
         assert_eq!(s.sections[0].fields[0].scope, FieldScope::User);
         assert_eq!(s.sections[0].fields[0].default, json!("system"));
+        // A section's notice reaches the UI; one without has none.
+        assert_eq!(
+            s.sections[1].notice.as_deref(),
+            Some("Applies after a restart.")
+        );
+        assert_eq!(s.sections[0].notice, None);
+        assert_eq!(s.sections[2].notice, None);
     }
 
     /// A key that is a table of another can't be saved beside it (#556).
