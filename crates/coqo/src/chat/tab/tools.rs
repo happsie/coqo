@@ -30,7 +30,7 @@ use coqo_ui::{
         div, prelude::FluentBuilder as _, px,
     },
     text::markdown,
-    widgets::{Icon, TestSupportExt as _, icon, spinner},
+    widgets::{Icon, TestSupportExt as _, icon, spinner, tooltip},
 };
 
 use super::{ChatTab, kind_icon, tool_title};
@@ -249,19 +249,93 @@ impl ChatTab {
         let open = self.expanded.contains(&ix);
         let live = tool.live();
         let title = tool_title(call);
+        // An agent's command in a daemon terminal: open it in a tab, from
+        // the row itself, so a running command is one click away.
+        let terminals: Vec<u64> = call
+            .content
+            .iter()
+            .filter_map(|c| match c {
+                ToolCallContent::Terminal { terminal_id } => terminal_id.parse().ok(),
+                _ => None,
+            })
+            .collect();
+        let terminals = terminals.into_iter().enumerate().map(|(n, id)| {
+            let focus = self.focus.clone();
+            div()
+                .id(ElementId::Name(format!("chat-terminal-{ix}-{n}").into()))
+                .test_support()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .px(px(4.))
+                .rounded(px(5.))
+                .text_color(p.blue.hsla())
+                .cursor_pointer()
+                .hover(|s| s.bg(p.surface_selected.hsla()))
+                .child(icon(Icon::Terminal, px(12.), p.blue.hsla()))
+                .child("Open terminal")
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&focus, cx);
+                    window.dispatch_action(Box::new(OpenTerminal { id }), cx);
+                })
+        });
+        // Web links in its result (an Artifact's page, say): open them in
+        // the browser (#1115), from the row; the full address is in the
+        // tooltip.
+        let links = web_links(call)
+            .into_iter()
+            .enumerate()
+            .map(|(n, url)| {
+                let label = url
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://")
+                    .to_owned();
+                let tip = url.clone();
+                div()
+                    .id(ElementId::Name(format!("chat-tool-link-{ix}-{n}").into()))
+                    .test_support()
+                    .flex()
+                    .flex_shrink(1.)
+                    .items_center()
+                    .gap_1()
+                    .min_w(px(40.))
+                    .max_w(px(220.))
+                    .px(px(4.))
+                    .rounded(px(5.))
+                    .text_color(p.blue.hsla())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.surface_selected.hsla()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .child(icon(Icon::Globe, px(12.), p.blue.hsla())),
+                    )
+                    .child(div().min_w_0().truncate().child(label))
+                    .tooltip(move |_, cx| tooltip(tip.clone(), cx))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        cx.open_url(&url);
+                    })
+            })
+            .collect::<Vec<_>>();
+        // One line: what, then how it went on the right.
         let header = div()
             .id(("chat-tool", ix))
             .test_support()
             .flex()
             .items_center()
-            .justify_between()
             .gap_3()
-            .px(px(14.))
-            .py(px(9.))
+            .h(px(26.))
+            .px(px(6.))
+            .rounded(px(7.))
             .cursor_pointer()
+            .hover(|s| s.bg(p.surface.hsla()))
             .child(
                 div()
                     .flex()
+                    .flex_1()
                     .items_center()
                     .gap(px(8.))
                     .min_w_0()
@@ -272,107 +346,42 @@ impl ChatTab {
                             Icon::ChevronRight
                         },
                         px(12.),
-                        p.text_muted.hsla(),
+                        p.text_subtle.hsla(),
                     ))
                     .child(icon(kind_icon(call.kind), px(13.), p.text_muted.hsla()))
-                    .child(div().truncate().child(title)),
+                    .child(div().min_w_0().truncate().child(title)),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
+                    .justify_end()
                     .gap_3()
-                    .flex_none()
+                    .flex_shrink(1.)
+                    .min_w_0()
+                    .children(terminals)
+                    .children(links)
                     .when(!tool.children.is_empty(), |d| {
                         d.child(
                             div()
                                 .id(("chat-tool-calls", ix))
                                 .test_support()
+                                .flex_none()
                                 .text_color(p.text_subtle.hsla())
                                 .child(calls_label(tool.children.len())),
                         )
                     })
-                    .child(self.tool_status(ix, tool, cx)),
+                    .child(div().flex_none().child(self.tool_status(ix, tool, cx))),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(ix, cx)));
 
         let mut card = div()
             .flex()
             .flex_col()
-            .rounded(px(12.))
-            .bg(p.surface.hsla())
+            .text_color(p.text_muted.hsla())
             .font_family(m.font_mono.clone())
             .text_size(px(12.))
             .child(header);
-        // An agent's command in a daemon terminal: open it in a tab (shown
-        // collapsed too, so a running command is one click away).
-        let terminals: Vec<u64> = call
-            .content
-            .iter()
-            .filter_map(|c| match c {
-                ToolCallContent::Terminal { terminal_id } => terminal_id.parse().ok(),
-                _ => None,
-            })
-            .collect();
-        if !terminals.is_empty() {
-            card = card.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_3()
-                    .px(px(14.))
-                    .pb(px(9.))
-                    .children(terminals.into_iter().enumerate().map(|(n, id)| {
-                        let focus = self.focus.clone();
-                        div()
-                            .id(ElementId::Name(format!("chat-terminal-{ix}-{n}").into()))
-                            .test_support()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_color(p.blue.hsla())
-                            .cursor_pointer()
-                            .child(icon(Icon::Terminal, px(12.), p.blue.hsla()))
-                            .child("Open terminal")
-                            .on_click(move |_, window, cx| {
-                                window.focus(&focus, cx);
-                                window.dispatch_action(Box::new(OpenTerminal { id }), cx);
-                            })
-                    })),
-            );
-        }
-        // Web links in its result (an Artifact's page, say): open them in
-        // the browser (#1115). Shown collapsed too: the plain text isn't
-        // clickable.
-        let links = web_links(call);
-        if !links.is_empty() {
-            card = card.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_3()
-                    .px(px(14.))
-                    .pb(px(9.))
-                    .children(links.into_iter().enumerate().map(|(n, url)| {
-                        let label = url
-                            .trim_start_matches("https://")
-                            .trim_start_matches("http://")
-                            .to_owned();
-                        div()
-                            .id(ElementId::Name(format!("chat-tool-link-{ix}-{n}").into()))
-                            .test_support()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .min_w_0()
-                            .text_color(p.blue.hsla())
-                            .cursor_pointer()
-                            .child(icon(Icon::Globe, px(12.), p.blue.hsla()))
-                            .child(div().truncate().child(label))
-                            .on_click(move |_, _, cx| cx.open_url(&url))
-                    })),
-            );
-        }
         let output = call.output.as_ref().filter(|o| !o.text.is_empty());
         if !open && live.runs() {
             // While it runs: the output's last lines, else what its subagent
@@ -383,24 +392,24 @@ impl ChatTab {
                     div()
                         .id(("chat-tool-tail", ix))
                         .test_support()
-                        .mx(px(14.))
-                        .mb(px(10.))
+                        .ml(px(26.))
+                        .mt(px(2.))
+                        .mb(px(4.))
                         .px(px(10.))
                         .py(px(6.))
                         .rounded(px(8.))
-                        .bg(p.panel.hsla())
+                        .bg(p.surface.hsla())
                         .text_color(p.text_muted.hsla())
                         .text_size(px(11.5))
                         .child(self.styled_output(tail, cx)),
                 );
             } else if let Some(latest) = tool.children.last() {
-                card = card.child(
-                    div()
-                        .px(px(14.))
-                        .pb(px(9.))
-                        .pl(px(40.))
-                        .child(self.render_child(ix, tool.children.len() - 1, latest, cx)),
-                );
+                card = card.child(div().pl(px(46.)).py(px(2.)).child(self.render_child(
+                    ix,
+                    tool.children.len() - 1,
+                    latest,
+                    cx,
+                )));
             }
         }
         if open {
@@ -415,7 +424,13 @@ impl ChatTab {
         let p = cx.tokens().palette.clone();
         let m = cx.tokens().metrics.clone();
         let call = &tool.call;
-        let mut body = div().flex().flex_col().gap_2().px(px(14.)).pb(px(10.));
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pl(px(26.))
+            .pt(px(4.))
+            .pb(px(6.));
         if !call.locations.is_empty() {
             body = body.child(div().flex().flex_wrap().gap_3().children(
                 call.locations.iter().enumerate().map(|(n, loc)| {
@@ -443,7 +458,7 @@ impl ChatTab {
             ));
         }
         for diff in &tool.diffs {
-            body = body.child(self.render_diff(diff, cx));
+            body = body.child(self.render_diff_on(diff, cx.tokens().palette.surface.hsla(), cx));
         }
         if !tool.children.is_empty() {
             body = body.child(
@@ -548,7 +563,7 @@ impl ChatTab {
             .gap_1()
             .p(px(10.))
             .rounded(px(8.))
-            .bg(p.panel.hsla())
+            .bg(p.surface.hsla())
             .text_color(p.text_muted.hsla())
             .when(lines > MAX_OUTPUT_LINES, |d| {
                 d.child(
@@ -605,7 +620,7 @@ impl ChatTab {
             .test_support()
             .p(px(10.))
             .rounded(px(8.))
-            .bg(p.panel.hsla())
+            .bg(p.surface.hsla())
             .text_color(p.text_muted.hsla())
             .child(shown)
             .when(lines > MAX_OUTPUT_LINES, |d| {

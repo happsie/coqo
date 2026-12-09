@@ -1247,6 +1247,17 @@ fn asking_about_selected_lines_pins_a_thread_with_the_agents_reply() {
     ui.wait_for("the whole prompt", |ui| {
         ui.exists(("chat-asked-prompt", ix))
     });
+    // The whole prompt is long: the list follows its tail, so scroll back
+    // up to the button (the chat's summary bar sits above the transcript).
+    ui.frame(|window, cx| {
+        use coqo_ui::gpui::{ScrollDelta, point};
+        window.scroll(
+            "chat-transcript",
+            ScrollDelta::Pixels(point(px(0.), px(5000.))),
+            cx,
+        )
+    });
+    ui.cx.run_until_parked();
     ui.click(("chat-asked-show", ix));
     ui.wait_for("it hidden", |ui| !ui.exists(("chat-asked-prompt", ix)));
     drop(daemon);

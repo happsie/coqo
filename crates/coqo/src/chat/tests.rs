@@ -1350,9 +1350,9 @@ fn a_restarted_ui_replays_the_transcript_and_follows_the_stream() {
     first.wait_for("the first answer", |ui| {
         ui.agent_text(&chat) == "First answer" && !running(ui, &chat)
     });
-    first.frame(|window, _| {
-        assert!(window.try_find("chat-billing").is_some());
-    });
+    // Where usage is billed is in the agent chip's tooltip.
+    let tip = first.cx.read(|cx| chat.read(cx).agent_tip());
+    assert!(tip.ends_with(" · Billing: Claude Max"), "{tip}");
     let before = first.entries(&chat);
     first
         .shell
@@ -5543,4 +5543,162 @@ fn the_toggle_hides_tool_calls_and_a_working_agent_breathes() {
     ui.cx.run_until_parked();
     ui.frame(|window, _| assert!(window.try_find(("chat-tool", ix)).is_none()));
     never.notify_one();
+}
+
+#[test]
+fn the_summary_bar_counts_the_session_and_folds_the_panel() {
+    use coqo_ui::gpui::size;
+    let provider = ScriptedProvider::new();
+    let fixture = Fixture::new(provider);
+    let main = fixture.path("src/main.rs");
+    fixture.provider.push_turn([
+        Step::Update(AgentUpdate::Plan(vec![
+            PlanEntry {
+                content: "Say hi".into(),
+                priority: Default::default(),
+                status: PlanEntryStatus::Completed,
+            },
+            PlanEntry {
+                content: "Test it".into(),
+                priority: Default::default(),
+                status: PlanEntryStatus::InProgress,
+            },
+        ])),
+        Step::Update(AgentUpdate::ToolCall(ToolCall {
+            id: ToolCallId("t1".into()),
+            title: "Edit src/main.rs".into(),
+            kind: ToolKind::Edit,
+            status: ToolCallStatus::Completed,
+            content: vec![ToolCallContent::Diff {
+                path: main.clone(),
+                old_text: Some("fn main() {}\n".into()),
+                new_text: "fn main() {\n    println!(\"hi\");\n}\n".into(),
+            }],
+            ..Default::default()
+        })),
+        Step::Stop(StopReason::EndTurn),
+    ]);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.send(&chat, "Print hi");
+    ui.wait_for("the edit", |ui| {
+        !running(ui, &chat) && ui.shows("chat-summary-changes")
+    });
+    let summary = ui.cx.read(|cx| chat.read(cx).summary(cx));
+    assert_eq!(summary.plan, Some((1, 2)));
+    assert_eq!(summary.changes, Some((1, 3, 1)));
+    assert_eq!(summary.criteria, None, "no criteria, no count");
+    assert!(ui.shows("chat-summary-plan"));
+    assert!(!ui.shows("chat-summary-criteria"));
+
+    // One line across the top, above the transcript and the panel, at both
+    // sizes; the composer's controls stay on one row inside the window.
+    for (w, h) in [(1440., 900.), (900., 600.)] {
+        ui.frame(|window, _| window.resize(size(px(w), px(h))));
+        ui.cx.run_until_parked();
+        ui.frame(|window, _| {
+            let bar = window.find("chat-summary").bounds();
+            let transcript = window.find("chat-transcript").bounds();
+            let panel = window.find("chat-session-panel").bounds();
+            assert!(bar.size.height <= px(40.), "one line at {w}: {bar:?}");
+            assert!(
+                bar.bottom() <= transcript.top() + px(0.5),
+                "above the transcript"
+            );
+            assert!(bar.bottom() <= panel.top() + px(0.5), "above the panel");
+            for id in [
+                "chat-panel-toggle",
+                "chat-summary-plan",
+                "chat-summary-changes",
+                "chat-review-diff",
+            ] {
+                let b = window.find(id).bounds();
+                assert!(
+                    b.top() >= bar.top() && b.bottom() <= bar.bottom() && b.right() <= bar.right(),
+                    "{id} leaves the bar at {w}: {b:?} in {bar:?}"
+                );
+            }
+            let composer = window.find("chat-composer").bounds();
+            let send = window.find("chat-send").bounds();
+            for id in [
+                "chat-provider",
+                "chat-session",
+                "chat-usage",
+                "chat-hide-tools",
+                "chat-send",
+            ] {
+                let Some(b) = window.try_find(id).map(|e| e.bounds()) else {
+                    continue;
+                };
+                assert!(
+                    b.left() >= composer.left() && b.right() <= composer.right(),
+                    "{id} leaves the composer at {w}: {b:?}"
+                );
+                assert!(
+                    b.top() < send.bottom() && b.bottom() > send.top(),
+                    "{id} is not on Send's row at {w}: {b:?}"
+                );
+            }
+            let view = window.viewport_size();
+            assert!(composer.right() <= view.width && composer.bottom() <= view.height);
+        });
+    }
+
+    // The bar folds the panel, and the workspace keeps the choice.
+    let stored = |ui: &mut Ui| {
+        ui.cx.read(|cx| {
+            Workspaces::global(cx)
+                .unwrap()
+                .read(cx)
+                .state(super::tab::PANEL_OPEN)
+                .cloned()
+        })
+    };
+    assert_eq!(stored(&mut ui), None, "open until the user folds it");
+    ui.frame(|window, cx| window.click("chat-panel-toggle", cx));
+    ui.cx.run_until_parked();
+    assert!(!ui.shows("chat-session-panel"), "folded");
+    assert!(!ui.cx.read(|cx| chat.read(cx).panel_open()));
+    assert_eq!(
+        stored(&mut ui),
+        Some(coqo_ui::serde_json::Value::Bool(false))
+    );
+    // The transcript takes the room.
+    ui.frame(|window, _| {
+        let transcript = window.find("chat-transcript").bounds();
+        let bar = window.find("chat-summary").bounds();
+        assert!((transcript.right() - bar.right()).abs() <= px(1.));
+    });
+    // Any part of the bar opens it again.
+    ui.frame(|window, cx| window.click("chat-summary-plan", cx));
+    ui.cx.run_until_parked();
+    assert!(ui.shows("chat-session-panel"), "open again");
+    assert_eq!(
+        stored(&mut ui),
+        Some(coqo_ui::serde_json::Value::Bool(true))
+    );
+
+    // Review diff opens the unstaged diff of the repository.
+    ui.frame(|window, cx| window.click("chat-review-diff", cx));
+    let ws = ui.cx.read(|cx| {
+        Workspaces::global(cx)
+            .unwrap()
+            .read(cx)
+            .current()
+            .unwrap()
+            .clone()
+    });
+    let key = crate::git::diff::key(&ws.id, ws.roots[0].id, false);
+    let dock = ui.cx.read(|cx| ui.shell.read(cx).dock().clone());
+    ui.wait_for("the diff tab", |ui| {
+        ui.cx.read(|cx| {
+            dock.read(cx)
+                .find_tab(crate::git::diff::KIND, &key, cx)
+                .is_some()
+        })
+    });
+    assert!(
+        ui.cx.read(|cx| chat.read(cx).panel_open()),
+        "the button did not also fold the panel"
+    );
 }
