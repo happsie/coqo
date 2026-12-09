@@ -113,6 +113,7 @@ pub fn open(
     provenance: &Signals,
     skeleton_default: coqo_agents::SkeletonDefault,
     effort_default: coqo_agents::EffortDefault,
+    walkthrough_default: coqo_agents::WalkthroughDefault,
 ) -> Result<SessionManager> {
     let path = ctx.data.global_db();
     let store = SessionStore::open(&path)
@@ -129,6 +130,8 @@ pub fn open(
         skeleton_default: Some(skeleton_default),
         // `agents.<id>.effort`, for new chats (#1147).
         effort_default: Some(effort_default),
+        // `walkthrough.mode`, for `always` (#1152).
+        walkthrough_default: Some(walkthrough_default),
     };
     let manager = SessionManager::open(store, providers, options)?;
     editor_mcp::revoke_on_close(&manager, ctx.auth.clone(), ctx.shutdown.clone());

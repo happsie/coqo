@@ -149,6 +149,7 @@ impl Env {
                     env: vec![],
                 }]
             })),
+            walkthrough_default: None,
         };
         SessionManager::open(store, Arc::new(providers), options).unwrap()
     }

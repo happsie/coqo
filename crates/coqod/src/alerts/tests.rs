@@ -402,6 +402,7 @@ fn info(state: AgentState) -> SessionInfo {
         editor_tools_reason: None,
         terminal: None,
         skeleton_mode: None,
+        walkthrough_mode: None,
         created_at: 0,
         updated_at: 0,
         parent: None,

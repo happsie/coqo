@@ -1866,6 +1866,7 @@ mod screenshots {
             editor_tools_reason: None,
             terminal: None,
             skeleton_mode: None,
+            walkthrough_mode: None,
             mode: None,
             closed: false,
             created_at: 0,

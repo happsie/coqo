@@ -909,6 +909,7 @@ impl ChatTab {
             },
             Some(Entry::Command { text }) => this.render_command(ix, text.clone(), cx),
             Some(Entry::ChildNote(note)) => this.render_child_note(ix, note, cx),
+            Some(Entry::WalkthroughAsked) => this.render_walkthrough_asked(ix, cx),
             Some(Entry::TurnStart { .. }) => this.render_turn_start(ix, cx),
             Some(Entry::Thought { text }) => this.render_thought(ix, text.clone(), cx),
             Some(Entry::Tool(_)) if hide_tools(cx) => return div().into_any_element(),
@@ -1461,6 +1462,37 @@ impl ChatTab {
             .child(icon(Icon::Settings, px(13.), p.text_subtle.hsla()))
             .child(div().flex_1().min_w_0().truncate().child(line))
             .tooltip(move |_, cx| tooltip(tip.clone(), cx))
+            .into_any_element()
+    }
+
+    /// Coqo asked the agent for a walkthrough (walkthrough mode Always):
+    /// one muted line.
+    fn render_walkthrough_asked(&self, ix: usize, cx: &App) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (&t.palette, &t.metrics);
+        div()
+            .id(("chat-walkthrough-asked", ix))
+            .test_support()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(m.text_sm)
+            .text_color(p.text_subtle.hsla())
+            .child(icon(Icon::FileCode, px(13.), p.text_subtle.hsla()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child("Coqo asked for a walkthrough of the change"),
+            )
+            .tooltip(|_, cx| {
+                tooltip(
+                    "Walkthrough mode is Always, and the turn ended with changed files and no \
+                     walkthrough.",
+                    cx,
+                )
+            })
             .into_any_element()
     }
 

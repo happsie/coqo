@@ -251,7 +251,7 @@ type SelectOption = { label?: string; value: string };
 type Selection = { range: Range; text?: string; truncated?: boolean };
 type SessionConfigOption = { category?: string; description?: string; id: string; name: string } & ({ type: "select"; currentValue: string; options: ConfigOptionValue[] } | { type: "boolean"; currentValue: boolean });
 type SessionId = string;
-type SessionInfo = { closed: boolean; createdAt: number; criteria?: AcceptanceCriterion[]; cwd: string; editorTools?: EditorTools; editorToolsReason?: string; id: SessionId; mode?: string; parent?: SessionId; provider: string; skeletonMode?: SkeletonMode; state: AgentState; stateReason?: string; stateSince?: number; status?: AgentStatus; terminal?: TerminalId; title?: string; toolUse?: ToolUse[]; updatedAt: number; workspace?: string; worktrees?: WorktreeActivity[] };
+type SessionInfo = { closed: boolean; createdAt: number; criteria?: AcceptanceCriterion[]; cwd: string; editorTools?: EditorTools; editorToolsReason?: string; id: SessionId; mode?: string; parent?: SessionId; provider: string; skeletonMode?: SkeletonMode; state: AgentState; stateReason?: string; stateSince?: number; status?: AgentStatus; terminal?: TerminalId; title?: string; toolUse?: ToolUse[]; updatedAt: number; walkthroughMode?: WalkthroughMode; workspace?: string; worktrees?: WorktreeActivity[] };
 type SessionMode = { description?: string; id: string; name: string };
 type SessionModes = { availableModes: SessionMode[]; currentModeId: string };
 type SettingValues = Record<string, unknown>;
@@ -312,6 +312,7 @@ type ViewNode =
   | { type: "button"; action?: ViewAction; disabled?: boolean; icon?: string; id?: string; label: string; style?: ButtonStyle }
   | { type: "input"; id: string; multiline?: boolean; placeholder?: string; secret?: boolean; value?: string }
   | { type: "select"; id: string; options?: SelectOption[]; value?: string };
+type WalkthroughMode = "always" | "auto" | "never";
 type WindowState = { focused?: boolean; tabs: EditorTab[]; updatedAtMs: number; window: string };
 type WorkspaceId = string;
 type WorkspaceInfo = { color?: string; createdAt: number; home?: boolean; icon?: string; id: WorkspaceId; lastOpenedAt: number; name: string; open: boolean; project?: ProjectInfo; railPosition?: number; roots: WorkspaceRoot[] };

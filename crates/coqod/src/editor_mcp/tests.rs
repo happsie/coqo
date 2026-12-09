@@ -115,6 +115,7 @@ impl Harness {
                 mcp_servers: Some(source),
                 observer: None,
                 skeleton_default: None,
+                walkthrough_default: None,
             },
         )
         .unwrap();
@@ -611,6 +612,7 @@ async fn the_daemon_injects_the_server_by_default() {
         editor_tools_reason: None,
         terminal: None,
         skeleton_mode: None,
+        walkthrough_mode: None,
         mode: None,
         closed: false,
         created_at: 0,

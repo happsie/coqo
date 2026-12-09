@@ -53,6 +53,7 @@ pub mod skeleton_mode;
 mod status;
 mod symbols;
 mod walkthrough;
+pub mod walkthrough_mode;
 
 pub use criteria::SetAcceptanceCriteriaTool;
 pub use editor::{EditorContextTool, EditorRevealTool};

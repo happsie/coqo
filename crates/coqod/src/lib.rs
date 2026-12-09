@@ -113,6 +113,7 @@ pub mod terminal;
 pub mod themes;
 pub mod threads;
 pub mod updates;
+pub mod walkthrough_mode;
 pub mod walkthroughs;
 pub mod workspace;
 pub mod worktree_activity;

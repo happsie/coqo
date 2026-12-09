@@ -9,8 +9,8 @@ use coqo_protocol::methods::agents::CriterionAuthor;
 use coqo_protocol::methods::agents::{
     BackToChat, Cancel, Changes, ChatCommand, Close, Create, DeletePermissionRule, Get, ImageData,
     List, OpenInTerminal, PermissionRules, Prompt, Providers, Rename, Reopen, RespondPermission,
-    Retry, RunAction, SetConfigOption, SetCriteria, SetMode, SetSkeletonMode, SetStatus, Tools,
-    Updates,
+    Retry, RunAction, SetConfigOption, SetCriteria, SetMode, SetSkeletonMode, SetStatus,
+    SetWalkthroughMode, Tools, Updates,
 };
 use coqo_protocol::{Access, Router, Scope};
 
@@ -38,6 +38,7 @@ pub fn register(router: Router, manager: SessionManager) -> Router {
     let respond = m.clone();
     let set_mode = m.clone();
     let set_skeleton_mode = m.clone();
+    let set_walkthrough_mode = m.clone();
     let set_config = m.clone();
     let set_status = m.clone();
     let set_criteria = m.clone();
@@ -101,6 +102,12 @@ pub fn register(router: Router, manager: SessionManager) -> Router {
         .method_with::<SetMode, _, _>(Access::daemon(), move |_, p| {
             let m = set_mode.clone();
             async move { m.set_mode(&p.session, p.mode_id).await.map_err(Into::into) }
+        })
+        .method_with::<SetWalkthroughMode, _, _>(Access::daemon(), move |_, p| {
+            let r = set_walkthrough_mode
+                .set_walkthrough_mode(&p.session, p.mode)
+                .map_err(Into::into);
+            async move { r }
         })
         .method_with::<SetSkeletonMode, _, _>(Access::daemon(), move |_, p| {
             let m = set_skeleton_mode.clone();
