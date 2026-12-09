@@ -794,6 +794,22 @@ mod tests {
         }
     }
 
+    /// Copy on select leaves text fields out (#1148): selecting in a field and
+    /// pasting over it must still paste the earlier clipboard text.
+    #[test]
+    fn selecting_in_a_text_field_leaves_the_clipboard_alone() {
+        let mut h = open();
+        h.cx.update(|cx| {
+            crate::copy_on_select::set_enabled(true, cx);
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("before".into()));
+        });
+        h.with(|i, window, cx| i.set_text("hello world", window, cx));
+        h.press("shift-left");
+        h.press("shift-left");
+        let clipboard = h.cx.read(crate::copy_on_select::clipboard_text);
+        assert_eq!(clipboard.as_deref(), Some("before"));
+    }
+
     #[test]
     fn captured_keys_are_reported_and_not_applied() {
         let mut h = open();

@@ -326,10 +326,14 @@ impl TerminalView {
     }
 
     fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.selecting = false;
+        let was_selecting = std::mem::replace(&mut self.selecting, false);
         if self.selection.is_some_and(|s| s.anchor == s.head) {
             self.selection = None;
             cx.notify();
+        }
+        // Copy on select (#1148): the drag settled.
+        if was_selecting && let Some(text) = self.selected_text() {
+            coqo_ui::copy_on_select::copy(&text, cx);
         }
     }
 

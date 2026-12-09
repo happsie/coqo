@@ -997,16 +997,22 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
 
         window.on_mouse_event({
             let state = self.state.clone();
-            move |_: &MouseUpEvent, phase, _, cx| {
+            move |event: &MouseUpEvent, phase, _, cx| {
                 if !phase.bubble() {
                     return;
                 }
 
                 // Stop auto-scroll when mouse up, and also stop selecting.
-                state.update(cx, |state, _| {
+                state.update(cx, |state, cx| {
+                    let was_selecting = state.selecting;
                     state.auto_scroll.stop();
                     state.selecting = false;
                     state.column_select_start = None;
+                    // Coqo patch (#1148): a mouse selection settled. Here, not
+                    // in `on_mouse_up`: this runs first and clears the flag.
+                    if was_selecting && event.button == gpui::MouseButton::Left {
+                        state.copy_selection_on_settle(cx);
+                    }
                 });
             }
         });

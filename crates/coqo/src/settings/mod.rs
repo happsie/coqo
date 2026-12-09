@@ -84,6 +84,9 @@ pub const NOTIFY_BLOCKED: &str = "alerts.notify_blocked";
 pub const NOTIFY_DONE: &str = "alerts.notify_done";
 pub const NOTIFY_OTHER: &str = "alerts.notify_other";
 
+/// `editor.copy_on_select`: selecting text anywhere copies it to the
+/// clipboard (#1148). On by default.
+pub const COPY_ON_SELECT: &str = "editor.copy_on_select";
 /// `editor.format_on_save`: saving formats the file with its language
 /// server first (#50). Off by default.
 pub const FORMAT_ON_SAVE: &str = "editor.format_on_save";
@@ -126,6 +129,7 @@ fn ui_default(key: &str) -> Option<Value> {
         | NOTIFY_BLOCKED
         | NOTIFY_DONE
         | NOTIFY_OTHER => Value::Bool(true),
+        COPY_ON_SELECT => Value::Bool(true),
         FORMAT_ON_SAVE => Value::Bool(false),
         ORGANIZE_IMPORTS_ON_SAVE => Value::Bool(false),
         TAB_SIZE => Value::from(4),
@@ -475,9 +479,20 @@ pub fn init(cx: &mut App) {
     cx.set_global(GlobalSync(sync));
     crate::themes::init(cx);
     cx.observe_global::<Settings>(apply_theme).detach();
+    cx.observe_global::<Settings>(apply_copy_on_select).detach();
+    apply_copy_on_select(cx);
     cx.observe_global::<crate::themes::Themes>(apply_theme)
         .detach();
     apply_theme(cx);
+}
+
+/// Keep the shared selection code's copy-on-select switch in step with
+/// `editor.copy_on_select` (#1148).
+fn apply_copy_on_select(cx: &mut App) {
+    let on = get(cx).bool(COPY_ON_SELECT, None);
+    if coqo_ui::copy_on_select::enabled(cx) != on {
+        coqo_ui::copy_on_select::set_enabled(on, cx);
+    }
 }
 
 /// Apply the chosen theme to every window, if it is not the one in use: a

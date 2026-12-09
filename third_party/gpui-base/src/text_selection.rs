@@ -3604,11 +3604,19 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
     });
 
     let mouse_up_state = state.downgrade();
-    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
         if phase.bubble()
             && let Some(state) = mouse_up_state.upgrade()
         {
+            let was_selecting = state.read(cx).is_selecting;
             state.update(cx, |state, cx| state.end(cx));
+            // Coqo patch (#1148): the gesture settled; copy what it selected.
+            // Outside the update: a copy callback may read this state.
+            if was_selecting && event.button == MouseButton::Left {
+                let items = state.read(cx).copy_items(cx);
+                let text = resolve_copy_items(items, cx);
+                crate::copy_selection_to_clipboard(&text, cx);
+            }
         }
     });
 

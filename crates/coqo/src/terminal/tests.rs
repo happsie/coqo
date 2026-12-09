@@ -457,6 +457,53 @@ fn selection_copies_and_paste_types() {
     assert_eq!(h.fake.inputs().last().unwrap(), "echo hi\r");
 }
 
+/// Drag across "Cargo" (or only click there) with copy on select `on`, the
+/// clipboard holding "before". Returns the clipboard afterwards.
+fn clipboard_after_terminal_select(on: bool, drag: bool) -> Option<String> {
+    let mut h = open_with(MemoryLayoutStore::default());
+    h.open_terminal(Some(prompt_screen()));
+    h.cx.update(|cx| {
+        coqo_ui::copy_on_select::set_enabled(on, cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+    });
+    let term = h.terminal_bounds();
+    let cursor = h.frame(|window, _| window.find("terminal-cursor").bounds());
+    let (cw, lh) = (cursor.size.width, cursor.size.height);
+    let at = |col: f32, row: f32| {
+        point(
+            term.origin.x + px(10.) + cw * col + cw / 2.,
+            term.origin.y + px(10.) + lh * row + lh / 2.,
+        )
+    };
+    let to = if drag { at(4., 1.) } else { at(0., 1.) };
+    h.frame(|window, cx| window.drag(at(0., 1.), to, cx));
+    h.cx.read(coqo_ui::copy_on_select::clipboard_text)
+}
+
+#[test]
+fn selecting_in_the_terminal_copies_when_copy_on_select_is_on() {
+    assert_eq!(
+        clipboard_after_terminal_select(true, true).as_deref(),
+        Some("Cargo")
+    );
+}
+
+#[test]
+fn selecting_in_the_terminal_copies_nothing_when_it_is_off() {
+    assert_eq!(
+        clipboard_after_terminal_select(false, true).as_deref(),
+        Some("before")
+    );
+}
+
+#[test]
+fn a_click_in_the_terminal_leaves_the_clipboard_alone() {
+    assert_eq!(
+        clipboard_after_terminal_select(true, false).as_deref(),
+        Some("before")
+    );
+}
+
 #[test]
 fn the_wheel_scrolls_the_scrollback_or_the_program() {
     let mut h = open_with(MemoryLayoutStore::default());
