@@ -310,6 +310,11 @@ pub struct SettingsSection {
     /// A line under the title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// A short note the user needs on screen, shown beside the title (for
+    /// instance that a change applies once the daemon restarts). Optional:
+    /// absent means none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
     /// Position in the section list, lowest first; sections without one
     /// come after, by title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -323,6 +328,7 @@ impl SettingsSection {
             id,
             title: title.into(),
             description: None,
+            notice: None,
             order: None,
         }
     }
@@ -330,6 +336,12 @@ impl SettingsSection {
     /// Sets the line under the title.
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+
+    /// Sets the notice shown beside the title.
+    pub fn with_notice(mut self, notice: impl Into<String>) -> Self {
+        self.notice = Some(notice.into());
         self
     }
 
