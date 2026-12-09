@@ -292,6 +292,14 @@ fn submenu_side(left: f32, right: f32, window_w: f32, sub_w: f32) -> Side {
     }
 }
 
+/// What an effort option's `default` entry means (#1147), for an agent
+/// that doesn't say: no effort is set for the chat, so the agent uses its
+/// own setting, else the model's default.
+fn effort_default_detail(option: &SessionConfigOption, value: &str) -> Option<String> {
+    (option.is(config_category::THOUGHT_LEVEL) && value == "default")
+        .then(|| "The agent's own setting, else the model's default".into())
+}
+
 /// How many section headings sit above row `ix` (inclusive) in `rows`:
 /// the ones the submenu draws, a group's first row where the group has a
 /// name of its own (`section` differs from `title`).
@@ -912,7 +920,10 @@ impl ChatTab {
                             title: option.name.clone(),
                             section: entry.group.clone().unwrap_or_else(|| option.name.clone()),
                             name: entry.name.clone(),
-                            detail: entry.description.clone(),
+                            detail: entry
+                                .description
+                                .clone()
+                                .or_else(|| effort_default_detail(option, &entry.value)),
                             current: &entry.value == current_value,
                         });
                     }
@@ -2969,6 +2980,20 @@ mod tests {
         // Room nowhere: the roomier side.
         assert_eq!(submenu_side(100., 400., 500., 260.), Side::Right);
         assert_eq!(submenu_side(200., 700., 800., 260.), Side::Left);
+    }
+
+    #[test]
+    fn effort_s_default_row_says_what_it_means() {
+        let options = coqo_agents::testing::test_config_options();
+        let effort = options.iter().find(|o| o.id == "effort").unwrap();
+        assert_eq!(
+            effort_default_detail(effort, "default").as_deref(),
+            Some("The agent's own setting, else the model's default")
+        );
+        assert_eq!(effort_default_detail(effort, "high"), None);
+        // Only effort's: a `default` mode or model is the agent's to explain.
+        let model = options.iter().find(|o| o.id == "model").unwrap();
+        assert_eq!(effort_default_detail(model, "default"), None);
     }
 
     #[test]

@@ -9,7 +9,8 @@
 //! - its runtime, an `Arc<dyn AgentProvider>`, to [`AgentProviderImpls`].
 //!
 //! [`register_provider`] does both, and adds the provider's
-//! `agents.<id>.auto_compact_at` setting (#602). Each provider is a separate
+//! `agents.<id>.auto_compact_at` (#602) and `agents.<id>.effort` (#1147)
+//! settings. Each provider is a separate
 //! contribution, not a service: the service registry keeps one active
 //! provider per service id, and Coqo runs several agent providers at once.
 //!
@@ -49,6 +50,7 @@ pub fn register_provider(
     let id = info.id.clone();
     cx.contribute_as::<AgentProviderImpls>(id.clone(), provider)?;
     let setting = auto_compact_setting(&info);
+    let effort = effort_setting(&info);
     if let Err(e) = cx.contribute::<points::AgentProviders>(info) {
         let _ = cx.withdraw::<AgentProviderImpls>(&id);
         return Err(e);
@@ -62,7 +64,34 @@ pub fn register_provider(
         }
         Err(error) => tracing::warn!(provider = %id, %error, "no auto-compact setting"),
     }
+    // New chats start at the agent's own effort without it.
+    match effort {
+        Ok(setting) => {
+            if let Err(error) = cx.contribute::<points::Settings>(setting) {
+                tracing::warn!(provider = %id, %error, "no effort setting");
+            }
+        }
+        Err(error) => tracing::warn!(provider = %id, %error, "no effort setting"),
+    }
     Ok(())
+}
+
+/// The provider's "Effort for new chats" setting (#1147), keyed by its id
+/// ([`crate::effort_setting`]). Free text: the levels are the agent's and
+/// its model's, so none are built in. Empty leaves it to the agent. A
+/// workspace may set its own.
+fn effort_setting(info: &AgentProviderInfo) -> Result<Setting, KernelError> {
+    let key = crate::effort_setting(info.id.as_str()).parse()?;
+    Ok(
+        Setting::string(key, format!("{}: effort for new chats", info.name), "").with_description(
+            format!(
+                "The effort a new {} chat starts at: one of the levels its Effort menu \
+                 offers (low, medium, high, …). Skipped when the model doesn't offer it. \
+                 Empty: the agent's own setting, else the model's default.",
+                info.name
+            ),
+        ),
+    )
 }
 
 /// The provider's "Auto-compact at" setting (#602), keyed by its id
@@ -202,13 +231,13 @@ impl ProviderRegistry for ContributionRegistry {
 #[cfg(test)]
 mod tests {
     use coqo_kernel::Registries;
-    use coqo_kernel::contrib::SettingType;
+    use coqo_kernel::contrib::{SettingScope, SettingType};
 
     use super::*;
     use crate::testing::ScriptedProvider;
 
     #[test]
-    fn every_provider_gets_an_auto_compact_setting_keyed_by_its_id() {
+    fn every_provider_gets_its_settings_keyed_by_its_id() {
         let registries = Registries::new();
         for (id, name) in [("claude-acp", "Claude Code"), ("other", "Other agent")] {
             let info = AgentProviderInfo {
@@ -230,16 +259,30 @@ mod tests {
             keys,
             [
                 "agents.claude-acp.auto_compact_at",
-                "agents.other.auto_compact_at"
+                "agents.claude-acp.effort",
+                "agents.other.auto_compact_at",
+                "agents.other.effort"
             ]
         );
-        let setting = settings
-            .iter()
-            .map(|c| &c.value)
-            .find(|s| s.key.as_str().contains("claude"))
-            .unwrap();
-        assert_eq!(setting.ty, SettingType::String);
-        assert_eq!(setting.default_value(), serde_json::json!(""));
-        assert_eq!(setting.title_or_key(), "Claude Code: auto-compact at");
+        let setting = |key: &str| {
+            settings
+                .iter()
+                .map(|c| &c.value)
+                .find(|s| s.key.as_str() == key)
+                .unwrap()
+        };
+        let compact = setting("agents.claude-acp.auto_compact_at");
+        assert_eq!(compact.ty, SettingType::String);
+        assert_eq!(compact.default_value(), serde_json::json!(""));
+        assert_eq!(compact.title_or_key(), "Claude Code: auto-compact at");
+        assert_eq!(compact.scope, SettingScope::User);
+
+        // Any level the agent names, so free text; a workspace may set its own.
+        let effort = setting("agents.claude-acp.effort");
+        assert_eq!(effort.ty, SettingType::String);
+        assert_eq!(effort.default_value(), serde_json::json!(""));
+        assert_eq!(effort.title_or_key(), "Claude Code: effort for new chats");
+        assert_eq!(effort.scope, SettingScope::Workspace);
+        assert!(effort.check_value(&serde_json::json!("xhigh")).is_ok());
     }
 }

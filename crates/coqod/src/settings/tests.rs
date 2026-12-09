@@ -556,3 +556,33 @@ async fn the_theme_is_any_theme_file_s_id() {
         .unwrap();
     fx.stop().await;
 }
+
+/// Every agent's `agents.<id>.effort` (#1147): free text, the user's,
+/// with a workspace's own over it, and empty is none.
+#[tokio::test]
+async fn an_agents_effort_for_new_chats_reads_per_workspace() {
+    let fx = Fixture::start(Some("[agents.claude-acp]\neffort = \"high\"\n")).await;
+    write(
+        &fx.workspace_path(),
+        "[agents.claude-acp]\neffort = \" xhigh \"\n",
+    );
+    let got = fx.get().await;
+    assert!(got.user.problems.is_empty(), "{:?}", got.user.problems);
+    let effort = crate::agents::effort_source(Arc::clone(&fx.svc));
+    assert_eq!(effort("claude-acp", None).as_deref(), Some("high"));
+    assert_eq!(
+        effort("claude-acp", Some(&fx.workspace.0)).as_deref(),
+        Some("xhigh")
+    );
+    // Not set for an agent: the agent's own.
+    assert_eq!(effort("codex-acp", None), None);
+    fx.set(
+        &coqo_agents::effort_setting("claude-acp"),
+        Some(json!("")),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(effort("claude-acp", None), None);
+    fx.stop().await;
+}

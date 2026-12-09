@@ -111,6 +111,7 @@ impl Harness {
             Arc::new(Fake(provider)),
             ManagerOptions {
                 keep_alive: None,
+                effort_default: None,
                 mcp_servers: Some(source),
                 observer: None,
                 skeleton_default: None,

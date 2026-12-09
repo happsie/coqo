@@ -222,6 +222,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         ctx,
         &signals,
         skeleton_mode::default_source(Arc::clone(&settings_service)),
+        agents::effort_source(Arc::clone(&settings_service)),
     )?;
     let router = agents::register(router, sessions.clone());
     let router = skeleton_mode::register(
