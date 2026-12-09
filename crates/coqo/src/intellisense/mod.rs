@@ -916,6 +916,28 @@ pub fn summary(list: &ListResult) -> (Option<String>, Option<String>) {
     (on, off)
 }
 
+/// The languages switched on whose server needs the user (#1164): it
+/// failed, is not installed, or is being installed, as "Java failed",
+/// "Go not installed", "Rust installing". The status bar shows these beside
+/// what runs; off and syntax-only languages are only in its tooltip.
+pub fn needs_user(list: &ListResult) -> Option<String> {
+    let parts: Vec<String> = list
+        .languages
+        .iter()
+        .filter(|l| l.on)
+        .filter_map(|l| {
+            let what = match l.state {
+                LanguageState::Failed => "failed",
+                LanguageState::Missing => "not installed",
+                LanguageState::Installing => "installing",
+                _ => return None,
+            };
+            Some(format!("{} {what}", l.name))
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
 /// Memory of every running server, if any runs; a server two languages
 /// share (Java and Kotlin) counts once.
 pub fn total_memory(list: &ListResult) -> Option<u64> {

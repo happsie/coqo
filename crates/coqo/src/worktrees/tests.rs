@@ -28,11 +28,11 @@ use coqo_protocol::methods::{
     workspace::{WorkspaceId, WorkspaceInfo},
 };
 use coqo_ui::{
-    Appearance,
+    ActiveTokens as _, Appearance,
     dock::store::MemoryLayoutStore,
     gpui::{
-        AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, Keystroke, Point, Window,
-        WindowBounds, WindowOptions, px, size,
+        AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, Keystroke, Point,
+        SharedString, Window, WindowBounds, WindowOptions, px, size,
     },
     test::{TestAppContext, TestWindowExt as _},
 };
@@ -1079,4 +1079,74 @@ fn a_refresh_during_an_add_still_switches_to_the_new_worktree() {
             .is_some_and(|f| f.file_name().unwrap().to_string_lossy() == "midflight")
             && !ui.cx.read(|cx| ui.switcher().read(cx).is_busy())
     });
+}
+
+/// #1164: in a narrow sidebar the branch gets the room: the project's name
+/// drops out and the folder gives way before the branch is cut. A wide one
+/// shows all three. The tooltip always has them whole.
+#[test]
+fn a_narrow_sidebar_gives_the_switchers_room_to_the_branch() {
+    let branch = "feature/loyalty";
+    let provider = ScriptedProvider::new();
+    let mut ui = open_with(&provider, |repo| {
+        repo.git(&["checkout", "-b", branch]);
+    });
+    ui.wait_for("the branch", |ui| {
+        ui.head_branch().as_deref() == Some(branch)
+    });
+    let project = ui.current().unwrap().project.unwrap().name;
+    let width = |ui: &mut Ui, id: &str| {
+        let id = SharedString::from(id.to_owned());
+        ui.frame(|window, _| window.find(id).bounds().size.width)
+    };
+    // The text's own width, as the button shapes it.
+    let natural = |ui: &mut Ui, text: &str| {
+        let text = text.to_owned();
+        ui.frame(|window, cx| {
+            let size = cx.tokens().metrics.text_sm;
+            let run = window.text_style().to_run(text.len());
+            window
+                .text_system()
+                .shape_line(text.into(), size, &[run], None)
+                .width
+        })
+    };
+    let branch_natural = natural(&mut ui, branch);
+
+    // The default sidebar, 250 px.
+    assert_eq!(width(&mut ui, "sidebar"), px(250.));
+    assert!(!ui.shows("workspace-name"), "the name gives way first");
+    assert!(ui.shows("worktree-folder"));
+    let (b, f) = (
+        width(&mut ui, "worktree-branch"),
+        width(&mut ui, "worktree-folder"),
+    );
+    assert!(
+        b >= branch_natural - px(1.),
+        "the branch is whole: {b:?} {branch_natural:?} {f:?}"
+    );
+    assert!(f < natural(&mut ui, "shop"), "the folder is cut: {f:?}");
+    ui.frame(|window, _| {
+        let button = window.find("worktree-switcher").bounds();
+        let branch = window.find("worktree-branch").bounds();
+        assert!(branch.right() <= button.right(), "{branch:?} {button:?}");
+    });
+
+    // The tooltip has project, branch and folder in full.
+    ui.frame(|window, cx| window.hover("worktree-switcher", cx));
+    ui.cx.executor().advance_clock(Duration::from_secs(1));
+    ui.cx.run_until_parked();
+    let tip = ui.frame(|window, _| window.find("tooltip").label().map(str::to_owned));
+    assert_eq!(
+        tip.as_deref(),
+        Some(format!("{project} · {branch} · shop\nSwitch worktree").as_str())
+    );
+
+    // A wide sidebar shows them all, whole.
+    let from = ui.frame(|window, _| window.find("sidebar-handle").bounds().center());
+    ui.frame(|window, cx| window.drag(from, Point::new(from.x + px(200.), from.y), cx));
+    ui.wait_for("the name", |ui| ui.shows("workspace-name"));
+    assert!(width(&mut ui, "worktree-branch") >= branch_natural - px(1.));
+    assert!(width(&mut ui, "worktree-folder") >= natural(&mut ui, "shop") - px(1.));
+    assert!(width(&mut ui, "workspace-name") >= natural(&mut ui, &project) - px(1.));
 }

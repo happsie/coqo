@@ -18,7 +18,9 @@ use coqo_ui::{
     widgets::{Icon, TestSupportExt as _, icon, raised},
 };
 
-use super::{Bolt, button_label, is_running, row_tooltip, state_word, summary, total_memory};
+use super::{
+    Bolt, button_label, is_running, needs_user, row_tooltip, state_word, summary, total_memory,
+};
 use crate::files::glyph::{self, Glyph};
 use crate::settings::language_servers::confirm;
 use crate::workspace::{Workspaces, WorkspacesEvent};
@@ -541,7 +543,17 @@ impl BoltItem {
         else {
             return Empty.into_any_element();
         };
+        // Short (#1164): what runs and what needs the user; the off and
+        // syntax-only languages are in the tooltip, which says it all.
         let (on, off) = summary(list);
+        let attention = needs_user(list);
+        let tip: SharedString = [on.clone(), attention.clone(), off]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into();
+        let nothing = on.is_none() && attention.is_none();
         let bolt = self.bolt.clone();
         let window = self.window;
         div()
@@ -549,9 +561,18 @@ impl BoltItem {
             .test_support()
             .flex()
             .items_center()
-            .gap(px(18.))
+            .gap(px(10.))
             .cursor_pointer()
             .on_click(move |_, _, cx| bolt.update(cx, |b, cx| b.toggle(window, cx)))
+            .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
+            // Nothing on: the bolt alone, as the other items at zero.
+            .when(nothing, |d| {
+                d.child(div().id("status-bolt-none").test_support().child(icon(
+                    Icon::Zap,
+                    px(12.),
+                    p.text_muted.hsla(),
+                )))
+            })
             .children(on.map(|text| {
                 div()
                     .id("status-bolt-on")
@@ -559,7 +580,13 @@ impl BoltItem {
                     .text_color(p.bolt.hsla())
                     .child(text)
             }))
-            .children(off.map(|text| div().id("status-bolt-off").test_support().child(text)))
+            .children(attention.map(|text| {
+                div()
+                    .id("status-bolt-attention")
+                    .test_support()
+                    .text_color(p.rose.hsla())
+                    .child(text)
+            }))
             .into_any_element()
     }
 

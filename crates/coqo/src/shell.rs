@@ -79,6 +79,7 @@ use crate::{
 };
 
 mod pane_strip;
+pub mod questions_badge;
 pub mod rail;
 mod routing;
 mod status_agents;
@@ -1303,6 +1304,10 @@ impl Shell {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let panes = SidebarPanes::all(cx);
+        // The switcher's button gives the branch the room in a narrow one.
+        let shown = self.shown_sidebar_width(window, cx);
+        self.switcher
+            .update(cx, |s, cx| s.set_sidebar_width(shown, cx));
         // A pane that was unregistered (a mod turned off) lets its view go.
         self.pane_views
             .retain(|id, _| panes.iter().any(|p| &p.id == id));

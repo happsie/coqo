@@ -217,6 +217,9 @@ pub struct WorktreeSwitcher {
     /// not drop its continuation (it resets `busy` and switches over).
     _mutation: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+    /// The sidebar's width, which the shell sets: the header's button gives
+    /// the branch the room in a narrow one (#1164).
+    sidebar_width: Option<Pixels>,
     /// The list was set by [`Self::set_for_tests`]: the daemon's doesn't
     /// replace it.
     #[cfg(test)]
@@ -372,9 +375,41 @@ impl WorktreeSwitcher {
             _request: None,
             _mutation: None,
             _subscriptions: subscriptions,
+            sidebar_width: None,
             #[cfg(test)]
             fixed_for_tests: false,
         }
+    }
+
+    /// The sidebar is `width` wide (the shell tells it on each render).
+    pub fn set_sidebar_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
+        if self.sidebar_width != Some(width) {
+            self.sidebar_width = Some(width);
+            cx.notify();
+        }
+    }
+
+    /// Whether the header's button shows the project's name: only when the
+    /// branch (and the folder, up to its 120 px) keep their whole width
+    /// beside at least [`NAME_MIN`] of it. The rail names the project too.
+    fn name_fits(&self, branch: &str, folder: Option<&str>, window: &Window, cx: &App) -> bool {
+        let Some(width) = self.sidebar_width else {
+            return true;
+        };
+        let m = &cx.tokens().metrics;
+        let measure = |text: &str| {
+            let run = window.text_style().to_run(text.len());
+            window
+                .text_system()
+                .shape_line(text.to_owned().into(), m.text_sm, &[run], None)
+                .width
+        };
+        // The row's padding (34 px on the right for the close button), the
+        // button's padding and border, its icon and chevron, and the gaps
+        // around the text and after the name.
+        let chrome = m.gap + px(34.) + px(22.) + px(13.) + px(12.) + px(8.) * 3.;
+        let folder = folder.map_or(px(0.), |f| measure(f).min(px(120.)) + px(8.));
+        width - chrome - measure(branch) - folder >= NAME_MIN
     }
 
     fn current(&self, cx: &App) -> Option<WorkspaceInfo> {
@@ -928,6 +963,7 @@ impl Render for WorktreeSwitcher {
             None => format!("{} · {label}\nSwitch worktree", project.name),
         }
         .into();
+        let show_name = self.name_fits(&label, detail.as_deref(), window, cx);
         // One row: the project's name, then the window's branch (and its
         // folder when that says something else), then the chevron.
         let button = raised(
@@ -955,29 +991,42 @@ impl Render for WorktreeSwitcher {
                 .gap_2()
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .child(
-                    div()
-                        .id("workspace-name")
-                        .test_support()
-                        .min_w(px(24.))
-                        .text_ellipsis()
-                        .overflow_hidden()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text.hsla())
-                        .child(project.name.clone()),
-                )
+                // The name gives way first and, where the branch would
+                // be cut, drops out; then the folder; the branch is cut
+                // last. The tooltip has them all.
+                .when(show_name, |d| {
+                    d.child(
+                        div()
+                            .id("workspace-name")
+                            .test_support()
+                            .flex_shrink(100.)
+                            .min_w(px(24.))
+                            .text_ellipsis()
+                            .overflow_hidden()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text.hsla())
+                            .child(project.name.clone()),
+                    )
+                })
                 .child(
                     div()
                         .id("worktree-branch")
                         .test_support()
+                        // Flex shrinks by weight × width: next to the
+                        // others' 100 and 10 this is nearly nothing until
+                        // they are at their least.
+                        .flex_shrink(0.001)
                         .min_w(px(24.))
                         .text_ellipsis()
                         .overflow_hidden()
-                        .text_color(p.text_muted.hsla())
+                        .text_color(if show_name { p.text_muted } else { p.text }.hsla())
                         .child(label),
                 )
                 .children(detail.map(|d| {
                     div()
+                        .id("worktree-folder")
+                        .test_support()
+                        .flex_shrink(10.)
                         .min_w_0()
                         .max_w(px(120.))
                         .text_ellipsis()
@@ -1005,6 +1054,10 @@ impl Render for WorktreeSwitcher {
 /// The height of the sidebar header's one row (the switcher, Home or a
 /// folder's name); the shell centres its close button on it.
 pub const HEADER_ROW: Pixels = px(28.);
+
+/// The least of the project's name the switcher's button shows; with less
+/// room the name drops out and the branch keeps it.
+const NAME_MIN: Pixels = px(60.);
 
 /// The sidebar header's row, under the sidebar's padding, with room at its
 /// end for the sidebar's close button.

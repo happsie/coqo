@@ -497,6 +497,65 @@ fn a_question_shows_at_its_line_and_the_answer_reaches_the_waiting_agent() {
     });
 }
 
+/// The Questions tab's badge (#1164): open questions, not notes, live as
+/// they are asked and closed, and nothing at zero.
+#[test]
+fn the_questions_tab_counts_open_questions_and_hides_at_zero() {
+    let fixture = Fixture::new();
+    let mut ui = open_ui(&fixture);
+    let badge = |ui: &mut Ui| {
+        ui.frame(|window, _| {
+            window
+                .try_find("sidebar-questions-badge")
+                .and_then(|b| b.label().map(str::to_owned))
+        })
+    };
+    assert_eq!(badge(&mut ui), None, "nothing at zero");
+    let first = ask(
+        &fixture,
+        &mut ui,
+        QuestionKind::Decision,
+        "Cap first or last?",
+        &["First", "Last"],
+        "src/cart.rs",
+        (6, 6),
+    );
+    ui.wait_for("one", |ui| badge(ui).as_deref() == Some("1 open question"));
+    // A note is not a question waiting for the user.
+    ask(
+        &fixture,
+        &mut ui,
+        QuestionKind::Annotation,
+        "The cap is applied last.",
+        &[],
+        "src/cart.rs",
+        (6, 6),
+    );
+    let second = ask(
+        &fixture,
+        &mut ui,
+        QuestionKind::Clarification,
+        "Is 500 in cents?",
+        &[],
+        "src/cart.rs",
+        (5, 5),
+    );
+    ui.wait_for("two", |ui| badge(ui).as_deref() == Some("2 open questions"));
+    // It sits in the Questions tab.
+    ui.frame(|window, _| {
+        let tab = window.find("sidebar-questions").bounds();
+        let badge = window.find("sidebar-questions-badge").bounds();
+        assert!(tab.contains(&badge.center()), "{badge:?} outside {tab:?}");
+    });
+    let store = ui.store();
+    let _dismissed = ui.cx.update(|cx| dismiss(&store, first.id, cx));
+    ui.wait_for("one left", |ui| {
+        badge(ui).as_deref() == Some("1 open question")
+    });
+    let _dismissed = ui.cx.update(|cx| dismiss(&store, second.id, cx));
+    ui.wait_for("none", |ui| badge(ui).is_none());
+}
+
 #[test]
 fn edits_above_the_anchor_move_the_marker() {
     let fixture = Fixture::new();
