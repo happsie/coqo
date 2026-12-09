@@ -180,12 +180,29 @@ const TEXT_MAX_ROWS: usize = 12;
 
 pub(super) const SAVE_PAUSE: std::time::Duration = std::time::Duration::from_millis(700);
 
-/// The narrowest a column of sections may be: a row's title and its widest
-/// control (260 px) side by side, with their gaps. The page has two columns
-/// only when the main column holds two of these.
-const COLUMN_MIN: f32 = 480.;
+/// A single-line field's width (text, numbers, lists, the font family) ...
+const FIELD_WIDTH: f32 = 260.;
+/// ... which it gives up, down to this, to a narrow column's titles.
+pub(super) const FIELD_MIN: f32 = 160.;
+/// The least a row's title keeps beside its control; a longer title is
+/// truncated, and its tooltip then says it whole.
+pub(super) const TITLE_MIN: f32 = 120.;
+/// The gap between a row's title, its reset icon and its control.
+const ROW_GAP: f32 = 8.;
+/// The reset icon's size.
+const RESET_SIZE: f32 = 22.;
+/// The narrowest a column of sections may be: a row's title at its least,
+/// the reset icon and the narrowest single-line field (the widest control
+/// at its least), with their gaps.
+pub(super) const COLUMN_MIN: f32 = TITLE_MIN + ROW_GAP + RESET_SIZE + ROW_GAP + FIELD_MIN;
 /// The gap between the two columns.
 const COLUMN_GAP: f32 = 28.;
+/// The sections panel's padding.
+const PANEL_PAD: f32 = 18.;
+/// The main column's width from which the page has two columns: two of
+/// [`COLUMN_MIN`], the gap and the panel's padding (700 px; a 1440 px
+/// window's main column is about 740).
+pub(super) const TWO_COLUMNS_FROM: f32 = 2. * COLUMN_MIN + COLUMN_GAP + 2. * PANEL_PAD;
 
 /// The section order of a schema section without one.
 const DEFAULT_ORDER: i32 = 1000;
@@ -317,9 +334,17 @@ pub struct SettingsPage {
     avail: Rc<Cell<f32>>,
     /// How often a section looked for its scroll range.
     seek_tries: Rc<Cell<u8>>,
-    /// A test holds the measured width.
-    #[cfg(test)]
-    frozen: Rc<Cell<bool>>,
+    /// Where each section is on screen, from the last paint (scroll-spy).
+    places: Rc<RefCell<HashMap<SharedString, Place>>>,
+    /// The section in view, as the scroll-spy last found it.
+    spied: Rc<RefCell<Option<SharedString>>>,
+    /// The section the list scrolled to, and the scroll offset that left:
+    /// it stays highlighted until the page scrolls from there.
+    held: Rc<RefCell<Option<(SharedString, Pixels)>>>,
+    /// The entry the section list highlights, as last rendered.
+    highlighted: Option<SharedString>,
+    /// The rows whose title doesn't fit beside its control, by key.
+    clipped: Rc<RefCell<HashSet<String>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -401,8 +426,11 @@ impl SettingsPage {
             scroll_pending: Rc::new(RefCell::new(None)),
             avail: Rc::new(Cell::new(0.)),
             seek_tries: Rc::new(Cell::new(0)),
-            #[cfg(test)]
-            frozen: Rc::new(Cell::new(false)),
+            places: Rc::new(RefCell::new(HashMap::new())),
+            spied: Rc::new(RefCell::new(None)),
+            held: Rc::new(RefCell::new(None)),
+            highlighted: None,
+            clipped: Rc::new(RefCell::new(HashSet::new())),
             _subscriptions: subscriptions,
         }
     }
@@ -414,6 +442,13 @@ impl SettingsPage {
             .clone()
             .filter(|s| entries.iter().any(|e| e.id() == s))
             .or_else(|| entries.first().map(|e| e.id().clone()))
+    }
+
+    /// The entry the section list highlights: the page of its own shown,
+    /// or the section in view.
+    #[cfg(test)]
+    pub(super) fn highlighted(&self) -> Option<SharedString> {
+        self.highlighted.clone()
     }
 
     /// Show section `id`.
@@ -430,14 +465,6 @@ impl SettingsPage {
         let mut page = Self::new(window, cx);
         page.workspaces = None;
         page
-    }
-
-    /// Pretend the main column is `width` px wide (the next paint measures
-    /// it again, so a test keeps it by not painting in between).
-    #[cfg(test)]
-    pub(super) fn set_measured_width(&self, width: f32) {
-        self.frozen.set(true);
-        self.avail.set(width);
     }
 
     /// Which file the page edits.
@@ -998,7 +1025,7 @@ impl SettingsPage {
         let button = div()
             .id(SharedString::from(format!("setting-{key}")))
             .test_support()
-            .w(px(260.))
+            .w_full()
             .px(px(10.))
             .py(px(5.))
             .rounded(px(9.))
@@ -1030,7 +1057,14 @@ impl SettingsPage {
                 }
                 cx.notify();
             }));
-        let mut slot = div().relative().child(button);
+        // The slot is the row's flex item: it gives up width to a narrow
+        // column's title, as a text field does.
+        let mut slot = div()
+            .relative()
+            .flex_shrink(1.)
+            .w(px(FIELD_WIDTH))
+            .min_w(px(FIELD_MIN))
+            .child(button);
         if let Some(pick) = self.font_pick.as_ref().filter(|f| f.key == key) {
             let query = pick.query.read(cx).text(cx);
             let rows: Vec<AnyElement> = fonts::choices(&families, &value, &query, pick.show_all)
@@ -1267,7 +1301,9 @@ impl SettingsPage {
                 div()
                     .id(SharedString::from(format!("setting-{key}")))
                     .test_support()
-                    .w(px(260.))
+                    .flex_shrink(1.)
+                    .w(px(FIELD_WIDTH))
+                    .min_w(px(FIELD_MIN))
                     .px(px(10.))
                     .py(px(5.))
                     .rounded(px(9.))
@@ -1291,7 +1327,7 @@ impl SettingsPage {
                 .id(SharedString::from(format!("setting-reset-{key}")))
                 .test_support()
                 .flex_none()
-                .size(px(22.))
+                .size(px(RESET_SIZE))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1303,15 +1339,26 @@ impl SettingsPage {
                 .on_click(cx.listener(move |this, _, _, cx| this.write(&key, None, cx)))
         });
         let user_only = workspace.is_some() && field.scope == FieldScope::User;
+        // A title too long for its column is truncated; its tooltip then
+        // says it whole, before the description.
+        let clipped = self.clipped.borrow().contains(&field.key);
+        let tip = match (clipped, field.description.is_empty()) {
+            (true, true) => Some(field.title.clone()),
+            (true, false) => Some(format!("{}\n{}", field.title, field.description)),
+            (false, false) => Some(field.description.clone()),
+            (false, true) => None,
+        };
+        let measure = self.clip_canvas(&field.key, &field.title);
         let mut title = div()
             .id(SharedString::from(format!("setting-title-{}", field.key)))
             .test_support()
+            .relative()
             .truncate()
             .text_color(p.text.hsla())
+            .child(measure)
             .child(field.title.clone());
-        if !field.description.is_empty() {
-            let desc = field.description.clone();
-            title = title.tooltip(move |_, cx| tooltip(desc.clone(), cx));
+        if let Some(tip) = tip {
+            title = title.tooltip(move |_, cx| tooltip(tip.clone(), cx));
         }
         div()
             .flex()
@@ -1322,12 +1369,12 @@ impl SettingsPage {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(ROW_GAP))
                     .min_h(px(28.))
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(100.))
+                            .min_w(px(TITLE_MIN))
                             .flex()
                             .flex_col()
                             .child(title)
@@ -1417,6 +1464,86 @@ impl SettingsPage {
             .into_any_element()
     }
 
+    /// Finds the section in view once the sections are laid out (they
+    /// record where they are while painting, before this), and renders the
+    /// list again when it changed.
+    fn spy_canvas(&self, order: Vec<SharedString>) -> impl IntoElement + use<> {
+        let (scroll, pending, held, places, spied) = (
+            self.scroll.clone(),
+            Rc::clone(&self.scroll_pending),
+            Rc::clone(&self.held),
+            Rc::clone(&self.places),
+            Rc::clone(&self.spied),
+        );
+        canvas(
+            move |_, window, _| {
+                let offset = scroll.offset().y;
+                let asked = pending.borrow().clone();
+                let kept = held
+                    .borrow()
+                    .clone()
+                    .filter(|(_, at)| (*at - offset).abs() < px(0.5))
+                    .map(|(id, _)| id);
+                if kept.is_none() {
+                    held.borrow_mut().take();
+                }
+                let found = asked.or(kept).or_else(|| {
+                    let places = places.borrow();
+                    let sections: Vec<(SharedString, Place)> = order
+                        .iter()
+                        .filter_map(|id| places.get(id).map(|p| (id.clone(), *p)))
+                        .collect();
+                    spy(&sections, scroll.bounds().size.height / px(1.))
+                });
+                if *spied.borrow() != found {
+                    *spied.borrow_mut() = found;
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    /// Measures whether a row's title fits its slot, while painting; the
+    /// row says it whole in its tooltip when not.
+    fn clip_canvas(&self, key: &str, title: &str) -> impl IntoElement + use<> {
+        let (clipped, key, text) = (
+            Rc::clone(&self.clipped),
+            key.to_owned(),
+            SharedString::from(title.to_owned()),
+        );
+        canvas(
+            move |bounds: Bounds<Pixels>, window, _| {
+                let style = window.text_style();
+                let size = style.font_size.to_pixels(window.rem_size());
+                let run = style.to_run(text.len());
+                let need = window
+                    .text_system()
+                    .shape_line(text.clone(), size, &[run], None)
+                    .width;
+                let over = need > bounds.size.width + px(0.5);
+                let mut set = clipped.borrow_mut();
+                if over != set.contains(&key) {
+                    if over {
+                        set.insert(key.clone());
+                    } else {
+                        set.remove(&key);
+                    }
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
     fn render_section(
         &mut self,
         section: &SectionInfo,
@@ -1451,8 +1578,18 @@ impl SettingsPage {
         );
         let this_id = SharedString::from(section.id.clone());
         let tries = Rc::clone(&self.seek_tries);
+        let (places, held) = (Rc::clone(&self.places), Rc::clone(&self.held));
         let seek = canvas(
             move |bounds: Bounds<Pixels>, window, _| {
+                // Where it is in the page's view, for the scroll-spy.
+                let view = scroll.bounds();
+                places.borrow_mut().insert(
+                    this_id.clone(),
+                    Place {
+                        top: (bounds.top() - view.top()) / px(1.),
+                        bottom: (bounds.bottom() - view.top()) / px(1.),
+                    },
+                );
                 if avail.get() <= 0. || pending.borrow().as_ref() != Some(&this_id) {
                     return;
                 }
@@ -1470,6 +1607,9 @@ impl SettingsPage {
                 let wanted = at.y - (bounds.origin.y - view.origin.y);
                 let y = wanted.clamp(-scroll.max_offset().y, px(0.));
                 scroll.set_offset(gpui::point(at.x, y));
+                // Highlighted until the page scrolls from here, even when
+                // it couldn't bring the section to the top.
+                *held.borrow_mut() = Some((this_id.clone(), y));
                 window.refresh();
             },
             |_, _, _, _| {},
@@ -1478,7 +1618,20 @@ impl SettingsPage {
         .top_0()
         .left_0()
         .size_full();
-        let (tooltip_text, notice) = split_notice(section.description.as_deref());
+        // The description is the title's tooltip; the notice (a change that
+        // applies once the daemon restarts, say) stays on screen.
+        let tooltip_text = section
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(str::to_owned);
+        let notice = section
+            .notice
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned);
         let t = cx.tokens();
         let p = &t.palette;
         let mut title = div()
@@ -1522,6 +1675,9 @@ impl SettingsPage {
                                     section.id
                                 )))
                                 .test_support()
+                                // On a line of its own in a narrow column, it
+                                // wraps inside the column.
+                                .max_w_full()
                                 .text_size(t.metrics.text_xs)
                                 .text_color(p.text_subtle.hsla())
                                 .child(notice),
@@ -1543,30 +1699,6 @@ impl SettingsPage {
     }
 }
 
-/// A section's description split into what goes to the title's tooltip and
-/// the notice the user needs on screen: a sentence that says a change applies
-/// once the daemon restarts (the Claude Code and Codex sections).
-pub(super) fn split_notice(description: Option<&str>) -> (Option<String>, Option<String>) {
-    let Some(description) = description.map(str::trim).filter(|d| !d.is_empty()) else {
-        return (None, None);
-    };
-    let (mut rest, mut notice) = (String::new(), String::new());
-    for sentence in description.split_inclusive(". ") {
-        let target = if sentence.to_lowercase().contains("restart") {
-            &mut notice
-        } else {
-            &mut rest
-        };
-        target.push_str(sentence);
-    }
-    let some = |s: String| Some(s.trim().to_owned()).filter(|s| !s.is_empty());
-    if notice.is_empty() {
-        (some(rest), None)
-    } else {
-        (some(rest), some(notice))
-    }
-}
-
 /// Which section goes to which of `columns` columns: the next section
 /// (in the schema's order) to the shortest column, by its row count.
 pub(super) fn column_of(weights: &[usize], columns: usize) -> Vec<usize> {
@@ -1581,6 +1713,32 @@ pub(super) fn column_of(weights: &[usize], columns: usize) -> Vec<usize> {
         .collect()
 }
 
+/// Where a section is, in px from the top of the page's view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Place {
+    pub top: f32,
+    pub bottom: f32,
+}
+
+/// The scroll-spy: the section in view among `sections` (in the schema's
+/// order, with where each is), for a view `height` px tall. That is the
+/// visible section whose header is at or above the view's top and nearest
+/// it (the first such in order on a tie), else the first visible one.
+pub(super) fn spy(sections: &[(SharedString, Place)], height: f32) -> Option<SharedString> {
+    let visible = || {
+        sections
+            .iter()
+            .filter(move |(_, p)| p.bottom > 0.5 && p.top < height)
+    };
+    let mut best: Option<&(SharedString, Place)> = None;
+    for s in visible().filter(|(_, p)| p.top <= 0.5) {
+        if best.is_none_or(|b| s.1.top > b.1.top) {
+            best = Some(s);
+        }
+    }
+    best.or_else(|| visible().next()).map(|(id, _)| id.clone())
+}
+
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = get(cx);
@@ -1591,7 +1749,26 @@ impl Render for SettingsPage {
         if workspace.is_none() && self.scope == Scope::Workspace {
             self.scope = Scope::User;
         }
-        let nav = self.render_nav(&entries, selected.as_ref(), cx);
+        // A page of its own is highlighted while shown; with the sections,
+        // the one in view (the scroll-spy), else the one asked for.
+        let highlighted = match selected
+            .as_ref()
+            .and_then(|id| entries.iter().find(|e| e.id() == id))
+        {
+            Some(NavEntry::Page { .. }) => selected.clone(),
+            _ => self
+                .spied
+                .borrow()
+                .clone()
+                .filter(|s| {
+                    entries
+                        .iter()
+                        .any(|e| matches!(e, NavEntry::Section { .. }) && e.id() == s)
+                })
+                .or_else(|| selected.clone()),
+        };
+        self.highlighted = highlighted.clone();
+        let nav = self.render_nav(&entries, highlighted.as_ref(), cx);
         let file = snapshot.as_ref().and_then(|s| match self.scope {
             Scope::User => Some(s.user.clone()),
             Scope::Workspace => s.workspace(&workspace.as_ref()?.id).cloned(),
@@ -1681,7 +1858,7 @@ impl Render for SettingsPage {
                         NavEntry::Page { .. } => None,
                     })
                     .collect();
-                let columns = if self.avail.get() >= 2. * COLUMN_MIN + COLUMN_GAP {
+                let columns = if self.avail.get() >= TWO_COLUMNS_FROM {
                     2
                 } else {
                     1
@@ -1700,14 +1877,21 @@ impl Render for SettingsPage {
                     );
                     cols[at].push(element);
                 }
+                let spy_canvas = self.spy_canvas(
+                    sections
+                        .iter()
+                        .map(|s| SharedString::from(s.id.clone()))
+                        .collect(),
+                );
                 let p = &cx.tokens().palette;
                 main.push(
                     panel(p.panel, cx)
                         .id("settings-sections")
                         .test_support()
+                        .relative()
                         .flex_none()
-                        .px(px(18.))
-                        .py(px(18.))
+                        .px(px(PANEL_PAD))
+                        .py(px(PANEL_PAD))
                         .flex()
                         .flex_row()
                         .items_start()
@@ -1723,6 +1907,8 @@ impl Render for SettingsPage {
                                 .gap(px(22.))
                                 .children(col)
                         }))
+                        // Painted after the sections, which say where they are.
+                        .child(spy_canvas)
                         .into_any_element(),
                 );
             }
@@ -1743,14 +1929,8 @@ impl Render for SettingsPage {
             }
         }
         let avail = Rc::clone(&self.avail);
-        #[cfg(test)]
-        let frozen = Rc::clone(&self.frozen);
         let measure = canvas(
             move |bounds: Bounds<Pixels>, window, _| {
-                #[cfg(test)]
-                if frozen.get() {
-                    return;
-                }
                 let w = bounds.size.width / px(1.);
                 if (avail.get() - w).abs() > 1. {
                     avail.set(w);

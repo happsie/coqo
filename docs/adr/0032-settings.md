@@ -43,11 +43,12 @@ The maintainer wants this for the first release (2026-11-30). It must have a the
   - `settings/changes` is live only, with a generation. It fires on a file edit, a write, or a mod that added or removed settings.
   - New error codes: `UNKNOWN_SETTING` (2201), `INVALID_SETTING` (2202) and `SETTINGS_FILE_INVALID` (2203).
   - The daemon follows a workspace's file once a client asks for it. The UI asks for its open workspaces.
-- **Settings read at daemon start.** The Claude mod's options are built before the mods start, so `claude.*` are read from the user's file then (`settings::startup_values`). They apply after the daemon restarts, and the section says so. The environment variables still turn them off.
+- **Settings read at daemon start.** The Claude mod's options are built before the mods start, so `claude.*` are read from the user's file then (`settings::startup_values`). They apply after the daemon restarts, and the section says so in its notice (below). The environment variables still turn them off.
 
 **The schema is a contribution point of `coqo-mod-api`.**
 
 - A new point, `settings_sections`, takes a `SettingsSection`: an id, a title, an optional description and an optional order. Fields stay on the existing `settings` point.
+- A section can also carry an optional **notice** (`SettingsSection::with_notice`, #1166): a short note the user needs on screen, shown beside the section's title, while the description is the title's tooltip. The Claude Code and Codex sections use it for "a change applies once the daemon restarts". `settings/get` sends it as `SectionInfo.notice`, an optional field: absent means none, an older client ignores it and an older daemon sends none, so it needs no protocol version bump.
 - A field belongs to the section whose id is the longest prefix of its key (`files.auto_reveal` is in `files`). A field with no such section gets a section named after its key's first part.
 - In code, a feature registers a section and its fields in one call. The call checks that each key is in the section and that each default is valid:
 
