@@ -577,6 +577,34 @@ fn the_session_panel_row_opens_the_player_at_the_first_unread_step() {
 }
 
 #[test]
+fn dragging_the_step_list_edge_resizes_it_within_limits() {
+    let provider = ScriptedProvider::new();
+    let (_tmp, project, daemon) = agent_fixture(&provider);
+    let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
+    let (_, id) = published(&mut ui, &daemon, &project);
+    ui.wait_for("the row", |ui| ui.exists(("chat-walkthrough-row", 0usize)));
+    ui.click(("chat-walkthrough-row", 0usize));
+    ui.wait_for("the player", |ui| ui.exists("walkthrough-steps"));
+    let player = ui.player(&id).unwrap();
+    let width = |ui: &mut Ui| ui.cx.read(|cx| player.read(cx).nav_width());
+    let drag = |ui: &mut Ui, to: f32| {
+        let from = ui.frame(|w, _| w.find("walkthrough-nav-handle").bounds().center());
+        ui.frame(|w, cx| w.drag(from, coqo_ui::gpui::point(px(to), from.y), cx));
+        ui.frame(|_, _| ());
+    };
+    assert_eq!(width(&mut ui), px(320.));
+    let from = ui.frame(|w, _| w.find("walkthrough-nav-handle").bounds().center());
+    drag(&mut ui, from.x.as_f32() + 100.);
+    assert_eq!(width(&mut ui), px(420.));
+    drag(&mut ui, 2.);
+    assert_eq!(width(&mut ui), px(160.));
+    drag(&mut ui, 5000.);
+    assert_eq!(width(&mut ui), px(560.));
+    drop(ui);
+    drop(daemon);
+}
+
+#[test]
 fn the_header_and_the_step_list_fold() {
     let provider = ScriptedProvider::new();
     let (_tmp, project, daemon) = agent_fixture(&provider);

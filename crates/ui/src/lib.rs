@@ -28,6 +28,7 @@ pub mod modview;
 pub mod popup;
 #[cfg(test)]
 mod popup_tests;
+pub mod resize;
 pub mod slots;
 pub mod text;
 pub mod theme;

@@ -587,6 +587,7 @@ fn layout_with_sidebar(width: f32) -> WorkbenchLayout {
             width,
             pane: Some("files".into()),
             collapsed: None,
+            chats_height: None,
         },
         dock: PaneTree::new().root().clone(),
     }

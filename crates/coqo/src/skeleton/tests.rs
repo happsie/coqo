@@ -862,6 +862,30 @@ fn a_decision_card_fits_the_diff_on_a_small_screen() {
     ui.wait_for("folded again", |ui| ui.exists("skeleton-side-folded"));
 }
 
+#[test]
+fn dragging_the_side_panel_edge_resizes_it_within_limits() {
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui_sized(&project, &daemon, size(px(1900.), px(900.)));
+    let session = session(&mut ui, &daemon, &project);
+    let id = propose(&mut ui, &daemon, &session, draft(POLICY));
+    let review = ui.open_review(&id);
+    ui.wait_for("the side panel", |ui| ui.exists("skeleton-side"));
+    let width = |ui: &mut Ui| ui.cx.read(|cx| review.read(cx).side_width());
+    let drag = |ui: &mut Ui, to: f32| {
+        let from = ui.frame(|w, _| w.find("skeleton-side-handle").bounds().center());
+        ui.frame(|w, cx| w.drag(from, coqo_ui::gpui::point(px(to), from.y), cx));
+        ui.frame(|_, _| ());
+    };
+    assert_eq!(width(&mut ui), px(280.));
+    let from = ui.frame(|w, _| w.find("skeleton-side-handle").bounds().center());
+    drag(&mut ui, from.x.as_f32() + 100.);
+    assert_eq!(width(&mut ui), px(380.));
+    drag(&mut ui, 2.);
+    assert_eq!(width(&mut ui), px(160.));
+    drag(&mut ui, 5000.);
+    assert_eq!(width(&mut ui), px(560.));
+}
+
 /// Comment `text` on new-side lines `lines` of `path`, through the diff's
 /// "+" and the field, as the user does.
 fn comment(

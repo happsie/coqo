@@ -38,11 +38,12 @@ use coqo_ui::{
     },
     gpui::{
         AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, BoxShadow, Context, Div,
-        DragMoveEvent, ElementId, Empty, Entity, Focusable as _, FontWeight, Global,
+        DragMoveEvent, ElementId, Entity, Focusable as _, FontWeight, Global,
         InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
         StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
         deferred, div, hsla, point, px,
     },
+    resize::{Axis, edge},
     slots::{PaneBuilder, SidebarPanes, Slot, Slots},
     widgets::{
         FluentBuilder as _, Icon, TestSupportExt as _, icon, kbd, logo_mark, panel, primary,
@@ -91,6 +92,18 @@ pub const DEFAULT_WORKSPACE: &str = "default";
 const SAVE_DELAY: Duration = Duration::from_millis(300);
 const SIDEBAR_MIN: Pixels = px(180.);
 const SIDEBAR_MAX: Pixels = px(520.);
+/// The Chats section's shortest dragged height, and what the pane above it
+/// keeps (the worktree switcher and the tab strip not counted).
+const CHATS_MIN: Pixels = px(60.);
+const PANE_MIN: Pixels = px(160.);
+/// The width of the Chats section's resize handle, and the room under it.
+const CHATS_GRIP: Pixels = px(6.);
+const CHATS_PAD_BOTTOM: Pixels = px(14.);
+
+/// A stored Chats height, within what a drag allows.
+fn chats_height(stored: f32) -> Pixels {
+    px(stored.max(CHATS_MIN.as_f32()))
+}
 /// How wide the default sidebar grows to fit its tabs: the editor beside it
 /// keeps its room (the in-code cards need it, #587). A drag goes further.
 const SIDEBAR_AUTO_MAX: Pixels = px(340.);
@@ -210,6 +223,10 @@ fn register_workbench_commands(cx: &mut App) {
 #[derive(Clone, Copy, Debug)]
 struct DraggedSidebarEdge;
 
+/// The drag payload of the edge above the sidebar's Chats section.
+#[derive(Clone, Copy, Debug)]
+struct DraggedChatsEdge;
+
 /// The root view of a workbench window.
 pub struct Shell {
     dock: Entity<Dock>,
@@ -225,6 +242,8 @@ pub struct Shell {
     /// The key while no workspace is open.
     local_key: SharedString,
     sidebar_width: Pixels,
+    /// The Chats section's height, once the user dragged it (else its rows').
+    chats_height: Option<Pixels>,
     sidebar_pane: Option<SharedString>,
     /// Whether the sidebar's "More" list of panes is open (#1012).
     more_panes_open: bool,
@@ -424,6 +443,10 @@ impl Shell {
                 |s| px(s.width).clamp(SIDEBAR_MIN, SIDEBAR_MAX),
             ),
             sidebar_fold: Collapse::with_choice(sidebar.as_ref().and_then(|s| s.collapsed)),
+            chats_height: sidebar
+                .as_ref()
+                .and_then(|s| s.chats_height)
+                .map(chats_height),
             sidebar_pane: sidebar.and_then(|s| s.pane).map(Into::into),
             more_panes_open: false,
             pane_views: HashMap::new(),
@@ -767,6 +790,10 @@ impl Shell {
             |s| px(s.width).clamp(SIDEBAR_MIN, SIDEBAR_MAX),
         );
         self.sidebar_fold = Collapse::with_choice(sidebar.as_ref().and_then(|s| s.collapsed));
+        self.chats_height = sidebar
+            .as_ref()
+            .and_then(|s| s.chats_height)
+            .map(chats_height);
         self.sidebar_pane = sidebar.and_then(|s| s.pane).map(Into::into);
         let focus = self.dock.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
@@ -791,6 +818,7 @@ impl Shell {
                 width: self.sidebar_width.as_f32(),
                 pane: self.sidebar_pane.as_ref().map(ToString::to_string),
                 collapsed: self.sidebar_fold.choice(),
+                chats_height: self.chats_height.map(|h| h.as_f32()),
             },
             dock: self.dock.read(cx).snapshot(cx),
         }
@@ -909,6 +937,20 @@ impl Shell {
         }
         if self.sidebar_pane.as_ref() != Some(&id) {
             self.sidebar_pane = Some(id);
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    /// The Chats section's top edge is under the pointer: the sidebar's
+    /// bottom edge, less what is under the section, less the pointer, is its
+    /// height.
+    fn resize_chats(&mut self, e: &DragMoveEvent<DraggedChatsEdge>, cx: &mut Context<Self>) {
+        let max = (e.bounds.size.height - PANE_MIN).max(CHATS_MIN);
+        let height = (e.bounds.bottom() - e.event.position.y - CHATS_PAD_BOTTOM - CHATS_GRIP / 2.)
+            .clamp(CHATS_MIN, max);
+        if self.chats_height != Some(height) {
+            self.chats_height = Some(height);
             self.schedule_save(cx);
             cx.notify();
         }
@@ -1088,14 +1130,8 @@ impl Render for Shell {
                             return body;
                         }
                         body.child(
-                            div()
-                                .id("sidebar-handle")
-                                .test_support()
-                                .w(m.gap)
-                                .h_full()
-                                .flex_none()
-                                .cursor_col_resize()
-                                .on_drag(DraggedSidebarEdge, |_, _, _, cx| cx.new(|_| EmptyDrag)),
+                            edge("sidebar-handle", Axis::Width, m.gap, DraggedSidebarEdge)
+                                .test_support(),
                         )
                     })
                     .child(
@@ -1364,6 +1400,11 @@ impl Shell {
         panel(p.panel_raised, cx)
             .id("sidebar")
             .test_support()
+            .on_drag_move(
+                cx.listener(|this, e: &DragMoveEvent<DraggedChatsEdge>, _, cx| {
+                    this.resize_chats(e, cx)
+                }),
+            )
             .w(self.shown_sidebar_width(window, cx))
             .flex_none()
             .child(header)
@@ -1378,11 +1419,26 @@ impl Shell {
                     .children(content),
             )
             .child(
+                edge(
+                    "sidebar-chats-handle",
+                    Axis::Height,
+                    CHATS_GRIP,
+                    DraggedChatsEdge,
+                )
+                .test_support(),
+            )
+            .child(
                 div()
+                    .id("sidebar-chats-box")
+                    .test_support()
                     .flex()
                     .flex_col()
+                    .flex_none()
                     .px(m.gap)
-                    .pb(px(14.))
+                    .pb(CHATS_PAD_BOTTOM)
+                    .when_some(self.chats_height, |d, h| {
+                        d.h(h + CHATS_PAD_BOTTOM).overflow_y_scroll()
+                    })
                     .child(chat::list::render_section(
                         self.dock.downgrade(),
                         window,
@@ -1779,14 +1835,6 @@ fn empty_state(window: &mut Window, cx: &mut App) -> AnyElement {
             )
         })
         .into_any_element()
-}
-
-struct EmptyDrag;
-
-impl Render for EmptyDrag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
-    }
 }
 
 #[cfg(test)]

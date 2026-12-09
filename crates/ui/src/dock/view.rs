@@ -15,6 +15,8 @@ use gpui_kit::{
     anchored, deferred, div, prelude::FluentBuilder, px, relative,
 };
 
+use crate::resize::{Axis, edge};
+
 use super::{
     CloseGroup, CloseTab, SplitDown, SplitRight,
     tab::{AnyTab, Built, build_tab, missing_tab},
@@ -847,22 +849,22 @@ fn render_handle(split: NodeId, axis: SplitAxis, ix: usize, cx: &App) -> AnyElem
         SplitAxis::Row => bar.w(px(3.)).h(px(32.)),
         SplitAxis::Column => bar.h(px(3.)).w(px(32.)),
     };
-    let el = div()
-        .id(ElementId::Name(name.clone()))
-        .test_support()
-        .group(name.clone())
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .child(bar.group_hover(name, |s| s.opacity(1.)))
-        .on_drag(DraggedHandle { split, handle: ix }, |_, _, _, cx| {
-            cx.new(|_| EmptyDrag)
-        });
-    match axis {
-        SplitAxis::Row => el.w(gap).h_full().cursor_col_resize(),
-        SplitAxis::Column => el.h(gap).w_full().cursor_row_resize(),
-    }
+    let (resize_axis, thickness) = match axis {
+        SplitAxis::Row => (Axis::Width, gap),
+        SplitAxis::Column => (Axis::Height, gap),
+    };
+    edge(
+        ElementId::Name(name.clone()),
+        resize_axis,
+        thickness,
+        DraggedHandle { split, handle: ix },
+    )
+    .test_support()
+    .group(name.clone())
+    .flex()
+    .items_center()
+    .justify_center()
+    .child(bar.group_hover(name, |s| s.opacity(1.)))
     .into_any_element()
 }
 
@@ -918,14 +920,6 @@ impl Render for DragPreview {
         )
         .children(self.0.icon.map(|i| icon(i, px(14.), p.text.hsla())))
         .child(self.0.title.clone())
-    }
-}
-
-struct EmptyDrag;
-
-impl Render for EmptyDrag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
     }
 }
 

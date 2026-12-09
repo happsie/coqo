@@ -1166,3 +1166,34 @@ fn a_section_and_a_page_with_the_same_id_give_one_entry() {
         "the page owns the entry"
     );
 }
+
+#[test]
+fn dragging_the_section_list_edge_resizes_it_within_limits() {
+    let mut ui = open_ui("");
+    ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
+    ui.wait_for("the settings tab", |ui| ui.shows("settings-nav-list"));
+    let width =
+        |ui: &mut Ui| ui.frame(|w, _| w.find(name("settings-nav-list")).bounds().size.width);
+    let handle =
+        |ui: &mut Ui| ui.frame(|w, _| w.find(name("settings-nav-handle")).bounds().center());
+    let drag = |ui: &mut Ui, to: f32| {
+        let from = handle(ui);
+        ui.frame(|w, cx| w.drag(from, Point::new(px(to), from.y), cx));
+        ui.cx.run_until_parked();
+    };
+    // The list is the panel's 240 px less its padding.
+    let default = width(&mut ui);
+    let from = handle(&mut ui);
+    drag(&mut ui, from.x.as_f32() + 100.);
+    assert!((width(&mut ui) - (default + px(100.))).abs() <= px(1.));
+    drag(&mut ui, 2.);
+    assert!(
+        (width(&mut ui) - (default - px(80.))).abs() <= px(1.),
+        "narrowest: 160 px"
+    );
+    drag(&mut ui, 1400.);
+    assert!(
+        (width(&mut ui) - (default + px(180.))).abs() <= px(1.),
+        "widest: 420 px"
+    );
+}

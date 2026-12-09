@@ -417,6 +417,38 @@ fn dragging_the_sidebar_edge_resizes_it_within_limits() {
 }
 
 #[test]
+fn dragging_the_chats_edge_resizes_the_section_within_limits_and_keeps_it() {
+    let store = MemoryLayoutStore::default();
+    let mut h = open_with(store.clone(), Appearance::Dark);
+    assert_eq!(
+        h.layout().sidebar.chats_height,
+        None,
+        "rows decide at first"
+    );
+    let sidebar = h.bounds("sidebar");
+    let from = h.bounds("sidebar-chats-handle").center();
+    h.drag(from, point(from.x, from.y - px(100.)));
+    let chats = h.bounds("sidebar-chats-box").size.height;
+    // The box is the section and the room under it.
+    let first = h.layout().sidebar.chats_height.unwrap();
+    assert_eq!(chats, px(first) + px(14.));
+    // Up to what leaves the pane above 160 px, down to 60 px.
+    let from = h.bounds("sidebar-chats-handle").center();
+    h.drag(from, point(from.x, sidebar.top()));
+    assert_eq!(
+        h.layout().sidebar.chats_height,
+        Some((sidebar.size.height - px(160.)).as_f32())
+    );
+    let from = h.bounds("sidebar-chats-handle").center();
+    h.drag(from, point(from.x, sidebar.bottom()));
+    assert_eq!(h.layout().sidebar.chats_height, Some(60.));
+    // It comes back with the layout.
+    h.save_now();
+    let mut second = open_with(store, Appearance::Dark);
+    assert_eq!(second.layout().sidebar.chats_height, Some(60.));
+}
+
+#[test]
 fn layout_restores_after_restart() {
     let store = MemoryLayoutStore::default();
     let mut first = open_with(store.clone(), Appearance::Dark);
@@ -490,6 +522,7 @@ fn unknown_tab_kinds_survive_a_round_trip() {
             width: 250.,
             pane: None,
             collapsed: None,
+            chats_height: None,
         },
         dock,
     };

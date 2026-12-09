@@ -282,7 +282,8 @@ fn viewed_marks_persist_and_reset_when_the_change_does() {
 
 #[test]
 fn the_stored_files_width_is_clamped_and_garbage_reads_as_the_default() {
-    use super::viewed::files_width;
+    use super::viewed::FILES_WIDTH;
+    let files_width = |v: Option<&coqo_ui::serde_json::Value>| FILES_WIDTH.read(v);
     assert_eq!(files_width(None), 280.);
     assert_eq!(files_width(Some(&json!(320.5))), 320.5);
     assert_eq!(files_width(Some(&json!(5))), 140.);
