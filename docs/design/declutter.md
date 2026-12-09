@@ -77,8 +77,8 @@ Each entry lists what changes. Everything not listed stays as it is.
 - Rate limits and sign-in problems are an inline note under the header, not a banner.
 
 ### PR view ([pr-inbox.md](pr-inbox.md))
-- One header row: title, state chip, branch, the tabs and the layout toggle. It still folds in a small tab.
-- An outdated or resolved thread is one line until opened.
+- One header row: `owner/repo · #n`, title, state chip, branches, checks and the tabs. It still folds in a small tab. The side by side / unified toggle stays in the diff's own header.
+- An outdated or resolved thread is one line until opened. A thread with a pending comment or an open reply field of the user's stays open, so unsent text is never hidden.
 - The review bar is one row: the pending comment count, the verdict choice and **Submit**.
 
 ### Agents ([agents.md](agents.md)) and alerts ([alerts.md](alerts.md))
