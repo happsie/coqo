@@ -487,6 +487,11 @@ fn the_overview_groups_sessions_of_every_workspace_and_leads_to_them() {
     let expected = [&perm, &asks, &fail, &work, &done].map(Clone::clone);
     ui.wait_for("every session in order", |ui| ui.rows() == expected);
     assert!(ui.shows(ElementId::Name("agents-overview".into())));
+    // Declutter: every session is one line, whatever it needs.
+    for ix in 0..expected.len() {
+        let height = ui.frame(|window, _| window.find(("agents-row", ix)).bounds().size.height);
+        assert!(height <= px(32.), "row {ix} is {height:?} high");
+    }
     // The question is counted, and the permission request offers Allow.
     let tab = ui.overview().unwrap();
     ui.wait_for("the permission request", |ui| {

@@ -20,24 +20,13 @@ This doc covers one place to see every agent session in every workspace, and the
   4. **Done**, then **idle**.
 
   Within groups 2–4 the most recent comes first. There are no group headers, because the badges already tell the groups apart. Closed sessions aren't listed.
-- **Row:** a 14 px rounded card, laid out like this:
-  - **Card colour:** needs-you rows sit on `panel_raised` mixed 6 % toward `sand`, with a 22 % sand hairline. Error rows use `rose` the same way. All other rows sit on `surface`.
-  - **Badge** (10.5 px bold capitals): `NEEDS INPUT`, `PERMISSION` or `BLOCKED` on `sand`, `ERROR` on `rose`, `WORKING` in a blue tint, `DONE` in a sage tint, `IDLE` on `surface_strong`.
-  - **First line:** the title (semibold), then " · workspace" in `text_muted`.
-  - **Second line** (12.5 px, `text_muted`) depends on the state:
-    - A question: its first line and file, for example "… · DiscountService.kt:14".
-    - A permission request: "Wants to run" followed by the command in mono. A request that isn't a command reads "Asks to: …".
-    - An error: the reason, in mono.
-    - A done session that published a walkthrough: board 6's "Walkthrough ready · 6 steps".
-    - Otherwise: the agent's status line with its progress ("Editing CartSummary.tsx · 3 of 5").
-  - **Third line** (`text_xs`, `text_subtle`), only when there is something to show: "2 of 3 criteria met" and "1 open question".
-  - **Right side** (12 px, `text_muted`): the provider and how long the state has lasted. A row that needs you reads "waiting 18m", a working one "7m", and the others "41m ago" or "just now". These times redraw every 30 s.
+- **Row (declutter):** one 30 px line, in this order: a state dot (`sand` needs you, `rose` error, `blue` working, `sage` done, `text_subtle` idle), the title (semibold) with " · workspace", the detail (a question, "Wants to run" and the command in mono, the error, "Walkthrough ready · 6 steps", or the status line with progress), the provider and age on the right ("Claude Code · waiting 18m"), and the actions. Rows that need you (and error rows) are tinted `sand` or `rose` with a hairline; the others sit on the panel and lift on hover. The state's name (NEEDS INPUT, PERMISSION, ...), the full detail, "2 of 3 criteria met" and "1 open question" are in the row's tooltip. A child under a parent keeps the nesting guide.
 - **Actions**, board 6's primary action for each state:
   - **Answer** (a raised button tinted `sand`) opens the waiting question in its file with the popover focused, using the same path as F8.
   - **Allow once** (primary) and **Deny** answer the waiting permission request (`sessions/respondPermission`). The request is fetched with `sessions/get` when the session starts to need permission.
   - **Walkthrough** (raised) on a done session that published a walkthrough. It opens the session's newest walkthrough in the player at the first unread step (#100). The overview follows each workspace's walkthroughs (`walkthroughs/list` + `walkthroughs/changes`), so the button shows up as soon as one is published.
   - **Watch** for a working session, and **Open chat** for every other state (including a done session with no walkthrough), open the chat tab.
-  - Two icon buttons show when the row is hovered or selected: **Stop** ■ cancels the running turn (`sessions/cancel`) and **Close** ✕ closes the session (`sessions/close`).
+  - Two small icon buttons show when the row is hovered or selected: **Stop** ■ cancels the running turn (`sessions/cancel`) and **Close** ✕ closes the session (`sessions/close`).
 - **Teams** (#993, [home.md](home.md)): a session's children are listed right under it, indented 16 px with a `surface_strong` hairline guide down their left, whatever their own state. A child whose parent is closed is listed on its own, in its group, and its right side adds "· Started by *<parent>*" (the parent's title as last seen). There is no collapsed form yet.
 - **Clicking a row** opens its chat.
 - **Keyboard:** ↑ and ↓ select a row, which gets a `blue` hairline. Enter takes the row's next step: it answers the question if one is waiting, opens a done session's walkthrough, and otherwise opens the chat.

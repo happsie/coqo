@@ -174,22 +174,33 @@ fn row(
     let clicked = alert.clone();
     let id = alert.id;
     let group: SharedString = format!("alert-row-{ix}").into();
+    // One line; the whole alert, summary included, is in the tooltip.
+    let mut full = alert.title.clone();
+    if let Some(body) = &alert.body {
+        full.push('\n');
+        full.push_str(body);
+    }
+    let tip = SharedString::from(full);
+    let meta = match from.as_ref() {
+        Some(name) => format!("{name} · {meta}"),
+        None => meta,
+    };
     div()
         .id(("alert", ix))
         .test_support()
         .group(group.clone())
         .flex()
-        .items_start()
-        .gap(px(10.))
-        .px(px(12.))
-        .py(px(10.))
-        .rounded(px(12.))
+        .items_center()
+        .gap(px(8.))
+        .h(px(28.))
+        .px(px(10.))
+        .rounded(px(8.))
         .cursor_pointer()
         .when(unread, |r| r.bg(p.surface.hsla()))
         .hover(|r| r.bg(p.surface_selected.hsla()))
+        .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
         .child(
             div()
-                .mt(px(6.))
                 .size(px(8.))
                 .flex_none()
                 .rounded_full()
@@ -199,42 +210,31 @@ fn row(
             div()
                 .flex_1()
                 .min_w_0()
-                .flex()
-                .flex_col()
-                .line_height(px(18.))
+                .truncate()
+                .text_size(m.text_sm)
                 .text_color(if unread { p.text } else { p.text_muted }.hsla())
-                .child(div().child(alert.title.clone()))
-                .children(alert.body.clone().map(|body| {
-                    div()
-                        .truncate()
-                        .text_size(m.text_sm)
-                        .text_color(p.text_muted.hsla())
-                        .child(body)
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_size(m.text_xs)
-                        .text_color(p.text_subtle.hsla())
-                        // A mod's alert carries the mod marker and its name.
-                        .children(
-                            from.as_ref()
-                                .map(|_| mod_chip(("alert-mod-marker", ix), cx)),
-                        )
-                        .child(match from {
-                            Some(name) => format!("{name} · {meta}"),
-                            None => meta,
-                        }),
-                ),
+                .when(unread, |d| d.font_weight(FontWeight::MEDIUM))
+                .child(alert.title.clone()),
+        )
+        // A mod's alert carries the mod marker and its name.
+        .children(
+            from.as_ref()
+                .map(|_| mod_chip(("alert-mod-marker", ix), cx)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .max_w(px(120.))
+                .truncate()
+                .text_size(m.text_xs)
+                .text_color(p.text_subtle.hsla())
+                .child(meta),
         )
         .child(
             div()
                 .id(("alert-dismiss", ix))
                 .test_support()
                 .flex_none()
-                .mt(px(2.))
                 .p(px(2.))
                 .rounded(px(6.))
                 .invisible()
@@ -273,7 +273,7 @@ pub fn center(center: &AlertCenter, actions: &CenterActions, cx: &App) -> AnyEle
         .id("alerts-list")
         .flex()
         .flex_col()
-        .gap(px(6.))
+        .gap(px(2.))
         .max_h(px(520.))
         .overflow_y_scroll();
     let mut ix = 0;

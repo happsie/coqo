@@ -310,6 +310,12 @@ fn a_permission_request_rings_the_bell_and_opening_it_leads_to_the_chat() {
     // The bell opens the alert center; the alert opens the chat.
     ui.click(name("alerts"));
     ui.wait_for("the alert center", |ui| ui.shows("alerts-center"));
+    // Declutter: one line per alert, the summary in its tooltip.
+    let height = ui.frame(|window, _| window.find(super::view::row_id(0)).bounds().size.height);
+    assert!(
+        height <= coqo_ui::gpui::px(30.),
+        "the row is {height:?} high"
+    );
     ui.click(super::view::row_id(0));
     ui.wait_for("the chat tab", |ui| ui.chat_sessions() == [id.clone()]);
     assert!(!ui.shows("alerts-center"), "it closes");
