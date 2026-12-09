@@ -11,31 +11,26 @@ The Settings tab (design board 8, issue #26, [ADR 0032](../adr/0032-settings.md)
 
 ## Layout
 
-The tab is filled with `ground`, with 10 px padding and a 10 px gap. It has two columns.
+The tab is filled with `ground`, with 10 px padding and a 10 px gap. It has two columns ([declutter.md](declutter.md), "Settings").
 
-**The section list** is a `panel` card 240 px wide and full height, with 14 × 10 px padding.
+**The section list** is a `panel` card 240 px wide by default (drag its edge, 160 to 420, saved as `ui.settings.nav_width`) and full height, with 14 × 10 px padding.
 
 - "Settings" heads it: 15 px, semibold.
-- Then one entry per section, 8 × 10 px padding, radius 10.
-  - The chosen entry is `raised`, `text` and semibold.
-  - The others are flat, in `text_muted`.
-- The order is the sections' own order: Appearance 10, Files 20, Questions and notes 25, Claude Code 30, Git 35, Updates 40, sections without an order after them by title. Pages of their own are placed by their order. Themes is 12, Keyboard shortcuts is 900.
-- At the bottom, in `text_xs` and `text_subtle`: "Workspace overrides are stored in `.coqo/settings.toml`", with the path in mono.
+- Then one entry per schema section, 8 × 10 px padding, radius 10. Clicking one scrolls the page to that section. The chosen entry is `raised`, `text` and semibold; the others are flat, in `text_muted`.
+- A 1 px `border` divider, then the **pages of their own** (Themes, Code hosts, Language servers, Mods, Keyboard shortcuts, About, and any registered through `register_page`), by their order. Clicking one shows that page in place of the sections.
+- The sections are exactly what the daemon's schema reports, in its order (Appearance 10, Files 20, Questions and notes 25, Claude Code 30, Git 35, Updates 40, sections without an order after them by title). Nothing is listed that the schema doesn't have.
 
-**The main column** scrolls. From the top:
+**The main column** has a fixed header row and a scrolling page.
 
-1. **Scope bar.** A segmented track (`panel` fill on the ground, radius 12, 3 px inset) with **User** and **Workspace · <name>**. The chosen segment is `raised`. The Workspace segment is dimmed while the window has no workspace. The edited file's path is on the right, in mono `text_xs` `text_subtle`.
-2. **Problem banner**, only while the edited file has problems that aren't shown on a row:
-   - It is for file-level problems (not valid TOML, unreadable) and unknown keys.
-   - Rose at 14 % on `surface`, a 35 % rose hairline, radius 12, 14 × 10 px padding.
-   - One line per problem, "Line 7: `files.auto_reveel` is not a known setting".
-   - For a broken file it adds, muted: "Coqo keeps using the values from before the error."
-   - A failed write shows the same banner, "Couldn't save: …".
-3. **The section card.** A `panel` card, 18 px padding.
-   - The title is 16 px semibold, with the description under it in `text_muted`.
-   - One row per field, 10 px vertical padding. On the left, the title in `text`, then the description in `text_sm` `text_muted`. The control is on the right.
-   - **Reset** (`text_xs`, `text_subtle`) sits before the control when the edited file sets the value. It removes the key from the file.
-   - In Workspace scope, a field the workspace doesn't set says "From your user settings". A user-only field (the theme) says "Only in your user settings" and has no control.
+1. **Header row** (shown with the sections; a page of its own has none), one wrapping row:
+   - the **scope bar**, a segmented track (`panel` fill on the ground, radius 12, 3 px inset) with **User** and **Workspace · <name>**; the chosen segment is `raised`; Workspace is dimmed while the window has no workspace, and its tooltip says "Workspace overrides are stored in .coqo/settings.toml";
+   - **file-level problems**, in a rose banner: "Couldn't save: …", and the edited file's problems that aren't shown on a row (not valid TOML, unreadable, unknown keys: "Line 7: `files.auto_reveel` is not a known setting"). A broken file adds, muted, "Coqo keeps using the values from before the error." (Rose at 14 % on `surface`, a 35 % rose hairline, radius 12.)
+   - the edited file's **path**, on the right, mono `text_xs` `text_subtle`. It is text: opening the file from the page needs a way to open a file outside the workspace's roots, which the app doesn't have yet.
+2. **One panel with every section**, 18 px padding. The sections are in **two columns** when the main column is at least 988 px wide (two columns of 480 px, the room for a row's title beside its widest control, and a 28 px gap), and in one when narrower. A section never splits across columns; the next section goes to the shorter column, so the schema's order reads down each column. The page scrolls.
+3. **A section**: its title (15 px, semibold) over a 1 px `border` hairline. Its description is the title's tooltip, except a sentence that says a change applies when the daemon restarts (Claude Code, Codex): that stays next to the title as a `text_xs` `text_subtle` note, and the rest (the sign-in sentences) is the tooltip. On Alerts, where macOS keeps notification permission, the platform note stays under the title, in sand.
+4. **One line per setting**, at least 28 px: the title on the left (one line, truncated; the description is its tooltip) and the control on the right.
+   - A **reset** icon (undo, 22 px, `text_subtle`) sits before the control when the edited file sets the value, with a tooltip. It removes the key from the file.
+   - In Workspace scope, a field the workspace doesn't set says "From your user settings" under its title. A user-only field (the theme) says "Only in your user settings" and has no control. Those are the only rows with a second line.
    - A problem with the row's key shows under it in `rose`.
 
 ## Controls by field kind
@@ -43,8 +38,8 @@ The tab is filled with `ground`, with 10 px padding and a 10 px gap. It has two 
 | Kind | Control |
 |---|---|
 | boolean | Switch, 42 × 24, radius 12. On: `sage` track, `ground` knob on the right. Off: `border_strong` track, `text_muted` knob on the left. |
-| enum | Segmented choice on a `ground` track (board 8's "Mode"). Each value is a segment, labelled with the value capitalised (`on-save` → "On save"). |
-| text | A multi-line field (4 to 12 rows, then it scrolls) under the row's title and description, full width, `ground` fill, radius 9. Enter inserts a newline. It saves like the single-line fields, and keeps inner newlines. |
+| enum | Segmented choice on a `ground` track. Each value is a segment, labelled with the value capitalised (`on-save` → "On save"). It wraps inside the row when the column is narrow. |
+| text | Folded to an **Edit** button on the row (it reads **Done** while open). Opening it shows the multi-line field (4 to 12 rows, then it scrolls) under the row, full width, `ground` fill, radius 9. Enter inserts a newline. It saves like the single-line fields, and keeps inner newlines. While folded, a sage "Edited" mark before the button says the text isn't the default (or the edited file sets it). A parse problem opens it. |
 | string, integer, number, string list | A single-line field, 260 px, `ground` fill, radius 9. It saves 0.7 s after the typing pauses, or on submit. A value that doesn't parse ("Enter a whole number.") shows under the row and isn't saved. Lists are comma-separated. |
 
 The theme row (`appearance.theme`) is the exception: a raised button with the theme's name and a `›` opens the [Themes page](themes.md), where themes are picked and made.
