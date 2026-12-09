@@ -15,6 +15,7 @@ use coqo_protocol::methods::agents::{
     PermissionRuleSpec, RuleDecision, SessionId, SessionInfo, SessionUpdate, ToolKind, ToolUse,
 };
 use coqo_protocol::methods::skeletons::SkeletonMode;
+use coqo_protocol::methods::walkthroughs::WalkthroughMode;
 use coqo_storage::{GlobalDb, StorageError};
 use rusqlite::{OptionalExtension, Row, params};
 
@@ -111,7 +112,8 @@ fn parse_state(s: &str) -> AgentState {
 const SELECT: &str = "SELECT id, provider, workspace, cwd, title, state, state_reason, mode, \
                       closed, created_at, updated_at, provider_session, change_seq, \
                       state_since, status, criteria, tool_use, title_source, \
-                      skeleton_mode, parent, history_cursor, import_after \
+                      skeleton_mode, parent, history_cursor, import_after, \
+                      walkthrough_mode \
                       FROM agent_sessions";
 
 /// A stored status; one that no longer parses is dropped (it is only a
@@ -170,6 +172,9 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<(StoredSession, u64)> {
                 skeleton_mode: row
                     .get::<_, Option<String>>(18)?
                     .and_then(|m| SkeletonMode::parse(&m)),
+                walkthrough_mode: row
+                    .get::<_, Option<String>>(22)?
+                    .and_then(|m| WalkthroughMode::parse(&m)),
                 closed: row.get(8)?,
                 created_at: row.get(9)?,
                 updated_at: row.get(10)?,
@@ -220,9 +225,10 @@ impl SessionStore {
                 "INSERT INTO agent_sessions (id, provider, workspace, cwd, title, state,
                      state_reason, mode, closed, provider_session, created_at, updated_at,
                      change_seq, state_since, status, criteria, tool_use, title_source,
-                     skeleton_mode, parent, history_cursor, import_after)
+                     skeleton_mode, parent, history_cursor, import_after,
+                     walkthrough_mode)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                     ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+                     ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
                  ON CONFLICT (id) DO UPDATE SET
                      title = excluded.title, state = excluded.state,
                      state_reason = excluded.state_reason, mode = excluded.mode,
@@ -233,7 +239,8 @@ impl SessionStore {
                      title_source = excluded.title_source,
                      skeleton_mode = excluded.skeleton_mode,
                      history_cursor = excluded.history_cursor,
-                     import_after = excluded.import_after",
+                     import_after = excluded.import_after,
+                     walkthrough_mode = excluded.walkthrough_mode",
             )?
             .execute(params![
                 i.id.0,
@@ -258,6 +265,7 @@ impl SessionStore {
                 i.parent.as_ref().map(|p| p.0.as_str()),
                 session.history_cursor,
                 session.import_after,
+                i.walkthrough_mode.map(WalkthroughMode::as_str),
             ])?;
         Ok(())
     }
@@ -553,6 +561,7 @@ mod tests {
                 editor_tools_reason: None,
                 terminal: None,
                 skeleton_mode: None,
+                walkthrough_mode: None,
                 closed: false,
                 created_at: 1,
                 updated_at,

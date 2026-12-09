@@ -71,6 +71,8 @@ const NOTIFY_KINDS: [(&str, &str, &str); 6] = [
 ];
 /// `skeleton.mode`: `always`, `auto` or `never` (PLAN §7.11).
 pub const SKELETON_MODE: &str = "skeleton.mode";
+/// `walkthrough.mode`: `always`, `auto` or `never` (ADR 0062).
+pub const WALKTHROUGH_MODE: &str = "walkthrough.mode";
 /// `inbox.poll_interval_s`: seconds between the PR Inbox's polls of each
 /// code-host account (#104).
 pub const INBOX_POLL_INTERVAL: &str = crate::inbox::POLL_INTERVAL;
@@ -239,6 +241,22 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
             "Always: every change starts with a skeleton, and edits wait for its \
              approval. Auto: the agent decides by the size of the change. Never: \
              agents are not offered skeletons. Each chat can choose its own.",
+        )],
+    )?;
+    cx.register_settings(
+        SettingsSection::new("walkthrough".parse()?, "Walkthrough")
+            .with_description("The explanation of a change an agent publishes when it is done.")
+            .with_order(31),
+        [Setting::enumeration(
+            WALKTHROUGH_MODE.parse()?,
+            "When agents publish a walkthrough",
+            ["always", "auto", "never"],
+            "auto",
+        )
+        .with_description(
+            "Always: every change gets a walkthrough; an agent that ends a turn without \
+             one is asked for it. Auto: the agent decides. Never: agents are not offered \
+             walkthroughs. Each chat can choose its own.",
         )],
     )?;
     // Its fields come with the providers: `coqo_agents::register_provider`

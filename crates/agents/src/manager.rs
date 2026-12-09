@@ -62,7 +62,7 @@ use coqo_protocol::methods::agents::{
 use coqo_protocol::methods::questions::Question;
 use coqo_protocol::methods::skeletons::{SkeletonMode, SkeletonSummary};
 use coqo_protocol::methods::terminal::TerminalId;
-use coqo_protocol::methods::walkthroughs::WalkthroughSummary;
+use coqo_protocol::methods::walkthroughs::{WalkthroughMode, WalkthroughSummary};
 use coqo_protocol::{ErrorObject, EventFeed, Sequenced};
 use coqo_storage::Timestamp;
 use tokio::sync::{broadcast, oneshot, watch};
@@ -152,10 +152,25 @@ pub struct ManagerOptions {
     /// needs it to start sessions in plan mode and to refuse edits).
     /// Without it, `auto`.
     pub skeleton_default: Option<SkeletonDefault>,
+    /// The `walkthrough.mode` setting in effect for a workspace (`always`
+    /// needs it to ask for a walkthrough when a turn ends). Without it,
+    /// `auto`.
+    pub walkthrough_default: Option<WalkthroughDefault>,
 }
 
 /// The `skeleton.mode` setting for a workspace (`None`: the user's).
 pub type SkeletonDefault = Arc<dyn Fn(Option<&str>) -> SkeletonMode + Send + Sync>;
+
+/// The `walkthrough.mode` setting for a workspace (`None`: the user's).
+pub type WalkthroughDefault = Arc<dyn Fn(Option<&str>) -> WalkthroughMode + Send + Sync>;
+
+/// What walkthrough mode `always` sends when a turn ends with files changed
+/// since the session's last walkthrough
+/// ([`PromptSource::WalkthroughReminder`]).
+pub const WALKTHROUGH_REMINDER: &str = "Coqo: walkthrough mode is Always, and files changed \
+     since this session's last walkthrough. Publish a walkthrough of the change with \
+     publish_walkthrough now. If nothing in this workspace's code changed, say so in one line \
+     instead.";
 
 impl fmt::Debug for ManagerOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -165,6 +180,7 @@ impl fmt::Debug for ManagerOptions {
             .field("mcp_servers", &self.mcp_servers.is_some())
             .field("observer", &self.observer.is_some())
             .field("skeleton_default", &self.skeleton_default.is_some())
+            .field("walkthrough_default", &self.walkthrough_default.is_some())
             .finish()
     }
 }
@@ -281,6 +297,33 @@ impl Inner {
                 .as_ref()
                 .map_or_else(SkeletonMode::default, |f| f(st.info().workspace.as_deref()))
         })
+    }
+
+    /// The walkthrough mode in effect for the session: its own choice, else
+    /// the setting's.
+    fn walkthrough_mode(&self, st: &SessionState) -> WalkthroughMode {
+        st.info().walkthrough_mode.unwrap_or_else(|| {
+            self.options
+                .walkthrough_default
+                .as_ref()
+                .map_or_else(WalkthroughMode::default, |f| {
+                    f(st.info().workspace.as_deref())
+                })
+        })
+    }
+
+    /// Whether walkthrough mode `always` asks for a walkthrough now that a
+    /// turn ended with `stop`: the agent is done (not waiting for the
+    /// user), files changed since the session's last walkthrough, and Coqo
+    /// has not asked since the user's last prompt.
+    fn wants_walkthrough(&self, st: &SessionState, stop: StopReason) -> bool {
+        stop == StopReason::EndTurn
+            && st.fold.unexplained_edits
+            && !st.fold.walkthrough_asked
+            && st.info().state == AgentState::Done
+            && !st.info().closed
+            && st.info().workspace.is_some()
+            && self.walkthrough_mode(st) == WalkthroughMode::Always
     }
 
     /// The outcome that refuses `request` under `always`, if it should.
@@ -813,16 +856,18 @@ impl Inner {
         Ok(context::render(origin.title.as_deref(), &updates))
     }
 
+    /// Records the end of turn `turn`. Whether walkthrough mode `always`
+    /// now asks for a walkthrough ([`Self::wants_walkthrough`]).
     fn finish_turn(
         &self,
         s: &Session,
         turn: u64,
         result: std::result::Result<StopReason, ProviderError>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut st = lock(&s.state);
         if st.turn != Some(turn) {
             // Already ended by close or shutdown.
-            return Ok(());
+            return Ok(false);
         }
         self.cancel_pending(s, &mut st)?;
         // Where the transcript ends in the agent's history, for a trip to
@@ -855,6 +900,8 @@ impl Inner {
                 error,
             },
         )?;
+        // A command from Settings is not the agent's work on a change.
+        let command = before.is_some();
         match before {
             Some(before)
                 if !matches!(
@@ -862,10 +909,11 @@ impl Inner {
                     StopReason::Cancelled | StopReason::Error | StopReason::Interrupted
                 ) =>
             {
-                self.transition(s, &mut st, Event::Restored(before))
+                self.transition(s, &mut st, Event::Restored(before))?;
             }
-            _ => Ok(()),
+            _ => {}
         }
+        Ok(!command && self.wants_walkthrough(&st, stop_reason))
     }
 
     /// Applies a provider's or a daemon feature's reported state.
@@ -1591,6 +1639,7 @@ impl SessionManager {
                 editor_tools_reason: None,
                 terminal: None,
                 skeleton_mode: None,
+                walkthrough_mode: None,
                 closed: false,
                 created_at: ts,
                 updated_at: ts,
@@ -1776,11 +1825,42 @@ impl SessionManager {
             } else {
                 Ok(StopReason::Cancelled)
             };
-            if let Err(e) = task_inner.finish_turn(&s, turn, result) {
-                tracing::error!(session = %s.id, error = %e, "cannot record the end of a turn");
+            match task_inner.finish_turn(&s, turn, result) {
+                Ok(true) => {
+                    SessionManager { inner: task_inner }
+                        .ask_for_walkthrough(s.id.clone())
+                        .await;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::error!(session = %s.id, error = %e, "cannot record the end of a turn");
+                }
             }
         });
         Ok(PromptResult { turn, seq })
+    }
+
+    /// Walkthrough mode `always`: ask session `id` for the walkthrough of
+    /// what it changed, as its next turn. If another prompt got there first
+    /// (a message the user queued), this one is dropped: the turn it starts
+    /// ends with the same question. Boxed, because it is sent from a turn's
+    /// own task.
+    fn ask_for_walkthrough(
+        self,
+        id: SessionId,
+    ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            let content = vec![ContentBlock::text(WALKTHROUGH_REMINDER)];
+            match self
+                .prompt_from(&id, content, Some(PromptSource::WalkthroughReminder))
+                .await
+            {
+                Ok(_) | Err(AgentError::Busy(_) | AgentError::Closed(_)) => {}
+                Err(e) => {
+                    tracing::warn!(session = %id, error = %e, "cannot ask for a walkthrough");
+                }
+            }
+        })
     }
 
     /// Sends the last prompt again, as a new turn.
@@ -2288,6 +2368,30 @@ impl SessionManager {
         let s = self.inner.session(id)?;
         let st = lock(&s.state);
         Ok(self.inner.skeleton_mode(&st))
+    }
+
+    /// Sets (or clears) the session's own walkthrough mode
+    /// (`sessions/setWalkthroughMode`).
+    pub fn set_walkthrough_mode(
+        &self,
+        id: &SessionId,
+        mode: Option<WalkthroughMode>,
+    ) -> Result<()> {
+        let inner = &self.inner;
+        let s = inner.session(id)?;
+        let mut st = lock(&s.state);
+        if st.info().walkthrough_mode != mode {
+            st.stored.info.walkthrough_mode = mode;
+            inner.save_info(&mut st)?;
+        }
+        Ok(())
+    }
+
+    /// The walkthrough mode in effect for the session.
+    pub fn walkthrough_mode(&self, id: &SessionId) -> Result<WalkthroughMode> {
+        let s = self.inner.session(id)?;
+        let st = lock(&s.state);
+        Ok(self.inner.walkthrough_mode(&st))
     }
 
     /// Switches the session's mode.

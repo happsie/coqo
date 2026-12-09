@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use coqo_protocol::methods::agents::{
     AuthStatus, AvailableCommand, ContentBlock, PermissionRequest, PermissionRequestId, PlanEntry,
-    SessionConfigOption, SessionModes, SessionOrigin, SessionUpdate, ToolCallId, Usage,
-    follow_mode,
+    PromptSource, SessionConfigOption, SessionModes, SessionOrigin, SessionUpdate, ToolCallId,
+    ToolCallStatus, Usage, follow_mode,
 };
 
 use coqo_protocol::methods::skeletons::SkeletonState;
@@ -44,6 +44,13 @@ pub(crate) struct Fold {
     /// The session's latest skeleton revision is approved: `always` stops
     /// refusing edits (#280).
     pub skeleton_approved: bool,
+    /// A tool call changed files since the session's last walkthrough (or
+    /// since Coqo last asked for one): walkthrough mode `always` asks for
+    /// one when the turn ends (#1152).
+    pub unexplained_edits: bool,
+    /// Coqo asked for that walkthrough since the user's last prompt: it
+    /// asks once per prompt.
+    pub walkthrough_asked: bool,
 }
 
 impl Fold {
@@ -83,29 +90,52 @@ impl Fold {
             SessionUpdate::Usage(u) => self.usage = Some(u.clone()),
             SessionUpdate::AuthStatus(a) => self.auth = Some(a.clone()),
             SessionUpdate::ToolCall(c) => {
-                self.tools.insert(c.id.clone(), ToolFacts::of_call(c));
+                let facts = ToolFacts::of_call(c);
+                if c.status == ToolCallStatus::Completed && facts.edits() {
+                    self.unexplained_edits = true;
+                }
+                self.tools.insert(c.id.clone(), facts);
             }
             SessionUpdate::ToolCallUpdate(u) => {
-                self.tools.entry(u.id.clone()).or_default().apply(u);
+                let facts = self.tools.entry(u.id.clone()).or_default();
+                facts.apply(u);
+                if u.status == Some(ToolCallStatus::Completed) && facts.edits() {
+                    self.unexplained_edits = true;
+                }
             }
             // A command from Settings, or a note about a parent's children,
             // is not the user's prompt to retry.
             SessionUpdate::UserMessage {
                 content,
                 from: None,
-            } => self.last_prompt = Some(content.clone()),
+            } => {
+                self.last_prompt = Some(content.clone());
+                self.walkthrough_asked = false;
+            }
+            SessionUpdate::UserMessage {
+                from: Some(PromptSource::WalkthroughReminder),
+                ..
+            } => {
+                // What it asks about is asked about: only later changes
+                // count again.
+                self.walkthrough_asked = true;
+                self.unexplained_edits = false;
+            }
             SessionUpdate::UserMessage { from: Some(_), .. } => {}
             SessionUpdate::Ended { reason } => self.ended = Some(reason.clone()),
             SessionUpdate::StartedFrom(origin) => self.started_from = Some(origin.clone()),
             SessionUpdate::Skeleton(s) => {
                 self.skeleton_approved = s.state == SkeletonState::Approved;
             }
+            SessionUpdate::Walkthrough(_) => {
+                self.unexplained_edits = false;
+                self.walkthrough_asked = false;
+            }
             SessionUpdate::UserMessageChunk { .. }
             | SessionUpdate::AgentMessageChunk { .. }
             | SessionUpdate::AgentThoughtChunk { .. }
             | SessionUpdate::State { .. }
             | SessionUpdate::Question(_)
-            | SessionUpdate::Walkthrough(_)
             | SessionUpdate::Closed
             | SessionUpdate::Reopened
             | SessionUpdate::Handoff(_) => {}
@@ -170,6 +200,45 @@ mod tests {
             error: None,
         });
         assert_eq!((f.turns, f.open_turn, f.pending.len()), (1, None, 0));
+    }
+
+    #[test]
+    fn edits_wait_for_a_walkthrough_and_a_reminder_is_one_per_prompt() {
+        use coqo_protocol::methods::agents::{ToolCall, ToolKind};
+
+        let call = |id: &str, kind, status| {
+            SessionUpdate::ToolCall(ToolCall {
+                id: ToolCallId(id.into()),
+                kind,
+                status,
+                ..Default::default()
+            })
+        };
+        let user = |from| SessionUpdate::UserMessage {
+            content: vec![ContentBlock::text("x")],
+            from,
+        };
+        let mut f = Fold::default();
+        // Reading, and an edit that hasn't happened yet, change nothing.
+        f.apply(&call("r", ToolKind::Read, ToolCallStatus::Completed));
+        f.apply(&call("e", ToolKind::Edit, ToolCallStatus::Pending));
+        assert!(!f.unexplained_edits);
+        // The edit finished; so did a command that reports a diff.
+        f.apply(&SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+            id: ToolCallId("e".into()),
+            status: Some(ToolCallStatus::Completed),
+            ..Default::default()
+        }));
+        assert!(f.unexplained_edits);
+
+        // Coqo asked: that change is asked about, once per user prompt.
+        f.apply(&user(Some(PromptSource::WalkthroughReminder)));
+        assert!(f.walkthrough_asked && !f.unexplained_edits);
+        assert_eq!(f.last_prompt, None, "not what Retry sends");
+        f.apply(&call("e2", ToolKind::Edit, ToolCallStatus::Completed));
+        assert!(f.walkthrough_asked && f.unexplained_edits);
+        f.apply(&user(None));
+        assert!(!f.walkthrough_asked && f.unexplained_edits);
     }
 
     #[test]

@@ -52,6 +52,13 @@ pub(crate) fn render(title: Option<&str>, updates: &[SessionUpdate]) -> Option<S
                     .collect();
                 parts.push(format!("[Coqo, about started agents: {}]", notes.join(" ")));
             }
+            SessionUpdate::UserMessage {
+                from: Some(PromptSource::WalkthroughReminder),
+                ..
+            } => {
+                flush(&mut reply, &mut parts);
+                parts.push("[Coqo asked for a walkthrough of the change]".to_owned());
+            }
             SessionUpdate::AgentMessageChunk { content } => {
                 reply.push_str(&blocks(std::slice::from_ref(content)))
             }

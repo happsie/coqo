@@ -563,6 +563,15 @@ pub const GLOBAL_MIGRATIONS: &[Migration] = &[
             ALTER TABLE agent_sessions ADD COLUMN import_after TEXT;
         ",
     },
+    Migration {
+        version: 29,
+        name: "agent session walkthrough mode",
+        // The session's own `walkthrough.mode` (#1152): `always`, `auto`
+        // or `never`; NULL follows the setting.
+        sql: "
+            ALTER TABLE agent_sessions ADD COLUMN walkthrough_mode TEXT;
+        ",
+    },
 ];
 
 /// Schema of a per-workspace database, `workspaces/<id>/workspace.db`.

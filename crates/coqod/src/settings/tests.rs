@@ -437,6 +437,48 @@ async fn skeleton_mode_defaults_to_auto_and_a_workspace_overrides_the_user() {
     fx.stop().await;
 }
 
+/// `walkthrough.mode` (#1152): `auto` by default, the user's file, and a
+/// workspace's own over it.
+#[tokio::test]
+async fn walkthrough_mode_defaults_to_auto_and_a_workspace_overrides_the_user() {
+    use coqo_protocol::methods::walkthroughs::WalkthroughMode;
+    let fx = Fixture::start(None).await;
+    let ws = fx.workspace.0.clone();
+    let got = fx.get().await;
+    let field = got.field(workbench::WALKTHROUGH_MODE).expect("registered");
+    assert_eq!(field.default, json!("auto"));
+    assert_eq!(field.values, ["always", "auto", "never"]);
+    assert_eq!(
+        field.scope,
+        coqo_protocol::methods::settings::FieldScope::Workspace
+    );
+    let section = got.sections.iter().find(|s| s.id == "walkthrough").unwrap();
+    assert_eq!(section.title, "Walkthrough");
+    let setting = |w: Option<&str>| crate::walkthrough_mode::setting(&fx.svc, w);
+    assert_eq!(setting(None), WalkthroughMode::Auto);
+    assert_eq!(setting(Some(&ws)), WalkthroughMode::Auto);
+
+    fx.set(workbench::WALKTHROUGH_MODE, Some(json!("always")), false)
+        .await
+        .unwrap();
+    assert_eq!(setting(None), WalkthroughMode::Always);
+    assert_eq!(setting(Some(&ws)), WalkthroughMode::Always);
+
+    fx.set(workbench::WALKTHROUGH_MODE, Some(json!("never")), true)
+        .await
+        .unwrap();
+    assert_eq!(setting(None), WalkthroughMode::Always);
+    assert_eq!(setting(Some(&ws)), WalkthroughMode::Never);
+
+    // A value that is not a mode is refused.
+    assert!(
+        fx.set(workbench::WALKTHROUGH_MODE, Some(json!("sometimes")), false)
+            .await
+            .is_err()
+    );
+    fx.stop().await;
+}
+
 /// A language's switch and its server choice share its table: saving one
 /// after the other, either way round, never collides (#556).
 #[tokio::test]

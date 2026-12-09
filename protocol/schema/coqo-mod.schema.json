@@ -4901,6 +4901,17 @@
           "format": "int64",
           "type": "integer"
         },
+        "walkthroughMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WalkthroughMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session's own walkthrough mode (`sessions/setWalkthroughMode`);\nabsent means the `walkthrough.mode` setting applies."
+        },
         "workspace": {
           "description": "The workspace it belongs to, if any.",
           "type": [
@@ -7007,6 +7018,26 @@
         "tree"
       ],
       "type": "object"
+    },
+    "WalkthroughMode": {
+      "description": "The `walkthrough.mode` setting and a session's own choice: when the\nagent publishes a walkthrough (ADR 0062).",
+      "oneOf": [
+        {
+          "const": "always",
+          "description": "Every change gets a walkthrough: a turn that ends with files changed\nsince the session's last walkthrough is followed by one reminder\n([`PromptSource::WalkthroughReminder`](super::agents::PromptSource)).\nNothing is refused.",
+          "type": "string"
+        },
+        {
+          "const": "auto",
+          "description": "The agent decides.",
+          "type": "string"
+        },
+        {
+          "const": "never",
+          "description": "No walkthroughs: `publish_walkthrough` is not offered.",
+          "type": "string"
+        }
+      ]
     },
     "WindowState": {
       "description": "A window's context as the daemon keeps it.",

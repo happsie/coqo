@@ -312,6 +312,11 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "Set (or clear) a session's own skeleton mode: always, auto or never.",
         ),
+        request::<agents::SetWalkthroughMode>(
+            g,
+            "client→server",
+            "Set (or clear) a session's own walkthrough mode: always, auto or never.",
+        ),
         request::<agents::SetConfigOption>(
             g,
             "client→server",
@@ -867,6 +872,15 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
         topic::<walkthroughs::Changes>(
             g,
             "Walkthroughs published, updated or deleted (live only).",
+        ),
+        request::<walkthroughs::GetMode>(
+            g,
+            "client→server",
+            "The walkthrough mode in effect for a session: its own choice, else the walkthrough.mode setting.",
+        ),
+        topic::<walkthroughs::ModeChanged>(
+            g,
+            "A session's walkthrough mode or the setting changed; ask again (live only).",
         ),
         request::<threads::List>(
             g,
