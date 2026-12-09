@@ -3227,6 +3227,11 @@ fn tool_rows_screenshots() {
                 10_000,
             )
         }),
+        // The agent is still at work: the composer's border breathes (#1144).
+        SessionUpdate::State {
+            state: AgentState::Working,
+            reason: None,
+        },
     ];
     for (name, appearance) in [
         ("tools-dark", Appearance::Dark),
@@ -5709,20 +5714,21 @@ fn the_toggle_hides_tool_calls_and_a_working_agent_breathes() {
     let ix = ui.entry_index(&chat, |e| matches!(e, Entry::Tool(_)));
     ui.frame(|window, _| {
         assert!(window.try_find(("chat-tool", ix)).is_some());
-        // The composer's top border breathes while the agent works (#1144).
+        // The composer's top border breathes while the agent works (#1144),
+        // on the composer's own outline, so it follows the rounded corners.
         let composer = window.find("chat-composer").bounds();
         let border = window.find("chat-working-border").bounds();
-        assert!(
-            (border.origin.y - composer.origin.y).abs() <= px(2.)
-                && border.origin.x > composer.origin.x
-                && border.origin.x + border.size.width < composer.origin.x + composer.size.width,
-            "the pulse is the composer's top border: {border:?} in {composer:?}"
-        );
+        assert_eq!(border, composer, "the pulse has the composer's outline");
     });
     ui.frame(|window, cx| window.click("chat-hide-tools", cx));
     ui.cx.run_until_parked();
     ui.frame(|window, _| assert!(window.try_find(("chat-tool", ix)).is_none()));
     never.notify_one();
+    ui.wait_for("the end of the turn", |ui| !running(ui, &chat));
+    assert!(
+        !ui.shows("chat-working-border"),
+        "the pulse shows only while the agent works"
+    );
 }
 
 #[test]

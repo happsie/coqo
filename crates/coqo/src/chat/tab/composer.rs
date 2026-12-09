@@ -3048,7 +3048,10 @@ impl ChatTab {
                 move |s, _, _, _| s.border_color(color)
             })
             // While the agent works, the top border breathes (#1113, #1144):
-            // a line on the straight part of the edge, between the corners.
+            // a 2 px border on an overlay with the card's own outline and
+            // radius, so it runs along the top edge and round both top
+            // corners, thinning out down the sides. Only its opacity
+            // animates: no layout per frame.
             .when(self.state(cx) == AgentState::Working, |d| {
                 d.child(
                     div()
@@ -3056,11 +3059,12 @@ impl ChatTab {
                         .test_support()
                         .absolute()
                         .top(px(-1.))
-                        .left(px(COMPOSER_RADIUS))
-                        .right(px(COMPOSER_RADIUS))
-                        .h(px(2.))
-                        .rounded(px(1.))
-                        .bg(p.blue.hsla())
+                        .left(px(-1.))
+                        .right(px(-1.))
+                        .bottom(px(-1.))
+                        .rounded(px(COMPOSER_RADIUS))
+                        .border_t_2()
+                        .border_color(p.blue.hsla())
                         .with_animation(
                             "chat-working-border-pulse",
                             Animation::new(std::time::Duration::from_millis(2600))
