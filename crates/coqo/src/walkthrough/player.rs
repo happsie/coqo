@@ -173,6 +173,9 @@ pub struct WalkthroughPlayer {
     attach_dismissed: bool,
     /// The coverage chip's list of uncovered hunks is open.
     coverage_open: bool,
+    /// The agent's summary is shown under the header (starts folded; kept
+    /// for the tab's life, like the header's and the step list's folds).
+    summary_open: bool,
     /// A mouse-down outside the list just closed it: the chip's own
     /// mouse-down in the same click must not open it again.
     coverage_out_closed: bool,
@@ -265,6 +268,7 @@ impl WalkthroughPlayer {
             _saving: None,
             attach_dismissed: false,
             coverage_open: false,
+            summary_open: false,
             coverage_out_closed: false,
             header_fold: SharedCollapse::default(),
             nav_fold: SharedCollapse::default(),
@@ -1104,6 +1108,38 @@ impl WalkthroughPlayer {
             .then(|| w.storage.path.clone())
             .flatten();
         let bar_width = 80.;
+        let has_summary = !w.summary.trim().is_empty();
+        let summary_open = self.summary_open;
+        let summary_toggle = has_summary.then(|| {
+            div()
+                .id("walkthrough-summary-toggle")
+                .test_support()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .px(px(6.))
+                .py(px(3.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .text_size(m.text_sm)
+                .text_color(p.text_muted.hsla())
+                .hover(|d| d.bg(p.surface.hsla()))
+                .child(icon(
+                    if summary_open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    px(12.),
+                    p.text_subtle.hsla(),
+                ))
+                .child("Summary")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.summary_open = !this.summary_open;
+                    cx.notify();
+                }))
+        });
         div()
             .id("walkthrough-header")
             .test_support()
@@ -1121,6 +1157,7 @@ impl WalkthroughPlayer {
                     .gap(px(10.))
                     .child(icon(Icon::FileCode, px(18.), p.sage.hsla()))
                     .child(title)
+                    .children(summary_toggle)
                     .children(coverage)
                     .child(
                         div()
@@ -1176,7 +1213,7 @@ impl WalkthroughPlayer {
                     )
                     .child(fold),
             )
-            .when(!w.summary.trim().is_empty(), |d| {
+            .when(has_summary && self.summary_open, |d| {
                 d.child(
                     div()
                         .id("walkthrough-summary")

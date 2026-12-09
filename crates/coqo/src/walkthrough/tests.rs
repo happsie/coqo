@@ -684,6 +684,36 @@ fn the_coverage_list_closes_on_esc_outside_click_and_the_chip() {
 }
 
 #[test]
+fn the_summary_is_folded_by_default_and_the_choice_is_kept() {
+    let provider = ScriptedProvider::new();
+    let (_tmp, project, daemon) = agent_fixture(&provider);
+    let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
+    let (_, id) = published(&mut ui, &daemon, &project);
+    ui.wait_for("the row", |ui| ui.exists(("chat-walkthrough-row", 0usize)));
+    ui.click(("chat-walkthrough-row", 0usize));
+    ui.wait_for("the player", |ui| ui.exists("walkthrough-steps"));
+    assert!(ui.player(&id).is_some());
+    assert!(ui.exists("walkthrough-summary-toggle"));
+    assert!(!ui.exists("walkthrough-summary"), "folded by default");
+    ui.click("walkthrough-summary-toggle");
+    ui.frame(|_, _| ());
+    assert!(ui.exists("walkthrough-summary"));
+    // The header's own fold hides it, and unfolding brings it back as chosen.
+    ui.click("walkthrough-header-fold");
+    ui.frame(|_, _| ());
+    assert!(!ui.exists("walkthrough-summary"));
+    assert!(!ui.exists("walkthrough-summary-toggle"));
+    ui.click("walkthrough-header-fold");
+    ui.frame(|_, _| ());
+    assert!(ui.exists("walkthrough-summary"), "the choice is kept");
+    ui.click("walkthrough-summary-toggle");
+    ui.frame(|_, _| ());
+    assert!(!ui.exists("walkthrough-summary"));
+    drop(ui);
+    drop(daemon);
+}
+
+#[test]
 fn steps_are_one_line_with_a_risk_dot_and_the_header_is_one_row() {
     let provider = ScriptedProvider::new();
     let (_tmp, project, daemon) = agent_fixture(&provider);
@@ -1073,6 +1103,10 @@ fn diff_mode_shows_the_walkthroughs_change_with_step_markers() {
     ui.wait_for("step 1", |ui| {
         ui.overlay(&player, "src/discount.rs") == Some(OverlayAnchor::Marker(marker(0, 0)))
     });
+    // The summary starts folded behind the header's toggle.
+    assert!(!ui.exists("walkthrough-summary"));
+    ui.click("walkthrough-summary-toggle");
+    ui.frame(|_, _| ());
     assert!(ui.exists("walkthrough-summary"));
 
     // The diff: the scope's change, with the steps' markers and the popover
