@@ -30,6 +30,11 @@ The review is a workbench tab, "Skeleton · <title>", with the skeleton's icon. 
 
 One row with a hairline under it (declutter rule 1): the title at `text_md` semibold, "skeleton r1" in `text_muted`, and the counts in `text_subtle`: "4 in the change · 3 new · 3 callers · 4 called". On the right, the proposing session's open questions ("2 questions", `sand`) and, while the provider's read-only mode holds the session, "Claude Code in plan mode · read-only". No seen count.
 
+Two more facts share the row, quiet unless something needs the user (declutter rule 5):
+
+- **Where the links came from,** per language (#1264): a small source chip, "index" or "index + language server", with the per-language detail in its tooltip ("Kotlin: language server · Rust: index, server not ready · caller search cut at 400 references"). A language whose server is not ready reads `text_subtle`, never an alarm.
+- **The graph changed since the proposal** (ADR 0064, "The graph over time"): "The code graph changed since this was proposed" with a flat **Refresh**, in `text_muted`, or `rose` when a touched symbol or a planned link's end is gone. What changed is in its tooltip. Nothing redraws until the user refreshes. After a refresh, a box or link that no longer holds is marked "no longer in the code" in `rose` on the map.
+
 ### Side panel
 
 280 px on the left, no fill, a `border` hairline on its right; it folds to a slim strip that shows "answered/total" decisions (as today).
@@ -49,7 +54,7 @@ The map is the change map's layered layout (ADR 0052), not a force graph:
   - second line, `text_muted` 11.5 px, what is inside: "7 steps · 4 calls · 1 decision", "16 steps in 4 parts · 5 calls · 1 decision", "field · Money, starts at zero", or for a touched box its note ("changes: hands over to refundPartial");
   - a touched box is `surface`; a new box has the `blue` fill and hairline; the open box has a 1.5 px `blue` ring.
 - **Right, "Is called · computed":** callees, and every existing symbol a planned link ends at, as on the left ("likely · matched by an import").
-- **Links:** grey links from the computed graph, blue planned links, rose dotted removed links; links between boxes of the change arc out to the right of the middle column. Hovering a box brings out its links and dims the rest.
+- **Links:** grey links from the computed graph, blue planned links, rose dotted removed links; links between boxes of the change arc out to the right of the middle column. Hovering a box brings out its links and dims the rest. A computed link's tooltip says its confidence and source ("certain · language server", "likely · matched by name, index"); a link the index calls certain but the server did not list (#1264) carries a small `sand` "disputed" mark.
 
 ### Footer
 

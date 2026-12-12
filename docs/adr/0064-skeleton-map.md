@@ -26,6 +26,8 @@ The maintainer decided on 2026-12-12, from the five boards, that the skeleton be
 - **The agent names the existing symbols it will touch** (a *touched box*). Coqo finds each one in the index and computes, with the change map's engine from named symbols (#1258), what calls it and what it calls, certain or likely, with the same limits and "left out" counts as the change map of a diff.
 - **The agent adds only what does not exist yet:** new boxes (with a signature and a kind), planned links, a one-line note on each touched box, and the decisions. Every addition is validated against the index (section 4) and drawn apart from what Coqo computed.
 - **Four kinds of link:** *certain* and *likely* (computed by Coqo, grey, solid and dashed), *planned* (the agent's, blue), *removed* (a call the change removes, rose dotted).
+- **Two sources for the computed part.** The symbol index is the base, instant and the same for every language. Where a language server is ready for a file's language, the graph also asks it for incoming and outgoing calls and merges the answer over the index (#1264, which amends ADR 0052; this ADR does not design the merge). So a computed link has a **confidence** (certain or likely) and a **source** (the index, the language server, or both). The map's header and the agent's graph tool say, per language, where the links came from, and when a server was not ready ("Kotlin: language server · Rust: index, server not ready"). The map never starts a server; languages stay the user's choice (the bolt).
+- **What the graph can and can't see** was measured by hand on 2026-12-12 (9 open-source repositories, 22 commits, about 105 symbols): Rust certain callees 55/69 and callers 56/66 right, but no callers at all for `Type::method()` on a generic type, "not yet good enough to plan on" (#1260); PHP certain callees 84/85, every wrong certain link a bare builtin bound to a same-file method, and no callers through injected services, inheritance or top-level code (#1261); TypeScript certain 85/87 and JavaScript 124/126 right, but calls through typed receivers, JSX children and multi-line imports missing (#1262); and the caller search cut at 400 references without saying so (#1263). What is shown is mostly right; what is **missing** is the risk. The skeleton therefore never treats a missing computed link as proof (sections 4 and 8), and the resolver fixes of #1260 to #1263 and the server merge of #1264 belong to this epic.
 - **The agent plans from the same graph** the user will see: #1258's graph tool gives it callers and callees of named symbols. This ADR uses that tool and does not design its internals.
 
 ### 2. Logic that is not a call is a step; there is no proposed code
@@ -113,7 +115,10 @@ Skeleton {
     form: SkeletonForm,               // map (this ADR); code (0054) and text (0051) load read-only
     boxes: Vec<MapBox>,
     links: Vec<PlannedLink>,          // the agent's: planned and removed
-    graph: ComputedGraph,             // Coqo's, computed when the revision was stored
+    proposedGraph: ComputedGraph,     // Coqo's, as computed when the revision was stored and
+                                      //   validated against; never changes
+    graph: Option<ComputedGraph>,     // a refresh the user took (section 3, "The graph over
+                                      //   time"); absent: the review shows proposedGraph
     decisions: Vec<Decision>,         // as 0036, with `box` and `step` in place of elementRefs/at
     feedback: Vec<FeedbackItem>,      // the user's, on this revision (section 5)
     responses: Vec<Response>,         // the agent's answers to the last revision's feedback
@@ -143,16 +148,32 @@ ComputedGraph {
                                       //   existing symbol a planned or removed link ends at
     edges: Vec<GraphEdge>,
     ambiguousCalls: u32, moreCallers per node, truncated: bool, elapsedMs: u64,
+    referencesCut: bool,              // the caller search stopped at its cap (#1263)
+    sources: Vec<LanguageSource>,     // per language, where the links came from (#1264)
+    computedAt: i64,
 }
+LanguageSource { language: String, server: ready | loading | off | not_installed | none,
+                 used: index | index_and_server }
 GraphNode { key: String,              // "<root>:<path>:<container.name>:<startLine>"
             symbol: GraphSymbol, role: caller | callee | target, test: bool, moreCallers: u32 }
-GraphEdge { from: NodeOrBox, to: NodeOrBox, confidence: certain | likely, sites: u32 }
+GraphEdge { from: NodeOrBox, to: NodeOrBox, confidence: certain | likely, sites: u32,
+            source: index | server | both,    // #1264's merge
+            disputed: bool }                  // the index says certain, the server didn't list it
 
 PlannedLink { id, kind: planned | removed, from: NodeOrBox, to: NodeOrBox,
               onGraph: Option<Confidence> }   // a removed link: how the graph knows it today
 ```
 
-`graph` is a snapshot: the review is stable while the user reads it, and the drift check compares with what the user saw. A new revision computes it again.
+#### The graph over time
+
+The proposal was validated against the graph as it was when it was proposed, and that graph is kept (`proposedGraph`), so the review is stable and the record says what the agent planned against. The graph can differ later: a language server became ready, the code moved, or the user edited a file. Decided:
+
+- **When the review opens** (and again on `fs/changes` for the boxes' files, debounced), Coqo computes the graph again in the background and compares it with the one shown: nodes added or gone, edges added or gone, a confidence or source that changed, a touched symbol moved or gone.
+- **If it differs,** the header says so in one line, "The code graph changed since this was proposed · Refresh" (`text_muted`; `rose` if a touched symbol or a planned link's end is gone), with what changed in the tooltip ("Kotlin's language server is ready now: 3 more callers, 1 likely link confirmed"). Nothing changes under the user's eyes.
+- **Refresh** (`skeletons/refreshGraph { id, revision }`) stores the new graph as `graph` on the revision and redraws. The agent's part is checked again against it, with section 4's rules: a planned link whose end is gone, or a touched box whose symbol is gone, is marked on the map (`rose`, "no longer in the code") and listed in the footer's reason as a note, not a gate. The user sends it back or approves as they see fit. `proposedGraph` stays.
+- **Approving** records the graph the user saw (`graph` if refreshed, else `proposedGraph`) in the approved record.
+- **A new revision** computes its own `proposedGraph`.
+- **The drift check** does not use either: it computes the real map of the build with the best source available at that time (section 8).
 
 #### Feedback (section 5)
 
@@ -308,7 +329,9 @@ A decision with no fitting option takes a **free-text answer** *(not on a board 
 | `link_not_removed` | A removed link's edge is still there |
 | `change_outside` | A changed hunk in no box: in a file of no box, or outside every box's definition (imports and top-level lines of a box's file are not counted) |
 
-**Likely links:** the index matches some calls by name only (ADR 0052). An item that rests on a likely edge, or on the absence of an edge where the source has a call site of that name the index left out as ambiguous, is `cant_confirm`, not `differs`: "can't confirm `refundPartial` → `LedgerClient.post`: the index matches it by name only". A box in an `unchecked` language gets `cant_confirm` for its links, and only its definition is checked.
+**The best source available.** The real map is computed at check time with the index and, for each language whose server is ready then, the server's call hierarchy (#1264); it waits for no server beyond #1264's budget. The report records `sources` per language, as the map does.
+
+**Likely links:** the index matches some calls by name only (ADR 0052), and it misses calls through typed receivers in several languages (#1260 to #1262). An item that rests on a link the index only guessed (likely, and no server confirmed it), or on the absence of an edge where the source has a call site of that name, or where the server was not ready and the language's index is known to miss such calls, is `cant_confirm`, not `differs`: "can't confirm `refundPartial` → `LedgerClient.post`: the index matches it by name only and no language server was ready". An edge the server confirmed counts as certain. A search cut at its cap (#1263) makes its `link_missing` items `cant_confirm`. A box in an `unchecked` language gets `cant_confirm` for its links, and only its definition is checked.
 
 **Signatures** come from a definition's declaration text with its body taken out (tree-sitter, `coqo-syntax`), per mapped language; a language without it compares names only and says so.
 
@@ -363,15 +386,15 @@ Declutter rule 1 says no action, state or information goes without the maintaine
 - **The shape comes first.** The user sees the change, its callers and its calls at a glance, and opens only the boxes they want to read. Approval rests on the decisions, which are the user's to make.
 - **What is drawn grey is a fact or labelled likely; what is blue is the agent's and was checked against the index.** The agent cannot invent a symbol that the review draws as real.
 - **No code before approval.** Approval writes nothing, cannot conflict, and leaves no stub in the worktree. The agent writes all of the code, from the approved record. This is ADR 0051's cost again (the agent writes the logic from words), paid for by the structure, the signatures and the drift check, which 0051 did not have.
-- **The drift check makes it a contract**, with step coverage as the walkthrough's job. Its precision is the index's: more `cant_confirm` in languages without import facts (Rust, PHP, JS/TS until the resolver work lands; the measurement of 2026-12-12 decides which fixes come first).
+- **The drift check makes it a contract**, with step coverage as the walkthrough's job. Its precision is the graph's: more `cant_confirm` where the index can't see the calls (Rust's generic types, PHP's injected services, TS/JS typed receivers and JSX, #1260 to #1262) until the resolver fixes land, and fewer where a language server is ready (#1264).
 - **Proposals cost more structure, not more tokens than code did.** The ids and responses make revisions explicit. Coqo optimises understanding and confidence, not tokens.
 - **Removed:** the code draft and its checks, `skeletons/edit`'s `stub`, the `Approver`'s writes, 2305, `written`, `edits`, `review.seen` and its methods, the seen tracker, the `TODO(skeleton):` tint, the code editor in the review. The diff view stays for code revisions read-only.
-- **Protocol:** `skeletons/create` takes the new draft; `skeletons/feedback { id, revision, op: add | update | discard, item }`; `skeletons/approve` takes `withNotes`; `skeletons/sendBack` takes the note only (the items are stored); `skeletons/drift`; `questions/ask` with a skeleton target. The schema and the MCP resource are regenerated.
+- **Protocol:** `skeletons/create` takes the new draft; `skeletons/feedback { id, revision, op: add | update | discard, item }`; `skeletons/approve` takes `withNotes`; `skeletons/sendBack` takes the note only (the items are stored); `skeletons/refreshGraph`; `skeletons/drift`; `questions/ask` with a skeleton target. The schema and the MCP resource are regenerated.
 
 ## Open questions
 
 - **Many boxes (10 to 20) in the middle column** crowd the links. Needs a board. Options: (a) fold a file group to one node with its count, links bundled to it, open on click; (b) draw links only for the hovered or selected box above a threshold, with the rest as short stubs at the column edge; (c) a list mode for the middle column; (d) the split suggestion lower. Proposed: (a) and (b) together, (d) unchanged.
-- **Graph quality per language** is being measured (2026-12-12). It decides which resolver fixes belong to this epic and how many links show as likely.
+- **Rust as a planning base.** The measurement called Rust "not yet good enough to plan on" (#1260). Should a Rust skeleton say so in the map's header until #1260 lands, or wait for a ready rust-analyzer (#1264)? Proposed: the header's per-language source line says "Rust: index, callers of generic types not found", and nothing is refused.
 
 ### Chosen here, not yet decided by the maintainer
 
@@ -396,6 +419,6 @@ Each is this ADR's default until the maintainer says otherwise:
 17. **Private helpers** the build adds are `box_extra`, explained in a line, not exempt.
 18. **Every sent feedback item needs a response** in the next revision, or the revision is refused.
 19. **Data reads and writes** are words, not checked against the index.
-20. **The graph is a snapshot** taken when the revision is stored, not live.
+20. **The graph is kept as proposed** and refreshed only when the user chooses Refresh; a difference is announced in the header, never applied under the user's eyes.
 21. **Computed links** use `text_subtle` (the boards' grey is not a token).
 22. **Limits:** 40 boxes, 120 links, 60 steps a box, 20 decisions.
