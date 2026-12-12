@@ -33,6 +33,15 @@ pub struct WorkbenchLayout {
     pub sidebar: SidebarLayout,
     /// The main tab area.
     pub dock: PaneNode,
+    /// A place's layout only (#1231): its window showed the place when it
+    /// was saved, so the next start shows it again. Always `false` for a
+    /// workspace's layout.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub place_shown: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// The sidebar panel's width, shown pane and fold.
@@ -207,6 +216,7 @@ mod tests {
                 chats_height: None,
             },
             dock: tree.root().clone(),
+            place_shown: false,
         }
     }
 

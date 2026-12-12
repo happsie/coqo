@@ -24,6 +24,8 @@ mod view;
 mod cluster_tests;
 #[cfg(test)]
 mod scroll_tests;
+#[cfg(test)]
+mod shown_tests;
 
 pub use tab::{AnyTab, MissingTab, TabItem, TabRegistry, register_tab_kind};
 pub use tree::{

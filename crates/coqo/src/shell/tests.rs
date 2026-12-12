@@ -550,6 +550,7 @@ fn unknown_tab_kinds_survive_a_round_trip() {
             chats_height: None,
         },
         dock,
+        place_shown: false,
     };
     store.save(DEFAULT_WORKSPACE, &layout).unwrap();
     let mut h = open_with(store, Appearance::Dark);
@@ -1023,14 +1024,14 @@ fn the_sidebar_closes_by_its_cross_and_the_choice_is_saved() {
 }
 
 #[test]
-fn the_rail_sidebar_button_sits_above_the_inbox_and_toggles_the_sidebar() {
+fn the_rail_sidebar_button_sits_above_agents_and_toggles_the_sidebar() {
     let mut h = open(Appearance::Dark);
-    let (button, inbox) = (h.bounds("rail-sidebar"), h.bounds("rail-inbox"));
-    assert!(
-        button.bottom() <= inbox.top(),
-        "above the pull-request button"
-    );
-    assert_eq!(button.left(), inbox.left());
+    let (button, agents) = (h.bounds("rail-sidebar"), h.bounds("rail-agents"));
+    assert!(button.bottom() <= agents.top(), "above the agents button");
+    assert_eq!(button.left(), agents.left());
+    // The pull-request button is in the rail's top, above the projects
+    // (#1231).
+    assert!(h.bounds("rail-inbox").bottom() < h.bounds("add-workspace").top());
     h.frame(|window, cx| window.click("rail-sidebar", cx));
     h.frame(|window, _| assert!(window.try_find("sidebar").is_none()));
     h.frame(|window, cx| window.click("rail-sidebar", cx));

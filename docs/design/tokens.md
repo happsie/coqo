@@ -92,7 +92,7 @@ These are the sizes of every surface ([declutter.md](declutter.md), "The thin sc
 | `field_height` | 30 px | Single-line text and number fields; the same height as the buttons beside them |
 | `status_bar_height` | 20 px | Status bar |
 | `kbd_height` / `chip_height` / `badge_height` | 18 / 18 / 16 px | Key caps, chips, count badges |
-| `strip_height` / `strip_item` / `strip_gap` / `strip_pill_max` | 34 / 28 / 6 / 220 px | The worktree strip's row, its pills and icon buttons, the room under it, and the widest a pill gets |
+| `strip_height` / `strip_item` / `strip_gap` / `strip_pill_max` | 34 / 28 / 6 / 220 px | The worktree strip's row, its pills and icon buttons, the room under it, and the widest a pill's branch gets (the label and state come on top) |
 
 GPUI sets text at 1.618 × its size, so a 12.5 px label is about 20 px tall: a control gets its height from the token (`.h(...)`), not from vertical padding. A small text box (key cap, chip, badge, caption) sets a tight line, `Metrics::tight_line(size)` (1.3 ×), so it fits inside any control; size a one-line clipped box from `Metrics::line(size)`, never from a literal. No clickable control is under 22 px.
 

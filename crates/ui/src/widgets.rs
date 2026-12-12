@@ -1256,9 +1256,9 @@ pub const STRIP_PILL_GAP: f32 = 7.;
 /// [`STRIP_PILL_PAD`] sideways, its icon, text and state [`STRIP_PILL_GAP`]
 /// apart, 13 px text. The `shown` one has the [`lit_sage`] fill and `text`
 /// in semibold, with no border; the others are plain labels in
-/// `text_muted` with a quiet hover fill. It keeps its natural width up to
-/// `strip_pill_max` and never shrinks: past the cap its text ends in an
-/// ellipsis.
+/// `text_muted` with a quiet hover fill. It keeps its natural width and
+/// never shrinks; its caller caps its name at `strip_pill_max`, and what
+/// else the pill holds comes on top.
 pub fn strip_pill(id: impl Into<ElementId>, shown: bool, cx: &App) -> Stateful<Div> {
     let t = cx.tokens();
     let (m, p) = (&t.metrics, &t.palette);
@@ -1270,7 +1270,6 @@ pub fn strip_pill(id: impl Into<ElementId>, shown: bool, cx: &App) -> Stateful<D
         .gap(px(STRIP_PILL_GAP))
         .h(m.strip_item)
         .min_h(m.strip_item)
-        .max_w(m.strip_pill_max)
         .px(px(STRIP_PILL_PAD))
         .rounded_full()
         .text_size(m.text_md)

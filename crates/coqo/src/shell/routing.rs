@@ -39,6 +39,10 @@ impl Shell {
     /// The agent sessions whose chats are on screen: the shown tab of each
     /// tab group.
     pub fn visible_sessions(&self, cx: &App) -> Vec<SessionId> {
+        // Pull requests shown: no chat is on screen.
+        if self.shows_pull_requests(cx) {
+            return Vec::new();
+        }
         let dock = self.dock.read(cx);
         dock.tree()
             .groups()
@@ -118,6 +122,12 @@ impl Shell {
             center.update(cx, |c, cx| c.mark_read(vec![alert.id], cx));
         }
         self.hide_toast(cx);
+        // A pull request's alert opens in the Pull requests place, whatever
+        // workspace the window has (#1231).
+        if matches!(alert.target, Some(AlertTarget::ChangeRequest { .. })) {
+            self.follow_alert(&alert, window, cx);
+            return;
+        }
         let current = self.workspaces.read(cx).current().map(|w| w.id.clone());
         let Some(workspace) = alert
             .workspace
@@ -229,14 +239,17 @@ impl Shell {
                 }
             }
             // A PR inbox alert (#104): its row in the inbox, and its PR view
-            // beside it.
+            // beside it, in the Pull requests place.
             Some(AlertTarget::ChangeRequest { id }) => {
-                self.show_inbox(window, cx);
-                if let Some(inbox) = Inbox::global(cx) {
-                    let id = id.clone();
-                    inbox.update(cx, |inbox, cx| inbox.reveal(id, cx));
-                }
-                self.open_change_request(id.clone(), window, cx);
+                let id = id.clone();
+                self.with_place(window, cx, move |dock, window, cx| {
+                    super::show_inbox_in(dock, window, cx);
+                    if let Some(inbox) = Inbox::global(cx) {
+                        let id = id.clone();
+                        inbox.update(cx, |inbox, cx| inbox.reveal(id, cx));
+                    }
+                    crate::pr_view::open(dock, id, window, cx);
+                });
             }
             // A mod's own tab (#938): opened as the mod's `open_tab` action
             // opens it.

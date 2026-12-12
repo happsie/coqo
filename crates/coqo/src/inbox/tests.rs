@@ -376,6 +376,12 @@ struct Ui {
 }
 
 fn open_ui(fixture: &Fixture) -> Ui {
+    open_ui_with(fixture, MemoryLayoutStore::default())
+}
+
+/// [`open_ui`] over `store`: a clone shares its layouts, as the app's store
+/// keeps them over a restart.
+fn open_ui_with(fixture: &Fixture, store: MemoryLayoutStore) -> Ui {
     let mut cx = TestAppContext::single();
     cx.executor().allow_parking();
     let paths = fixture.daemon.paths.clone();
@@ -395,7 +401,7 @@ fn open_ui(fixture: &Fixture) -> Ui {
             ..Default::default()
         };
         coqo_ui::open_window(options, cx, |window, cx| {
-            let store = Rc::new(MemoryLayoutStore::default());
+            let store = Rc::new(store);
             cx.new(|cx| Shell::new(store, DEFAULT_WORKSPACE, window, cx))
         })
         .expect("open shell window")
@@ -457,8 +463,15 @@ impl Ui {
         self.tab().unwrap()
     }
 
+    /// The Pull requests place's dock, while the window shows it.
+    fn place_dock(&mut self) -> Option<Entity<coqo_ui::dock::Dock>> {
+        let shell = self.shell.clone();
+        self.cx.read(|cx| shell.read(cx).place_dock().cloned())
+    }
+
+    /// The inbox tab, in the Pull requests place.
     fn tab(&mut self) -> Option<Entity<InboxTab>> {
-        let dock = self.cx.read(|cx| self.shell.read(cx).dock().clone());
+        let dock = self.place_dock()?;
         self.cx.read(|cx| {
             let dock = dock.read(cx);
             dock.tree()
@@ -468,8 +481,9 @@ impl Ui {
         })
     }
 
+    /// The PR view, in the Pull requests place.
     fn pr_view(&mut self) -> Option<Entity<crate::pr_view::view::PrView>> {
-        let dock = self.cx.read(|cx| self.shell.read(cx).dock().clone());
+        let dock = self.place_dock()?;
         self.cx.read(|cx| {
             let dock = dock.read(cx);
             dock.tree()
@@ -477,6 +491,12 @@ impl Ui {
                 .into_iter()
                 .find_map(|t| dock.tab(t.id)?.downcast::<crate::pr_view::view::PrView>())
         })
+    }
+
+    /// Whether the window shows the Pull requests place.
+    fn shows_pull_requests(&mut self) -> bool {
+        let shell = self.shell.clone();
+        self.cx.read(|cx| shell.read(cx).shows_pull_requests(cx))
     }
 
     fn rows(&mut self, tab: &Entity<InboxTab>) -> Vec<ChangeRef> {
@@ -829,6 +849,12 @@ fn the_local_action_follows_where_the_code_is() {
     ui.wait_for("the project", |ui| {
         ui.workspace().is_some_and(|w| w.id == project.id)
     });
+    // The window shows the project, its strip without Pull requests
+    // (#1231); the place's tabs are kept for the rail's button.
+    assert!(!ui.shows_pull_requests());
+    assert!(!ui.shows(name("pull-requests-header")));
+    ui.click(name("rail-inbox"));
+    ui.wait_for("the place again", |ui| ui.tab().is_some());
 
     // A worktree made outside Coqo: its folder opens as a workspace.
     ui.show_inbox();
@@ -932,14 +958,20 @@ fn opening_a_row_opens_its_page_and_marks_it_read() {
     ui.wait_for("inbox/markRead", |_| {
         fixture.daemon.fake.read.lock().unwrap().contains(&id)
     });
-    // The PR view (#106) opens beside the inbox; no browser.
+    // The PR view (#106) opens as a tab beside the inbox's, in front; no
+    // browser.
     ui.wait_for("the PR view", |ui| ui.pr_view().is_some());
     let view = ui.pr_view().unwrap();
     assert_eq!(ui.cx.read(|cx| view.read(cx).id().clone()), id);
     assert_eq!(ui.cx.opened_url(), None);
-    let dock = ui.cx.read(|cx| ui.shell.read(cx).dock().clone());
-    let groups = ui.cx.read(|cx| dock.read(cx).tree().groups().len());
-    assert_eq!(groups, 2, "the PR view opens in a split beside the inbox");
+    let dock = ui.place_dock().unwrap();
+    let (groups, front) = ui.cx.read(|cx| {
+        let d = dock.read(cx);
+        let front = d.active_tab().and_then(|t| d.tab(t)).map(|t| t.kind(cx));
+        (d.tree().groups().len(), front)
+    });
+    assert_eq!(groups, 1, "the PR view opens in the inbox's tab group");
+    assert_eq!(front.as_deref(), Some(crate::pr_view::KIND));
     ui.wait_for("the dot to go", |ui| !ui.shows(dot.clone()));
     assert_eq!(ui.cx.read(|cx| tab.read(cx).selected().cloned()), Some(id));
 }
@@ -1010,15 +1042,18 @@ fn an_inbox_alert_reveals_its_row_and_opens_its_pr_view() {
     );
     let shell = ui.shell.clone();
     ui.frame(|window, cx| shell.update(cx, |s, cx| s.open_alert(alert, window, cx)));
-    ui.wait_for("the row", |ui| ui.shows(row_id(&id)));
-    assert_eq!(
-        ui.cx.read(|cx| tab.read(cx).selected().cloned()),
-        Some(id.clone())
-    );
-    assert!(!ui.cx.read(|cx| tab.read(cx).filters().is_active()));
+    // The PR view is in front, in a tab beside the inbox's; the inbox
+    // behind it has the row selected, its filter cleared.
     ui.wait_for("the PR view", |ui| ui.pr_view().is_some());
     let view = ui.pr_view().unwrap();
     assert_eq!(ui.cx.read(|cx| view.read(cx).id().clone()), id);
+    ui.wait_for("the row selected", |ui| {
+        ui.cx.read(|cx| tab.read(cx).selected().cloned()) == Some(id.clone())
+    });
+    assert!(!ui.cx.read(|cx| tab.read(cx).filters().is_active()));
+    // Back on the inbox, the row is there.
+    ui.click(name("rail-inbox"));
+    ui.wait_for("the row", |ui| ui.shows(row_id(&id)));
 }
 
 #[test]
@@ -1083,7 +1118,7 @@ fn inbox_screenshots() {
             cx.new(|cx| {
                 let mut shell = Shell::new(store, DEFAULT_WORKSPACE, window, cx);
                 shell.show_inbox(window, cx);
-                let dock = shell.dock().clone();
+                let dock = shell.place_dock().unwrap().clone();
                 let tab = {
                     let dock = dock.read(cx);
                     dock.tree()
@@ -1285,3 +1320,5 @@ fn the_header_is_one_row_and_a_pull_request_one_line() {
         });
     }
 }
+
+mod place;

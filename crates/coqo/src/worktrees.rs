@@ -75,6 +75,7 @@ use crate::{
     activity::AgentActivity,
     daemon::Daemon,
     git::model::{GitModel, GitModelEvent},
+    inbox::Inbox,
     shell::rail::{Badge, Dot},
     workspace::{KnownWorkspaces, RailProject, Workspaces, WorkspacesEvent},
 };
@@ -374,6 +375,11 @@ impl WorktreeSwitcher {
         ];
         if let Some(known) = KnownWorkspaces::global(cx) {
             subscriptions.push(cx.observe(&known, |_, _, cx| cx.notify()));
+        }
+        // Pull requests shown or not (#1231), and its count.
+        subscriptions.push(cx.observe(&workspaces, |_, _, cx| cx.notify()));
+        if let Some(inbox) = Inbox::global(cx) {
+            subscriptions.push(cx.observe(&inbox, |_, _, cx| cx.notify()));
         }
         if let Some(activity) = AgentActivity::global(cx) {
             subscriptions.push(cx.observe(&activity, |_, _, cx| cx.notify()));
@@ -1011,6 +1017,13 @@ fn branch_label(wt: &Worktree) -> String {
 impl Render for WorktreeSwitcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let row = strip_row(cx).id("worktree-strip").relative();
+        // Pull requests takes over the strip, as Home does (#1231).
+        if self.workspaces.read(cx).shows_pull_requests() {
+            return row
+                .child(render_pull_requests(cx))
+                .test_support()
+                .into_any_element();
+        }
         let row = match self.current(cx) {
             None => row.child(render_no_workspace(cx)),
             Some(current) if current.home => row.child(render_home(cx)),
@@ -1063,8 +1076,8 @@ fn text_width(text: &str, bold: bool, size: Pixels, window: &Window) -> Pixels {
         .width
 }
 
-/// A strip pill's natural width, at most `strip_pill_max`: its padding,
-/// branch icon, branch, "main worktree" when `label`, and its state.
+/// A strip pill's natural width: its padding, branch icon, branch (at most
+/// `strip_pill_max`), "main worktree" when `label`, and its state.
 pub fn pill_width(item: &StripItem, label: bool, window: &Window, cx: &App) -> Pixels {
     use coqo_ui::widgets::{STRIP_PILL_GAP, STRIP_PILL_PAD};
     let m = &cx.tokens().metrics;
@@ -1072,7 +1085,7 @@ pub fn pill_width(item: &StripItem, label: bool, window: &Window, cx: &App) -> P
     let mut width = px(STRIP_PILL_PAD * 2.)
         + px(14.)
         + gap
-        + text_width(&item.branch, item.shown, m.text_md, window);
+        + text_width(&item.branch, item.shown, m.text_md, window).min(m.strip_pill_max);
     if item.main && label {
         width += gap + text_width(MAIN_LABEL, false, m.text_md, window);
     }
@@ -1090,7 +1103,7 @@ pub fn pill_width(item: &StripItem, label: bool, window: &Window, cx: &App) -> P
         (Some(Badge::Error), _) | (None, Some(_)) => width += gap + px(7.),
         (None, None) => {}
     }
-    width.min(m.strip_pill_max)
+    width
 }
 
 /// Whether the pills show "main worktree": while they all fit in `room`
@@ -1178,6 +1191,44 @@ fn render_home(cx: &App) -> AnyElement {
         .text_color(p.text.hsla())
         .child(icon(Icon::Home, px(14.), p.text_muted.hsla()))
         .child("Home")
+        .into_any_element()
+}
+
+/// The text of the Pull requests place's strip.
+const PULL_REQUESTS: &str = "Pull requests";
+
+/// The window shows Pull requests (#1231, ADR 0063): the pull-request
+/// glyph, **Pull requests** and the count of review requests (as the
+/// rail's button) in the strip's place, as Home's row says "Home".
+fn render_pull_requests(cx: &App) -> AnyElement {
+    let t = cx.tokens();
+    let p = &t.palette;
+    let light = t.appearance == coqo_ui::Appearance::Light;
+    let waiting = Inbox::global(cx).map_or(0, |i| i.read(cx).review_requested());
+    let count = if waiting > 99 {
+        "99+".to_owned()
+    } else {
+        waiting.to_string()
+    };
+    div()
+        .id("pull-requests-header")
+        .aria_label(PULL_REQUESTS)
+        .test_support()
+        .flex()
+        .items_center()
+        .gap(px(7.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.text.hsla())
+        .child(icon(Icon::GitPullRequest, px(14.), p.text_muted.hsla()))
+        .child(PULL_REQUESTS)
+        .children((waiting > 0).then(|| {
+            coqo_ui::widgets::badge(count, p.sand, cx)
+                // As the rail's badges: dark text on sand in the dark
+                // appearance, light in the light one.
+                .when(light, |b| b.text_color(p.panel_raised.hsla()))
+                .id("pull-requests-count")
+                .test_support()
+        }))
         .into_any_element()
 }
 
@@ -1417,11 +1468,12 @@ impl WorktreeSwitcher {
                 .flex_none(),
             )
             .child(
-                // Cut only past the pill's cap.
+                // Cut only past the cap; the label and state come on top.
                 div()
                     .id(("worktree-item-branch", ix))
                     .test_support()
-                    .min_w_0()
+                    .flex_none()
+                    .max_w(t.metrics.strip_pill_max)
                     .overflow_hidden()
                     .text_ellipsis()
                     .child(item.branch),

@@ -4,7 +4,7 @@ This doc describes Home: a place above every project where chats start, follow a
 
 ## The Home button
 
-- **Place:** the top of the rail, above the first project, with an 8 px gap and a hairline (`border`, 24 px wide, centred) between it and the projects.
+- **Place:** the top of the rail, above the first project. The rail's pull-request button sits under it as its pair (#1231, [pr-inbox.md](pr-inbox.md#the-pull-requests-place)), then an 8 px gap and a hairline (`border`, 24 px wide, centred) between them and the projects.
 - **Button:** 42 px with a 14 px radius, like a project button. It shows a 18 px house icon (`Icon::Home`) instead of initials, in `text_muted`, or in `text` when lit. It is lit with the sage gradient while the window shows Home, as a project button is for the window's own project.
 - **Tooltip:** "Home", then up to five busy Home chats with their status dot, title and status line, as a project's tooltip shows them.
 - **Badges:** as a project's, counting the Home chats only. A child is counted on its own project's button.

@@ -269,7 +269,8 @@ impl InboxTab {
         cx.notify();
     }
 
-    /// Open `row`: its PR view (#106) beside the inbox, and it is read.
+    /// Open `row`: its PR view (#106) in a tab beside the inbox's, and it
+    /// is read.
     fn open(&mut self, row: &InboxRow, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = Some(row.id.clone());
         if let Some(inbox) = Inbox::global(cx) {
@@ -387,7 +388,9 @@ impl TabItem for InboxTab {
     }
 
     fn title(&self, _: &App) -> SharedString {
-        "Pull requests".into()
+        // It is the first tab of the Pull requests place (#1231), whose
+        // strip says "Pull requests".
+        "Inbox".into()
     }
 
     fn icon(&self, _: &App) -> Option<Icon> {
