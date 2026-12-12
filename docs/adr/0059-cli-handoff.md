@@ -64,7 +64,7 @@ Coqo keeps its own transcript and normally drops an agent's replayed history (AD
 
 ### In the chat
 
-A small ghost terminal icon (no box, a background on hover) in the composer's row ("Continue in the terminal") is shown for providers with the `terminal` capability. It is dimmed, with the reason in its tooltip, while a turn runs, a permission request waits or the terminal is opening, and, for a provider without `terminal_start`, before the agent has answered. A click opens the terminal tab. While the session is in the terminal, a bar stands in for the composer: "This chat continues in the terminal.", **Show terminal** and **Back to chat**. Coming back closes the terminal tab. The transcript has a line for each move ("Continued in the terminal", "Back in the chat").
+A small ghost terminal icon (no box, a background on hover) in the composer's row ("Continue in the terminal") is shown for providers with the `terminal` capability. It is dimmed, with the reason in its tooltip, while a turn runs, a permission request waits or the terminal is opening, and, before the agent has answered, for a provider without `terminal_start` and for a chat started from another chat: its context goes with its first prompt, which a CLI conversation started earlier would never see (#1242). A click opens the terminal tab. While the session is in the terminal, a bar stands in for the composer: "This chat continues in the terminal.", **Show terminal** and **Back to chat**. Coming back closes the terminal tab. The transcript has a line for each move ("Continued in the terminal", "Back in the chat").
 
 ## Consequences
 
