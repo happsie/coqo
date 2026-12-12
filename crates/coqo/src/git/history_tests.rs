@@ -480,6 +480,39 @@ fn a_commits_branches_are_read_again_when_the_refs_move() {
     assert!(refs(&mut ui).contains(&"side".to_owned()));
 }
 
+/// Branches read again with no `refs` event first (a load that went stale
+/// in flight, a reload) still drop the commit details kept before them:
+/// the list can show a branch whose event hasn't come yet (#1238).
+#[test]
+fn a_commits_branches_follow_a_branch_list_read_without_an_event() {
+    let (tmp, repo, script) = scripted_repo();
+    let mut ui = open_ui(repo.path().to_owned(), tmp);
+    ui.wait_git();
+    let (workspace, root) = ui.place();
+    let model = ui.frame(GitModel::for_window);
+    let before = commit_details(&mut ui, &workspace, root, &script.last).unwrap();
+    assert!(!before.refs.contains(&"side".to_owned()));
+    repo.git(&["branch", "side", &script.last]);
+    ui.wait_for("the new branch in the list", |ui| {
+        ui.read(|cx| {
+            model
+                .read(cx)
+                .root(root)
+                .is_some_and(|r| r.branches.iter().any(|b| b.name == "side"))
+        })
+    });
+    // Details kept from before the branch, as if read while its event was
+    // still on its way; then the branches read again with no event.
+    ui.cx
+        .update(|cx| CommitCache::seed(&workspace, root, (*before).clone(), cx));
+    model.update(&mut ui.cx, |m, cx| m.load_branches_for_tests(root, cx));
+    ui.wait_for("the branches read again", |ui| {
+        ui.read(|cx| !model.read(cx).is_loading_branches())
+    });
+    let after = commit_details(&mut ui, &workspace, root, &script.last).unwrap();
+    assert!(after.refs.contains(&"side".to_owned()));
+}
+
 #[test]
 fn the_card_shows_the_commit_steps_back_and_copies_the_hash() {
     let (tmp, repo, script) = scripted_repo();

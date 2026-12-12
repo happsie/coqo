@@ -557,6 +557,20 @@ impl GitModel {
         self.in_flight.iter().any(|(_, part)| *part == Part::Status)
     }
 
+    /// Read `root`'s branches again, with no change event before it.
+    #[cfg(test)]
+    pub fn load_branches_for_tests(&mut self, root: RootId, cx: &mut Context<Self>) {
+        self.load(root, Part::Branches, cx);
+    }
+
+    /// Whether a `git/branches` is in flight.
+    #[cfg(test)]
+    pub fn is_loading_branches(&self) -> bool {
+        self.in_flight
+            .iter()
+            .any(|(_, part)| *part == Part::Branches)
+    }
+
     /// `root`'s folder in its repository ([`super::paths`]): `""` at the
     /// top, or while its status is unknown.
     pub fn repo_prefix(&self, root: RootId) -> &str {
@@ -770,6 +784,13 @@ impl GitModel {
                         if let (Some(r), Ok(b)) = (this.loaded(&workspace, root, part, cx), result)
                         {
                             r.branches = b.branches;
+                            // A commit's refs are never older than the
+                            // branches shown: details kept from before this
+                            // answer may predate it. Not every load follows
+                            // a `refs` event (a stale load, a reload, a
+                            // write), and an event can come after the
+                            // answer (#1238).
+                            super::blame::CommitCache::invalidate(root, cx);
                         }
                     })
                     .ok();
