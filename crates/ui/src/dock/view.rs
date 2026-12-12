@@ -51,11 +51,17 @@ pub enum DropZone {
     Edge(Edge),
 }
 
-/// Emitted after any change worth saving: tabs opened, moved or closed, splits
-/// made or resized, the displayed tab changed.
+/// What a dock tells its owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DockEvent {
+    /// Emitted after any change worth saving: tabs opened, moved or closed,
+    /// splits made or resized, the displayed tab changed.
     LayoutChanged,
+    /// A tab was opened or brought forward ([`Dock::open_tab_at`],
+    /// [`Dock::activate_tab`]), also one that was shown already: something
+    /// asked to show it. A window that draws another dock in this one's
+    /// place shows this one again (#1231).
+    TabShown(TabId),
 }
 
 /// The drag payload of a tab.
@@ -335,7 +341,27 @@ impl Dock {
         self.active_group = group;
         self.focus_tab(id, window, cx);
         self.changed(cx);
+        cx.emit(DockEvent::TabShown(id));
         id
+    }
+
+    /// Open a tab rebuilt from its saved `kind` and `state` (as [`Dock::restore`]
+    /// rebuilds them) in the active group, unless one with the same kind and
+    /// key is open: that one is shown instead. `None` when its builder
+    /// declines the state. Moves a saved tab from one layout into another.
+    pub fn open_saved_tab(
+        &mut self,
+        kind: &str,
+        state: &serde_json::Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<TabId> {
+        let tab = match build_tab(kind, state, window, cx) {
+            Built::Tab(tab) => tab,
+            Built::Declined => return None,
+            Built::Unknown => missing_tab(kind, state.clone(), cx),
+        };
+        Some(self.open_tab(tab, window, cx))
     }
 
     fn adopt(&mut self, id: TabId, tab: AnyTab, cx: &mut Context<Self>) {
@@ -349,6 +375,7 @@ impl Dock {
             self.active_group = self.tree.group_of(id).expect("activated");
             self.focus_tab(id, window, cx);
             self.changed(cx);
+            cx.emit(DockEvent::TabShown(id));
         }
     }
 

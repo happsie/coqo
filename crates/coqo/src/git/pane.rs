@@ -237,11 +237,15 @@ impl GitPane {
         let pr_form = cx.new(|cx| PrForm::new(model.clone(), window, cx));
         let mut subscriptions = vec![
             cx.observe(&pr_form, |_, _, cx| cx.notify()),
-            // The pull request just opened, or the one already open.
-            cx.subscribe_in(&pr_form, window, |this, _, event, window, cx| {
+            // The pull request just opened, or the one already open: in the
+            // Pull requests place (#1231).
+            cx.subscribe_in(&pr_form, window, |_, _, event, window, cx| {
                 let PrFormEvent::Show(id) = event;
-                if let Some(dock) = this.dock.upgrade() {
-                    crate::pr_view::open(&dock, id.clone(), window, cx);
+                if let Some(shell) = crate::shell::Shell::of_window(window.window_handle(), cx) {
+                    let id = id.clone();
+                    window.defer(cx, move |window, cx| {
+                        shell.update(cx, |shell, cx| shell.open_change_request(id, window, cx));
+                    });
                 }
             }),
             cx.observe(&model, |this, _, cx| {

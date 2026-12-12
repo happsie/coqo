@@ -457,10 +457,29 @@ impl KnownWorkspaces {
 // ---------------------------------------------------------------------------
 // One window's workspace
 
-/// A window's current workspace.
+/// Where the window's **Pull requests** place is (#1231, ADR 0063): the
+/// PR inbox and PR views in a dock of their own, on the worktree strip
+/// after the worktrees.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PullRequests {
+    /// Not on the strip.
+    #[default]
+    Closed,
+    /// On the strip, while the window shows its workspace.
+    Open,
+    /// On the strip and shown: the window draws its dock in place of the
+    /// sidebar and the workspace's dock.
+    Shown,
+}
+
+/// A window's current workspace, and whether it shows the Pull requests
+/// place instead.
 pub struct Workspaces {
     window: Option<AnyWindowHandle>,
     current: Option<WorkspaceInfo>,
+    /// The Pull requests place in this window. The workspace stays current
+    /// while it is shown: its tabs wait for the window to come back.
+    pull_requests: PullRequests,
     /// The current workspace's state document (`workspace/getState`), kept
     /// current through `workspace/events`.
     state: BTreeMap<String, Value>,
@@ -540,6 +559,7 @@ impl Workspaces {
         let mut this = Self {
             window: Some(handle),
             current: None,
+            pull_requests: PullRequests::Closed,
             state: BTreeMap::new(),
             restore_last: first == Some(FirstWindow::RestoreLast),
             pending: match first {
@@ -638,9 +658,50 @@ impl Workspaces {
             .map(|(h, _)| *h)
     }
 
-    /// The workspace shown in the window.
+    /// The window's workspace. It stays current while the window shows
+    /// the Pull requests place ([`Workspaces::pull_requests`]).
     pub fn current(&self) -> Option<&WorkspaceInfo> {
         self.current.as_ref()
+    }
+
+    /// Where the window's Pull requests place is.
+    pub fn pull_requests(&self) -> PullRequests {
+        self.pull_requests
+    }
+
+    /// Whether the window shows the Pull requests place, not its workspace.
+    pub fn shows_pull_requests(&self) -> bool {
+        self.pull_requests == PullRequests::Shown
+    }
+
+    /// Open, show, hide (leave on the strip) or close the Pull requests
+    /// place. The window's shell follows.
+    pub fn set_pull_requests(&mut self, place: PullRequests, cx: &mut Context<Self>) {
+        if self.pull_requests != place {
+            self.pull_requests = place;
+            cx.notify();
+        }
+    }
+
+    /// Show the workspace again if the window shows Pull requests (which
+    /// stays on the strip).
+    pub fn show_workspace(&mut self, cx: &mut Context<Self>) {
+        if self.shows_pull_requests() {
+            self.set_pull_requests(PullRequests::Open, cx);
+        }
+    }
+
+    /// The window that has the Pull requests place on its strip, if one
+    /// has. At most one window has it (ADR 0063).
+    pub fn window_with_pull_requests(cx: &App) -> Option<AnyWindowHandle> {
+        cx.try_global::<WindowWorkspaces>()?
+            .0
+            .iter()
+            .find(|(_, w)| {
+                w.upgrade()
+                    .is_some_and(|w| w.read(cx).pull_requests != PullRequests::Closed)
+            })
+            .map(|(h, _)| *h)
     }
 
     /// Show `info` without asking the daemon, for screenshots.
@@ -670,10 +731,13 @@ impl Workspaces {
         self.open(OpenRequest::Path(path), cx);
     }
 
-    /// Switch to a known workspace.
+    /// Switch to a known workspace. Switching to the one the window has
+    /// while it shows Pull requests shows it again.
     pub fn switch_to(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
         if self.current.as_ref().map(|w| &w.id) != Some(&id) {
             self.open(OpenRequest::Id(id), cx);
+        } else {
+            self.show_workspace(cx);
         }
     }
 
@@ -964,6 +1028,12 @@ impl Workspaces {
         self.opening = false;
         self.error = None;
         let id = info.id.clone();
+        // Another workspace opened here: the window shows it (Pull
+        // requests stays on the strip). Reopened after a reconnect, the
+        // window keeps showing what it showed.
+        if self.current.as_ref().map(|w| &w.id) != Some(&id) && self.shows_pull_requests() {
+            self.pull_requests = PullRequests::Open;
+        }
         self.current = Some(info);
         self.state = state;
         self._changes = changes.map(|stream| Self::forward(id, stream, cx));

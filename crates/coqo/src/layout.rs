@@ -18,6 +18,9 @@
 //!   fallback store. The shell moves it into the first workspace that has no
 //!   layout of its own, which is also how a layout file from before #140 is
 //!   imported, once.
+//! - The Pull requests place's layout ([`PULL_REQUESTS_KEY`], #1231) is the
+//!   user's, not a workspace's: it stays in the fallback store too
+//!   (`pull-requests.json` in the UI's data dir; ADR 0063).
 
 use std::{cell::RefCell, collections::HashMap, io, rc::Rc};
 
@@ -36,6 +39,10 @@ use crate::daemon::{Daemon, DaemonHandle};
 
 /// The workspace state entry that holds the layout.
 pub const LAYOUT_KEY: &str = "ui.layout";
+
+/// The key of the Pull requests place's layout (#1231): one per user, kept
+/// in the UI's data dir. Workspace ids are never this.
+pub const PULL_REQUESTS_KEY: &str = "pull-requests";
 
 /// Layouts in the daemon, with a file store as the offline fallback. See the
 /// module docs.
@@ -111,6 +118,12 @@ impl DaemonLayoutStore {
             .insert(workspace.to_owned(), value.and_then(parse));
     }
 
+    /// Whether `key`'s layout lives in the fallback store only: the
+    /// window's no-workspace layout and the Pull requests place's.
+    fn is_local(&self, key: &str) -> bool {
+        key == self.local_key || key == PULL_REQUESTS_KEY
+    }
+
     fn connected(&self) -> Option<&DaemonHandle> {
         self.daemon.as_ref().filter(|d| d.is_connected())
     }
@@ -121,14 +134,14 @@ impl LayoutStore for DaemonLayoutStore {
         if let Some(offline) = self.fallback.load(workspace)? {
             return Ok(Some(offline));
         }
-        if workspace == self.local_key {
+        if self.is_local(workspace) {
             return Ok(None);
         }
         Ok(self.remote.borrow().get(workspace).cloned().flatten())
     }
 
     fn save(&self, workspace: &str, layout: &WorkbenchLayout) -> io::Result<()> {
-        if workspace == self.local_key {
+        if self.is_local(workspace) {
             return self.fallback.save(workspace, layout);
         }
         let Some(daemon) = self.connected() else {

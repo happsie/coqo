@@ -234,18 +234,24 @@ impl Ui {
         })
     }
 
-    /// The pull requests the dock shows.
+    /// The pull requests the Pull requests place shows (#1231), while the
+    /// window shows it; none ever opens in the workspace's dock.
     fn pr_tabs(&mut self) -> usize {
         self.cx.read(|cx| {
-            self.shell
-                .read(cx)
-                .dock()
-                .read(cx)
-                .tree()
-                .tabs()
-                .iter()
-                .filter(|t| t.kind == crate::pr_view::KIND)
-                .count()
+            let shell = self.shell.read(cx);
+            let count = |dock: &coqo_ui::gpui::Entity<coqo_ui::dock::Dock>| {
+                dock.read(cx)
+                    .tree()
+                    .tabs()
+                    .iter()
+                    .filter(|t| t.kind == crate::pr_view::KIND)
+                    .count()
+            };
+            assert_eq!(count(shell.dock()), 0, "a PR view in the workspace's dock");
+            match shell.place_dock() {
+                Some(dock) if shell.shows_pull_requests(cx) => count(dock),
+                _ => 0,
+            }
         })
     }
 }

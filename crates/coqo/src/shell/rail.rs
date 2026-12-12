@@ -570,6 +570,8 @@ impl Rail {
         let current = self.workspaces.read(cx).current().map(|w| w.id.clone());
         if current.as_ref().is_some_and(|id| project.contains(id)) {
             self.close_menu(cx);
+            // From Pull requests, back to the worktree the window has.
+            self.workspaces.update(cx, |w, cx| w.show_workspace(cx));
             return;
         }
         self.switch_to(project.latest().id.clone(), cx);
@@ -1119,12 +1121,12 @@ impl Rail {
             .into_any_element()
     }
 
-    /// The PR inbox button (board 5): lit in sage while the inbox is on
-    /// screen, with the number of pull requests that ask for the user's
-    /// review in a `sand` badge.
-    fn render_inbox(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let lit = Shell::of_window(window.window_handle(), cx)
-            .is_some_and(|shell| shell.read(cx).inbox_shown(cx));
+    /// The pull-request button (board 5, Strip-PR): lit in sage while the
+    /// window shows the Pull requests place, with the number of pull
+    /// requests that ask for the user's review in a `sand` badge. A click
+    /// shows the place (#1231).
+    fn render_inbox(&self, _: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let lit = self.workspaces.read(cx).shows_pull_requests();
         let waiting = Inbox::global(cx).map_or(0, |i| i.read(cx).review_requested());
         let t = cx.tokens();
         let p = t.palette.clone();
