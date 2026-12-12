@@ -1076,8 +1076,8 @@ fn text_width(text: &str, bold: bool, size: Pixels, window: &Window) -> Pixels {
         .width
 }
 
-/// A strip pill's natural width, at most `strip_pill_max`: its padding,
-/// branch icon, branch, "main worktree" when `label`, and its state.
+/// A strip pill's natural width: its padding, branch icon, branch (at most
+/// `strip_pill_max`), "main worktree" when `label`, and its state.
 pub fn pill_width(item: &StripItem, label: bool, window: &Window, cx: &App) -> Pixels {
     use coqo_ui::widgets::{STRIP_PILL_GAP, STRIP_PILL_PAD};
     let m = &cx.tokens().metrics;
@@ -1085,7 +1085,7 @@ pub fn pill_width(item: &StripItem, label: bool, window: &Window, cx: &App) -> P
     let mut width = px(STRIP_PILL_PAD * 2.)
         + px(14.)
         + gap
-        + text_width(&item.branch, item.shown, m.text_md, window);
+        + text_width(&item.branch, item.shown, m.text_md, window).min(m.strip_pill_max);
     if item.main && label {
         width += gap + text_width(MAIN_LABEL, false, m.text_md, window);
     }
@@ -1103,7 +1103,7 @@ pub fn pill_width(item: &StripItem, label: bool, window: &Window, cx: &App) -> P
         (Some(Badge::Error), _) | (None, Some(_)) => width += gap + px(7.),
         (None, None) => {}
     }
-    width.min(m.strip_pill_max)
+    width
 }
 
 /// Whether the pills show "main worktree": while they all fit in `room`
@@ -1468,11 +1468,12 @@ impl WorktreeSwitcher {
                 .flex_none(),
             )
             .child(
-                // Cut only past the pill's cap.
+                // Cut only past the cap; the label and state come on top.
                 div()
                     .id(("worktree-item-branch", ix))
                     .test_support()
-                    .min_w_0()
+                    .flex_none()
+                    .max_w(t.metrics.strip_pill_max)
                     .overflow_hidden()
                     .text_ellipsis()
                     .child(item.branch),

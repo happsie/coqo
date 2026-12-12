@@ -563,8 +563,9 @@ pub struct Metrics {
     pub strip_item: Pixels,
     /// The room between the worktree strip and the panels under it.
     pub strip_gap: Pixels,
-    /// The widest a worktree strip's pill gets; a longer branch ends in an
-    /// ellipsis.
+    /// The widest a worktree strip pill's branch gets; a longer one ends in
+    /// an ellipsis. Its other parts ("main worktree", its state) come on
+    /// top.
     pub strip_pill_max: Pixels,
 }
 

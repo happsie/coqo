@@ -366,7 +366,8 @@ fn six_worktrees_keep_their_width_and_scroll_in_a_small_window() {
                     "{w}x{h}: pill {ix} is {:?}, not {natural:?}",
                     b.size.width
                 );
-                assert!(b.size.width <= px(220.));
+                let branch = ui.bounds(("worktree-item-branch", ix));
+                assert!(branch.size.width <= px(220.) + px(0.5));
                 assert!(b.left() >= right - px(0.5), "{w}x{h}: pill {ix} overlaps");
                 assert_eq!(b.size.height, px(28.));
                 right = b.right();
@@ -399,5 +400,38 @@ fn six_worktrees_keep_their_width_and_scroll_in_a_small_window() {
             last.left() >= items.left() - px(0.5) && last.right() <= items.right() + px(0.5),
             "{w}x{h}: {last:?} is out of {items:?}"
         );
+    }
+}
+
+/// The cap is the branch's alone: the main worktree on a long branch, with
+/// room to spare, shows the branch whole and "main worktree" after it, as
+/// the rail's many-projects window does.
+#[test]
+fn the_cap_is_the_branchs_and_the_label_comes_on_top() {
+    for (w, h) in [(1440., 900.), (900., 600.)] {
+        let mut ui = open(w, h);
+        let known = vec![workspace(0, "checkout-service", MAIN, true)];
+        let rows = vec![row(MAIN, "feature/volume-discount", true)];
+        ui.show(known[0].clone(), known, rows);
+        assert!(
+            ui.shows(("worktree-item-main", 0usize)),
+            "{w}x{h}: the label shows"
+        );
+        let (branch, need) = ui.frame(|window, cx| {
+            let size = cx.tokens().metrics.text_md;
+            (
+                window
+                    .find(("worktree-item-branch", 0usize))
+                    .bounds()
+                    .size
+                    .width,
+                super::text_width("feature/volume-discount", true, size, window),
+            )
+        });
+        assert!(
+            branch >= need - px(0.5),
+            "{w}x{h}: the branch is cut: {branch:?} of {need:?}"
+        );
+        assert!(!ui.shows("worktree-fade-right"));
     }
 }
