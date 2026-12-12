@@ -598,3 +598,735 @@ fn a_layer_of_callers_or_callees_of_any_symbol() {
         ["total -> sum Certain"]
     );
 }
+
+// Rust's scoping rules (#1260): each test is a minimal reproduction of a
+// wrong or missing link measured on open-source Rust code.
+
+/// One layer around the definition named `word` on the first line of
+/// `path` that holds `marker`.
+fn rust_layer(
+    files: &[(&str, &str)],
+    path: &str,
+    marker: &str,
+    word: &str,
+    direction: Direction,
+) -> ChangeMap {
+    let mut index = SymbolIndex::new();
+    let mut texts = HashMap::new();
+    for (p, text) in files {
+        let key = FileKey::new(0, *p);
+        let lang = indexed_language(p).unwrap();
+        index.insert(
+            key.clone(),
+            Stamp::default(),
+            Arc::new(FileSymbols::extract(lang, text)),
+        );
+        texts.insert(key, (*text).to_owned());
+    }
+    let snapshot = index.snapshot();
+    let listing = index.listing();
+    let key = FileKey::new(0, path);
+    let text = texts[&key].clone();
+    let (line, col) = text
+        .lines()
+        .enumerate()
+        .find(|(_, l)| l.contains(marker))
+        .map(|(i, l)| {
+            let from = l.find(marker).unwrap();
+            (i, from + l[from..].find(word).unwrap())
+        })
+        .unwrap_or_else(|| panic!("{marker} not in {path}"));
+    let read = |k: &FileKey| texts.get(k).cloned();
+    let m = neighbours(
+        &key,
+        text.clone(),
+        Pos::new(line as u32, col as u32),
+        direction,
+        &listing,
+        &read,
+        IndexFiles {
+            snapshot: &snapshot,
+            overlay: &[],
+        },
+        MapLimits::default(),
+    );
+    assert_eq!(
+        m.nodes.first().map(|n| n.name.as_str()),
+        Some(word),
+        "{m:#?}"
+    );
+    m
+}
+
+/// `path:line:name -> path:line:name confidence` per edge, sorted (lines
+/// 1-based).
+fn rust_links(m: &ChangeMap) -> Vec<String> {
+    let at = |i: usize| {
+        let n = &m.nodes[i];
+        format!("{}:{}:{}", n.file.path, n.start.line + 1, n.name)
+    };
+    let mut edges: Vec<String> = m
+        .edges
+        .iter()
+        .map(|e| format!("{} -> {} {:?}", at(e.from), at(e.to), e.confidence))
+        .collect();
+    edges.sort();
+    edges
+}
+
+const ROUTE_RS: &str = "\
+use crate::service::Service;
+
+pub struct Route<E = Infallible>(Box<E>);
+
+impl<E> Route<E> {
+    pub(crate) fn new<T>(svc: T) -> Self
+    where
+        T: Service<Request, Error = E>,
+    {
+        Self(Box::new(svc))
+    }
+
+    pub fn boxed(self) -> Self {
+        Self::new(self.0)
+    }
+}
+
+impl<E> Service<Request> for Route<E> {
+    type Error = E;
+}
+";
+
+const ROUTER_RS: &str = "\
+use crate::route::Route;
+
+pub struct Router;
+
+impl Router {
+    pub fn new() -> Self {
+        Router
+    }
+
+    pub fn route(self, svc: u32) -> Self {
+        let _r = Route::new(svc);
+        self
+    }
+}
+";
+
+const OTHER_NEW_RS: &str = "\
+pub struct Other;
+
+impl Other {
+    pub fn new() -> Self {
+        Other
+    }
+}
+
+fn unrelated() -> Other {
+    Other::new()
+}
+";
+
+#[test]
+fn rust_a_generic_types_associated_function_finds_its_callers() {
+    let files = [
+        ("src/route.rs", ROUTE_RS),
+        ("src/router.rs", ROUTER_RS),
+        ("src/other.rs", OTHER_NEW_RS),
+    ];
+    let m = rust_layer(&files, "src/route.rs", "fn new", "new", Direction::Callers);
+    assert_eq!(
+        rust_links(&m),
+        [
+            "src/route.rs:13:boxed -> src/route.rs:6:new Certain",
+            "src/router.rs:10:route -> src/route.rs:6:new Likely",
+        ]
+    );
+    // `Route::new` in `route` is that `new`, not the file's own.
+    let m = rust_layer(
+        &files,
+        "src/router.rs",
+        "fn route",
+        "route",
+        Direction::Callees,
+    );
+    let links = rust_links(&m);
+    assert!(
+        links.contains(&"src/router.rs:10:route -> src/route.rs:6:new Likely".to_owned()),
+        "{links:#?}"
+    );
+    assert!(
+        !links.iter().any(|l| l.contains("src/router.rs:6:new")),
+        "{links:#?}"
+    );
+    // Hundreds of other `new` calls (more than a search reads) don't hide
+    // them: only `Route::new` and `Self::new` are searched.
+    let noise = format!(
+        "use crate::route::Route;\n\npub fn noise() {{\n{}}}\n",
+        "    Other::new();\n".repeat(500)
+    );
+    let files = [
+        ("src/a_noise.rs", noise.as_str()),
+        ("src/b_noise.rs", noise.as_str()),
+        ("src/route.rs", ROUTE_RS),
+        ("src/router.rs", ROUTER_RS),
+        ("src/other.rs", OTHER_NEW_RS),
+    ];
+    let m = rust_layer(&files, "src/route.rs", "fn new", "new", Direction::Callers);
+    assert_eq!(rust_links(&m).len(), 2, "{:#?}", rust_links(&m));
+}
+
+#[test]
+fn rust_an_associated_type_is_never_a_bare_type_name() {
+    // `Route::new` names `Error` in `Error = E`: the trait's associated
+    // type, not `Route`'s `type Error`.
+    let files = [("src/route.rs", ROUTE_RS)];
+    let m = rust_layer(&files, "src/route.rs", "fn new", "new", Direction::Callees);
+    assert!(
+        !rust_links(&m).iter().any(|l| l.contains(":Error")),
+        "{:#?}",
+        rust_links(&m)
+    );
+    // `Next::run` returns `impl Future<Output = Response>`: none of them is
+    // an associated type of this file's impls.
+    let from_fn = "\
+pub struct Next;
+
+impl Next {
+    pub fn run(self, req: Request) -> impl Future<Output = Response> {
+        async move { todo() }
+    }
+}
+
+impl Service<Request> for Next {
+    type Response = Response;
+    type Future = Pin<Box<dyn Future<Output = Response>>>;
+}
+
+pub struct ResponseFuture;
+
+impl Future for ResponseFuture {
+    type Output = Response;
+}
+
+fn todo() -> Response {
+    unimplemented!()
+}
+";
+    let m = rust_layer(
+        &[("src/from_fn.rs", from_fn)],
+        "src/from_fn.rs",
+        "fn run",
+        "run",
+        Direction::Callees,
+    );
+    assert_eq!(
+        rust_links(&m),
+        ["src/from_fn.rs:4:run -> src/from_fn.rs:20:todo Certain"]
+    );
+}
+
+#[test]
+fn rust_self_names_the_associated_type_of_its_own_impl() {
+    // Two impls in one file, each with its `type Future`: `Self::Future`
+    // is the one of the block it is written in.
+    let readiness = "\
+struct ReadyCheck;
+
+impl Service<Request> for ReadyCheck {
+    type Future = Ready;
+
+    fn call(&mut self, req: Request) -> Self::Future {
+        ready()
+    }
+}
+
+struct Ok200;
+
+impl Service<Request> for Ok200 {
+    type Future = Ready;
+
+    fn call(&mut self, req: Request) -> Self::Future {
+        ready()
+    }
+}
+
+fn ready() -> Ready {
+    Ready
+}
+";
+    let files = [("src/readiness.rs", readiness)];
+    let m = rust_layer(
+        &files,
+        "src/readiness.rs",
+        "fn call",
+        "call",
+        Direction::Callees,
+    );
+    let links = rust_links(&m);
+    assert!(
+        links.contains(&"src/readiness.rs:6:call -> src/readiness.rs:4:Future Certain".to_owned()),
+        "{links:#?}"
+    );
+    assert!(
+        !links.iter().any(|l| l.contains(":14:Future")),
+        "{links:#?}"
+    );
+    // In a trait, `Self::Future` is the trait's own (not indexed), never an
+    // implementor's; nor is `T::Rejection` of a generic `T` anyone's.
+    let handler = "\
+pub trait Handler<T>: Sized {
+    type Future;
+    fn call(self, req: Request) -> Self::Future;
+}
+
+impl<F> Handler<()> for F {
+    type Future = Ready;
+    fn call(self, req: Request) -> Self::Future {
+        Ready
+    }
+}
+
+pub struct Rejecting;
+
+impl FromRequestParts for Rejecting {
+    type Rejection = String;
+}
+
+pub fn from_request<T: FromRequestParts>(req: Request) -> Result<T, T::Rejection> {
+    todo!()
+}
+";
+    let files = [("src/handler.rs", handler)];
+    let m = rust_layer(
+        &files,
+        "src/handler.rs",
+        "fn call(self, req: Request) -> Self::Future;",
+        "call",
+        Direction::Callees,
+    );
+    assert!(m.edges.is_empty(), "{:#?}", rust_links(&m));
+    let m = rust_layer(
+        &files,
+        "src/handler.rs",
+        "pub fn from_request",
+        "from_request",
+        Direction::Callees,
+    );
+    assert!(m.edges.is_empty(), "{:#?}", rust_links(&m));
+}
+
+const PARSER_RS: &str = "\
+pub fn parse(format: &str) -> Vec<u8> {
+    format.bytes().collect()
+}
+";
+
+const STRING_FORMATTER_RS: &str = "\
+use super::parser::parse;
+
+pub struct StringFormatter<'a> {
+    format: Vec<u8>,
+    text: &'a str,
+}
+
+impl<'a> StringFormatter<'a> {
+    pub fn new(format: &'a str) -> Self {
+        let format = parse(format);
+        Self { format, text: \"\" }
+    }
+
+    pub fn parse(&self) -> Vec<u8> {
+        self.format.clone()
+    }
+}
+";
+
+#[test]
+fn rust_a_bare_call_is_never_a_method() {
+    let files = [
+        ("src/formatter/parser.rs", PARSER_RS),
+        ("src/formatter/string_formatter.rs", STRING_FORMATTER_RS),
+    ];
+    let m = rust_layer(
+        &files,
+        "src/formatter/string_formatter.rs",
+        "fn new",
+        "new",
+        Direction::Callees,
+    );
+    assert_eq!(
+        rust_links(&m),
+        ["src/formatter/string_formatter.rs:9:new -> src/formatter/parser.rs:1:parse Likely"]
+    );
+}
+
+const DIRECTORY_RS: &str = "\
+pub fn truncate(dir: &str, length: usize) -> Option<String> {
+    Some(dir.chars().take(length).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shorter() {
+        assert_eq!(truncate(\"a\", 1), Some(\"a\".into()));
+    }
+}
+";
+
+const CONDA_RS: &str = "\
+use super::utils::directory::truncate;
+
+pub fn module(env: &str) -> Option<String> {
+    let env = truncate(env, 1).unwrap_or_default();
+    if env.is_empty() {
+        return None;
+    }
+    Some(env)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn truncate() {
+        assert!(super::module(\"x\").is_some());
+    }
+}
+";
+
+const DIRENV_RS: &str = "\
+pub enum DirenvState {
+    Allowed,
+}
+
+impl std::str::FromStr for DirenvState {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Err(s.to_owned())
+    }
+}
+";
+
+#[test]
+fn rust_an_explicit_use_wins_over_an_item_of_a_nested_module() {
+    let files = [
+        ("src/modules/utils/directory.rs", DIRECTORY_RS),
+        ("src/modules/conda.rs", CONDA_RS),
+        ("src/modules/direnv.rs", DIRENV_RS),
+    ];
+    // The `truncate` called is the imported one, not the test of that
+    // name; `Some` is the prelude's, and `Err` no sibling file's.
+    let m = rust_layer(
+        &files,
+        "src/modules/conda.rs",
+        "pub fn module",
+        "module",
+        Direction::Callees,
+    );
+    assert_eq!(
+        rust_links(&m),
+        ["src/modules/conda.rs:3:module -> src/modules/utils/directory.rs:1:truncate Likely"]
+    );
+    // The test calls `module` through `super::`: in the same file.
+    let m = rust_layer(
+        &files,
+        "src/modules/conda.rs",
+        "pub fn module",
+        "module",
+        Direction::Callers,
+    );
+    assert_eq!(
+        rust_links(&m),
+        ["src/modules/conda.rs:14:truncate -> src/modules/conda.rs:3:module Certain"]
+    );
+    // `Err(…)` in a sibling file is the prelude's.
+    let m = rust_layer(
+        &[
+            ("src/modules/direnv.rs", DIRENV_RS),
+            (
+                "src/modules/conda.rs",
+                "pub fn check(s: &str) -> Result<(), String> {\n    Err(s.to_owned())\n}\n",
+            ),
+        ],
+        "src/modules/conda.rs",
+        "pub fn check",
+        "check",
+        Direction::Callees,
+    );
+    assert!(m.edges.is_empty(), "{:#?}", rust_links(&m));
+}
+
+#[test]
+fn rust_functions_of_an_inline_test_module_are_tests() {
+    let files = [
+        ("src/modules/utils/directory.rs", DIRECTORY_RS),
+        ("src/modules/conda.rs", CONDA_RS),
+    ];
+    let m = rust_layer(
+        &files,
+        "src/modules/utils/directory.rs",
+        "pub fn truncate",
+        "truncate",
+        Direction::Callers,
+    );
+    assert_eq!(
+        rust_links(&m),
+        [
+            "src/modules/conda.rs:3:module -> src/modules/utils/directory.rs:1:truncate Likely",
+            "src/modules/utils/directory.rs:10:shorter -> src/modules/utils/directory.rs:1:truncate Certain",
+        ]
+    );
+    let shorter = m.nodes.iter().find(|n| n.name == "shorter").unwrap();
+    assert!(shorter.test, "{shorter:#?}");
+    let module = m.nodes.iter().find(|n| n.name == "module").unwrap();
+    assert!(!module.test, "{module:#?}");
+}
+
+const METHOD_ROUTING_RS: &str = "\
+pub struct MethodRouter;
+
+impl MethodRouter {
+    pub(crate) fn call_with_state(&self, req: u32) -> u32 {
+        macro_rules! call {
+            ($req:expr) => {
+                handle($req)
+            };
+        }
+        call!(req)
+    }
+}
+
+fn handle(req: u32) -> u32 {
+    req
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn get_is_routed() {
+        assert_eq!(call(1), 1);
+    }
+
+    fn call(req: u32) -> u32 {
+        req
+    }
+}
+";
+
+#[test]
+fn rust_a_macro_is_named_with_a_bang_and_a_function_without() {
+    let files = [("src/method_routing.rs", METHOD_ROUTING_RS)];
+    // The test calls its helper `call`, not the fn-local macro.
+    let m = rust_layer(
+        &files,
+        "src/method_routing.rs",
+        "fn call(req",
+        "call",
+        Direction::Callers,
+    );
+    assert_eq!(
+        rust_links(&m),
+        ["src/method_routing.rs:23:get_is_routed -> src/method_routing.rs:27:call Certain"]
+    );
+    let m = rust_layer(
+        &files,
+        "src/method_routing.rs",
+        "macro_rules! call",
+        "call",
+        Direction::Callers,
+    );
+    assert_eq!(
+        rust_links(&m),
+        ["src/method_routing.rs:4:call_with_state -> src/method_routing.rs:5:call Certain"]
+    );
+}
+
+#[test]
+fn rust_tokens_of_a_macro_rules_body_are_no_calls() {
+    let handler = "\
+pub trait Handler {
+    fn call(self) -> u32;
+}
+
+macro_rules! impl_handler {
+    ($ty:ident) => {
+        impl Handler for $ty {
+            fn call(self) -> u32 {
+                on(self.call())
+            }
+        }
+    };
+}
+
+pub fn on(n: u32) -> u32 {
+    n
+}
+
+pub fn get(n: u32) -> u32 {
+    on(n)
+}
+";
+    let files = [("src/handler.rs", handler)];
+    let m = rust_layer(
+        &files,
+        "src/handler.rs",
+        "pub fn on",
+        "on",
+        Direction::Callers,
+    );
+    assert_eq!(
+        rust_links(&m),
+        ["src/handler.rs:19:get -> src/handler.rs:15:on Certain"]
+    );
+    let m = rust_layer(
+        &files,
+        "src/handler.rs",
+        "fn call(self) -> u32;",
+        "call",
+        Direction::Callers,
+    );
+    assert!(m.edges.is_empty(), "{:#?}", rust_links(&m));
+}
+
+#[test]
+fn rust_a_name_before_a_path_separator_is_no_function() {
+    let serve = "\
+pub struct IncomingStream;
+
+pub fn serve(listener: u32) -> u32 {
+    listener
+}
+";
+    let connect_info = "\
+use crate::serve;
+
+pub fn connect_info(stream: serve::IncomingStream) -> u32 {
+    serve::serve(1)
+}
+
+pub fn remote(stream: serve::IncomingStream) -> u32 {
+    0
+}
+";
+    let files = [
+        ("src/serve/mod.rs", serve),
+        ("src/extract/connect_info.rs", connect_info),
+    ];
+    let m = rust_layer(
+        &files,
+        "src/serve/mod.rs",
+        "pub fn serve",
+        "serve",
+        Direction::Callers,
+    );
+    assert_eq!(
+        rust_links(&m),
+        ["src/extract/connect_info.rs:3:connect_info -> src/serve/mod.rs:3:serve Likely"]
+    );
+}
+
+#[test]
+fn rust_a_module_path_names_its_file() {
+    let module = |name: &str| {
+        format!("pub fn module(ctx: u32) -> Option<String> {{\n    Some(\"{name}\".into())\n}}\n")
+    };
+    let (aws, conda, battery) = (module("aws"), module("conda"), module("battery"));
+    let handle = "\
+pub fn handle(name: &str) -> Option<String> {
+    match name {
+        \"aws\" => aws::module(1),
+        \"conda\" => conda::module(2),
+        _ => None,
+    }
+}
+";
+    let files = [
+        ("src/modules/aws.rs", aws.as_str()),
+        ("src/modules/battery.rs", battery.as_str()),
+        ("src/modules/conda.rs", conda.as_str()),
+        ("src/modules/mod.rs", handle),
+    ];
+    for path in ["src/modules/aws.rs", "src/modules/conda.rs"] {
+        let m = rust_layer(&files, path, "pub fn module", "module", Direction::Callers);
+        assert_eq!(
+            rust_links(&m),
+            [format!(
+                "src/modules/mod.rs:1:handle -> {path}:1:module Likely"
+            )],
+        );
+    }
+    let m = rust_layer(
+        &files,
+        "src/modules/battery.rs",
+        "pub fn module",
+        "module",
+        Direction::Callers,
+    );
+    assert!(m.edges.is_empty(), "{:#?}", rust_links(&m));
+}
+
+#[test]
+fn rust_a_field_is_no_bare_call_and_std_imports_are_external() {
+    let readiness = "\
+pub struct ReadyCheck {
+    ready: bool,
+}
+
+impl ReadyCheck {
+    pub fn new() -> Self {
+        Self { ready: false }
+    }
+
+    pub fn poll(&mut self) -> bool {
+        self.ready
+    }
+}
+
+pub fn ready(v: ()) {}
+";
+    let not_found = "\
+use std::{
+    future::ready,
+    task::Poll,
+};
+
+pub fn call() -> Poll<()> {
+    ready(());
+    Poll::Pending
+}
+";
+    let files = [
+        ("src/readiness.rs", readiness),
+        ("src/not_found.rs", not_found),
+    ];
+    let m = rust_layer(
+        &files,
+        "src/readiness.rs",
+        "ready: bool",
+        "ready",
+        Direction::Callers,
+    );
+    assert_eq!(
+        rust_links(&m),
+        [
+            "src/readiness.rs:10:poll -> src/readiness.rs:2:ready Certain",
+            "src/readiness.rs:6:new -> src/readiness.rs:2:ready Certain",
+        ]
+    );
+    // `ready` imported from `std` is not the workspace's.
+    let m = rust_layer(
+        &files,
+        "src/readiness.rs",
+        "pub fn ready",
+        "ready",
+        Direction::Callers,
+    );
+    assert!(m.edges.is_empty(), "{:#?}", rust_links(&m));
+}

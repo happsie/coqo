@@ -32,6 +32,10 @@
 //!
 //! Neither knows types: `cart.place()` finds every `place` it can rank, not
 //! the one `cart`'s type has.
+//!
+//! Rust adds its scoping rules to step 3 and to references
+//! ([`crate::lang::rust`], #1260): what a path, a receiver, a macro's `!`,
+//! an inline module or a function body lets a name be.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -44,6 +48,7 @@ use coqo_syntax::{Document, Language, SymbolKind};
 
 use crate::file::{FileSymbols, LineStarts, Pos, family, indexed_language};
 use crate::index::FileKey;
+use crate::lang::rust;
 use crate::resolve::{Found, Resolver, Sym, View, World};
 use crate::search::exact;
 
@@ -231,8 +236,11 @@ pub(crate) fn describe(doc: &Document, lines: &LineStarts, node: Node<'_>) -> Id
     let text = doc.text();
     let range = node.byte_range();
     let before = text[..range.start].trim_end();
+    // Rust's `->` comes before a return type, not a member.
+    let rust = doc.language().id() == rust::ID;
     let qualifier = ["?.", ".", "->", "::"]
         .iter()
+        .filter(|sep| !(rust && **sep == "->"))
         .find_map(|sep| before.strip_suffix(sep))
         .map(|rest| {
             let rest = rest.trim_end();
@@ -682,15 +690,40 @@ fn definition_with(
         }
     }
     // 4. By name: this file, then the index.
+    // Rust's scoping rules narrow the names (#1260); its `use`s may span
+    // lines.
+    let imports = if language == rust::ID {
+        rust::use_lines(doc.tree().root_node(), text)
+    } else {
+        import_lines(text)
+    };
+    let rust = (language == rust::ID)
+        .then(|| rust::Site::new(node, text, own, ident.qualifier.as_deref(), &imports));
+    if let Some(site) = &rust {
+        let generic = site.path
+            && site
+                .qualifier
+                .is_some_and(|q| q != "Self" && rust::generic_qualifier(node, text, q));
+        let std = site.qualifier.is_none() && rust::from_std(&ident.name, &imports);
+        if generic || std || rust::prelude(&ident.name, site, own) {
+            return DefinitionOutcome {
+                identifier: Some(ident),
+                definitions: Vec::new(),
+                resolved: false,
+                external: true,
+            };
+        }
+    }
     let enclosing_type = own
         .iter()
         .rfind(|s| is_type_kind(s.kind) && s.range.start <= offset && offset < s.range.end)
         .map(|s| s.name.clone());
     let qualifier = match ident.qualifier.as_deref() {
+        // Rust's qualifiers are weighed by its rules.
+        _ if rust.is_some() => None,
         Some("this" | "self" | "Self" | "$this" | "super") => enclosing_type.clone(),
         q => q.map(str::to_owned),
     };
-    let imports = import_lines(text);
     let fam = family(language);
     let mut candidates: Vec<(i32, Definition)> = Vec::new();
     // Candidates whose file an import names along with the name.
@@ -730,17 +763,54 @@ fn definition_with(
         .iter()
         .filter(|s| s.name == ident.name && s.kind != SymbolKind::Impl)
     {
+        let mut bonus = 0;
+        if let Some(site) = &rust {
+            let scopes = rust::own_scopes(own, s);
+            let cand = rust::Cand {
+                kind: s.kind,
+                scopes: &scopes,
+                range: Some(s.range.clone()),
+                path: &key.path,
+            };
+            let Some(b) = rust::judge(site, &cand) else {
+                continue;
+            };
+            bonus = b;
+        }
         let d = def(s, Confidence::SameFile);
-        candidates.push((rank(&d), d));
+        candidates.push((rank(&d) + bonus, d));
     }
     for (file, symbols, i) in exact(snapshot, overlay, &ident.name, 2000) {
         if file == *key || family(symbols.language()) != fam {
             continue;
         }
         let s = symbols.get(i).expect("valid");
+        let mut bonus = 0;
+        if let Some(site) = &rust {
+            let scopes = rust::index_scopes(&symbols, s);
+            let cand = rust::Cand {
+                kind: s.kind(),
+                scopes: &scopes,
+                range: None,
+                path: &file.path,
+            };
+            let Some(b) = rust::judge(site, &cand) else {
+                continue;
+            };
+            bonus = b;
+        }
         let container: Vec<String> = s.container().map(str::to_owned).collect();
         let owner = container.first().map_or(s.name(), String::as_str);
-        let file_stem = stem(&file.path);
+        let owner = if rust.is_some() {
+            rust::base_type(owner)
+        } else {
+            owner
+        };
+        let file_stem = match stem(&file.path) {
+            // A Rust module in a folder is named after the folder.
+            "mod" if rust.is_some() => stem(file.path.rsplit_once('/').map_or("", |(d, _)| d)),
+            s => s,
+        };
         let confidence = if imports
             .iter()
             .any(|l| mentions(l, owner) || mentions(l, file_stem))
@@ -753,7 +823,8 @@ fn definition_with(
                 imported_file.push(candidates.len());
             }
             Confidence::Imported
-        } else if package_dir(&file.path) == package_dir(&key.path) {
+        } else if rust.is_none() && package_dir(&file.path) == package_dir(&key.path) {
+            // Each Rust file is a module of its own: no package.
             Confidence::SamePackage
         } else {
             Confidence::NameMatch
@@ -768,7 +839,7 @@ fn definition_with(
             confidence,
             file,
         };
-        candidates.push((rank(&d), d));
+        candidates.push((rank(&d) + bonus, d));
     }
     for i in imported_file {
         candidates[i].0 += 15;
@@ -1070,6 +1141,13 @@ pub fn references_at(
         };
         (!targets.is_empty()).then_some(Judge { world, targets })
     });
+    let also = if language == rust::ID {
+        own.iter()
+            .find(|s| s.name_range == ident.range)
+            .and_then(|s| rust::path_only_owner(doc, &own, s))
+    } else {
+        None
+    };
     let mut out = search_named(
         &ident.name,
         Some(fam),
@@ -1077,6 +1155,7 @@ pub fn references_at(
         Some((key, doc)),
         read,
         judge.as_ref(),
+        also.as_deref(),
         limits,
     );
     out.identifier = Some(ident);
@@ -1094,10 +1173,22 @@ pub fn references_named(
     read: ReadText<'_>,
     limits: RefLimits,
 ) -> ReferencesOutcome {
-    search_named(name, family_filter, files, current, read, None, limits)
+    search_named(
+        name,
+        family_filter,
+        files,
+        current,
+        read,
+        None,
+        None,
+        limits,
+    )
 }
 
-/// [`references_named`], checked by `judge` if given.
+/// [`references_named`], checked by `judge` if given. With `also` (a Rust
+/// type whose item only a path reaches, #1260), only files whose text
+/// holds that word too, and in them only `also::name` and `Self::name`.
+#[allow(clippy::too_many_arguments)]
 fn search_named(
     name: &str,
     family_filter: Option<&str>,
@@ -1105,6 +1196,7 @@ fn search_named(
     current: Option<(&FileKey, &Document)>,
     read: ReadText<'_>,
     judge: Option<&Judge<'_, '_>>,
+    also: Option<&str>,
     limits: RefLimits,
 ) -> ReferencesOutcome {
     if name.is_empty() || !name.chars().all(is_ident_char) {
@@ -1117,9 +1209,20 @@ fn search_named(
         })
         .collect();
     let mut found: Vec<Reference> = Vec::new();
-    let refs_in = |doc: &Document, key: &FileKey| match judge {
-        Some(j) => j.refs_in(doc, key, name),
-        None => refs_in(doc, key, name, None, RefConfidence::Name),
+    let refs_in = |doc: &Document, key: &FileKey| {
+        let mut refs = match judge {
+            Some(j) => j.refs_in(doc, key, name),
+            None => refs_in(doc, key, name, None, RefConfidence::Name),
+        };
+        // Only `Type::name` and `Self::name` (and the definition) reach it.
+        if let Some(owner) = also {
+            let text = doc.text();
+            let lines = LineStarts::new(text);
+            refs.retain(|r| {
+                r.definition || rust::path_names(text, lines.offset(text, r.start), owner)
+            });
+        }
+        refs
     };
     if let Some((ck, doc)) = current {
         found.extend(refs_in(doc, ck));
@@ -1152,7 +1255,11 @@ fn search_named(
             let hit = finder
                 .find_iter(text.as_bytes())
                 .any(|at| whole_word(&text, at, at + name.len()));
-            if !hit {
+            let also_hit = also.is_none_or(|w| {
+                memchr::memmem::find_iter(text.as_bytes(), w.as_bytes())
+                    .any(|at| whole_word(&text, at, at + w.len()))
+            });
+            if !hit || !also_hit {
                 continue;
             }
             let Some(lang) =

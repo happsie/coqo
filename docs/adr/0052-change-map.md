@@ -126,3 +126,35 @@ A hand-judged measurement (BookStack, YOURLS, kanboard) found that every wrong *
 - The links that went away were read at their sites (every distinct case; a sample of the 129 `time()` sites): bare builtins or Laravel helpers (`time()` ×129 sites in kanboard, `trans()`, `redirect()`, `config()`, `dispatch()`, `empty()`, `reset()` into `vendor/`), `$update` variables, and `Illuminate\Http\Request` matched to `BookStack\Http\Request`.
 - New certain links: inherited `$this->checkOwnablePermission()` (BookStack, 88 callers, likely before) and `$this->getProject()` (kanboard, 0 → 134 callers), plus `parent::getProject()`. Unique global functions (`yourls_*`, BookStack's `user()`) are now certain. Five top-level `yourls_redirect(…)` call sites now have their files as callers.
 - Still missing: `findVisibleByIdOrFail` (0 of 14 callers) and `getUrl`, both called through injected properties (#1264), and kanboard's calls through `__get`.
+
+## Amendment 2026-12-12: Rust's scoping rules (#1260)
+
+A hand-judged measurement (starship and axum, 6 commits and 27 symbols) found that in Rust about 1 in 5 **certain** links was wrong, and that callers of `Type::method()` on a generic type were never found. The skeleton map plans on this graph (epic #1256), so the name ranking now follows Rust's own rules (`crates/symbols/src/lang/rust.rs`). Rust still has no resolver adapter: the rules only drop what a name *can't* be, and say which definition a path names.
+
+- **Generic impls.** An `impl Route<E>`, `impl<'a> Context<'a>` or `impl Trait for &'a Foo` stands for `Route`, `Context`, `Foo` when a path names it, so `Route::new` finds its callers and callees.
+- **Associated items** (anything in an `impl` or a `trait`) are reached through a path or a receiver, never by a bare name. A bare `Future`, `Output`, `Error` is never some impl's `type Future`; a bare call `parse()` is never a method `parse`. `Self::X` is an item of the enclosing impl's type, and an associated type only of that very block. A path through a generic parameter in scope (`T::Rejection`, `F::Future`) is left out: only a language server knows it.
+- **Receivers.** `x.name(…)` is a method and `x.name` a field, of a type still unknown; never a free function. A field is named bare only in `Foo { name: … }`.
+- **Paths.** `Type::name` is an item of that type, or a trait's method reached through it (ranked below the type's own). `module::name` is an item of the file `module.rs`, a folder `module/` or an inline `mod module`. A name right before `::` is a type or a module, never a function. `self::`, `super::` and `crate::` name a module's items.
+- **Scopes.** An item of an inline module (`mod tests`) or a function body (a fn-local `macro_rules!`) is visible by its bare name only inside it, or in another file only through an import of that module, so an explicit `use` wins. Each file is a module of its own: the same folder is no package.
+- **Namespaces.** `name!` is a macro and `name(` never is. Tokens inside a `macro_rules!` body are a pattern, neither calls nor callers, and Rust has no top-level callers (#1261's file node): a `use` line is an import and an `impl` header names a type without calling it.
+- **The standard library.** The prelude's names (`Ok`, `Err`, `Some`, `None`, `Vec`, `Option`, …) and names a `use std::…` (or `core`, `alloc`) brings in are external unless the file defines or imports them otherwise. A `use` is read whole, even across lines.
+- **Tests.** Functions in an inline `mod tests` are tests (their callees are not followed).
+- **References of a path-only item.** An associated function without `self`, a constant, a type or a variant is only reached as `Type::name` or `Self::name`. Its references (the callers search, and find references) read only the files that name the type, and only those paths in them, so a common name such as `new` no longer fills the 400-reference limit with other types' `new`.
+
+**Measured again** with the same harness, outputs and judging rule (every changed edge judged by reading the source at both ends; unchanged edges keep the earlier judgement):
+
+| Rust, starship + axum | Before | After |
+|---|---|---|
+| Certain callees, right | 55 / 69 | 57 / 57 |
+| Certain callers, right | 56 / 66 | 54 / 54 |
+| Callers of `StringFormatter::new` | 0 of 142 sites | 142 of 142 |
+| Callers of `Route::new` | 0 of 12 sites | 12 of 12 |
+| Callers of `Module::new` | 0 of 3 sites | 3 of 3 |
+
+All 14 wrong certain callees and all 10 wrong certain callers are gone. The cost: 6 certain callees from tests are no longer drawn (tests' callees are not followed once a test in `mod tests` is known as one), and 2 certain callers plus 5 likely links that a `macro_rules!` body really makes once expanded (`top_level_handler_fn` calling `on`) are dropped with the body's tokens. Likely links: 17 wrong ones gone, 7 right ones lost (the 5 above, one test callee, one that matched only by a coincidence of file name), and 198 gained, all judged right (the 110 below one by one, the rest by group from samples): each `xxx::module(…)` now goes to its own file (110 links, not one), methods called through a receiver no longer tie with free functions of the same name, and the path-only callers above.
+
+**What Rust still can't see without a language server:**
+- the type of a receiver (`router.route(…)`, `svc.call(…)`): a method defined more than once is left out, which is why `Router::route` still finds 11 of its 538 call sites;
+- trait dispatch: which impl's `call` a `Service::call` reaches, and a trait's own associated types (`type Future;` in a `trait` is not indexed);
+- generic parameters (`T::new()`), type aliases of a type (`type R = Route<E>; R::new()`), `use … as` renames and re-exports (`pub use`), which the import ranking reads as text;
+- what a macro expands to, `macro_rules!` and procedural alike.
