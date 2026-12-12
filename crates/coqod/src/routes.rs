@@ -453,6 +453,8 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         Arc::clone(&workspaces),
         Arc::new(lsp_tools::BoltPolicy(intellisense_service)),
     );
+    // The change map asks the ready servers too (#1264).
+    let lsp_for_maps = Arc::clone(&lsp_service);
     let router = lsp::register(router, lsp_service);
     path_moves::follow_outside_renames(&workspaces, Arc::clone(&moves));
     let workspaces_for_symbols = Arc::clone(&workspaces);
@@ -474,7 +476,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     // The change map (spike #798): the diff's symbols, callers and callees.
     let router = change_map::register(
         router,
-        change_map::ChangeMaps::new(git_service, Arc::clone(&symbol_service)),
+        change_map::ChangeMaps::new(git_service, Arc::clone(&symbol_service), Some(lsp_for_maps)),
     );
     let router = symbols::register(router, symbol_service);
     let router = buffers::register(router, buffers);

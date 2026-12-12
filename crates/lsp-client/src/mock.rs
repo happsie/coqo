@@ -51,7 +51,12 @@
 //! downloaded a jar's sources, #966), `--attaching` (a word's first
 //! definition is a `jdt://` class with no place in it, the empty range at
 //! its start, and from then on the name's range in that class: as JDT LS
-//! answers when it attaches the jar's sources during the request, #1044).
+//! answers when it attaches the jar's sources during the request, #1044),
+//! `--calls <json>` (its incoming and outgoing calls come from this call
+//! graph: `[{"from": [path, line, col, name], "to": [...]}]`, paths
+//! relative to the workspace folder, places a function's name, #1264),
+//! `--calls-hang` (incoming and outgoing calls are never answered),
+//! `--no-call-hierarchy` (it offers no call hierarchy).
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
@@ -71,6 +76,17 @@ macro_rules! word {
             None => return Some(Value::Null),
         }
     };
+}
+
+/// A place in `--calls`: a path relative to the workspace folder, the
+/// 0-based line and column of a definition's name (ASCII), and the name.
+type ScriptedPlace = (String, u32, u32, String);
+
+/// One call of `--calls`: `from` calls `to`.
+#[derive(serde::Deserialize)]
+struct ScriptedCall {
+    from: ScriptedPlace,
+    to: ScriptedPlace,
 }
 
 #[derive(Default)]
@@ -113,6 +129,12 @@ struct Mock {
     /// `--attaching`: the words whose definition was asked for (`None`
     /// without the flag).
     attaching: Option<Mutex<std::collections::HashSet<String>>>,
+    /// `--calls <json>`: the call graph its call hierarchy answers from.
+    calls: Option<Vec<ScriptedCall>>,
+    /// `--calls-hang`: incoming and outgoing calls are never answered.
+    calls_hang: bool,
+    /// `--no-call-hierarchy`: it has no call hierarchy.
+    no_call_hierarchy: bool,
     waiting: Mutex<HashMap<String, mpsc::Sender<Value>>>,
     next: AtomicU64,
 }
@@ -364,6 +386,42 @@ impl Mock {
                "uri": uri, "range": r, "selectionRange": r, "data": {"name": name}})
     }
 
+    /// A `--calls` place as a call hierarchy item (a function).
+    fn scripted_item(&self, (path, line, col, name): &ScriptedPlace) -> Value {
+        let root = self
+            .root
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_default();
+        let uri = url::Url::from_file_path(root.join(path))
+            .map(|u| u.to_string())
+            .unwrap_or_default();
+        let end = col + name.len() as u32;
+        let r = json!({"start": {"line": line, "character": col}, "end": {"line": line, "character": end}});
+        json!({"name": name, "kind": 12, "uri": uri, "range": r, "selectionRange": r,
+               "data": {"name": name}})
+    }
+
+    /// The `--calls` answer for `item`: its callers or its callees.
+    fn scripted_calls(&self, item: &Value, incoming: bool) -> Value {
+        let same = |place: &ScriptedPlace| {
+            let it = self.scripted_item(place);
+            it["uri"] == item["uri"] && it["name"] == item["name"]
+        };
+        let calls = self.calls.as_deref().unwrap_or_default();
+        let out: Vec<Value> = calls
+            .iter()
+            .filter(|c| same(if incoming { &c.to } else { &c.from }))
+            .map(|c| {
+                let other = self.scripted_item(if incoming { &c.from } else { &c.to });
+                let key = if incoming { "from" } else { "to" };
+                json!({key: other, "fromRanges": [other["range"]]})
+            })
+            .collect();
+        json!(out)
+    }
+
     fn symbols(&self, text: &Text) -> Vec<(String, u32, u32, u32, u32)> {
         // (name, kind, line, start, end)
         let mut out = Vec::new();
@@ -468,7 +526,7 @@ impl Mock {
                         "typeDefinitionProvider": all, "implementationProvider": all,
                         "referencesProvider": all, "documentHighlightProvider": all,
                         "documentSymbolProvider": all, "workspaceSymbolProvider": all,
-                        "typeHierarchyProvider": all, "callHierarchyProvider": all,
+                        "typeHierarchyProvider": all, "callHierarchyProvider": !self.no_call_hierarchy,
                         "renameProvider": {"prepareProvider": true},
                         "codeActionProvider": {"resolveProvider": true},
                         "executeCommandProvider": {"commands": ["mock.apply"]},
@@ -695,6 +753,15 @@ impl Mock {
             "textDocument/prepareCallHierarchy" => {
                 let (uri, word, l, a, b) = word!(self, params);
                 json!([self.item(&uri, &word, 12, l, a, b)])
+            }
+            "callHierarchy/incomingCalls" | "callHierarchy/outgoingCalls" if self.calls_hang => {
+                return None;
+            }
+            "callHierarchy/incomingCalls" | "callHierarchy/outgoingCalls"
+                if self.calls.is_some() =>
+            {
+                let item = params.get("item").cloned().unwrap_or_default();
+                self.scripted_calls(&item, method == "callHierarchy/incomingCalls")
             }
             "callHierarchy/incomingCalls" => {
                 let uri = params
@@ -1177,6 +1244,9 @@ pub fn run(args: &[String]) {
             .collect(),
         whole_member: args.iter().any(|a| a == "--whole-member"),
         attaching: args.iter().any(|a| a == "--attaching").then(Mutex::default),
+        calls: flag("--calls").and_then(|j| serde_json::from_str(&j).ok()),
+        calls_hang: args.iter().any(|a| a == "--calls-hang"),
+        no_call_hierarchy: args.iter().any(|a| a == "--no-call-hierarchy"),
         waiting: Mutex::default(),
         next: AtomicU64::new(1),
     });

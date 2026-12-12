@@ -13,8 +13,8 @@ use coqo_git::testing::Fixture as Repo;
 use coqo_protocol::methods::{
     editor::{Position, Range},
     symbols::{
-        ChangeMapEdge, ChangeMapNode, ChangeMapResult, ChangeRole, EdgeConfidence,
-        NeighbourDirection,
+        ChangeMapEdge, ChangeMapNode, ChangeMapResult, ChangeRole, EdgeConfidence, LanguageSource,
+        LinkSource, LinksFrom, NeighbourDirection, ServerReadiness,
     },
     syntax::SymbolKind,
     workspace::{RootId, WorkspaceId},
@@ -314,6 +314,8 @@ fn edge(from: u32, to: u32) -> ChangeMapEdge {
         to,
         confidence: EdgeConfidence::Certain,
         sites: 1,
+        source: LinkSource::Index,
+        disputed: false,
     }
 }
 
@@ -330,7 +332,70 @@ fn result(nodes: Vec<ChangeMapNode>, edges: Vec<ChangeMapEdge>) -> ChangeMapResu
         indexing: false,
         unavailable: None,
         elapsed_ms: 1,
+        sources: Vec::new(),
     }
+}
+
+/// The header says per language where the links came from, and a certain
+/// link the language server didn't list is shown as disputed (#1264).
+#[test]
+fn the_header_says_where_links_came_from_and_shows_a_dispute() {
+    let mut cx = TestAppContext::single();
+    let (window, tab) = cx.update(|cx| {
+        coqo_ui::init(Appearance::Dark, cx);
+        coqo_ui::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| ChangeMapTab::new(WorkspaceId("ws".into()), RootId(0), window, cx))
+        })
+        .unwrap()
+    });
+    let total = node("total", "src/cart.rs", 10, ChangeRole::Changed);
+    let checkout = node("checkout", "src/checkout.rs", 2, ChangeRole::Caller);
+    let receipt = node("receipt", "src/checkout.rs", 8, ChangeRole::Caller);
+    let source = |language: &str, server, used| LanguageSource {
+        language: language.into(),
+        server,
+        used,
+        partial: false,
+    };
+    let mut map = result(
+        vec![total, checkout, receipt],
+        vec![
+            ChangeMapEdge {
+                source: LinkSource::Server,
+                ..edge(1, 0)
+            },
+            ChangeMapEdge {
+                disputed: true,
+                ..edge(2, 0)
+            },
+        ],
+    );
+    map.sources = vec![
+        source("rust", ServerReadiness::Ready, LinksFrom::IndexAndServer),
+        source("kotlin", ServerReadiness::Loading, LinksFrom::Index),
+    ];
+    assert_eq!(
+        change_map_tab::sources_line(&map.sources).as_deref(),
+        Some("Rust: index + language server · Kotlin: index, server not ready")
+    );
+    let shown = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+        .unwrap()
+    };
+    // Before a map: neither.
+    assert!(!shown(&mut cx, "change-map-sources"));
+    cx.update(|cx| tab.update(cx, |t, _| t.set_map(map.clone())));
+    assert!(shown(&mut cx, "change-map-sources"));
+    assert!(shown(&mut cx, "change-map-disputed"));
+    // No dispute, no daemon sources (a map from before #1264): neither line.
+    map.edges[1].disputed = false;
+    map.sources.clear();
+    cx.update(|cx| tab.update(cx, |t, _| t.set_map(map)));
+    assert!(!shown(&mut cx, "change-map-sources"));
+    assert!(!shown(&mut cx, "change-map-disputed"));
 }
 
 /// A caller's ◀ adds its callers a column further out; a callee's ▶ what

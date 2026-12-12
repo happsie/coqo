@@ -48,7 +48,7 @@ use coqo_protocol::methods::lsp::{Applied, ApplyFailure};
 
 pub use manager::{
     Caller, DocRef, EditOrigin, HostEdit, Indent, LspHost, LspManager, ManagerConfig,
-    PROVIDE_TOKEN, ProvideProgress,
+    PROVIDE_TOKEN, ProvideProgress, Readiness,
 };
 pub use registry::{Registry, ServerDef};
 pub use server::BoxFuture;

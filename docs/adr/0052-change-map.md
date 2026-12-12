@@ -1,6 +1,6 @@
 # 52. The change map: a code graph around a change, from the symbol index, for every language
 
-- **Status:** Proposed (spike #798). The engine is go; the view waits for a design board. Amended 2026-12-12 (#1258): the map of named symbols, and the agent's `map_symbols` tool.
+- **Status:** Proposed (spike #798). The engine is go; the view waits for a design board. Amended 2026-12-12 (#1258): the map of named symbols, and the agent's `map_symbols` tool. Amended 2026-12-12 (#1264): the hybrid of open question 4 is decided, a ready language server's calls are merged over the index.
 - **Date:** 2026-12-04
 - **Issue:** #798. Builds on [ADR 0043](0043-workspace-symbol-index.md) (the symbol index and its navigation) and the coverage guard's hunks ([ADR 0020](0020-walkthroughs.md)).
 
@@ -58,7 +58,7 @@ Coqo's index already does most of that recipe: definitions for 8 languages, the 
 - **One more layer, on demand.** A caller card has ◀, which adds *its* callers one column further left; a callee card has ▶ (functions and methods only), which adds what *it* calls one column further right. The same button folds the layer away, and with it any layers opened from there. A layer that finds nothing says so. Each click is one **`symbols/neighbours`** call (daemon token only): the callers or callees of any definition, by the same rules and limits as the map. Nodes already on the map are reused, not copied.
 - **The columns spread over the tab's whole width** (190–290 px cards, the rest goes to the links). The map scrolls sideways only when the layers don't fit.
 - Hovering a card brings out its links and dims the rest; a click opens the symbol.
-- The header says how the map was made: "From the symbol index, no language server", how many calls were left out, and whether time ran out.
+- The header says how the map was made: per language, where its links came from (#1264, below; "From the symbol index, no language server" only when none answered), how many calls were left out, and whether time ran out.
 
 ## Measurements
 
@@ -86,7 +86,7 @@ The engine runs in a release build (`cargo test --release -p coqo-symbols --test
 - **Go for the engine.** Every language gets a useful map now, with no language server. The engine's misses come from one missing fact, not from the approach.
 - **Import facts for Rust, TypeScript/JavaScript, Go and PHP come first.** They're what Java and Kotlin already have, and the main source of both callee and caller errors. That's #574's adapter work, brought forward: one PR per language group.
 - **Call sites in the index** (question 1 of #798): store each definition's call-site names in the per-file pass. The callers search then reads only the files that call the name, instead of scanning every file per changed symbol, which removes the 8 s budget problem. The saved index format version goes up.
-- **Precision against a language server** (question 3 of #798) is not measured yet. The ground truth is rust-analyzer's and JDT LS's call hierarchies, with the ⚡ bolt on. The **hybrid** (question 4) follows from it: with the bolt on, ask the server for just the changed symbols' incoming and outgoing calls, and label the edges `lsp`.
+- **Precision against a language server** (question 3 of #798) is not measured yet. The ground truth is rust-analyzer's and JDT LS's call hierarchies, with the ⚡ bolt on. The **hybrid** (question 4) follows from it: with the bolt on, ask the server for just the changed symbols' incoming and outgoing calls, and label the edges `lsp`. Decided in #1264 (the amendment below).
 - **The view needs a design board** before it ships beyond a prototype (maintainer). Open points:
   - bundling links per file and folding new files;
   - grouping callers and callees by file or module;
@@ -220,3 +220,38 @@ A file is the place that both a UI (it has the node it shows) and an agent (it h
 **The Editor MCP tool `map_symbols`.** It exists because the harness has no equivalent: the agent could rebuild callers and callees with Grep and Reads, but not *this* map, which is what the user will see and what the skeleton's drift check will compare against. Arguments: `symbols`, 1 to 40 of `{ path, name, kind?, line?, root? }`, where `name` may be qualified as the language writes it (`Cart.total`, `Cart::total`, `Cart#total`, `Cart->total`, `Shop\Cart\total`; the part before the last separator is the container). Paths are absolute or root-relative and lines 1-based, as in every Coqo tool. The text answer, per mapped symbol: its place and qualified name, then `called by:` and `calls:`, one line each with `certain` or `likely` and the site count; then `Not mapped:` with each ambiguous or unknown name and its candidates, and how to name it better; then `Left out:` (calls matching several definitions, time ran out, the index still building). The structured answer has the same per symbol (`status`, `callers`, `callees` with `confidence` and `sites`, `moreCallers`, `candidates`).
 
 **Tests.** `crates/symbols/tests/changemap.rs`: every per-language test (Rust, TypeScript, TSX, JavaScript, Java, Kotlin, Go, PHP) also names the diff map's changed symbols by path and name only and checks the same nodes and the same links, each as sure; plus an unknown name, an unknown or outside file, two `refund`s narrowed by container or by line, and the limit. `crates/coqod/src/mcp_tools/bridge_tests.rs` (`map_symbols_end_to_end`): the tool through the bridge on a real daemon.
+
+## Amendment 2026-12-12 (#1264): the hybrid, a ready language server over the index
+
+The four language measurements above found the same blind spot everywhere: calls through a typed or injected receiver (`this.svc.run()`, `$this->pages->findVisible()`, `router.route(…)`, `next.run()`) and interface or trait dispatch. The index can't know a receiver's type in those languages, and the resolvers were deliberately not taught declared-type passes. A language server knows the types. Open question 4 is decided: **the index stays the base, and a ready server adds and corrects.**
+
+**Who is asked.** For each symbol at a map's centre (the diff map's changed symbols, the named map's symbols; not the tab's extra ◀/▶ layers), the daemon looks at its language's servers in the manager (`LspManager::readiness`), without starting anything:
+- **ready** (an instance runs and is Ready): asked;
+- **loading** (starting, importing, indexing): not asked and not waited for. A loading server's call hierarchy is partial (rust-analyzer answers before it is quiescent), and "the server didn't list it" must mean something before it can drop a link;
+- **off** (not switched on in the bolt, stopped, failed, or switched on but not running now, for example released while the daemon was idle), **not installed**, or **none** (Coqo has no server for the language): not asked. The map never starts a server; languages stay the user's choice.
+
+**What is asked.** Of a function or method: `textDocument/prepareCallHierarchy` at its name, then `callHierarchy/incomingCalls` and (not for a test) `outgoingCalls`. Of anything else (a type, a field, a constant), or of a function when the server has no call hierarchy: `textDocument/references`, for its callers only. Only Ready instances are asked (`ready_call_hierarchy`, `ready_references`). The servers are asked concurrently with the index's own callers search and within the **same deadline** (8 s from the request): at the deadline the requests are dropped and what arrived is kept, per side. An answer with a server error is no answer.
+
+**The merge** (`changemap::merge_server`), per symbol and side (callers, callees) that a server answered, even with nothing:
+- a link the server lists and the index found is **certain**, source `both`;
+- a link only the server lists is added, **certain**, source `server` (a node is made for a caller or callee the index didn't have: the definition the server names, or around the reference; the file for top-level code, as in the PHP amendment; never vendored code or a file the index can't parse);
+- a link only the index found stays as it was where the server didn't answer that side. Where it did and didn't list it: a **likely** link is dropped, a **certain** one stays and is **disputed** (both sources are young; a disagreement is worth seeing, not hiding). A callee that can't be called (a type used in the body) is never compared: a call hierarchy doesn't list type uses. Note that a call hierarchy also leaves out a function used as a value, so such a likely caller goes once the server answers.
+- the callers limit (8) applies again to the merged callers, the index's callers past the limit included, so `+N callers` counts each caller once.
+
+**On the wire.** Every edge carries `source: index | server | both` and `disputed` (omitted when false), the shape ADR 0064's skeleton map reuses. The result carries `sources`, per language at the centre: `{ language, server: ready | loading | off | notInstalled | none, used: index | indexAndServer, partial }` (`partial`: a ready server didn't answer everything before the deadline). The protocol spells ADR 0064's `not_installed` and `index_and_server` in camelCase, like the rest of it.
+
+**In the tab.** The header has one line per map, e.g. "Rust: index + language server · Kotlin: index, server not ready" (or "server off", "server not installed", "server didn't answer in time"); its tooltip says a loading or off server is not asked and Refresh asks again. The legend's tooltip no longer says "no language server" when one answered. A disputed link is drawn rose, and the legend shows **disputed** (with its tooltip) whenever the map has one. **`map_symbols`** says the same per language in its first line ("links from rust: the index and its language server; kotlin: the index (language server not ready)"), each link adds "from the language server", "confirmed by the language server" or "the language server didn't list it", and the structured answer has `source`, `disputed` per link and `sources`.
+
+**Tests.** `crates/symbols/tests/changemap.rs`: the merge alone (a typed-receiver call added, certain, from the server; a likely link dropped and a certain one disputed; no answer, no change; the callers limit). `crates/coqod/tests/it/change_map_lsp.rs`, with the scripted server (`--calls`, `--calls-hang`, `--no-call-hierarchy` in `coqo_lsp_client::mock`): a ready server through `symbols/namedMap`; off and loading (the map is the index's, says why, and the server got no request); references when there is no call hierarchy; and a server that never answers, cut at a 2 s budget against a 120 s request timeout. `crates/coqod/tests/real_servers/change_map.rs` (opt-in, `graph_*`): per language, the same project's map with the language off and then ready.
+
+**Measured** (`graph_*`, Linux, 2026-12-12): each case's caller was missing from the index's map and present, certain, from the server, once ready.
+
+| Server | The call the index misses | Asked with | Ready in | Map |
+|---|---|---|---|---|
+| rust-analyzer | `r.route()`, `route` defined on two types | call hierarchy | 1.8 s | 0.17 s |
+| vtsls | `this.svc.run()`, an injected constructor parameter | call hierarchy | 0.3 s | 0.24 s |
+| JDT LS | `l.post(cents)` in a lambda (`List<Ledger>`); `books.ledger().post()` the index already resolves | call hierarchy | 1.8 s | 1.6 s |
+| gopls | `s.orders.Get(id)`, a struct field's type | call hierarchy | 0.3 s | <0.01 s |
+| Intelephense (no licence) | `$this->pages->findVisible()`, a constructor-promoted property | references (no call hierarchy) | 0.5 s | 0.01 s |
+
+Phpactor (PHP's default) was not run: the machine has no PHP. kotlin-lsp and Python's servers were not run either. The UI was checked by its tests, not in the running app.

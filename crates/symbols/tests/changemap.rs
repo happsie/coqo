@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use coqo_symbols::changemap::{
-    ChangeMap, ChangedFile, Direction, Hunk, MapLimits, Named, NamedMap, Role, SymbolName,
-    change_map, named_map, neighbours,
+    ChangeMap, ChangedFile, Direction, Hunk, MapLimits, Named, NamedMap, Role, ServerAnswer,
+    ServerSite, SiteKind, SymbolName, change_map, merge_server, named_map, neighbours,
 };
 use coqo_symbols::nav::IndexFiles;
 use coqo_symbols::{FileKey, FileSymbols, Pos, Stamp, SymbolIndex, indexed_language};
@@ -1561,4 +1561,216 @@ fn named_symbols_keep_the_maps_limits() {
         .map(|n| n.name.as_str())
         .collect();
     assert_eq!(changed, ["sum"]);
+}
+
+// ---- a language server's answers merged over the index (#1264) ---------------
+
+/// `route` is defined twice, so the index can't tell which one `r.route()`
+/// calls: only a server that knows `r`'s type can.
+const SRV_ROUTER: &str = "\
+pub struct Router;
+impl Router {
+    pub fn route(&self) -> u32 { 1 }
+}
+";
+const SRV_OTHER: &str = "\
+pub struct Other;
+impl Other {
+    pub fn route(&self) -> u32 { 2 }
+}
+";
+const SRV_APP: &str = "\
+use crate::router::Router;
+pub fn serve(r: &Router) -> u32 {
+    r.route() + helper()
+}
+pub fn helper() -> u32 { 3 }
+pub fn tally() -> u32 { util::count() }
+";
+const SRV_UTIL: &str = "\
+pub fn count() -> u32 { 0 }
+";
+
+fn server_files() -> [(&'static str, &'static str); 4] {
+    [
+        ("src/router.rs", SRV_ROUTER),
+        ("src/other.rs", SRV_OTHER),
+        ("src/app.rs", SRV_APP),
+        ("src/util.rs", SRV_UTIL),
+    ]
+}
+
+/// A definition's name, as a call hierarchy item names it.
+fn def_site(path: &str, line: u32, col: u32) -> ServerSite {
+    ServerSite {
+        file: FileKey::new(0, path),
+        line,
+        utf8_col: col,
+        what: SiteKind::Definition,
+        sites: 1,
+    }
+}
+
+/// The answer for node `ix` of `m`.
+fn answer(
+    m: &ChangeMap,
+    ix: usize,
+    callers: Option<Vec<ServerSite>>,
+    callees: Option<Vec<ServerSite>>,
+) -> ServerAnswer {
+    ServerAnswer {
+        file: m.nodes[ix].file.clone(),
+        start: m.nodes[ix].start,
+        callers,
+        callees,
+    }
+}
+
+/// `from -> to Confidence Source [disputed]`, sorted.
+fn sourced(m: &ChangeMap) -> Vec<String> {
+    let mut out: Vec<String> = m
+        .edges
+        .iter()
+        .map(|e| {
+            format!(
+                "{} -> {} {:?} {:?}{}",
+                m.nodes[e.from].name,
+                m.nodes[e.to].name,
+                e.confidence,
+                e.source,
+                if e.disputed { " disputed" } else { "" }
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn merged(m: ChangeMap, answers: &[ServerAnswer]) -> ChangeMap {
+    let texts: HashMap<FileKey, String> = server_files()
+        .iter()
+        .map(|(p, t)| (FileKey::new(0, *p), (*t).to_owned()))
+        .collect();
+    let read = |k: &FileKey| texts.get(k).cloned();
+    merge_server(m, answers, &read, MapLimits::default()).0
+}
+
+#[test]
+fn a_call_through_a_typed_receiver_comes_from_the_server_certain() {
+    let files = server_files();
+    let mut route = name("src/router.rs", "route");
+    route.container = vec!["Router".into()];
+    let m = named(
+        &files,
+        &[route, name("src/app.rs", "serve")],
+        MapLimits::default(),
+    )
+    .map;
+    // The index can't tell the two `route`s apart.
+    assert!(!has(&m, "serve -> route"), "{:#?}", sourced(&m));
+    let (route_ix, serve_ix) = (0, 1);
+    let m = merged(
+        m.clone(),
+        &[
+            answer(&m, route_ix, Some(vec![def_site("src/app.rs", 1, 7)]), None),
+            answer(
+                &m,
+                serve_ix,
+                None,
+                Some(vec![
+                    def_site("src/router.rs", 2, 11),
+                    def_site("src/app.rs", 4, 7),
+                ]),
+            ),
+        ],
+    );
+    let links = sourced(&m);
+    assert!(
+        links.contains(&"serve -> route Certain Server".to_owned()),
+        "{links:#?}"
+    );
+    // The same-file plain call: found by both.
+    assert!(
+        links.contains(&"serve -> helper Certain Both".to_owned()),
+        "{links:#?}"
+    );
+    // Only one `route` is on the map: `Router`'s.
+    let routes: Vec<&[String]> = m
+        .nodes
+        .iter()
+        .filter(|n| n.name == "route")
+        .map(|n| n.container.as_slice())
+        .collect();
+    assert_eq!(routes, [["Router".to_owned()]]);
+}
+
+#[test]
+fn an_index_link_the_server_contradicts_goes_if_likely_and_is_flagged_if_certain() {
+    let files = server_files();
+    let m = named(
+        &files,
+        &[name("src/app.rs", "helper"), name("src/util.rs", "count")],
+        MapLimits::default(),
+    )
+    .map;
+    let before = sourced(&m);
+    assert!(
+        before.contains(&"serve -> helper Certain Index".to_owned()),
+        "{before:#?}"
+    );
+    assert!(
+        before.contains(&"tally -> count Likely Index".to_owned()),
+        "{before:#?}"
+    );
+    // A server answered for both and listed neither caller.
+    let answers = [
+        answer(&m, 0, Some(Vec::new()), None),
+        answer(&m, 1, Some(Vec::new()), None),
+    ];
+    let after = sourced(&merged(m.clone(), &answers));
+    assert_eq!(after, ["serve -> helper Certain Index disputed"]);
+    // No answer for a side: the index's links stay as they were.
+    let unanswered = [answer(&m, 0, None, None), answer(&m, 1, None, None)];
+    assert_eq!(sourced(&merged(m, &unanswered)), before);
+}
+
+#[test]
+fn server_callers_keep_the_callers_limit() {
+    let files = server_files();
+    let m = named(
+        &files,
+        &[name("src/util.rs", "count")],
+        MapLimits::default(),
+    )
+    .map;
+    // Two callers from the server and one (likely) from the index, which
+    // the server lists too, with a limit of two.
+    let sites = vec![
+        def_site("src/app.rs", 5, 7),
+        def_site("src/app.rs", 1, 7),
+        def_site("src/app.rs", 4, 7),
+    ];
+    let texts: HashMap<FileKey, String> = files
+        .iter()
+        .map(|(p, t)| (FileKey::new(0, *p), (*t).to_owned()))
+        .collect();
+    let read = |k: &FileKey| texts.get(k).cloned();
+    let limits = MapLimits {
+        max_callers: 2,
+        ..MapLimits::default()
+    };
+    let (m, _) = merge_server(
+        m.clone(),
+        &[answer(&m, 0, Some(sites), None)],
+        &read,
+        limits,
+    );
+    let links = sourced(&m);
+    assert_eq!(links.len(), 2, "{links:#?}");
+    assert!(
+        links.contains(&"tally -> count Certain Both".to_owned()),
+        "{links:#?}"
+    );
+    let count = m.nodes.iter().find(|n| n.name == "count").unwrap();
+    assert_eq!(count.more_callers, 1);
 }
