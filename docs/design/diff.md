@@ -83,7 +83,7 @@ Threads and the pending review come from #94, sending it to the agent from #95, 
     - a 22 px avatar (radius 8): the author's initial on their colour at 18%. The user is `sage`, an agent `lavender`, and GitHub `blue`;
     - the name in semibold, and "line N" on the first comment;
     - "edited", when the comment was edited;
-    - on the right, **Edit** (the user's comments) and a `sand` **PENDING** pill with `ground` text;
+    - on the right, **Edit** (the user's comments) and a `sand` **Pending** pill with `ground` text;
     - the body, rendered as markdown.
   - **Footer band** (`panel_raised`):
     - the "Add to this thread" field (`Enter` adds a pending reply);

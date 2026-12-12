@@ -1156,7 +1156,7 @@ impl CardBackend for ReviewState {
             .map(|code| {
                 let text: String = code.text.lines().take(4).collect::<Vec<_>>().join("\n");
                 let label = if t.anchor.is_orphaned() {
-                    "OUTDATED · the code it was on changed"
+                    "Outdated · the code it was on changed"
                 } else {
                     "Not in this diff"
                 };

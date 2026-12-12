@@ -479,7 +479,8 @@ impl InboxTab {
             .pb(px(4.))
             .px(px(10.))
             .text_size(m.text_label)
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(FontWeight::NORMAL)
+            .line_height(coqo_ui::theme::Metrics::tight_line(m.text_label))
             .text_color(p.text_subtle.hsla())
             .child(label)
             .into_any_element()
@@ -636,7 +637,7 @@ impl InboxTab {
                             .tooltip(move |_, cx| tooltip(full_title.clone(), cx)),
                     )
                     .when(row.draft, |d| {
-                        d.child(coqo_ui::widgets::chip("DRAFT", p.text_muted, cx))
+                        d.child(coqo_ui::widgets::chip("Draft", p.text_muted, cx))
                     })
                     .child(
                         div()

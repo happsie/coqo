@@ -183,7 +183,7 @@ const TEXT_MAX_ROWS: usize = 12;
 pub(super) const SAVE_PAUSE: std::time::Duration = std::time::Duration::from_millis(700);
 
 /// A single-line field's width (text, numbers, lists, the font family).
-const FIELD_WIDTH: f32 = 260.;
+pub(super) const FIELD_WIDTH: f32 = 260.;
 /// A row's title column gives up width down to this before the control
 /// goes under it.
 const TITLE_MIN: f32 = 220.;
@@ -680,8 +680,21 @@ pub fn parse_text(kind: FieldKind, text: &str) -> Result<Value, String> {
     }
 }
 
-/// "system" → "System", "on-save" → "On save".
+/// "system" → "System", "on-save" → "On save". Language servers are spelled
+/// as their products are ("JDT LS", "IntelliJ server").
 pub fn choice_label(value: &str) -> String {
+    if let Some(name) = match value {
+        "jdtls" => Some("JDT LS"),
+        "intellij-server" => Some("IntelliJ server"),
+        "kotlin-lsp" => Some("Kotlin LSP"),
+        "basedpyright" => Some("basedpyright"),
+        "pyright" => Some("Pyright"),
+        "phpactor" => Some("Phpactor"),
+        "intelephense" => Some("Intelephense"),
+        _ => None,
+    } {
+        return name.to_owned();
+    }
     let text = value.replace(['-', '_'], " ");
     let mut chars = text.chars();
     match chars.next() {
@@ -773,7 +786,7 @@ impl SettingsPage {
                     .px(px(8.))
                     .pt(px(2.))
                     .pb(px(8.))
-                    .text_size(t.metrics.text_md)
+                    .text_size(t.metrics.text_title)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text.hsla())
                     .child("Settings"),

@@ -28,10 +28,10 @@ The tab is one panel that fills its width (declutter, [declutter.md](declutter.m
   - **Signed out:** a sign-in icon in `sand`, "Not signed in to {host}.", and a "Sign in from Settings" link (`blue`). The link opens Settings at Code hosts.
   - **Rate limited:** an alert icon in `sand`, "{host} is rate limited. The inbox refreshes again in 12 min." The time is relative and redraws every minute.
   - **Failing:** an alert icon in `rose`, "Couldn't refresh {host}: {message}", and a "Try again" link that refreshes that account.
-- **Sections:** *Review requested*, *Assigned*, *Yours* and *Mentioned*, in that order. Each has a label in 11 px semibold capitals in `text_subtle`: "REVIEW REQUESTED · 3". A pull request in several sections is listed once, in the first. Empty sections are left out. When the host had more than the daemon fetched, the count reads "· 50+".
+- **Sections:** *Review requested*, *Assigned*, *Yours* and *Mentioned*, in that order. Each has a caption in sentence case, `text_label` on a tight line, regular weight, in `text_subtle`: "Review requested · 3". A pull request in several sections is listed once, in the first. Empty sections are left out. When the host had more than the daemon fetched, the count reads "· 50+".
 - **Rows** are one line (the shared `list_row_lg`: 32 px, radius 8, 13 px text), left to right:
   1. a 7 px `blue` dot when unread (the space stays when read);
-  2. the title (13 px), semibold, cut with an ellipsis (tooltip: the whole title), and a small "DRAFT" chip for a draft;
+  2. the title (13 px), semibold, cut with an ellipsis (tooltip: the whole title), and a small "Draft" chip for a draft;
   3. "owner/name #482 · author" (or the teams) in `text_xs`, `text_subtle`, taking the room that is left (tooltip: the whole text);
   4. the facts, `text_xs`: the author (or "team: payments, team: infra" when a team's review is asked), the checks as an icon (`green` check, `blue` spinner, `rose` cross with "2/14" for failures), "+96 −3", and for the user's own pull requests "approved" (`green`) or "changes requested" (`sand`). The facts' tooltip says it all: "sam-r · 2 of 14 checks failed · +96 −3 · waiting for review";
   5. the age ("8h");
@@ -105,7 +105,7 @@ One pull request, read from its code host (#106). It opens whether or not the re
 
 - The shared diff (ADR 0021), the same as the Git tab's and the walkthrough's: the file list with viewed boxes, side by side or unified. Base is each file at the merge base, head the file at the head commit. Only the shown file is read; a file's diff appears when its two sides are in.
 - **Threads** sit under their last line on their side: a `left` thread under the base's line, a `right` one under the head's. The card is board 4's: `surface`, radius 12, at most 760 px wide; an avatar letter on `blue` at 18 %, the author, "on GitHub · 1h", "line 10" or "lines 14–16", then the body as markdown. A gutter marker (`blue`; `sand` when outdated, `sage` when resolved) marks the first line.
-- **Outdated** threads, and threads on the whole file, sit under the file's header. An outdated thread is **one line** until opened: a `sand` dot, "sam-r · lines 14–16 · outdated · 2 replies · "first words…"" and **Show**. Opened in place it has a `sand` hairline, "OUTDATED · the code it was on changed since" in `sand`, the last lines of the hunk it was written on in mono on `panel`, everything it had before, and **Hide**. An outdated thread with a pending comment of the user's, or an open reply field, stays open.
+- **Outdated** threads, and threads on the whole file, sit under the file's header. An outdated thread is **one line** until opened: a `sand` dot, "sam-r · lines 14–16 · outdated · 2 replies · "first words…"" and **Show**. Opened in place it has a `sand` hairline, "Outdated · the code it was on changed since" in `sand`, the last lines of the hunk it was written on in mono on `panel`, everything it had before, and **Hide**. An outdated thread with a pending comment of the user's, or an open reply field, stays open.
 - **Resolved** threads fold to one line the same way: a `sage` ✓, "sam-r · line 10 · resolved · 1 reply · "first words…"" and **Show**; open, they have **Hide**.
 - The file list shows a file's open threads (a `blue` speech bubble and count); the summary says "4 threads · 3 open".
 
@@ -113,7 +113,7 @@ One pull request, read from its code host (#106). It opens whether or not the re
 
 Everything the user writes goes into their **pending review** on the host. Nothing is posted until they press Submit.
 
-- **Reply:** the card's "Reply" field opens a text field with **Add to my review** (primary) and *Cancel*. The reply shows at once with the `sand` **PENDING** pill and no "on GitHub" time.
+- **Reply:** the card's "Reply" field opens a text field with **Add to my review** (primary) and *Cancel*. The reply shows at once with the `sand` **Pending** pill and no "on GitHub" time.
 - **New threads:** the diff's `+` beside a line, or a selection, opens the composer under the last line. It is a card with a `sand` hairline at 45 % and a `sand` tint on the lines. It shows "New comment · lines 14–15", the field, **Add to my review**, *Suggest a change* (raised) and *Cancel*. **Comment on file** in the diff's header opens it on the whole file. A selection across both sides comments on the last line.
 - **Suggest a change** appears only on lines of the head, and only on hosts with suggestions. It adds a mono field titled "Suggested change", pre-filled with those lines as they are at the head. The daemon turns it into the host's suggestion block (`coqo_githost::suggestion`).
 - **Your pending comments** have *Edit* (in place, with **Save** and *Cancel*) and *Delete*. Others' comments, and your posted ones, have neither.

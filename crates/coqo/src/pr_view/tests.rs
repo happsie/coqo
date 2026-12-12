@@ -1564,6 +1564,10 @@ fn an_outdated_thread_is_one_line_until_opened() {
         |h: &mut Harness| h.frame(|w, _| w.find(thread_element(T_OUTDATED)).bounds().size.height);
     let folded = height(&mut h);
     assert!(folded < px(64.), "one line, not a card: {folded:?}");
+    // The board's row is about 27 px with a 22 px Show (the small button).
+    let show = h.frame(|w, _| w.find(name("pr-thread-show-3")).bounds().size.height);
+    assert_eq!(show, px(22.), "the fold's Show is the small button");
+    assert!(folded <= px(30.), "a one-line row, ~27 px: {folded:?}");
     h.click(name("pr-thread-show-3"));
     let open = height(&mut h);
     assert!(

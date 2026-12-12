@@ -502,6 +502,8 @@ fn text_values_parse_by_kind() {
     );
     assert_eq!(page::value_text(&json!(["a", "b"])), "a, b");
     assert_eq!(page::choice_label("on-save"), "On save");
+    assert_eq!(page::choice_label("jdtls"), "JDT LS");
+    assert_eq!(page::choice_label("intellij-server"), "IntelliJ server");
 }
 
 /// Offscreen screenshots of the Settings tab, dark and light, into
