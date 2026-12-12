@@ -238,7 +238,35 @@ pub(crate) fn describe(doc: &Document, lines: &LineStarts, node: Node<'_>) -> Id
     let before = text[..range.start].trim_end();
     // Rust's `->` comes before a return type, not a member.
     let rust = doc.language().id() == rust::ID;
-    let qualifier = ["?.", ".", "->", "::"]
+    // TypeScript and JavaScript read the receiver from the tree, so a
+    // comment ending with `.` is not one (#1262).
+    let web = family(doc.language().id()) == "web";
+    let qualifier = if web {
+        crate::web::qualifier(node, text)
+    } else {
+        text_qualifier(before, rust)
+    };
+    let after = text[range.end..].trim_start();
+    let parent_kind = node.parent().map(|p| p.kind()).unwrap_or_default();
+    Identifier {
+        name: text[range.clone()].to_owned(),
+        start: lines.pos(text, range.start),
+        end: lines.pos(text, range.end),
+        range,
+        qualifier,
+        // A JSX element renders its component: a call of it.
+        call: after.starts_with('(')
+            || after.starts_with("::<")
+            || (web && crate::web::is_jsx_tag(node)),
+        type_position: node.kind() == "type_identifier"
+            || before.ends_with("new")
+            || parent_kind.contains("type"),
+    }
+}
+
+/// The identifier before a `.`, `->` or `::` that ends `before`.
+fn text_qualifier(before: &str, rust: bool) -> Option<String> {
+    ["?.", ".", "->", "::"]
         .iter()
         .filter(|sep| !(rust && **sep == "->"))
         .find_map(|sep| before.strip_suffix(sep))
@@ -251,20 +279,7 @@ pub(crate) fn describe(doc: &Document, lines: &LineStarts, node: Node<'_>) -> Id
                 .last()
                 .map_or(rest.len(), |(i, _)| i);
             rest[start..].to_owned()
-        });
-    let after = text[range.end..].trim_start();
-    let parent_kind = node.parent().map(|p| p.kind()).unwrap_or_default();
-    Identifier {
-        name: text[range.clone()].to_owned(),
-        start: lines.pos(text, range.start),
-        end: lines.pos(text, range.end),
-        range,
-        qualifier,
-        call: after.starts_with('(') || after.starts_with("::<"),
-        type_position: node.kind() == "type_identifier"
-            || before.ends_with("new")
-            || parent_kind.contains("type"),
-    }
+        })
 }
 
 /// The identifier at byte `offset` of `doc`.
@@ -627,7 +642,12 @@ fn definition_with(
     }
     // 2. A local.
     let uses = occurrences(doc, &ident.name);
-    if let Some((d, _)) = local_declaration(node, &uses, ident.qualifier.is_some()) {
+    let web = family(language) == "web";
+    if let Some((d, _)) = local_declaration(node, &uses, ident.qualifier.is_some())
+        // A TypeScript or JavaScript definition the index holds (`const f =
+        // () => …`, `const x = require(…)`) is the resolver's (#1262).
+        && !(web && own.iter().any(|s| s.name_range == d.byte_range()))
+    {
         let local = Definition {
             file: key.clone(),
             name: ident.name.clone(),
@@ -649,19 +669,19 @@ fn definition_with(
             external: false,
         };
     }
-    // 3. The scoped resolver, for a language with an adapter (#574).
-    if let Some(adapter) = crate::lang::adapter(language) {
-        let world = World::new(snapshot, overlay, family(language));
-        let built;
-        let cur = match analyzed {
-            Some(f) => f,
-            None => {
-                built = FileSymbols::from_symbols(doc, own);
-                &built
-            }
-        };
-        let view = View::new(&world, key, cur);
-        let resolver = Resolver::new(&view, adapter, doc, own);
+    // 3. The scoped resolver, for a language with an adapter (#574) and
+    // for TypeScript and JavaScript (#1262).
+    let built;
+    let cur = match analyzed {
+        Some(f) => f,
+        None => {
+            built = FileSymbols::from_symbols(doc, own);
+            &built
+        }
+    };
+    let world = World::new(snapshot, overlay, family(language));
+    let view = View::new(&world, key, cur);
+    if let Some(resolver) = AnyResolver::new(&view, doc, own) {
         match resolver.definition(node) {
             // Several found by name alone: the ranking below orders them.
             Found::Some(syms, _, false) if syms.len() > 1 => {}
@@ -694,6 +714,8 @@ fn definition_with(
     // lines.
     let imports = if language == rust::ID {
         rust::use_lines(doc.tree().root_node(), text)
+    } else if web {
+        Vec::new()
     } else {
         import_lines(text)
     };
@@ -723,6 +745,11 @@ fn definition_with(
         _ if rust.is_some() => None,
         Some("this" | "self" | "Self" | "$this" | "super") => enclosing_type.clone(),
         q => q.map(str::to_owned),
+    };
+    let web_bindings = if web {
+        crate::web::bindings(cur)
+    } else {
+        Vec::new()
     };
     let fam = family(language);
     let mut candidates: Vec<(i32, Definition)> = Vec::new();
@@ -811,7 +838,25 @@ fn definition_with(
             "mod" if rust.is_some() => stem(file.path.rsplit_once('/').map_or("", |(d, _)| d)),
             s => s,
         };
-        let confidence = if imports
+        // TypeScript and JavaScript: an import whose specifier names the
+        // file, by its path or a whole path segment (#1262).
+        let web_import = web_bindings
+            .iter()
+            .filter(|b| !b.spec.is_empty() && crate::web::names_path(b.spec, &key.path, &file.path))
+            .map(|b| b.from == owner || b.name == owner)
+            .reduce(|a, b| a || b);
+        if web_import == Some(true) {
+            imported_file.push(candidates.len());
+        }
+        let confidence = if web_import.is_some() {
+            Confidence::Imported
+        } else if web {
+            if package_dir(&file.path) == package_dir(&key.path) {
+                Confidence::SamePackage
+            } else {
+                Confidence::NameMatch
+            }
+        } else if imports
             .iter()
             .any(|l| mentions(l, owner) || mentions(l, file_stem))
         {
@@ -960,11 +1005,52 @@ fn declared_target(
     Some((key.clone(), at))
 }
 
-/// What the references of a JVM definition compare each name with: the
-/// definitions it may be, and the resolver (#574).
+/// The resolver of a language that has one: the scoped JVM resolver
+/// (#574), or the web family's (#1262).
+pub(crate) enum AnyResolver<'r, 'w, 'a> {
+    Jvm(Resolver<'r, 'w, 'a>),
+    Web(crate::web::Web<'r, 'w, 'a>),
+}
+
+impl<'r, 'w, 'a> AnyResolver<'r, 'w, 'a> {
+    /// The resolver for `doc`'s language, if it has one.
+    pub(crate) fn new(
+        view: &'r View<'w, 'a>,
+        doc: &'r Document,
+        own: &'r [coqo_syntax::Symbol],
+    ) -> Option<Self> {
+        let language = doc.language().id();
+        if family(language) == "web" {
+            return Some(Self::Web(crate::web::Web::new(view, doc, own)));
+        }
+        crate::lang::adapter(language).map(|a| Self::Jvm(Resolver::new(view, a, doc, own)))
+    }
+
+    /// The definition of identifier `node` (not a declaration, not a local).
+    pub(crate) fn definition(&self, node: Node<'_>) -> Found {
+        match self {
+            Self::Jvm(r) => r.definition(node),
+            Self::Web(r) => r.definition(node),
+        }
+    }
+}
+
+/// Whether `language` has a resolver ([`AnyResolver`]).
+fn resolvable(language: &str) -> bool {
+    family(language) == "web" || crate::lang::adapter(language).is_some()
+}
+
+/// What the references of a definition the resolver knows compare each
+/// name with: the definitions it may be, and the resolver (#574, #1262).
 struct Judge<'w, 'a> {
     world: &'w World<'a>,
     targets: HashSet<Target>,
+    /// TypeScript and JavaScript: the targets are all top-level
+    /// definitions (`Some(true)`, reached only by a name on its own or
+    /// through a namespace) or all members (`Some(false)`, only after a
+    /// receiver). A site of the other shape the resolver can't place is
+    /// not one of them (#1262).
+    web_top_level: Option<bool>,
 }
 
 impl Judge<'_, '_> {
@@ -974,15 +1060,18 @@ impl Judge<'_, '_> {
     /// local, another definition, a library) are left out.
     fn refs_in(&self, doc: &Document, key: &FileKey, name: &str) -> Vec<Reference> {
         // Each file in its own language's terms (Java and Kotlin together).
-        let Some(adapter) = crate::lang::adapter(doc.language().id()) else {
+        if !resolvable(doc.language().id()) {
             return refs_in(doc, key, name, None, RefConfidence::Name);
-        };
+        }
+        let web = family(doc.language().id()) == "web";
         let text = doc.text();
         let lines = LineStarts::new(text);
         let own = doc.symbols();
         let cur = FileSymbols::from_symbols(doc, &own);
         let view = View::new(self.world, key, &cur);
-        let resolver = Resolver::new(&view, adapter, doc, &own);
+        let Some(resolver) = AnyResolver::new(&view, doc, &own) else {
+            return refs_in(doc, key, name, None, RefConfidence::Name);
+        };
         let uses = occurrences(doc, name);
         let mut out = Vec::new();
         for &n in &uses {
@@ -998,6 +1087,19 @@ impl Judge<'_, '_> {
                     .is_some_and(|(d, _)| !own.iter().any(|s| s.name_range == d.byte_range()))
             {
                 continue;
+            } else if web && crate::web::is_declaration_name(n) {
+                // An overload signature, an object literal's key: a
+                // declaration, not a use.
+                let start = lines.pos(text, n.start_byte());
+                out.push(Reference {
+                    file: key.clone(),
+                    end: lines.pos(text, n.end_byte()),
+                    preview: preview(text, &lines, start.line as usize),
+                    definition: true,
+                    confidence: RefConfidence::Name,
+                    start,
+                });
+                continue;
             } else {
                 match resolver.definition(n) {
                     Found::Some(syms, _, certain) => {
@@ -1011,6 +1113,15 @@ impl Judge<'_, '_> {
                         }
                     }
                     Found::External => continue,
+                    // A member call can't be a top-level function, nor a
+                    // plain call a member (TypeScript, JavaScript).
+                    Found::Unknown
+                        if web
+                            && self.web_top_level
+                                == Some(crate::web::qualifier(n, text).is_some()) =>
+                    {
+                        continue;
+                    }
                     Found::Unknown => RefConfidence::Name,
                 }
             };
@@ -1118,28 +1229,59 @@ pub fn references_at(
     }
     let language = doc.language().id();
     let fam = family(language);
-    let world = match (index, crate::lang::adapter(language)) {
-        (Some(ix), Some(adapter)) => Some((
-            World::new(ix.snapshot, ix.overlay, fam).with_names(),
-            adapter,
-        )),
+    let world = match index {
+        Some(ix) if resolvable(language) => {
+            Some(World::new(ix.snapshot, ix.overlay, fam).with_names())
+        }
         _ => None,
     };
-    let judge = world.as_ref().and_then(|(world, adapter)| {
+    // Other names a TypeScript or JavaScript definition is exported as
+    // (`export { let_builder as let }`): its uses go by those too.
+    let mut aliases: Vec<String> = Vec::new();
+    let judge = world.as_ref().and_then(|world| {
         let own = doc.symbols();
         let cur = FileSymbols::from_symbols(doc, &own);
+        let view = View::new(world, key, &cur);
         let targets: HashSet<Target> = if own.iter().any(|s| s.name_range == ident.range) {
             declared_target(key, &cur, &lines, doc.text(), &ident.range)
                 .into_iter()
                 .collect()
         } else {
-            let view = View::new(world, key, &cur);
-            match Resolver::new(&view, *adapter, doc, &own).definition(node) {
-                Found::Some(syms, _, true) => syms.iter().map(|s| target_of(&view, *s)).collect(),
+            match AnyResolver::new(&view, doc, &own).map(|r| r.definition(node)) {
+                Some(Found::Some(syms, _, true)) => {
+                    syms.iter().map(|s| target_of(&view, *s)).collect()
+                }
                 _ => HashSet::new(),
             }
         };
-        (!targets.is_empty()).then_some(Judge { world, targets })
+        if fam == "web" {
+            for (file, at) in &targets {
+                for a in crate::web::aliases(&view, file, *at) {
+                    if a != ident.name && !aliases.contains(&a) {
+                        aliases.push(a);
+                    }
+                }
+            }
+        }
+        let web_top_level = if fam == "web" {
+            let tops: Vec<bool> = targets
+                .iter()
+                .filter_map(|(file, at)| {
+                    let f = view.file_id(file)?;
+                    let s = view.symbols(f).iter().find(|r| r.start() == *at)?;
+                    Some(s.container().next().is_none())
+                })
+                .collect();
+            let first = tops.first().copied();
+            first.filter(|t| tops.iter().all(|x| x == t))
+        } else {
+            None
+        };
+        (!targets.is_empty()).then_some(Judge {
+            world,
+            targets,
+            web_top_level,
+        })
     });
     let also = if language == rust::ID {
         own.iter()
@@ -1158,6 +1300,27 @@ pub fn references_at(
         also.as_deref(),
         limits,
     );
+    for alias in &aliases {
+        let more = search_named(
+            alias,
+            Some(fam),
+            files,
+            Some((key, doc)),
+            read,
+            judge.as_ref(),
+            None,
+            limits,
+        );
+        out.files_searched += more.files_searched;
+        out.truncated |= more.truncated;
+        out.references.extend(more.references);
+    }
+    if !aliases.is_empty() {
+        out.references
+            .sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.start.cmp(&b.start)));
+        out.references
+            .dedup_by(|a, b| a.file == b.file && a.start == b.start);
+    }
     out.identifier = Some(ident);
     out
 }
@@ -1199,7 +1362,9 @@ fn search_named(
     also: Option<&str>,
     limits: RefLimits,
 ) -> ReferencesOutcome {
-    if name.is_empty() || !name.chars().all(is_ident_char) {
+    // A JavaScript `#private` name keeps its `#`.
+    let bare = name.strip_prefix('#').unwrap_or(name);
+    if bare.is_empty() || !bare.chars().all(is_ident_char) {
         return ReferencesOutcome::default();
     }
     let candidates: Vec<&(FileKey, &'static str)> = files

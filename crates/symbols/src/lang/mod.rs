@@ -30,7 +30,7 @@ use crate::file::Arity;
 
 /// Bumped whenever what an adapter stores changes, so saved indexes are
 /// rebuilt ([`crate::persist::queries_hash`]).
-pub(crate) const ADAPTERS_VERSION: u32 = 2;
+pub(crate) const ADAPTERS_VERSION: u32 = 3;
 
 /// A file's package and imports.
 #[derive(Debug, Default)]

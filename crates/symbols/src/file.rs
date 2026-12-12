@@ -398,6 +398,11 @@ impl FileSymbols {
                 out.import(&i.path, i.alias.as_deref(), i.wildcard, i.is_static);
             }
         }
+        // TypeScript and JavaScript: import, `require` and export bindings.
+        let web = family(doc.language().id()) == "web";
+        if web {
+            crate::web::facts(root, text, &mut out);
+        }
         for s in symbols.iter().take(MAX_SYMBOLS_PER_FILE) {
             let start = lines.pos(text, s.name_range.start);
             let end = lines.pos(text, s.name_range.end);
@@ -414,6 +419,12 @@ impl FileSymbols {
             {
                 let (detail, arity) = a.detail(def, s.kind, text);
                 out.detail(&detail, arity);
+            }
+            if web
+                && s.kind == SymbolKind::Class
+                && let Some(def) = crate::lang::definition_node(root, s)
+            {
+                out.detail(&crate::web::extends(def, text), None);
             }
         }
         out.finish()
@@ -447,6 +458,13 @@ impl FileSymbols {
     /// Whether it holds none.
     pub fn is_empty(&self) -> bool {
         self.records.is_empty()
+    }
+
+    /// Whether it holds no symbols and no imports: nothing a search or a
+    /// lookup reads. A barrel file (`export * from './cart'`) has no
+    /// symbols, but a lookup goes through its exports.
+    pub fn is_blank(&self) -> bool {
+        self.records.is_empty() && self.imports.is_empty()
     }
 
     /// Its symbols, in document order.
@@ -560,6 +578,14 @@ impl FileSymbolsBuilder {
             flags: if wildcard { IMPORT_WILDCARD } else { 0 }
                 | if is_static { IMPORT_STATIC } else { 0 },
         });
+    }
+
+    /// Add an import with raw flags (a language's own, such as the web
+    /// family's export and `require` bindings: [`crate::web`]).
+    pub(crate) fn import_flags(&mut self, path: &str, alias: &str, flags: u8) {
+        let path = self.put(path);
+        let alias = self.put(alias);
+        self.imports.push(ImportRecord { path, alias, flags });
     }
 
     /// Set the last symbol's detail ([`SymbolRef::detail`]) and arity.
