@@ -2,8 +2,8 @@
 
 //! The Themes page of the Settings tab (#811, `docs/design/themes.md`).
 //!
-//! One `panel` card: the title (what a theme is, in its tooltip), then one
-//! line per choice (System, zen dark, zen light, the user's themes by name).
+//! One `panel` card: the title and a line on what a theme is, then a row
+//! per choice (System, zen dark, zen light, the user's themes by name).
 //! Picking a row applies it at once and saves `appearance.theme`. A user's
 //! theme has **Delete** (a second click confirms). Under the rows, **New
 //! theme** copies the theme in use into a new file and makes it the theme
@@ -461,28 +461,40 @@ impl ThemesPage {
             .test_support()
             .flex()
             .items_center()
-            .gap(px(8.))
-            .min_h(m.row_height + px(2.))
-            .px(m.row_pad_x)
-            .py(px(2.))
-            .rounded(px(7.))
-            .text_size(m.text_sm)
+            .gap(px(10.))
+            .min_h(px(40.))
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(10.))
             .cursor_pointer()
             .when(chosen, |d| d.bg(p.surface_selected.hsla()))
             .when(!chosen, |d| d.hover(|s| s.bg(p.surface.hsla())))
             .child(preview)
-            // One line: the name, with what kind of theme it is in its tooltip.
             .child(
                 div()
-                    .id(SharedString::from(format!("theme-name-{id}")))
-                    .test_support()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_color(p.text.hsla())
-                    .when(chosen, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .tooltip(move |_, cx| tooltip(detail.clone(), cx))
-                    .child(name),
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("theme-name-{id}")))
+                            .test_support()
+                            .truncate()
+                            .text_color(p.text.hsla())
+                            .when(chosen, |d| d.font_weight(FontWeight::SEMIBOLD))
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("theme-detail-{id}")))
+                            .test_support()
+                            .truncate()
+                            .text_size(m.text_xs)
+                            .text_color(p.text_subtle.hsla())
+                            .child(detail),
+                    ),
             )
             .children(issues)
             .children(update)
@@ -693,23 +705,31 @@ impl Render for ThemesPage {
             .test_support()
             .size_full()
             .px(px(16.))
-            .py(px(12.))
-            .gap(px(8.))
+            .py(px(14.))
+            .gap(px(10.))
+            .text_size(m.text_md)
             .overflow_y_scroll()
             .child(
                 div()
-                    .id("themes-title")
-                    .test_support()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text.hsla())
-                    .tooltip(|_, cx| {
-                        tooltip(
-                            "A theme is one file. Make your own, or share one on GitHub.",
-                            cx,
-                        )
-                    })
-                    .child("Themes"),
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .id("themes-title")
+                            .test_support()
+                            .text_size(cx.tokens().metrics.text_title)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text.hsla())
+                            .child("Themes"),
+                    )
+                    .child(
+                        div()
+                            .id("themes-intro")
+                            .test_support()
+                            .text_color(p.text_muted.hsla())
+                            .child("A theme is one file. Make your own, or share one on GitHub."),
+                    ),
             )
             .when(!notes.is_empty(), |d| {
                 d.child(
@@ -730,7 +750,7 @@ impl Render for ThemesPage {
                         .children(notes.into_iter().map(|n| div().child(n))),
                 )
             })
-            .child(div().flex().flex_col().gap(px(1.)).children(rows))
+            .child(div().flex().flex_col().gap(px(2.)).children(rows))
             .children(form)
             .child(
                 div()

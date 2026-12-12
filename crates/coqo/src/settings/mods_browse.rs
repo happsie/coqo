@@ -270,9 +270,8 @@ impl ModsPage {
                 .test_support()
                 .flex_none()
                 .px(px(6.))
-                .py(px(1.))
                 .rounded(px(6.))
-                .text_size(t.metrics.text_label)
+                .map(|d| chip_size(d, cx))
                 .font_weight(FontWeight::SEMIBOLD)
                 .bg(p.surface.mix(tone, 0.16).hsla())
                 .text_color(tone.hsla())
@@ -299,11 +298,10 @@ impl ModsPage {
             .flex()
             .items_center()
             .gap(px(8.))
-            .min_h(t.metrics.row_height)
-            .px(t.metrics.row_pad_x)
-            .py(px(2.))
-            .border_b_1()
-            .border_color(p.border.hsla())
+            .px(px(12.))
+            .py(px(6.))
+            .rounded(t.metrics.radius_control)
+            .bg(p.surface.hsla())
             .text_size(t.metrics.text_sm)
             .tooltip(move |_, cx| tooltip(tip.clone(), cx))
             .child(
@@ -358,12 +356,12 @@ impl ModsPage {
                 },
             )
             .child(
-                small_button(id("open"), "Open on GitHub", false, cx)
+                button(id("open"), "Open on GitHub", false, cx)
                     .on_click(move |_, _, cx| cx.open_url(&open_url)),
             )
             .when(hit.installed.is_none(), |d| {
                 d.child(
-                    small_button(id("install"), "Install…", true, cx).on_click(cx.listener(
+                    button(id("install"), "Install…", true, cx).on_click(cx.listener(
                         move |this, _, window, cx| this.install_result(&install_name, window, cx),
                     )),
                 )

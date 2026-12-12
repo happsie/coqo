@@ -60,46 +60,6 @@ fn consent(coqo: &[&str]) -> ModConsent {
 }
 
 #[test]
-fn the_permissions_chip_counts_and_its_tooltip_lists_every_permission_grouped() {
-    let list = chips(&consent(&[
-        "git.read",
-        "alerts.raise",
-        "workspace.read",
-        "edits.propose",
-    ]));
-    assert_eq!(permissions_label(&list), "7 permissions");
-    assert_eq!(permissions_label(&list[..1]), "1 permission");
-    let tip = permissions_tip(&list);
-    let at = |needle: &str| {
-        tip.find(needle)
-            .unwrap_or_else(|| panic!("{needle} in {tip}"))
-    };
-    assert!(at("Can change") < at("Can read") && at("Can read") < at("Declared by the mod"));
-    for c in &list {
-        assert!(
-            tip.contains(&c.label) && tip.contains(&c.tip),
-            "{}",
-            c.label
-        );
-    }
-}
-
-#[test]
-fn the_names_tooltip_holds_the_description_and_the_source() {
-    let mut m = git_mod(Some(found(Some(12))));
-    m.description = Some("Deploys beside the code.".into());
-    let tip = name_tip(&m);
-    assert!(tip.starts_with("Deploys beside the code.\n"), "{tip}");
-    assert!(tip.contains("12 commits behind main"), "{tip}");
-    m.description = None;
-    assert!(!name_tip(&m).contains("Deploys beside"));
-    let mut up = found(None);
-    up.problem = Some("no network".into());
-    m.upstream = Some(up);
-    assert!(name_tip(&m).contains("Couldn't check upstream: no network"));
-}
-
-#[test]
 fn chips_list_what_it_can_change_first_then_what_it_reads_then_what_it_says() {
     let chips = chips(&consent(&[
         "git.read",
@@ -451,15 +411,18 @@ fn a_local_folder_is_added_through_the_consent_dialog() {
         assert_eq!(consent.consent_sha256, sha);
     });
     // The card.
-    for id in ["card", "badge", "switch", "chips", "more"] {
+    for id in [
+        "card",
+        "badge",
+        "switch",
+        "description",
+        "source",
+        "chips",
+        "more",
+    ] {
         assert!(ui.shows(&format!("mod-{id}-me.scratchpad")), "{id}");
     }
-    // One chip with the count, in sand: it can change files.
-    let installed = ui.mods();
-    let chips = chips(installed[0].consent.as_ref().unwrap());
-    assert!(!chips.is_empty());
-    assert!(permissions_tip(&chips).contains("Can change"));
-    assert!(!ui.shows("mod-chip-me.scratchpad-workspace.write"));
+    assert!(ui.shows("mod-chip-me.scratchpad-workspace.write"));
     assert!(!ui.shows("mod-review-me.scratchpad"));
 }
 
@@ -510,7 +473,7 @@ fn a_git_repository_is_checked_and_installed_at_its_commit() {
         assert_eq!(consent.consent_sha256, sha);
         assert_ne!(mods[0].state, ModState::Off);
     });
-    assert!(ui.shows("mod-name-me.scratchpad"));
+    assert!(ui.shows("mod-source-me.scratchpad"));
 }
 
 #[test]
@@ -1286,7 +1249,7 @@ fn review_changes_opens_the_hosts_compare_page() {
     let up = found(Some(12));
     let url = up.compare_url.clone().unwrap();
     show(&mut cx, &page, vec![git_mod(Some(up))]);
-    assert!(shows(&mut cx, window, "mod-name-acme.deploys"));
+    assert!(shows(&mut cx, window, "mod-source-acme.deploys"));
     assert!(shows(&mut cx, window, "mod-changes-acme.deploys"));
     assert!(!shows(&mut cx, window, "mod-range-acme.deploys"));
     assert_eq!(cx.opened_url(), None);
@@ -1316,7 +1279,7 @@ fn up_to_date_and_unchecked_mods_have_nothing_to_review() {
     let mut same = found(Some(0));
     (same.compare_url, same.range) = (None, None);
     show(&mut cx, &page, vec![git_mod(Some(same))]);
-    assert!(shows(&mut cx, window, "mod-name-acme.deploys"));
+    assert!(shows(&mut cx, window, "mod-source-acme.deploys"));
     assert!(!shows(&mut cx, window, "mod-changes-acme.deploys"));
     assert!(!shows(&mut cx, window, "mod-range-acme.deploys"));
     show(&mut cx, &page, vec![git_mod(None)]);

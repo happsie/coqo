@@ -28,12 +28,11 @@ use coqo_ui::{
     },
     input::{PromptInput, PromptInputEvent},
     theme::Theme,
-    widgets::{TestSupportExt as _, field_frame, section_label, tooltip},
+    widgets::{TestSupportExt as _, field_frame, section_label, segment, segmented, tooltip},
 };
 
 use super::file::{self, EDITOR_SYNTAX, GROUPS};
 use super::{Entry, Themes};
-use crate::settings::page::{segment, segmented};
 
 /// WCAG AA for text.
 const AA: f64 = 4.5;
@@ -516,14 +515,14 @@ impl Render for ThemeEditor {
                 );
         };
         let light = entry.theme.appearance == Appearance::Light;
-        let base = segmented(cx)
+        let base = segmented(p.ground, cx)
             .child(
-                segment("theme-base-dark".into(), "Dark".into(), !light, cx)
+                segment("theme-base-dark", "Dark", !light, cx)
                     .test_support()
                     .on_click(cx.listener(|this, _, _, cx| this.set_base(Appearance::Dark, cx))),
             )
             .child(
-                segment("theme-base-light".into(), "Light".into(), light, cx)
+                segment("theme-base-light", "Light", light, cx)
                     .test_support()
                     .on_click(cx.listener(|this, _, _, cx| this.set_base(Appearance::Light, cx))),
             );

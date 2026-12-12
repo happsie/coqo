@@ -121,12 +121,10 @@ fn a_host_is_added_signed_in_with_a_pasted_token_and_signed_out() {
     assert_eq!(github.origin, None);
     assert_eq!(github.gh, GhState::Missing);
     assert!(ui.shows("ch-user-github.com"));
-    // Where the token comes from is the host's tooltip, not a second line.
+    // The page says what it is for, and where the token comes from is on
+    // the card, under the host.
+    assert!(ui.shows("ch-intro"));
     assert!(ui.shows("ch-source-github.com"));
-    assert_eq!(
-        super::source_text(&github),
-        "No token · gh is not installed"
-    );
     assert!(ui.shows("ch-paste-github.com"));
     assert!(!ui.shows("ch-sign-in-github.com"));
     assert!(!ui.shows("ch-use-gh-github.com"));
@@ -173,19 +171,12 @@ fn a_host_is_added_signed_in_with_a_pasted_token_and_signed_out() {
     assert_eq!(status.missing_scopes, ["read:org"]);
     assert!(ui.shows(&format!("ch-scopes-{host}")));
 
-    // With a problem the main button is Paste token; Sign out and Remove are
-    // in the `⋯` menu.
-    assert!(ui.shows(&format!("ch-paste-{host}")));
-    assert!(!ui.shows(&format!("ch-sign-out-{host}")), "menu is closed");
-    assert_eq!(super::main_action(&status), Some("paste"));
-    assert_eq!(
-        super::host_actions(&status),
-        ["paste", "sign-out", "remove"]
-    );
+    // Every action is a button on the card, none behind a menu.
+    for action in ["paste", "sign-out", "remove"] {
+        assert!(ui.shows(&format!("ch-{action}-{host}")), "{action}");
+    }
 
     // Sign out: Coqo's token is gone.
-    ui.click(&format!("ch-more-{host}"));
-    ui.wait_for("the menu", |ui| ui.shows(&format!("ch-sign-out-{host}")));
     ui.click(&format!("ch-sign-out-{host}"));
     ui.wait_for("signed out", |ui| {
         ui.host(&host).is_some_and(|h| h.origin.is_none())
@@ -193,8 +184,6 @@ fn a_host_is_added_signed_in_with_a_pasted_token_and_signed_out() {
     assert!(!ui.shows(&format!("ch-sign-out-{host}")));
 
     // And the host can go.
-    ui.click(&format!("ch-more-{host}"));
-    ui.wait_for("the menu", |ui| ui.shows(&format!("ch-remove-{host}")));
     ui.click(&format!("ch-remove-{host}"));
     ui.wait_for("the host removed", |ui| ui.host(&host).is_none());
 }
@@ -218,26 +207,6 @@ fn status(origin: Option<TokenOrigin>, user: Option<&str>, device_flow: bool) ->
         sign_in: None,
         sign_in_error: None,
     }
-}
-
-#[test]
-fn the_main_action_is_what_the_hosts_state_calls_for() {
-    // Signed out: the best way in.
-    assert_eq!(
-        super::main_action(&status(None, None, true)),
-        Some("sign-in")
-    );
-    assert_eq!(
-        super::main_action(&status(None, None, false)),
-        Some("use-gh")
-    );
-    // Signed in and healthy: no button, only the menu.
-    let ok = status(Some(TokenOrigin::Keychain), Some("ana"), true);
-    assert_eq!(super::main_action(&ok), None);
-    // A token that lacks a scope: paste a new one.
-    let mut scopes = ok.clone();
-    scopes.missing_scopes = vec!["read:org".into()];
-    assert_eq!(super::main_action(&scopes), Some("paste"));
 }
 
 /// The hosts offscreen, dark and light (`#[ignore]`: needs a GPU).
@@ -276,7 +245,6 @@ fn code_hosts_screenshots() {
             cx.new(|cx| {
                 let mut page = CodeHostsPage::new(window, cx);
                 page.list.value = Some(shot);
-                page.more = Some("github/ghe.other.example".into());
                 page
             })
         })
