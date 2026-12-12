@@ -10,7 +10,7 @@ use gpui_kit::{
     linear_color_stop, linear_gradient, point, px, svg,
 };
 
-use crate::theme::{ActiveTokens as _, Appearance, Rgb};
+use crate::theme::{ActiveTokens as _, Appearance, Metrics, Rgb};
 
 /// Icons from the bundled Lucide set. Add variants as views need them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -660,17 +660,25 @@ pub fn tab_frame(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful
     base.id(id)
 }
 
-/// A key cap such as `Ctrl K`.
+/// A key cap such as `Ctrl K`: 18 px high, 10.5 px mono text on a tight
+/// line, 5 px sideways, radius 5, so it fits inside any control of at least
+/// 22 px.
 pub fn kbd(keys: impl Into<SharedString>, cx: &App) -> Div {
     let t = cx.tokens();
+    let m = &t.metrics;
     div()
-        .px(px(6.))
-        .py(px(2.))
-        .rounded(px(6.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(m.kbd_height)
+        .px(px(5.))
+        .rounded(px(5.))
         .bg(t.palette.surface_strong.hsla())
         .text_color(t.palette.text_subtle.hsla())
-        .font_family(t.metrics.font_mono.clone())
-        .text_size(t.metrics.text_label)
+        .font_family(m.font_mono.clone())
+        .text_size(m.text_kbd)
+        .line_height(Metrics::tight_line(m.text_kbd))
+        .whitespace_nowrap()
         .child(keys.into())
 }
 
@@ -692,8 +700,9 @@ pub fn status_dot(color: Rgb, halo: bool) -> Div {
         })
 }
 
-/// A section caption (`Chats`, `Plan`, …): 11.5 px in `text_subtle`, in
-/// the case it is given (sentence case), never upper-cased.
+/// A section caption (`Chats`, `Plan`, …): 11.5 px in `text_subtle` on a
+/// tight line (21 px with its padding), in the case it is given (sentence
+/// case), never upper-cased.
 pub fn section_label(text: impl Into<SharedString>, cx: &App) -> Div {
     let t = cx.tokens();
     let text: SharedString = text.into();
@@ -701,6 +710,8 @@ pub fn section_label(text: impl Into<SharedString>, cx: &App) -> Div {
         .px_2()
         .py(px(3.))
         .text_size(t.metrics.text_label)
+        .line_height(Metrics::tight_line(t.metrics.text_label))
+        .whitespace_nowrap()
         .font_weight(gpui_kit::FontWeight::MEDIUM)
         .text_color(t.palette.text_subtle.hsla())
         .child(text)
@@ -727,26 +738,60 @@ pub enum ButtonKind {
     Ghost,
 }
 
+/// How big a button or an icon button is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonSize {
+    /// A standing button: `control_height` (30 px), 12 px sideways, radius
+    /// 9, 12.5 px text. An icon button is `icon_button` (30 px).
+    Normal,
+    /// A compact control in a view's header row or the composer:
+    /// `control_height_compact` (24 px), 10 px sideways, radius 8, 12 px
+    /// text. An icon button is 24 px.
+    Compact,
+    /// A small button inside a row: `control_height_sm` (22 px), 8 px
+    /// sideways, radius 7, 12 px text. An icon button is `icon_button_sm`
+    /// (22 px).
+    Small,
+}
+
+impl ButtonSize {
+    fn small(small: bool) -> Self {
+        if small {
+            ButtonSize::Small
+        } else {
+            ButtonSize::Normal
+        }
+    }
+}
+
 /// A button's frame without an id or content, for buttons with their own
-/// content (an icon beside the label): 28 px high (22 px when `small`),
-/// 12 px (8 px) sideways, radius 9, 12.5 px (12 px) text.
+/// content (an icon beside the label): 30 px high (22 px when `small`),
+/// 12 px (8 px) sideways, radius 9, 12.5 px (12 px) text. See
+/// [`button_frame_sized`] for the compact size.
 pub fn button_frame(kind: ButtonKind, small: bool, cx: &App) -> Div {
+    button_frame_sized(kind, ButtonSize::small(small), cx)
+}
+
+/// A button's frame at `size` (see [`ButtonSize`]). It never shrinks or
+/// wraps its label; a key cap or a chip fits inside it.
+pub fn button_frame_sized(kind: ButtonKind, size: ButtonSize, cx: &App) -> Div {
     let t = cx.tokens();
     let (m, p) = (&t.metrics, &t.palette);
+    let (h, pad, radius, text) = match size {
+        ButtonSize::Normal => (m.control_height, px(12.), m.radius_control, m.text_sm),
+        ButtonSize::Compact => (m.control_height_compact, px(10.), px(8.), px(12.)),
+        ButtonSize::Small => (m.control_height_sm, px(8.), px(7.), px(12.)),
+    };
     let base = div()
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
         .gap(px(6.))
-        .h(if small {
-            m.control_height_sm
-        } else {
-            m.control_height
-        })
-        .px(if small { px(8.) } else { px(12.) })
-        .rounded(if small { px(7.) } else { m.radius_control })
-        .text_size(if small { px(12.) } else { m.text_sm })
+        .h(h)
+        .px(pad)
+        .rounded(radius)
+        .text_size(text)
         .whitespace_nowrap()
         .cursor_pointer();
     match kind {
@@ -811,31 +856,51 @@ pub fn small_button(
     button_frame(kind, true, cx).id(id).child(label.into())
 }
 
-/// An icon button: a 26 px square (22 px inside a row when `small`) with a
+/// A compact button for a view's header row or the composer: 24 px high.
+pub fn compact_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    kind: ButtonKind,
+    cx: &App,
+) -> Stateful<Div> {
+    button_frame_sized(kind, ButtonSize::Compact, cx)
+        .id(id)
+        .child(label.into())
+}
+
+/// An icon button: a 30 px square (22 px inside a row when `small`) with a
 /// 14 px (13 px) icon in `text_muted`, flat until hovered.
 pub fn icon_button(id: impl Into<ElementId>, glyph: Icon, small: bool, cx: &App) -> Stateful<Div> {
+    icon_button_sized(id, glyph, ButtonSize::small(small), cx)
+}
+
+/// An icon button at `size`: 30, 24 or 22 px square (see [`ButtonSize`]),
+/// with a 14 px icon (13 px at the two smaller sizes).
+pub fn icon_button_sized(
+    id: impl Into<ElementId>,
+    glyph: Icon,
+    size: ButtonSize,
+    cx: &App,
+) -> Stateful<Div> {
     let t = cx.tokens();
     let (m, p) = (&t.metrics, &t.palette);
     let hover = p.surface_strong.hsla();
+    let (side, radius, glyph_size) = match size {
+        ButtonSize::Normal => (m.icon_button, px(8.), px(14.)),
+        ButtonSize::Compact => (m.control_height_compact, px(7.), px(13.)),
+        ButtonSize::Small => (m.icon_button_sm, px(6.), px(13.)),
+    };
     div()
         .id(id)
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
-        .size(if small {
-            m.icon_button_sm
-        } else {
-            m.icon_button
-        })
-        .rounded(if small { px(6.) } else { px(7.) })
+        .size(side)
+        .rounded(radius)
         .cursor_pointer()
         .hover(move |d| d.bg(hover))
-        .child(icon(
-            glyph,
-            if small { px(13.) } else { px(14.) },
-            p.text_muted.hsla(),
-        ))
+        .child(icon(glyph, glyph_size, p.text_muted.hsla()))
 }
 
 /// A switch: a 30 × 18 track, the knob right and sage when on. The clickable
@@ -879,7 +944,7 @@ pub fn switch(id: impl Into<ElementId>, on: bool, cx: &App) -> Stateful<Div> {
 }
 
 /// A segmented choice's track on `fill`: 2 px padding round its
-/// [`segment`]s, which stay on one line.
+/// [`segment`]s (28 px in all), which stay on one line.
 pub fn segmented(fill: Rgb, cx: &App) -> Div {
     let _ = cx;
     div()
@@ -892,8 +957,8 @@ pub fn segmented(fill: Rgb, cx: &App) -> Div {
         .bg(fill.hsla())
 }
 
-/// One segment of a [`segmented`] choice: 22 px high, 12 px text; the
-/// selected one is raised.
+/// One segment of a [`segmented`] choice: 24 px high (the compact control
+/// height), 12 px text; the selected one is raised.
 pub fn segment(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -906,7 +971,7 @@ pub fn segment(
         .flex()
         .flex_none()
         .items_center()
-        .h(t.metrics.control_height_sm)
+        .h(t.metrics.control_height_compact)
         .px(px(10.))
         .rounded(px(7.))
         .text_size(px(12.))
@@ -922,26 +987,117 @@ pub fn segment(
     base.id(id).child(label.into())
 }
 
-/// A chip or badge: 11.5 px text in `color` on a tint of it, 1 px above
-/// and below, fully rounded.
+/// A chip: 11.5 px text on a tight line in `color` on a tint of it, 18 px
+/// high, fully rounded, so it fits inside any control of at least 22 px.
 pub fn chip(label: impl Into<SharedString>, color: Rgb, cx: &App) -> Div {
     let t = cx.tokens();
+    let m = &t.metrics;
     div()
         .flex()
         .flex_none()
         .items_center()
         .gap(px(4.))
+        .h(m.chip_height)
         .px(px(6.))
-        .py(px(1.))
         .rounded_full()
         .bg(color.alpha(0.14))
         .text_color(color.hsla())
-        .text_size(t.metrics.text_label)
+        .text_size(m.text_label)
+        .line_height(Metrics::tight_line(m.text_label))
         .whitespace_nowrap()
         .child(label.into())
 }
 
-/// A single-line field's frame (text or number): 26 px high, radius 8,
+/// A count badge (a rail button's or a pane tab's count): 10 px bold text
+/// on `color`, 16 px high and at least as wide, fully rounded.
+pub fn badge(label: impl Into<SharedString>, color: Rgb, cx: &App) -> Div {
+    let t = cx.tokens();
+    let m = &t.metrics;
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(m.badge_height)
+        .min_w(m.badge_height)
+        .px(px(4.))
+        .rounded_full()
+        .bg(color.hsla())
+        .text_color(t.palette.ground.hsla())
+        .font_weight(gpui_kit::FontWeight::BOLD)
+        .text_size(m.text_badge)
+        .line_height(Metrics::tight_line(m.text_badge))
+        .whitespace_nowrap()
+        .child(label.into())
+}
+
+/// A pill: a compact (24 px) rounded toggle or target picker whose label
+/// ends in an ellipsis when it has no room, with the full label in a
+/// tooltip. It never gets shorter or wraps; it gets narrower down to its
+/// ellipsis, and is at most 240 px wide (narrow it with `.max_w(…)`). The
+/// selected one is raised.
+pub fn pill(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = cx.tokens();
+    let (m, p) = (&t.metrics, &t.palette);
+    let label: SharedString = label.into();
+    let base = div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .h(m.control_height_compact)
+        .min_h(m.control_height_compact)
+        .min_w_0()
+        .max_w(px(240.))
+        .px(px(10.))
+        .rounded(m.radius_field)
+        .text_size(px(12.))
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .cursor_pointer();
+    let base = if selected {
+        raised(base, cx).text_color(p.text.hsla())
+    } else {
+        base.border_1()
+            .border_color(p.border.hsla())
+            .text_color(p.text_muted.hsla())
+    };
+    base.child(truncated_text(label.clone()))
+        .id(id)
+        .tooltip(move |_, cx| tooltip(label.clone(), cx))
+}
+
+/// One line of text that ends in an ellipsis when it has no room.
+fn truncated_text(text: SharedString) -> Div {
+    div()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(text)
+}
+
+/// A label that stays on one line and ends in an ellipsis when it has no
+/// room, with the full text in its tooltip: a row's or a control's main
+/// text. Add `.flex_1()` (or use [`row_label`]) to give it the row's room.
+pub fn truncated_label(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
+    let text: SharedString = text.into();
+    truncated_text(text.clone())
+        .id(id)
+        .tooltip(move |_, cx| tooltip(text.clone(), cx))
+}
+
+/// A row's main text: a [`truncated_label`] that takes the room the row's
+/// other children leave.
+pub fn row_label(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
+    truncated_label(id, text).flex_1()
+}
+
+/// A single-line field's frame (text or number): 28 px high, radius 8,
 /// 8 px sideways, 12.5 px text, the quiet `ground` fill with a hairline. Set the width at the
 /// call site: about 56 px for a number, 160 to 220 px for text.
 pub fn field_frame(cx: &App) -> Div {
@@ -958,27 +1114,42 @@ pub fn field_frame(cx: &App) -> Div {
         .border_color(p.border.hsla())
         .bg(p.ground.hsla())
         .text_size(m.text_sm)
+        .whitespace_nowrap()
         .overflow_hidden()
 }
 
-/// A one-line list row: 28 px high, 8 px sideways, 12.5 px text.
+/// A one-line list row: 28 px high, 8 px sideways, 12.5 px text. It never
+/// shrinks in a scrolling list and never wraps; give its main text a
+/// [`row_label`] so a long one ends in an ellipsis.
 pub fn list_row(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
-    let t = cx.tokens();
-    let m = &t.metrics;
+    let m = &cx.tokens().metrics;
+    row_at(id, m.row_height, m.text_sm, m.row_pad_x)
+}
+
+/// A tall one-line list row (inbox rows, in-code options): 32 px high,
+/// 10 px sideways, 13 px text; otherwise a [`list_row`].
+pub fn list_row_lg(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    let m = &cx.tokens().metrics;
+    row_at(id, m.row_height_lg, m.text_md, px(10.))
+}
+
+fn row_at(id: impl Into<ElementId>, h: Pixels, text: Pixels, pad: Pixels) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
         .flex_none()
         .items_center()
         .gap(px(8.))
-        .h(m.row_height)
-        .px(m.row_pad_x)
-        .text_size(m.text_sm)
+        .h(h)
+        .px(pad)
+        .text_size(text)
+        .whitespace_nowrap()
         .overflow_hidden()
 }
 
 /// A row of a popup menu: 26 px high, inset 4 px from the menu's edge, a
-/// highlight on hover. The caller adds the lead icon, label and colour.
+/// highlight on hover. The caller adds the lead icon, label and colour. It
+/// never shrinks in a scrolling menu and never wraps.
 pub fn menu_item(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
     let t = cx.tokens();
     let (m, p) = (&t.metrics, &t.palette);
@@ -989,7 +1160,7 @@ pub fn menu_item(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
         .flex_none()
         .items_center()
         .gap(px(8.))
-        .h(px(26.))
+        .h(m.menu_row_height)
         .mx(px(4.))
         .px(px(8.))
         .rounded(px(6.))
@@ -1000,6 +1171,8 @@ pub fn menu_item(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
 }
 
 /// A view's header row: 38 px high, 12 px sideways, a hairline under it.
+/// It never shrinks or wraps; its controls are compact (24 px) or normal
+/// (30 px).
 pub fn header_row(cx: &App) -> Div {
     let t = cx.tokens();
     let (m, p) = (&t.metrics, &t.palette);
@@ -1013,6 +1186,7 @@ pub fn header_row(cx: &App) -> Div {
         .border_b_1()
         .border_color(p.border.hsla())
         .text_size(m.text_sm)
+        .whitespace_nowrap()
 }
 
 /// Re-export so views can build elements without naming GPUI's prelude.
