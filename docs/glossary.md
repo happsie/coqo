@@ -154,11 +154,13 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Welcome back.** The summary banner of what happened while the UI was away; part of the *Agents overview*. Code: `crates/coqo/src/agents/away.rs`.
 
-**Workbench.** The main window: rail, sidebar, dock (its top-right tab strip ends with the window's controls), status bar. UI: board 1. Code: `crates/coqo/src/shell.rs`. [design](design/workbench.md).
+**Workbench.** The main window: rail, *worktree strip*, sidebar, dock (its top-right tab strip ends with the window's controls), status bar. UI: board 1. Code: `crates/coqo/src/shell.rs`. [design](design/workbench.md).
 
 **Workspace.** One folder (or several roots) the daemon tracks, with its own files, chats, terminals, git state and saved layout. In a git repository each *worktree* is its own workspace. A window shows one workspace; background ones keep their agents running. Code: `crates/coqod/src/workspace/`, `crates/kernel/src/workspace.rs`. [ADR 0028](adr/0028-worktrees-and-projects.md).
 
-**Worktree.** A git worktree of a repository, and its own workspace. The sidebar's **worktree switcher** moves the window between them and creates or removes them (never with `--force`); a PR can get one on demand. Code: `crates/coqo/src/worktrees.rs`, `crates/git/src/worktree.rs`. [ADR 0028](adr/0028-worktrees-and-projects.md), [design](design/workbench.md).
+**Worktree.** A git worktree of a repository, and its own workspace (with its own tabs and layout). The *worktree strip* shows which one the window shows and switches between those with a workspace; its chevron opens the **worktree switcher**'s list, which moves the window between all of them and creates or removes them (never with `--force`); a PR can get one on demand. Code: `crates/coqo/src/worktrees.rs`, `crates/git/src/worktree.rs`. [ADR 0028](adr/0028-worktrees-and-projects.md), [design](design/workbench.md).
+
+**Worktree strip.** The row on the window's ground over the sidebar and the dock that says which worktree the window shows: the project's name, one pill per worktree that has a workspace (the shown one lit in the rail's sage; each with its branch and its agents' state), the chevron that opens the worktree switcher's list, and a plus for a new worktree. Home, a plain folder or no workspace say so in its place. UI: board Worktree strip (Strip-B2). Code: `crates/coqo/src/worktrees.rs`, `strip_*` widgets in `crates/ui/src/widgets.rs`. [design](design/workbench.md#worktree-strip).
 
 ## Terms whose meaning drifted from the PLAN
 

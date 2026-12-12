@@ -28,11 +28,11 @@ use coqo_protocol::methods::{
     workspace::{WorkspaceId, WorkspaceInfo},
 };
 use coqo_ui::{
-    ActiveTokens as _, Appearance,
+    Appearance,
     dock::store::MemoryLayoutStore,
     gpui::{
-        AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, Keystroke, Point,
-        SharedString, Window, WindowBounds, WindowOptions, px, size,
+        AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, Keystroke, Point, Window,
+        WindowBounds, WindowOptions, px, size,
     },
     test::{TestAppContext, TestWindowExt as _},
 };
@@ -201,6 +201,26 @@ impl Ui {
         })
     }
 
+    /// The strip's items, once each is on screen: branch, and whether it is
+    /// the lit one.
+    fn strip(&mut self) -> Vec<(String, bool)> {
+        let switcher = self.switcher();
+        let items = self.cx.read(|cx| switcher.read(cx).strip_items(cx));
+        for ix in 0..items.len() {
+            if !self.shows(("worktree-item", ix)) {
+                return Vec::new();
+            }
+        }
+        items.into_iter().map(|i| (i.branch, i.shown)).collect()
+    }
+
+    /// Close the list (and its form).
+    fn close_list(&mut self) {
+        let switcher = self.switcher();
+        self.cx
+            .update(|cx| switcher.update(cx, |s, cx| s.close(cx)));
+    }
+
     /// Open the list and wait until it shows `count` worktrees.
     fn open_list(&mut self, count: usize) {
         if !self.cx.read(|cx| self.switcher().read(cx).is_open()) {
@@ -350,7 +370,7 @@ fn two_agents_work_in_two_worktrees_without_interference() {
     let main = ui.current().unwrap();
     assert_eq!(ui.rail_names(), ["shop"]);
     // The header names the project and the worktree's branch.
-    ui.frame(|window, _| assert!(window.find("worktree-header").visible()));
+    ui.frame(|window, _| assert!(window.find("worktree-strip").visible()));
     ui.open_list(1);
     assert_eq!(
         ui.listed(),
@@ -1081,87 +1101,81 @@ fn a_refresh_during_an_add_still_switches_to_the_new_worktree() {
     });
 }
 
-/// #1164, #1223: the switcher shows the project's name and the branch, as
-/// the boards; the folder gives way first, then the branch ends in an
-/// ellipsis inside the button (it never runs past it). In a sidebar too
-/// narrow for both the name drops out and the branch keeps the room. The
-/// tooltip always has them whole.
+/// #1230: the strip's lit item follows the window's worktree however it
+/// switches: from the strip, the list, the palette's "Switch worktree" and
+/// the rail. An item comes when a worktree gets a workspace and goes when
+/// the worktree is removed.
 #[test]
-fn a_narrow_sidebar_gives_the_switchers_room_to_the_branch() {
-    let branch = "feature/loyalty";
-    let provider = ScriptedProvider::new();
-    let mut ui = open_with(&provider, |repo| {
-        repo.git(&["checkout", "-b", branch]);
+fn the_strip_follows_every_way_of_switching() {
+    let mut ui = open(&ScriptedProvider::new());
+    // One worktree: the project's name, its one item, the chevron and the
+    // plus.
+    ui.wait_for("the main worktree's item", |ui| {
+        ui.strip() == [("main".to_owned(), true)]
     });
-    ui.wait_for("the branch", |ui| {
-        ui.head_branch().as_deref() == Some(branch)
+    ui.frame(|window, _| {
+        assert_eq!(window.find("workspace-name").label(), Some("shop"));
+        for id in ["worktree-switcher", "worktree-add"] {
+            assert!(window.find(id).visible(), "{id}");
+        }
     });
-    let project = ui.current().unwrap().project.unwrap().name;
-    let width = |ui: &mut Ui, id: &str| {
-        let id = SharedString::from(id.to_owned());
-        ui.frame(|window, _| window.find(id).bounds().size.width)
-    };
-    // The text's own width, as the button shapes it.
-    let natural = |ui: &mut Ui, text: &str| {
-        let text = text.to_owned();
-        ui.frame(|window, cx| {
-            let size = cx.tokens().metrics.text_md;
-            let run = window.text_style().to_run(text.len());
-            window
-                .text_system()
-                .shape_line(text.into(), size, &[run], None)
-                .width
-        })
-    };
-    // The branch never runs past the button's text (its chevron follows).
-    let inside = |ui: &mut Ui| {
-        ui.frame(|window, _| {
-            let button = window.find("worktree-switcher").bounds();
-            let branch = window.find("worktree-branch").bounds();
-            assert!(
-                branch.right() <= button.right() - px(12.),
-                "{branch:?} {button:?}"
-            );
-        });
-    };
+    // The strip's plus opens the form.
+    ui.click("worktree-add");
+    ui.wait_for("the form", |ui| ui.shows("worktree-new-form"));
+    ui.close_list();
+    // A new worktree gets an item, lit.
+    ui.add_worktree("feature/strip", 1);
+    let (main, feature) = (
+        |shown: bool| ("main".to_owned(), shown),
+        |shown: bool| ("feature/strip".to_owned(), shown),
+    );
+    ui.wait_for("its item, lit", |ui| {
+        ui.strip() == [main(false), feature(true)]
+    });
 
-    // The default sidebar, 250 px: the name and the branch, whole. The
-    // folder is named as the project: beside the name it would say
-    // "shop feature/loyalty shop", so it is in the tooltip only (#1213).
-    assert_eq!(width(&mut ui, "sidebar"), px(250.));
-    assert_eq!(project, "shop");
-    assert!(ui.shows("workspace-name"), "the name, as on the boards");
-    assert!(width(&mut ui, "workspace-name") >= natural(&mut ui, &project) - px(1.));
-    assert!(!ui.shows("worktree-folder"), "the name is not repeated");
-    inside(&mut ui);
+    // From the strip.
+    ui.click(("worktree-item", 0usize));
+    ui.wait_for("main, from the strip", |ui| {
+        ui.strip() == [main(true), feature(false)]
+    });
+    // From the list.
+    ui.open_list(2);
+    let row = ui.row_of("feature-strip");
+    ui.click(("worktree-row", row));
+    ui.wait_for("the feature, from the list", |ui| {
+        ui.strip() == [main(false), feature(true)]
+    });
+    // From the palette's "Switch worktree".
+    ui.frame(|window, cx| window.dispatch_action(Box::new(super::SwitchWorktree), cx));
+    ui.wait_for("the list, from the palette", |ui| {
+        ui.shows("worktree-popover") && ui.listed().len() == 2
+    });
+    let row = ui.row_of("shop");
+    ui.click(("worktree-row", row));
+    ui.wait_for("main, from the palette", |ui| {
+        ui.strip() == [main(true), feature(false)]
+    });
+    // From the rail: away to a folder, and back to the project's latest.
+    ui.click(("worktree-item", 1usize));
+    ui.wait_for("the feature", |ui| {
+        ui.strip() == [main(false), feature(true)]
+    });
+    let other = ui.tmp.path().join("notes");
+    std::fs::create_dir_all(&other).unwrap();
+    let workspaces = ui.cx.read(|cx| ui.shell.read(cx).workspaces().clone());
+    ui.cx
+        .update(|cx| workspaces.update(cx, |w, cx| w.open_path(other.clone(), cx)));
+    ui.wait_for("the folder, in the strip's place", |ui| {
+        ui.shows("folder-header") && !ui.shows("worktree-switcher")
+    });
+    ui.click(("workspace", 0usize));
+    ui.wait_for("the feature again, from the rail", |ui| {
+        ui.strip() == [main(false), feature(true)]
+    });
 
-    // The tooltip has project, branch and folder in full.
-    ui.frame(|window, cx| window.hover("worktree-switcher", cx));
-    ui.cx.executor().advance_clock(Duration::from_secs(1));
-    ui.cx.run_until_parked();
-    let tip = ui.frame(|window, _| window.find("tooltip").label().map(str::to_owned));
-    assert_eq!(
-        tip.as_deref(),
-        Some(format!("{project} · {branch} · shop\nSwitch worktree").as_str())
-    );
-
-    // The narrowest sidebar: the name drops out, the folder gives way
-    // first, and the branch is cut inside the button, not past it.
-    let from = ui.frame(|window, _| window.find("sidebar-handle").bounds().center());
-    ui.frame(|window, cx| window.drag(from, Point::new(from.x - px(200.), from.y), cx));
-    ui.wait_for("the name drops out", |ui| !ui.shows("workspace-name"));
-    assert_eq!(width(&mut ui, "sidebar"), px(180.));
-    let (b, f) = (
-        width(&mut ui, "worktree-branch"),
-        width(&mut ui, "worktree-folder"),
-    );
-    assert!(
-        f < natural(&mut ui, "shop"),
-        "the folder is cut first: {f:?}"
-    );
-    assert!(
-        b < natural(&mut ui, branch),
-        "the branch is cut, with its ellipsis: {b:?}"
-    );
-    inside(&mut ui);
+    // Removed, its item goes (the window shows the main worktree).
+    ui.open_list(2);
+    let row = ui.row_of("feature-strip");
+    ui.click(("worktree-remove", row));
+    ui.wait_for("the item to go", |ui| ui.strip() == [main(true)]);
 }

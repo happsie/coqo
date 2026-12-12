@@ -1214,6 +1214,116 @@ pub fn header_row(cx: &App) -> Div {
         .whitespace_nowrap()
 }
 
+// ---- the worktree strip -----------------------------------------------------
+//
+// The row on the window's ground, over the sidebar and the dock, that says
+// which worktree the window shows (docs/design/workbench.md, "Worktree
+// strip"). Its items read as places, not tabs: pills with no box, the shown
+// one lit in the rail's sage.
+
+/// The sage the window's own place is lit in: the rail's lit project tile
+/// and the worktree strip's shown item, `ground` mixed 28 % → 20 % towards
+/// `sage`, top to bottom. The third value is the tile's 42 % hairline.
+pub fn lit_sage(p: &crate::theme::Palette) -> (Rgb, Rgb, Rgb) {
+    (
+        p.ground.mix(p.sage, 0.28),
+        p.ground.mix(p.sage, 0.2),
+        p.ground.mix(p.sage, 0.42),
+    )
+}
+
+/// The worktree strip's row: `strip_height` (34 px) high, 6 px sideways, its
+/// items 2 px apart, 13 px text on one line. It never shrinks.
+pub fn strip_row(cx: &App) -> Div {
+    let m = &cx.tokens().metrics;
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(2.))
+        .h(m.strip_height)
+        .px(px(6.))
+        .text_size(m.text_md)
+        .whitespace_nowrap()
+}
+
+/// A worktree strip pill's sideways padding.
+pub const STRIP_PILL_PAD: f32 = 10.;
+/// The gap between a worktree strip pill's icon, text and state.
+pub const STRIP_PILL_GAP: f32 = 7.;
+
+/// One place on the worktree strip: a `strip_item` (28 px) high pill,
+/// [`STRIP_PILL_PAD`] sideways, its icon, text and state [`STRIP_PILL_GAP`]
+/// apart, 13 px text. The `shown` one has the [`lit_sage`] fill and `text`
+/// in semibold, with no border; the others are plain labels in
+/// `text_muted` with a quiet hover fill. It keeps its natural width up to
+/// `strip_pill_max` and never shrinks: past the cap its text ends in an
+/// ellipsis.
+pub fn strip_pill(id: impl Into<ElementId>, shown: bool, cx: &App) -> Stateful<Div> {
+    let t = cx.tokens();
+    let (m, p) = (&t.metrics, &t.palette);
+    let base = div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(STRIP_PILL_GAP))
+        .h(m.strip_item)
+        .min_h(m.strip_item)
+        .max_w(m.strip_pill_max)
+        .px(px(STRIP_PILL_PAD))
+        .rounded_full()
+        .text_size(m.text_md)
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .cursor_pointer();
+    if shown {
+        let (top, bottom, _) = lit_sage(p);
+        base.bg(linear_gradient(
+            180.,
+            linear_color_stop(top.hsla(), 0.),
+            linear_color_stop(bottom.hsla(), 1.),
+        ))
+        .text_color(p.text.hsla())
+        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+    } else {
+        let hover = p.surface.hsla();
+        base.text_color(p.text_muted.hsla())
+            .hover(move |d| d.bg(hover))
+    }
+}
+
+/// An icon button on the worktree strip: a `strip_item` (28 px) square,
+/// radius 9, a 14 px icon in `text_subtle`, flat until hovered.
+pub fn strip_icon_button(id: impl Into<ElementId>, glyph: Icon, cx: &App) -> Stateful<Div> {
+    let t = cx.tokens();
+    let (m, p) = (&t.metrics, &t.palette);
+    let hover = p.surface_strong.hsla();
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(m.strip_item)
+        .rounded(m.radius_control)
+        .cursor_pointer()
+        .hover(move |d| d.bg(hover))
+        .child(icon(glyph, px(14.), p.text_subtle.hsla()))
+}
+
+/// The worktree strip's thin divider: 1 × 18 px in `border`, 4 px on each
+/// side.
+pub fn strip_divider(cx: &App) -> Div {
+    let p = &cx.tokens().palette;
+    div()
+        .flex_none()
+        .w(px(1.))
+        .h(px(18.))
+        .mx(px(4.))
+        .bg(p.border.hsla())
+}
+
 /// Re-export so views can build elements without naming GPUI's prelude.
 pub use gpui_kit::prelude::FluentBuilder;
 

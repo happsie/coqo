@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The worktree switcher (#92, ADR 0028), the first row of the sidebar: one
-//! button with the project's name and the window's branch.
+//! The worktree strip and switcher (#92, #1230, ADR 0028): the row on the
+//! window's ground over the sidebar and the dock that says which worktree
+//! the window shows.
 //!
 //! Each worktree of a repository is its own workspace (files, chats,
-//! terminals, git state), and the rail shows the repository once. The
-//! switcher shows the window's worktree and its branch, and opens a list of
-//! every worktree of the repository (`git/worktrees`, so worktrees made
-//! outside Coqo are there too) with its branch, its change count and what
-//! its agents do. From the list:
+//! terminals, git state, tabs), and the rail shows the repository once. The
+//! strip names the project, then has one item per worktree that has a
+//! workspace (the window's own lit in the rail's sage), each with its
+//! branch and what its agents do; a click on one switches the window to
+//! it. Its chevron opens the switcher's list of every worktree of the
+//! repository (`git/worktrees`, so worktrees made outside Coqo are there
+//! too) with its branch, its change count and what its agents do, and its
+//! plus opens **New worktree…**. A window on Home, on a folder in no
+//! repository or on nothing says so in the strip's place. From the list:
 //!
 //! - a **click** switches the window to that worktree's workspace (opening
 //!   one on its folder the first time); the others' agents keep running;
@@ -55,14 +60,14 @@ use coqo_ui::{
     ActiveTokens as _,
     gpui::{
         AnyElement, App, AppContext as _, Context, ElementId, Entity, FontWeight, Global,
-        InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
-        StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, deferred, div,
-        prelude::FluentBuilder as _, px,
+        InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollHandle,
+        SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+        anchored, div, prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
     widgets::{
         ButtonKind, Icon, TestSupportExt as _, button_frame, field_frame, icon, menu_item, raised,
-        section_label, tooltip,
+        section_label, strip_divider, strip_icon_button, strip_pill, strip_row, tooltip,
     },
 };
 
@@ -71,7 +76,7 @@ use crate::{
     daemon::Daemon,
     git::model::{GitModel, GitModelEvent},
     shell::rail::{Badge, Dot},
-    workspace::{KnownWorkspaces, Workspaces, WorkspacesEvent},
+    workspace::{KnownWorkspaces, RailProject, Workspaces, WorkspacesEvent},
 };
 
 #[allow(unused_imports)]
@@ -220,9 +225,12 @@ pub struct WorktreeSwitcher {
     /// not drop its continuation (it resets `busy` and switches over).
     _mutation: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
-    /// The sidebar's width, which the shell sets: the header's button gives
-    /// the branch the room in a narrow one (#1164).
-    sidebar_width: Option<Pixels>,
+    /// A fetch of the list alone, for the strip while the list is closed.
+    _strip_request: Option<Task<()>>,
+    /// The strip's pills, which scroll when they don't fit.
+    pills: ScrollHandle,
+    /// The worktree the pills were last scrolled to (the lit one).
+    scrolled_to: Option<String>,
     /// The list was set by [`Self::set_for_tests`]: the daemon's doesn't
     /// replace it.
     #[cfg(test)]
@@ -330,10 +338,13 @@ impl WorktreeSwitcher {
                 if let GitModelEvent::Changed { root, kinds } = event
                     && kinds.contains(&GitChangeKind::Worktrees)
                     && this.repo(cx).is_some_and(|r| r.root == *root)
-                    && this.open
                     && !this.busy
                 {
-                    this.refresh(cx);
+                    if this.open {
+                        this.refresh(cx);
+                    } else {
+                        this.fetch_for_strip(cx);
+                    }
                 }
             }),
             cx.subscribe(&workspaces, |this, workspaces, event, cx| {
@@ -354,6 +365,8 @@ impl WorktreeSwitcher {
                     this.error = None;
                     if this.open {
                         this.refresh(cx);
+                    } else {
+                        this.fetch_for_strip(cx);
                     }
                     cx.notify();
                 }
@@ -365,7 +378,7 @@ impl WorktreeSwitcher {
         if let Some(activity) = AgentActivity::global(cx) {
             subscriptions.push(cx.observe(&activity, |_, _, cx| cx.notify()));
         }
-        Self {
+        let mut this = Self {
             workspaces,
             git,
             open: false,
@@ -378,42 +391,47 @@ impl WorktreeSwitcher {
             _request: None,
             _mutation: None,
             _subscriptions: subscriptions,
-            sidebar_width: None,
+            _strip_request: None,
+            pills: ScrollHandle::new(),
+            scrolled_to: None,
             #[cfg(test)]
             fixed_for_tests: false,
-        }
+        };
+        this.fetch_for_strip(cx);
+        this
     }
 
-    /// The sidebar is `width` wide (the shell tells it on each render).
-    pub fn set_sidebar_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
-        if self.sidebar_width != Some(width) {
-            self.sidebar_width = Some(width);
-            cx.notify();
+    /// Fetch the worktrees alone (no change counts, which are slow on a
+    /// large repository), so the strip knows their branches while the list
+    /// is closed. An open list fetches its own ([`Self::refresh`]).
+    fn fetch_for_strip(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        if self.fixed_for_tests {
+            return;
         }
-    }
-
-    /// Whether the header's button shows the project's name: when, beside
-    /// the name (up to [`NAME_MAX`]), the branch keeps at least
-    /// [`BRANCH_MIN`]; the branch ends in an ellipsis past that, as on the
-    /// boards. In a sidebar too narrow for both the name drops out (the rail
-    /// names the project too) and the branch keeps the room.
-    fn name_fits(&self, name: &str, window: &Window, cx: &App) -> bool {
-        let Some(width) = self.sidebar_width else {
-            return true;
+        let (Some(repo), Some(daemon)) = (self.repo(cx), Self::daemon(cx)) else {
+            return;
         };
-        let m = &cx.tokens().metrics;
-        let measure = |text: &str| {
-            let run = window.text_style().to_run(text.len());
-            window
-                .text_system()
-                .shape_line(text.to_owned().into(), m.text_md, &[run], None)
-                .width
-        };
-        // The row's padding (34 px on the right for the close button), the
-        // button's padding and border, its icon and chevron, and the gaps
-        // around the text and after the name.
-        let chrome = m.gap + px(34.) + px(22.) + px(13.) + px(12.) + px(8.) * 3.;
-        width - chrome - measure(name).min(NAME_MAX) >= BRANCH_MIN
+        let root = self.current(cx).map(|w| root_of(&w));
+        let listed = daemon.read(cx).request::<gm::Worktrees>(WorktreesParams {
+            changes: false,
+            ..repo.into()
+        });
+        self._strip_request = Some(cx.spawn(async move |this, cx| {
+            let Ok(list) = listed.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                // Still the window's repository (no switch to another one
+                // since it was asked).
+                let now = this.current(cx).map(|w| root_of(&w));
+                if now == root && list.worktrees.iter().any(|w| Some(&w.path) == now.as_ref()) {
+                    this.list = Some(with_counts_of(list, this.list.as_ref()));
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
     }
 
     fn current(&self, cx: &App) -> Option<WorkspaceInfo> {
@@ -849,8 +867,6 @@ impl WorktreeSwitcher {
     }
 }
 
-/// Whether a worktree's folder is just its branch's name (`feature/login`
-/// in `feature-login`, as new worktrees are named).
 /// `fresh`, each worktree it has no count for keeping the one `shown` had
 /// for the same folder: the list asked for without counts shows the old
 /// counts until the new ones land, not none.
@@ -873,10 +889,6 @@ pub fn with_counts_of(
             .and_then(|old| old.changes);
     }
     fresh
-}
-
-fn same_name(branch: &str, folder: &str) -> bool {
-    branch.replace('/', "-") == folder
 }
 
 /// A session of another worktree working in this one: its state, and
@@ -929,242 +941,557 @@ fn state_of(path: &str, cx: &App) -> (Option<Badge>, Option<Dot>) {
     (Badge::of(activity), Dot::of(activity))
 }
 
+/// One worktree on the strip: a worktree of the window's project that has
+/// a workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StripItem {
+    /// The worktree's folder.
+    pub path: String,
+    /// Its branch, `detached at …`, or (before git has answered) the
+    /// folder's name.
+    pub branch: String,
+    /// The repository's own checkout.
+    pub main: bool,
+    /// The window shows it.
+    pub shown: bool,
+    /// Its changed files, once counted.
+    pub changes: Option<u32>,
+}
+
+/// The strip's order of `workspaces` (one project's, one per folder): the
+/// main worktree's first (its folder is `main`), then the pinned ones, then
+/// the rest in the order they were first opened, so nothing moves on a
+/// switch.
+pub fn strip_order(
+    mut workspaces: Vec<WorkspaceInfo>,
+    main: Option<&str>,
+    is_pinned: impl Fn(&str) -> bool,
+) -> Vec<WorkspaceInfo> {
+    workspaces.sort_by_cached_key(|w| {
+        let path = root_of(w);
+        (
+            Some(path.as_str()) != main,
+            !is_pinned(&path),
+            w.created_at,
+            w.id.0.clone(),
+        )
+    });
+    workspaces
+}
+
+/// A workspace's first root, which names its worktree.
+fn root_of(w: &WorkspaceInfo) -> String {
+    w.roots.first().map(|r| r.path.clone()).unwrap_or_default()
+}
+
+/// What a worktree's agents do, as its list row and strip item show it.
+fn agent_state(path: &str, p: &coqo_ui::Palette, cx: &App) -> Option<(coqo_ui::Rgb, &'static str)> {
+    match state_of(path, cx) {
+        (Some(Badge::Waiting(_)), _) => Some((p.sand, "waiting")),
+        (Some(Badge::Error), _) => Some((p.rose, "failed")),
+        (None, Some(Dot::Working)) => Some((p.blue, "working")),
+        (None, Some(Dot::Done)) => Some((p.sage, "done")),
+        (None, None) => None,
+    }
+}
+
+/// A worktree's branch, `detached at …` or `no commits`.
+fn branch_label(wt: &Worktree) -> String {
+    wt.branch.clone().unwrap_or_else(|| match &wt.head {
+        Some(oid) => format!("detached at {}", &oid[..oid.len().min(7)]),
+        None => "no commits".into(),
+    })
+}
+
 impl Render for WorktreeSwitcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = cx.tokens();
-        let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let Some(current) = self.current(cx) else {
-            return render_no_workspace_header(&p, &m).into_any_element();
+        let row = strip_row(cx).id("worktree-strip").relative();
+        let row = match self.current(cx) {
+            None => row.child(render_no_workspace(cx)),
+            Some(current) if current.home => row.child(render_home(cx)),
+            Some(current) if current.project.is_none() => row.child(render_folder(&current, cx)),
+            Some(current) => self.render_strip(row, &current, window, cx),
         };
-        if current.home {
-            return render_home_header(&p, &m).into_any_element();
+        row.test_support().into_any_element()
+    }
+}
+
+/// The most of the strip the project's name takes; a longer one ends in an
+/// ellipsis, whole in its tooltip.
+const NAME_MAX: Pixels = px(200.);
+
+/// The soft fade at a cut edge of the strip's scrolled items, as the
+/// rail's project list has.
+const FADE: Pixels = px(18.);
+
+/// The text "main worktree" says on the main worktree's pill.
+const MAIN_LABEL: &str = "main worktree";
+
+/// The room the strip has for its pills, with `name` the project's name:
+/// the window less its padding, the rail, the strip's padding, the name and
+/// its chevron, and the all-worktrees chevron, the plus and the divider.
+fn pill_room(name: &str, window: &Window, cx: &App) -> Pixels {
+    let m = &cx.tokens().metrics;
+    let name = text_width(name, true, m.text_md, window).min(NAME_MAX) + px(4.);
+    let gaps = px(2.) * 5.;
+    window.viewport_size().width
+        - m.gap * 3.
+        - m.rail_width
+        - px(12.)
+        - name
+        - px(13.)
+        - px(4.)
+        - m.strip_item * 2.
+        - px(9.)
+        - gaps
+}
+
+/// The width of `text` at `size`, semibold when `bold`.
+fn text_width(text: &str, bold: bool, size: Pixels, window: &Window) -> Pixels {
+    let mut run = window.text_style().to_run(text.len());
+    if bold {
+        run.font.weight = FontWeight::SEMIBOLD;
+    }
+    window
+        .text_system()
+        .shape_line(text.to_owned().into(), size, &[run], None)
+        .width
+}
+
+/// A strip pill's natural width, at most `strip_pill_max`: its padding,
+/// branch icon, branch, "main worktree" when `label`, and its state.
+pub fn pill_width(item: &StripItem, label: bool, window: &Window, cx: &App) -> Pixels {
+    use coqo_ui::widgets::{STRIP_PILL_GAP, STRIP_PILL_PAD};
+    let m = &cx.tokens().metrics;
+    let gap = px(STRIP_PILL_GAP);
+    let mut width = px(STRIP_PILL_PAD * 2.)
+        + px(14.)
+        + gap
+        + text_width(&item.branch, item.shown, m.text_md, window);
+    if item.main && label {
+        width += gap + text_width(MAIN_LABEL, false, m.text_md, window);
+    }
+    let (badge, dot) = state_of(&item.path, cx);
+    match (badge, dot) {
+        (Some(Badge::Waiting(n)), _) => {
+            let count = if n > 9 {
+                "9+".to_owned()
+            } else {
+                n.to_string()
+            };
+            let text = text_width(&count, true, m.text_badge, window) + px(8.);
+            width += gap + text.max(m.badge_height);
         }
-        let Some(project) = current.project.clone() else {
-            return render_folder_header(&current, &p, &m).into_any_element();
+        (Some(Badge::Error), _) | (None, Some(_)) => width += gap + px(7.),
+        (None, None) => {}
+    }
+    width.min(m.strip_pill_max)
+}
+
+/// Whether the pills show "main worktree": while they all fit in `room`
+/// with it. It is the first thing to go; then the pills scroll.
+pub fn main_label_fits(items: &[StripItem], room: Pixels, window: &Window, cx: &App) -> bool {
+    let need: Pixels = items
+        .iter()
+        .map(|i| pill_width(i, true, window, cx))
+        .fold(px(0.), |a, b| a + b)
+        + px(2.) * items.len().saturating_sub(1) as f32;
+    need <= room
+}
+
+/// The project's (or a folder's) name at the strip's start: semibold
+/// `text`, whole in its tooltip.
+fn render_name(name: SharedString, cx: &App) -> AnyElement {
+    let p = &cx.tokens().palette;
+    div()
+        .id("workspace-name")
+        .aria_label(name.clone())
+        .test_support()
+        .flex_none()
+        .max_w(NAME_MAX)
+        .pr(px(4.))
+        .overflow_hidden()
+        .text_ellipsis()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.text.hsla())
+        .tooltip({
+            let name = name.clone();
+            move |_, cx| tooltip(name.clone(), cx)
+        })
+        .child(name)
+        .into_any_element()
+}
+
+/// A window on a folder in no repository: its icon and name in the
+/// strip's place (it has no worktrees to switch).
+fn render_folder(current: &WorkspaceInfo, cx: &App) -> AnyElement {
+    let p = &cx.tokens().palette;
+    let name: SharedString = current.name.clone().into();
+    div()
+        .id("folder-header")
+        .test_support()
+        .flex()
+        .items_center()
+        .gap(px(7.))
+        .min_w_0()
+        .child(icon(Icon::Folder, px(14.), p.text_muted.hsla()))
+        .child(render_name(name, cx))
+        .into_any_element()
+}
+
+/// A window with no workspace says so in the strip's place (the window has
+/// no top bar to say it, #1163).
+fn render_no_workspace(cx: &App) -> AnyElement {
+    let p = &cx.tokens().palette;
+    div()
+        .id("no-workspace-header")
+        .test_support()
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .id("workspace-name")
+                .aria_label("No workspace open")
+                .test_support()
+                .text_color(p.text_subtle.hsla())
+                .child("No workspace open"),
+        )
+        .into_any_element()
+}
+
+/// The Home window: **Home** with a house glyph in the strip's place (Home
+/// has no worktrees; `design/home.md`).
+fn render_home(cx: &App) -> AnyElement {
+    let p = &cx.tokens().palette;
+    div()
+        .id("home-header")
+        .test_support()
+        .flex()
+        .items_center()
+        .gap(px(7.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.text.hsla())
+        .child(icon(Icon::Home, px(14.), p.text_muted.hsla()))
+        .child("Home")
+        .into_any_element()
+}
+
+impl WorktreeSwitcher {
+    /// The worktrees of the window's project that have a workspace, in the
+    /// strip's order ([`strip_order`]). Empty outside a repository.
+    pub fn strip_items(&self, cx: &App) -> Vec<StripItem> {
+        let Some(current) = self.current(cx) else {
+            return Vec::new();
         };
-        let root = current
-            .roots
-            .first()
-            .map(|r| r.path.clone())
-            .unwrap_or_default();
-        let branch = self
+        let Some(project) = current.project.clone() else {
+            return Vec::new();
+        };
+        let shown_path = root_of(&current);
+        let mut workspaces: Vec<WorkspaceInfo> = vec![current.clone()];
+        if let Some(known) = KnownWorkspaces::global(cx) {
+            for w in known.read(cx).all() {
+                let same = w.project.as_ref().is_some_and(|p| p.id == project.id);
+                if same && !w.home && !workspaces.iter().any(|o| root_of(o) == root_of(w)) {
+                    workspaces.push(w.clone());
+                }
+            }
+        }
+        // A worktree git no longer has (removed outside Coqo) leaves.
+        let listed = self.worktrees();
+        if !listed.is_empty() {
+            workspaces.retain(|w| {
+                let path = root_of(w);
+                path == shown_path || listed.iter().any(|wt| wt.path == path)
+            });
+        }
+        let main = project
+            .main_worktree
+            .clone()
+            .or_else(|| listed.iter().find(|w| w.main).map(|w| w.path.clone()));
+        let live_branch = self
             .git
             .read(cx)
             .roots()
             .first()
             .and_then(|r| r.head_label());
-        let folder = folder_name(&root);
-        // The branch leads; the folder follows when it says something else
-        // (`feature/login` in `feature-login` says nothing more).
-        let (label, detail) = match branch {
-            Some(b) if same_name(&b, &folder) => (b, None),
-            Some(b) => (b, Some(folder)),
-            None => (folder, None),
+        strip_order(workspaces, main.as_deref(), |path| {
+            PinnedWorktrees::is_pinned(path, cx)
+        })
+        .into_iter()
+        .map(|w| {
+            let path = root_of(&w);
+            let wt = listed.iter().find(|wt| wt.path == path);
+            let shown = path == shown_path;
+            let branch = match (shown, &live_branch, wt) {
+                (true, Some(live), _) => live.clone(),
+                (_, _, Some(wt)) => branch_label(wt),
+                _ => folder_name(&path),
+            };
+            StripItem {
+                main: main.as_deref() == Some(path.as_str()) || wt.is_some_and(|wt| wt.main),
+                changes: wt.and_then(|wt| wt.changes),
+                path,
+                branch,
+                shown,
+            }
+        })
+        .collect()
+    }
+
+    /// The project's name as its rail button has it.
+    fn project_name(&self, current: &WorkspaceInfo, cx: &App) -> String {
+        let Some(project) = &current.project else {
+            return current.name.clone();
         };
-        // Everything the row may cut short, whole.
-        let tip: SharedString = match &detail {
-            Some(d) => format!("{} · {label} · {d}\nSwitch worktree", project.name),
-            None => format!("{} · {label}\nSwitch worktree", project.name),
+        let mut list = vec![current.clone()];
+        if let Some(known) = KnownWorkspaces::global(cx) {
+            list.extend(
+                known
+                    .read(cx)
+                    .all()
+                    .iter()
+                    .filter(|w| w.project.as_ref().is_some_and(|p| p.id == project.id))
+                    .filter(|w| w.id != current.id)
+                    .cloned(),
+            );
         }
-        .into();
-        let show_name = self.name_fits(&project.name, window, cx);
-        // A folder named as the project says nothing the name beside it
-        // doesn't ("shop main shop"): with the name shown, it stays in the
-        // tooltip only (board 1: "shop" then "main").
-        let detail = detail.filter(|d| !(show_name && *d == project.name));
-        // One row: the project's name, then the window's branch (and its
-        // folder when that says something else), then the chevron.
-        // Flat, as on the boards: a hover fill, no raised look.
-        let hover = p.surface.hsla();
-        let button = div()
-            .h(HEADER_ROW)
-            .w_full()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px(px(10.))
-            .rounded(m.radius_control)
-            .text_size(m.text_md)
-            .hover(move |d| d.bg(hover))
-            .id("worktree-switcher")
-            .test_support()
-            .cursor_pointer()
-            .tooltip(move |_, cx| tooltip(tip.clone(), cx))
-            .child(icon(Icon::GitBranch, px(13.), p.text_muted.hsla()))
+        RailProject::group(&list)
+            .into_iter()
+            .next()
+            .map_or_else(|| project.name.clone(), |g| g.name)
+    }
+
+    /// The strip of a window on a worktree: the project's name, a chevron,
+    /// one pill per worktree with a workspace, the button that opens the
+    /// whole list, the plus for a new worktree, then a divider and the room
+    /// after it. The pills keep their width; when they don't fit, "main
+    /// worktree" goes first, then they scroll between the name and the
+    /// chevron, which stay.
+    fn render_strip(
+        &mut self,
+        row: coqo_ui::gpui::Stateful<coqo_ui::gpui::Div>,
+        current: &WorkspaceInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> coqo_ui::gpui::Stateful<coqo_ui::gpui::Div> {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let name = self.project_name(current, cx);
+        let items = self.strip_items(cx);
+        let label = main_label_fits(&items, pill_room(&name, window, cx), window, cx);
+        // The lit pill comes into view when the window switches.
+        let shown = items.iter().position(|i| i.shown);
+        let shown_path = shown.map(|ix| items[ix].path.clone());
+        if shown_path != self.scrolled_to {
+            if let Some(ix) = shown {
+                self.pills.scroll_to_item(ix);
+            }
+            self.scrolled_to = shown_path;
+        }
+        let pills: Vec<AnyElement> = items
+            .into_iter()
+            .enumerate()
+            .map(|(ix, item)| self.render_item(ix, item, label, cx))
+            .collect();
+        let root = root_of(current);
+        let list = self.open.then(|| {
+            // What the card spends on rows: the window less the card's
+            // header, footer, form or removal card and the strip above it.
+            let rows = (window.viewport_size().height - px(260.)).clamp(px(96.), px(360.));
+            self.render_list(&root, rows, cx)
+        });
+        // A soft fade over each edge the pills are cut at.
+        let view = self.pills.bounds().size.width;
+        let at = self.pills.offset().x;
+        let max = self.pills.max_offset().x;
+        let cut_left = view > px(0.) && at < px(-0.5);
+        let cut_right = view > px(0.) && max > px(0.5) && at > -max + px(0.5);
+        let fade = |id: &'static str, left: bool| {
+            let mut clear = p.ground.hsla();
+            clear.a = 0.;
+            let (from, to) = if left {
+                (p.ground.hsla(), clear)
+            } else {
+                (clear, p.ground.hsla())
+            };
+            div()
+                .id(id)
+                .test_support()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(FADE)
+                .when(left, |d| d.left_0())
+                .when(!left, |d| d.right_0())
+                .bg(coqo_ui::gpui::linear_gradient(
+                    90.,
+                    coqo_ui::gpui::linear_color_stop(from, 0.),
+                    coqo_ui::gpui::linear_color_stop(to, 1.),
+                ))
+        };
+        row.child(render_name(name.into(), cx))
+            .child(icon(Icon::ChevronRight, px(13.), p.text_subtle.hsla()).flex_none())
             .child(
                 div()
+                    .id("worktree-items-area")
+                    .relative()
                     .flex()
-                    .flex_1()
                     .min_w_0()
-                    .gap_2()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    // The name keeps its width (up to `NAME_MAX`), the
-                    // folder gives way first, then the branch ends in an
-                    // ellipsis. The tooltip has them all.
-                    .when(show_name, |d| {
-                        d.child(
-                            div()
-                                .id("workspace-name")
-                                .test_support()
-                                .flex_none()
-                                .max_w(NAME_MAX)
-                                .text_ellipsis()
-                                .overflow_hidden()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text.hsla())
-                                .child(project.name.clone()),
-                        )
-                    })
+                    .ml(px(4.))
+                    .h(m.strip_height)
                     .child(
                         div()
-                            .id("worktree-branch")
+                            .id("worktree-items")
                             .test_support()
-                            // Flex shrinks by weight × width: next to the
-                            // folder's 10 000 this is nearly nothing until
-                            // the folder is at its least. (A weight under 1
-                            // would leave the overflow unshrunk when the
-                            // branch is alone, cut without its ellipsis.)
-                            .flex_shrink(1.)
-                            .min_w(px(24.))
-                            .text_ellipsis()
-                            .overflow_hidden()
-                            .text_color(if show_name { p.text_muted } else { p.text }.hsla())
-                            .child(label),
-                    )
-                    .children(detail.map(|d| {
-                        div()
-                            .id("worktree-folder")
-                            .test_support()
-                            .flex_shrink(10_000.)
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
                             .min_w_0()
-                            .max_w(px(120.))
-                            .text_ellipsis()
-                            .overflow_hidden()
-                            .text_color(p.text_subtle.hsla())
-                            .child(d)
-                    })),
+                            .h(m.strip_height)
+                            .overflow_x_scroll()
+                            .track_scroll(&self.pills)
+                            .children(pills),
+                    )
+                    .when(cut_left, |a| a.child(fade("worktree-fade-left", true)))
+                    .when(cut_right, |a| a.child(fade("worktree-fade-right", false))),
             )
-            .child(icon(Icon::ChevronDown, px(12.), p.text_muted.hsla()))
-            .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)));
-        let mut slot = div().relative().w_full().child(button);
-        if self.open {
-            // What the card spends on rows: the window less the card's header,
-            // footer, form or removal card and the top bar above it.
-            let rows = (window.viewport_size().height - px(260.)).clamp(px(96.), px(360.));
-            slot = slot.child(self.render_list(&root, rows, cx));
-        }
-        header_row("worktree-header", &m)
-            .child(slot)
+            .child(
+                // The list hangs under the chevron that opens it, kept in
+                // the window.
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(
+                        strip_icon_button("worktree-switcher", Icon::ChevronDown, cx)
+                            .test_support()
+                            .tooltip(|_, cx| tooltip("All worktrees", cx))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
+                    )
+                    .children(list),
+            )
+            .child(
+                strip_icon_button("worktree-add", Icon::Plus, cx)
+                    .test_support()
+                    .tooltip(|_, cx| tooltip("New worktree", cx))
+                    .on_click(cx.listener(|this, _, window, cx| this.start_new(window, cx))),
+            )
+            // The room after the divider is for what the strip holds next.
+            .child(strip_divider(cx))
+            .child(div().flex_1())
+    }
+
+    /// One pill of the strip: the branch icon, the branch (and "main
+    /// worktree" on the main one, while `label`), and what its agents do;
+    /// the list row's facts in its tooltip.
+    fn render_item(
+        &self,
+        ix: usize,
+        item: StripItem,
+        label: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = cx.tokens();
+        let p = t.palette.clone();
+        let light = t.appearance == coqo_ui::Appearance::Light;
+        let state = agent_state(&item.path, &p, cx);
+        let waiting = match state_of(&item.path, cx).0 {
+            Some(Badge::Waiting(n)) => Some(n),
+            _ => None,
+        };
+        let tip: SharedString =
+            item_tooltip(&item, waiting, state.map(|(_, what)| what), cx).into();
+        let path = item.path.clone();
+        strip_pill(("worktree-item", ix), item.shown, cx)
             .test_support()
+            .child(
+                icon(
+                    Icon::GitBranch,
+                    px(14.),
+                    if item.shown { p.sage } else { p.text_subtle }.hsla(),
+                )
+                .flex_none(),
+            )
+            .child(
+                // Cut only past the pill's cap.
+                div()
+                    .id(("worktree-item-branch", ix))
+                    .test_support()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(item.branch),
+            )
+            .when(item.main && label, |d| {
+                d.child(
+                    div()
+                        .id(("worktree-item-main", ix))
+                        .test_support()
+                        .flex_none()
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(p.text_subtle.hsla())
+                        .child(MAIN_LABEL),
+                )
+            })
+            .children(waiting.map(|n| {
+                let label = if n > 9 {
+                    "9+".to_owned()
+                } else {
+                    n.to_string()
+                };
+                coqo_ui::widgets::badge(label, p.sand, cx)
+                    // Dark text on sand in the dark appearance, light in
+                    // the light one, as the rail's badges.
+                    .when(light, |b| b.text_color(p.panel_raised.hsla()))
+                    .id(("worktree-item-waiting", ix))
+                    .test_support()
+            }))
+            .children(state.filter(|_| waiting.is_none()).map(|(color, _)| {
+                div()
+                    .id(("worktree-item-dot", ix))
+                    .test_support()
+                    .flex_none()
+                    .size(px(7.))
+                    .rounded_full()
+                    .bg(color.hsla())
+            }))
+            .tooltip(move |_, cx| tooltip(tip.clone(), cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let shown = this.current(cx).is_some_and(|w| root_of(&w) == path);
+                if !shown {
+                    this.select(&path, cx);
+                }
+            }))
             .into_any_element()
     }
 }
 
-/// The height of the sidebar header's one row (the switcher, Home or a
-/// folder's name); the shell centres its close button on it.
-pub const HEADER_ROW: Pixels = px(28.);
-
-/// The most of the switcher's row the project's name takes; a longer name
-/// ends in an ellipsis.
-const NAME_MAX: Pixels = px(100.);
-
-/// The least of the branch the switcher's button shows beside the project's
-/// name; with less room the name drops out and the branch keeps it.
-const BRANCH_MIN: Pixels = px(80.);
-
-/// The sidebar header's row, under the sidebar's padding, with room at its
-/// end for the sidebar's close button.
-fn header_row(
-    id: &'static str,
-    m: &coqo_ui::theme::Metrics,
-) -> coqo_ui::gpui::Stateful<coqo_ui::gpui::Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_col()
-        .px(m.gap)
-        .pt(m.gap)
-        // Room for the sidebar's close button in the corner.
-        .pr(px(34.))
-}
-
-/// The header of a folder in no repository: its name, as the top bar
-/// used to show it (it has no worktrees to switch).
-fn render_folder_header(
-    current: &WorkspaceInfo,
-    p: &coqo_ui::Palette,
-    m: &coqo_ui::theme::Metrics,
-) -> impl IntoElement {
-    let name: SharedString = current.name.clone().into();
-    header_row("folder-header", m)
-        .child(
-            div()
-                .id("workspace-name")
-                .test_support()
-                .h(HEADER_ROW)
-                .px(px(4.))
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_size(m.text_sm)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.text.hsla())
-                .tooltip({
-                    let name = name.clone();
-                    move |_, cx| tooltip(name.clone(), cx)
-                })
-                .min_w_0()
-                .child(icon(Icon::Folder, px(14.), p.text_muted.hsla()))
-                .child(div().min_w_0().truncate().child(name)),
-        )
-        .test_support()
-}
-
-/// The header of a window with no workspace: says so, where the name
-/// would be (the window has no top bar to say it, #1163).
-fn render_no_workspace_header(
-    p: &coqo_ui::Palette,
-    m: &coqo_ui::theme::Metrics,
-) -> impl IntoElement {
-    header_row("no-workspace-header", m)
-        .child(
-            div()
-                .id("workspace-name")
-                .test_support()
-                .h(HEADER_ROW)
-                .px(px(4.))
-                .flex()
-                .items_center()
-                .text_size(m.text_sm)
-                .text_color(p.text_subtle.hsla())
-                .child("No workspace open"),
-        )
-        .test_support()
-}
-
-/// The header of the Home window's sidebar: **Home** with a house glyph, in
-/// the place of a project's name and worktree switcher (Home has no
-/// worktrees; `design/home.md`).
-fn render_home_header(p: &coqo_ui::Palette, m: &coqo_ui::theme::Metrics) -> impl IntoElement {
-    header_row("home-header", m)
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .h(m.gap + HEADER_ROW)
-        .child(
-            div()
-                .px(px(4.))
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_size(m.text_sm)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.text.hsla())
-                .child(icon(Icon::Home, px(14.), p.text_muted.hsla()))
-                .child("Home"),
-        )
-        .test_support()
+/// What a strip item's tooltip says: what the list's row shows. The folder
+/// (and "main worktree"), the branch and its changed files, what its agents
+/// do, and a chat of another worktree working in it.
+fn item_tooltip(item: &StripItem, waiting: Option<usize>, state: Option<&str>, cx: &App) -> String {
+    let mut tip = folder_name(&item.path);
+    if item.main {
+        tip.push_str(" · main worktree");
+    }
+    tip.push('\n');
+    tip.push_str(&item.branch);
+    match item.changes {
+        Some(1) => tip.push_str(" · 1 changed file"),
+        Some(n) if n > 1 => tip.push_str(&format!(" · {n} changed files")),
+        _ => {}
+    }
+    match (waiting, state) {
+        (Some(n), _) => tip.push_str(&format!("\nAgents: {n} waiting")),
+        (None, Some(what)) => tip.push_str(&format!("\nAgents: {what}")),
+        (None, None) => {}
+    }
+    if let Some(v) =
+        AgentActivity::global(cx).and_then(|a| visitor(a.read(cx).sessions(), &item.path))
+    {
+        tip.push('\n');
+        tip.push_str(&v.label);
+    }
+    tip
 }
 
 impl WorktreeSwitcher {
@@ -1254,15 +1581,9 @@ impl WorktreeSwitcher {
                     .on_click(cx.listener(|this, _, window, cx| this.start_new(window, cx))),
             ),
         };
-        deferred(
-            div()
-                .absolute()
-                .left(px(0.))
-                .top(HEADER_ROW + px(4.))
-                .child(card),
-        )
-        .with_priority(3)
-        .into_any_element()
+        // Hung under the chevron that opens it, over the panels below, and
+        // moved in from the window's edge when it would leave it.
+        below(anchored().snap_to_window_with_margin(m.gap).child(card)).into_any_element()
     }
 
     fn render_row(
@@ -1275,14 +1596,7 @@ impl WorktreeSwitcher {
     ) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let (badge, dot) = state_of(&wt.path, cx);
-        let state: Option<(coqo_ui::Rgb, &str)> = match (badge, dot) {
-            (Some(Badge::Waiting(_)), _) => Some((p.sand, "waiting")),
-            (Some(Badge::Error), _) => Some((p.rose, "failed")),
-            (None, Some(Dot::Working)) => Some((p.blue, "working")),
-            (None, Some(Dot::Done)) => Some((p.sage, "done")),
-            (None, None) => None,
-        };
+        let state = agent_state(&wt.path, &p, cx);
         // A chat of another worktree working here (a subagent's), on a
         // line of its own: "Claude working · from <chat>".
         let visiting = AgentActivity::global(cx)
@@ -1295,10 +1609,7 @@ impl WorktreeSwitcher {
                 };
                 (color, v.label)
             });
-        let branch = wt.branch.clone().unwrap_or_else(|| match &wt.head {
-            Some(oid) => format!("detached at {}", &oid[..oid.len().min(7)]),
-            None => "no commits".into(),
-        });
+        let branch = branch_label(wt);
         let path = wt.path.clone();
         let removable = !wt.main;
         let lock = LockNote::of(wt);
@@ -1758,3 +2069,6 @@ impl WorktreeSwitcher {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod strip_tests;
