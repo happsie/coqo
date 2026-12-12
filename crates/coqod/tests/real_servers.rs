@@ -34,6 +34,10 @@ use futures_util::StreamExt as _;
 
 const COQOD: &str = env!("CARGO_BIN_EXE_coqod");
 
+/// The code graph with each language's server (#1264).
+#[path = "real_servers/change_map.rs"]
+mod change_map;
+
 /// Mixed Java and Kotlin in a larger Maven reactor (#819).
 #[path = "real_servers/jvm_reactor.rs"]
 mod jvm_reactor;

@@ -526,12 +526,14 @@ impl Tool for MapSymbolsTool {
             "Use it when you plan a change to existing code, before propose_skeleton: name the \
              functions, methods and types you will change, and get what calls each one and what \
              each one calls across the workspace, in one call. It is the map the user sees of a \
-             change, from Coqo's symbol index (unsaved edits included, no language server). Each \
-             link is `certain` (proven through imports and declared types, or a plain call in \
-             the same file) or `likely` (the best match by an import, the package, or a name \
-             defined once); calls that match several definitions are left out and counted, \
-             never guessed. Name each symbol by its file and name; a name the index does not \
-             know, or that matches several definitions, comes back as such with the candidates.",
+             change, from Coqo's symbol index (unsaved edits included), with the calls a ready \
+             language server knows merged in (it says per language whether one answered). Each \
+             link is `certain` (proven through imports and declared types, a plain call in \
+             the same file, or listed by the language server) or `likely` (the best match by an \
+             import, the package, or a name defined once); calls that match several definitions \
+             are left out and counted, never guessed. Name each symbol by its file and name; a \
+             name the index does not know, or that matches several definitions, comes back as \
+             such with the candidates.",
         )
         .with_title("Map symbols' callers and callees")
         .with_schema(json!({
@@ -646,6 +648,8 @@ fn map_output(ws: &WorkspaceInfo, asked: &[(String, String)], r: &NamedMapResult
         let mut v = node_json(n);
         v["confidence"] = json!(confidence_name(e.confidence));
         v["sites"] = json!(e.sites);
+        v["source"] = json!(source_name(e.source));
+        v["disputed"] = json!(e.disputed);
         v
     };
     let candidate = |c: &sm::NameCandidate, path: &str| {
@@ -662,9 +666,10 @@ fn map_output(ws: &WorkspaceInfo, asked: &[(String, String)], r: &NamedMapResult
         .filter(|n| n.status == NameStatus::Mapped)
         .count();
     let mut lines = vec![format!(
-        "Map of {mapped} of {} named symbols, from Coqo's symbol index (no language server). \
-         certain: proven; likely: the best match by an import, the package or a name defined once.",
-        r.names.len()
+        "Map of {mapped} of {} named symbols, {}. certain: proven; likely: the best match by an \
+         import, the package or a name defined once.",
+        r.names.len(),
+        sources_text(&m.sources)
     )];
     let mut symbols = Vec::new();
     let mut not_mapped = Vec::new();
@@ -692,13 +697,19 @@ fn map_output(ws: &WorkspaceInfo, asked: &[(String, String)], r: &NamedMapResult
                     m.edges.iter().filter(|e| e.from == ix).collect();
                 let link = |other: &ChangeMapNode, e: &sm::ChangeMapEdge| {
                     format!(
-                        "    {}  {}{}",
+                        "    {}  {}{}{}",
                         node_at(other),
                         confidence_name(e.confidence),
                         if e.sites > 1 {
                             format!(", {} sites", e.sites)
                         } else {
                             String::new()
+                        },
+                        match (e.source, e.disputed) {
+                            (_, true) => ", the language server didn't list it",
+                            (sm::LinkSource::Server, _) => ", from the language server",
+                            (sm::LinkSource::Both, _) => ", confirmed by the language server",
+                            (sm::LinkSource::Index, _) => "",
                         }
                     )
                 };
@@ -819,8 +830,72 @@ fn map_output(ws: &WorkspaceInfo, asked: &[(String, String)], r: &NamedMapResult
             "moreSymbols": m.more_changed,
             "truncated": m.truncated,
             "indexing": m.indexing,
+            "sources": m.sources.iter().map(|s| json!({
+                "language": s.language,
+                "server": readiness_name(s.server),
+                "used": match s.used {
+                    sm::LinksFrom::Index => "index",
+                    sm::LinksFrom::IndexAndServer => "indexAndServer",
+                },
+                "partial": s.partial,
+            })).collect::<Vec<_>>(),
         })),
     }
+}
+
+fn source_name(s: sm::LinkSource) -> &'static str {
+    match s {
+        sm::LinkSource::Index => "index",
+        sm::LinkSource::Server => "server",
+        sm::LinkSource::Both => "both",
+    }
+}
+
+fn readiness_name(s: sm::ServerReadiness) -> &'static str {
+    match s {
+        sm::ServerReadiness::Ready => "ready",
+        sm::ServerReadiness::Loading => "loading",
+        sm::ServerReadiness::Off => "off",
+        sm::ServerReadiness::NotInstalled => "notInstalled",
+        sm::ServerReadiness::None => "none",
+    }
+}
+
+/// Where a map's links came from, per language, for the agent: "from
+/// Coqo's symbol index and the language server (rust); from the index only
+/// (kotlin: language server not ready)".
+fn sources_text(sources: &[sm::LanguageSource]) -> String {
+    if sources.is_empty() {
+        return "from Coqo's symbol index (no language server)".to_owned();
+    }
+    let parts: Vec<String> = sources
+        .iter()
+        .map(|s| {
+            let why = match (s.used, s.server) {
+                (sm::LinksFrom::IndexAndServer, _) if s.partial => {
+                    "the index and its language server (not every answer came in time)"
+                }
+                (sm::LinksFrom::IndexAndServer, _) => "the index and its language server",
+                (sm::LinksFrom::Index, sm::ServerReadiness::Ready) => {
+                    "the index (its language server didn't answer in time)"
+                }
+                (sm::LinksFrom::Index, sm::ServerReadiness::Loading) => {
+                    "the index (language server not ready)"
+                }
+                (sm::LinksFrom::Index, sm::ServerReadiness::Off) => {
+                    "the index (language server off)"
+                }
+                (sm::LinksFrom::Index, sm::ServerReadiness::NotInstalled) => {
+                    "the index (language server not installed)"
+                }
+                (sm::LinksFrom::Index, sm::ServerReadiness::None) => {
+                    "the index (no language server)"
+                }
+            };
+            format!("{}: {why}", s.language)
+        })
+        .collect();
+    format!("links from {}", parts.join("; "))
 }
 
 fn to_u32(n: u64) -> u32 {
@@ -974,6 +1049,32 @@ mod tests {
                 vec!["shop".to_owned(), "Cart".to_owned()],
                 "total".to_owned()
             )
+        );
+    }
+
+    #[test]
+    fn map_symbols_says_per_language_where_links_came_from() {
+        assert_eq!(
+            sources_text(&[]),
+            "from Coqo's symbol index (no language server)"
+        );
+        let source = |language: &str, server, used| sm::LanguageSource {
+            language: language.into(),
+            server,
+            used,
+            partial: false,
+        };
+        assert_eq!(
+            sources_text(&[
+                source(
+                    "rust",
+                    sm::ServerReadiness::Ready,
+                    sm::LinksFrom::IndexAndServer
+                ),
+                source("kotlin", sm::ServerReadiness::Loading, sm::LinksFrom::Index),
+            ]),
+            "links from rust: the index and its language server; \
+             kotlin: the index (language server not ready)"
         );
     }
 

@@ -28,6 +28,11 @@
 //! [`named_map`] builds the same map around symbols that are named rather
 //! than found in a diff (a plan, before any code changes; #1258), and
 //! [`neighbours`] one more layer around any one definition.
+//!
+//! **With a language server** (#1264): the daemon asks each ready server
+//! about the symbols at the centre ([`change_centre`], [`named_centre`])
+//! and [`merge_server`] merges its answers over the index's map. Every
+//! edge says where it comes from ([`LinkSource`]).
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -107,6 +112,19 @@ pub enum EdgeConfidence {
     Likely,
 }
 
+/// Where a link comes from (#1264): the symbol index, a language server,
+/// or both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LinkSource {
+    /// Only the index found it.
+    #[default]
+    Index,
+    /// Only a language server listed it.
+    Server,
+    /// The index found it and a language server listed it.
+    Both,
+}
+
 /// A call or use from one node to another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MapEdge {
@@ -114,6 +132,23 @@ pub struct MapEdge {
     pub to: usize,
     pub confidence: EdgeConfidence,
     /// How many sites: calls or uses in `from`'s body.
+    pub sites: u32,
+    /// Where it comes from.
+    pub source: LinkSource,
+    /// The index says it is certain, and a language server that answered
+    /// for the symbol didn't list it: a disagreement worth seeing.
+    pub disputed: bool,
+}
+
+/// A caller the index found but left off the map by
+/// [`MapLimits::max_callers`], kept so a language server's answer can be
+/// merged with it ([`merge_server`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftOutCaller {
+    /// The symbol it calls: its file and where its name starts.
+    pub of: (FileKey, Pos),
+    pub node: MapNode,
+    pub confidence: EdgeConfidence,
     pub sites: u32,
 }
 
@@ -133,6 +168,9 @@ pub struct ChangeMap {
     pub truncated: bool,
     /// Files whose text the callers search read.
     pub files_searched: usize,
+    /// The callers counted in [`MapNode::more_callers`], for
+    /// [`merge_server`].
+    pub left_out_callers: Vec<LeftOutCaller>,
 }
 
 /// Limits of a map.
@@ -266,6 +304,8 @@ impl Builder {
             to,
             confidence,
             sites: 0,
+            source: LinkSource::Index,
+            disputed: false,
         });
         e.sites += 1;
         e.confidence = e.confidence.min(confidence);
@@ -570,6 +610,89 @@ pub fn change_map(
     index: IndexFiles<'_>,
     limits: MapLimits,
 ) -> ChangeMap {
+    let Start {
+        mut b,
+        mut map,
+        mut parsed,
+        centre,
+    } = change_start(changed, limits);
+    one_hop(
+        &mut b,
+        &mut map,
+        &mut parsed,
+        &centre,
+        files,
+        read,
+        index,
+        limits,
+    );
+    finish(b, map)
+}
+
+/// The symbols at the centre of [`change_map`]'s map, before any caller or
+/// callee is looked for: what a language server is asked about (#1264).
+pub fn change_centre(changed: &[ChangedFile], limits: MapLimits) -> Vec<CentreSymbol> {
+    let s = change_start(changed, limits);
+    centre_of(&s)
+}
+
+/// A map's centre, found; the hops still to do.
+struct Start {
+    b: Builder,
+    map: ChangeMap,
+    parsed: HashMap<FileKey, Option<Parsed>>,
+    centre: Vec<usize>,
+}
+
+/// A symbol at the centre of a map ([`change_centre`], [`named_centre`]),
+/// as a language server is asked about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CentreSymbol {
+    pub file: FileKey,
+    /// Where its name starts: its identity on the map.
+    pub start: Pos,
+    /// The same column in UTF-8 bytes, as the language-server client takes it.
+    pub utf8_col: u32,
+    pub kind: SymbolKind,
+    pub language: &'static str,
+    /// A test: its callees are not followed.
+    pub test: bool,
+}
+
+impl CentreSymbol {
+    /// Whether it has a body whose calls count (a function or method).
+    pub fn callable(&self) -> bool {
+        callable(self.kind)
+    }
+}
+
+fn centre_of(s: &Start) -> Vec<CentreSymbol> {
+    s.centre
+        .iter()
+        .map(|&ix| {
+            let n = &s.b.nodes[ix];
+            let utf8_col = match s.parsed.get(&n.file) {
+                Some(Some(p)) => {
+                    let text = p.analyzed.doc().text();
+                    let at = p.lines.offset(text, n.start);
+                    let line = p.lines.line_start(n.start.line as usize).unwrap_or(at);
+                    to_u32(at.saturating_sub(line))
+                }
+                _ => n.start.character,
+            };
+            CentreSymbol {
+                file: n.file.clone(),
+                start: n.start,
+                utf8_col,
+                kind: n.kind,
+                language: n.language,
+                test: n.test,
+            }
+        })
+        .collect()
+}
+
+fn change_start(changed: &[ChangedFile], limits: MapLimits) -> Start {
     let mut b = Builder::default();
     let mut map = ChangeMap::default();
     let mut parsed: HashMap<FileKey, Option<Parsed>> = HashMap::new();
@@ -646,18 +769,13 @@ pub fn change_map(
         }
     }
 
-    let changed_ids: Vec<usize> = changed_ids.into_iter().map(|(ix, _, _)| ix).collect();
-    one_hop(
-        &mut b,
-        &mut map,
-        &mut parsed,
-        &changed_ids,
-        files,
-        read,
-        index,
-        limits,
-    );
-    finish(b, map)
+    let centre: Vec<usize> = changed_ids.into_iter().map(|(ix, _, _)| ix).collect();
+    Start {
+        b,
+        map,
+        parsed,
+        centre,
+    }
 }
 
 /// Steps 2 and 3 of a map, for the symbols at the centre (`centre`, by
@@ -764,6 +882,59 @@ pub fn named_map(
     index: IndexFiles<'_>,
     limits: MapLimits,
 ) -> NamedMap {
+    let (start, outcomes, mapped_ids) = named_start(names, files, read, index, limits);
+    let Start {
+        mut b,
+        mut map,
+        mut parsed,
+        centre,
+    } = start;
+    one_hop(
+        &mut b,
+        &mut map,
+        &mut parsed,
+        &centre,
+        files,
+        read,
+        index,
+        limits,
+    );
+    let map = finish(b, map);
+    // The nodes' indices after `finish` (the named ones are all kept).
+    let names = outcomes
+        .into_iter()
+        .zip(mapped_ids)
+        .map(|(o, id)| match (o, id) {
+            (Named::Mapped(_), Some((file, start))) => map
+                .nodes
+                .iter()
+                .position(|n| n.file == file && n.start == start)
+                .map_or(Named::LeftOut, Named::Mapped),
+            (o, _) => o,
+        })
+        .collect();
+    NamedMap { map, names }
+}
+
+/// The symbols at the centre of [`named_map`]'s map (#1264).
+pub fn named_centre(
+    names: &[SymbolName],
+    files: &FileListing,
+    read: ReadText<'_>,
+    index: IndexFiles<'_>,
+    limits: MapLimits,
+) -> Vec<CentreSymbol> {
+    centre_of(&named_start(names, files, read, index, limits).0)
+}
+
+#[allow(clippy::type_complexity)]
+fn named_start(
+    names: &[SymbolName],
+    files: &FileListing,
+    read: ReadText<'_>,
+    index: IndexFiles<'_>,
+    limits: MapLimits,
+) -> (Start, Vec<Named>, Vec<Option<Id>>) {
     let mut b = Builder::default();
     let mut map = ChangeMap::default();
     let mut parsed: HashMap<FileKey, Option<Parsed>> = HashMap::new();
@@ -850,31 +1021,16 @@ pub fn named_map(
         outcomes.push(Named::Mapped(ix));
         mapped_ids.push(Some(id));
     }
-    one_hop(
-        &mut b,
-        &mut map,
-        &mut parsed,
-        &centre,
-        files,
-        read,
-        index,
-        limits,
-    );
-    let map = finish(b, map);
-    // The nodes' indices after `finish` (the named ones are all kept).
-    let names = outcomes
-        .into_iter()
-        .zip(mapped_ids)
-        .map(|(o, id)| match (o, id) {
-            (Named::Mapped(_), Some((file, start))) => map
-                .nodes
-                .iter()
-                .position(|n| n.file == file && n.start == start)
-                .map_or(Named::LeftOut, Named::Mapped),
-            (o, _) => o,
-        })
-        .collect();
-    NamedMap { map, names }
+    (
+        Start {
+            b,
+            map,
+            parsed,
+            centre,
+        },
+        outcomes,
+        mapped_ids,
+    )
 }
 
 /// Which way [`neighbours`] looks.
@@ -1141,6 +1297,12 @@ fn add_callers(
         if b.nodes[c].role != Role::Changed {
             if kept >= limits.max_callers {
                 b.nodes[ix].more_callers += 1;
+                map.left_out_callers.push(LeftOutCaller {
+                    of: id.clone(),
+                    node: b.nodes[c].clone(),
+                    confidence: conf,
+                    sites: n,
+                });
                 continue;
             }
             kept += 1;
@@ -1152,7 +1314,12 @@ fn add_callers(
 }
 
 /// The map: nodes that are changed or linked, the edges between them.
-fn finish(b: Builder, mut map: ChangeMap) -> ChangeMap {
+fn finish(b: Builder, map: ChangeMap) -> ChangeMap {
+    finish_with_remap(b, map).0
+}
+
+/// [`finish`], and where each node of `b` went (`usize::MAX`: dropped).
+fn finish_with_remap(b: Builder, mut map: ChangeMap) -> (ChangeMap, Vec<usize>) {
     let linked: Vec<bool> = (0..b.nodes.len())
         .map(|i| b.nodes[i].role == Role::Changed || b.edges.keys().any(|&(f, t)| f == i || t == i))
         .collect();
@@ -1175,7 +1342,7 @@ fn finish(b: Builder, mut map: ChangeMap) -> ChangeMap {
         .collect();
     edges.sort_by_key(|e| (e.from, e.to));
     map.edges = edges;
-    map
+    (map, remap)
 }
 
 /// The node of definition `d`, a callee: a changed node if it is one.
@@ -1217,4 +1384,333 @@ fn callee_node(
         more_callers: 0,
         test: is_test(&d.file.path, &d.name) || in_test_module(&d.file.path, &d.container),
     })
+}
+
+/// A place a language server named in a workspace file (#1264): a call
+/// hierarchy item's name, or a reference.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerSite {
+    pub file: FileKey,
+    /// 0-based line.
+    pub line: u32,
+    /// UTF-8 byte column, as the language-server client gives it.
+    pub utf8_col: u32,
+    /// What is there.
+    pub what: SiteKind,
+    /// How many call sites it stands for.
+    pub sites: u32,
+}
+
+/// What a [`ServerSite`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SiteKind {
+    /// A definition's name (a call hierarchy item).
+    Definition,
+    /// A whole file: its top-level code (a call hierarchy item of kind file
+    /// or module).
+    File,
+    /// A use of the symbol (a reference): its caller is the definition
+    /// around it.
+    Use,
+}
+
+/// What a language server said about one symbol at a map's centre.
+/// `None`: it didn't answer that side (no call hierarchy for callees, an
+/// error, or time ran out); `Some`, even empty: it answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerAnswer {
+    /// The symbol: its file and where its name starts.
+    pub file: FileKey,
+    pub start: Pos,
+    pub callers: Option<Vec<ServerSite>>,
+    pub callees: Option<Vec<ServerSite>>,
+}
+
+/// Merge language servers' answers into a map built from the index (#1264).
+/// The index stays the base:
+/// - a link a server lists too is certain, from both;
+/// - a link only a server lists is added, certain, from the server;
+/// - a link only the index found stays as it was, unless a server answered
+///   for that symbol's side and didn't list it: then it is dropped if it was
+///   likely, and kept but [disputed](MapEdge::disputed) if it was certain. A
+///   callee that can't be called (a type used in the body) is never
+///   compared: a call hierarchy doesn't list type uses.
+///
+/// Callers are kept within [`MapLimits::max_callers`] again, the index's
+/// left-out callers included. Returns the map and, per node of `map`, its
+/// index in the result (`usize::MAX` when it went: a likely-only caller or
+/// callee the server contradicted).
+pub fn merge_server(
+    map: ChangeMap,
+    answers: &[ServerAnswer],
+    read: ReadText<'_>,
+    limits: MapLimits,
+) -> (ChangeMap, Vec<usize>) {
+    let mut map = map;
+    let mut b = Builder::default();
+    for n in std::mem::take(&mut map.nodes) {
+        b.ids.insert((n.file.clone(), n.start), b.nodes.len());
+        b.nodes.push(n);
+    }
+    let first = b.nodes.len();
+    for e in std::mem::take(&mut map.edges) {
+        b.edges.insert((e.from, e.to), e);
+    }
+    let mut parsed: HashMap<FileKey, Option<Parsed>> = HashMap::new();
+    for a in answers {
+        let id: Id = (a.file.clone(), a.start);
+        let Some(&c) = b.ids.get(&id) else { continue };
+        if let Some(callers) = &a.callers {
+            merge_callers(&mut b, &mut map, &mut parsed, c, &id, callers, read, limits);
+        }
+        if let Some(callees) = &a.callees {
+            merge_callees(&mut b, &mut parsed, c, callees, read);
+        }
+    }
+    let (map, remap) = finish_with_remap(b, map);
+    (map, remap.into_iter().take(first).collect())
+}
+
+/// The node a server's site stands for (created with `role` if new): the
+/// definition named there or around it, or the file for top-level code.
+/// `None` for a file the map can't read, vendored code, or a site that is
+/// no use (an import, a pattern inside `macro_rules!`).
+fn site_node(
+    b: &mut Builder,
+    parsed: &mut HashMap<FileKey, Option<Parsed>>,
+    site: &ServerSite,
+    role: Role,
+    read: ReadText<'_>,
+) -> Option<usize> {
+    let file = &site.file;
+    if is_vendored(&file.path) {
+        return None;
+    }
+    let p = parsed
+        .entry(file.clone())
+        .or_insert_with(|| read(file).and_then(|t| parse(file, t)))
+        .as_ref()?;
+    let text = p.analyzed.doc().text();
+    let language = p.analyzed.doc().language().id();
+    let rust = language == crate::lang::rust::ID;
+    let line = p.lines.line_start(site.line as usize)?;
+    let line_end = p
+        .lines
+        .line_start(site.line as usize + 1)
+        .unwrap_or(text.len());
+    let mut offset = (line + site.utf8_col as usize).min(line_end);
+    while !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    let file_node_ix = |b: &mut Builder| {
+        b.node((file.clone(), Pos::default()), || {
+            file_node(file, text, &p.lines, language)
+        })
+    };
+    match site.what {
+        SiteKind::File if rust => return None,
+        SiteKind::File => return Some(file_node_ix(b)),
+        SiteKind::Use => {
+            let node = p
+                .analyzed
+                .doc()
+                .tree()
+                .root_node()
+                .descendant_for_byte_range(offset, offset);
+            if node.is_some_and(|n| in_macro_rules(n) || in_rust_use(n)) {
+                return None;
+            }
+            if is_web(language)
+                && nav::identifier_node(p.analyzed.doc(), offset)
+                    .is_some_and(|n| crate::web::not_a_site(n, text))
+            {
+                return None;
+            }
+        }
+        SiteKind::Definition => {}
+    }
+    match enclosing(&p.symbols, offset) {
+        Some(s) => {
+            let id = (file.clone(), p.lines.pos(text, s.name_range.start));
+            Some(b.node(id, || {
+                let mut n = node_of(file, s, &p.lines, text, role);
+                n.language = language;
+                n
+            }))
+        }
+        None if rust => None,
+        None => Some(file_node_ix(b)),
+    }
+}
+
+/// The nodes a server's sites stand for, with their site counts; never `c`.
+fn server_nodes(
+    b: &mut Builder,
+    parsed: &mut HashMap<FileKey, Option<Parsed>>,
+    c: usize,
+    sites: &[ServerSite],
+    role: Role,
+    read: ReadText<'_>,
+) -> HashMap<usize, u32> {
+    let mut out: HashMap<usize, u32> = HashMap::new();
+    for s in sites {
+        if let Some(ix) = site_node(b, parsed, s, role, read)
+            && ix != c
+        {
+            *out.entry(ix).or_default() += s.sites.max(1);
+        }
+    }
+    out
+}
+
+/// What becomes of an index link of a side a server answered for: listed
+/// too, it is certain from both; settled by another answer, it stays;
+/// otherwise a likely one goes and a certain one is disputed.
+fn verdict(e: MapEdge, listed: Option<u32>) -> Option<MapEdge> {
+    match listed {
+        Some(n) => Some(MapEdge {
+            confidence: EdgeConfidence::Certain,
+            sites: e.sites.max(n),
+            // Listed by the other side's answer only: still the server's.
+            source: match e.source {
+                LinkSource::Server => LinkSource::Server,
+                _ => LinkSource::Both,
+            },
+            disputed: false,
+            ..e
+        }),
+        None if e.source != LinkSource::Index => Some(e),
+        None if e.confidence == EdgeConfidence::Likely => None,
+        None => Some(MapEdge {
+            disputed: true,
+            ..e
+        }),
+    }
+}
+
+/// [`merge_server`] for the callers of node `c` (identity `id`).
+#[allow(clippy::too_many_arguments)]
+fn merge_callers(
+    b: &mut Builder,
+    map: &mut ChangeMap,
+    parsed: &mut HashMap<FileKey, Option<Parsed>>,
+    c: usize,
+    id: &Id,
+    sites: &[ServerSite],
+    read: ReadText<'_>,
+    limits: MapLimits,
+) {
+    let mut server = server_nodes(b, parsed, c, sites, Role::Caller, read);
+    let mut merged: Vec<MapEdge> = Vec::new();
+    let into: Vec<(usize, usize)> = b.edges.keys().filter(|k| k.1 == c).copied().collect();
+    for k in into {
+        if let Some(e) = b.edges.remove(&k)
+            && let Some(e) = verdict(e, server.remove(&e.from))
+        {
+            merged.push(e);
+        }
+    }
+    // The index's callers past the limit.
+    let (mine, rest): (Vec<LeftOutCaller>, Vec<LeftOutCaller>) =
+        std::mem::take(&mut map.left_out_callers)
+            .into_iter()
+            .partition(|l| l.of == *id);
+    map.left_out_callers = rest;
+    for l in mine {
+        let lid: Id = (l.node.file.clone(), l.node.start);
+        let from = b.node(lid, || l.node.clone());
+        if from == c || merged.iter().any(|e| e.from == from) {
+            continue;
+        }
+        let e = MapEdge {
+            from,
+            to: c,
+            confidence: l.confidence,
+            sites: l.sites,
+            source: LinkSource::Index,
+            disputed: false,
+        };
+        if let Some(e) = verdict(e, server.remove(&from)) {
+            merged.push(e);
+        }
+    }
+    for (from, n) in server {
+        merged.push(MapEdge {
+            from,
+            to: c,
+            confidence: EdgeConfidence::Certain,
+            sites: n,
+            source: LinkSource::Server,
+            disputed: false,
+        });
+    }
+    // The surest and busiest callers again; changed ones always stay.
+    merged.sort_by_key(|e| {
+        (
+            b.nodes[e.from].role != Role::Changed,
+            e.confidence,
+            e.disputed,
+            std::cmp::Reverse(e.sites),
+            e.from,
+        )
+    });
+    let mut kept = 0;
+    let mut more = 0;
+    for e in merged {
+        if b.nodes[e.from].role != Role::Changed {
+            if kept >= limits.max_callers {
+                more += 1;
+                map.left_out_callers.push(LeftOutCaller {
+                    of: id.clone(),
+                    node: b.nodes[e.from].clone(),
+                    confidence: e.confidence,
+                    sites: e.sites,
+                });
+                continue;
+            }
+            kept += 1;
+        }
+        b.edges.insert((e.from, c), e);
+    }
+    b.nodes[c].more_callers = more;
+}
+
+/// [`merge_server`] for what node `c` calls.
+fn merge_callees(
+    b: &mut Builder,
+    parsed: &mut HashMap<FileKey, Option<Parsed>>,
+    c: usize,
+    sites: &[ServerSite],
+    read: ReadText<'_>,
+) {
+    let mut server = server_nodes(b, parsed, c, sites, Role::Callee, read);
+    let out: Vec<(usize, usize)> = b.edges.keys().filter(|k| k.0 == c).copied().collect();
+    for k in out {
+        let Some(e) = b.edges.remove(&k) else {
+            continue;
+        };
+        let listed = server.remove(&e.to);
+        // A type used in the body is no call: a call hierarchy doesn't list it.
+        let kept = if listed.is_none() && !callable(b.nodes[e.to].kind) {
+            Some(e)
+        } else {
+            verdict(e, listed)
+        };
+        if let Some(e) = kept {
+            b.edges.insert(k, e);
+        }
+    }
+    for (to, n) in server {
+        b.edges.insert(
+            (c, to),
+            MapEdge {
+                from: c,
+                to,
+                confidence: EdgeConfidence::Certain,
+                sites: n,
+                source: LinkSource::Server,
+                disputed: false,
+            },
+        );
+    }
 }

@@ -421,6 +421,67 @@ pub struct ChangeMapEdge {
     pub confidence: EdgeConfidence,
     /// Call or use sites.
     pub sites: u32,
+    /// Where it comes from (#1264).
+    #[serde(default)]
+    pub source: LinkSource,
+    /// The index says it is certain, and a language server that answered
+    /// for the symbol didn't list it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disputed: bool,
+}
+
+/// Where a link of a change map comes from (#1264).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LinkSource {
+    /// The symbol index alone.
+    #[default]
+    Index,
+    /// A language server alone: the index missed it.
+    Server,
+    /// The index, confirmed by a language server.
+    Both,
+}
+
+/// How far a language's server was when a map was made (#1264).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ServerReadiness {
+    /// Running and ready: it was asked.
+    Ready,
+    /// Starting or loading the project: not asked, not waited for.
+    Loading,
+    /// Off in the bolt, stopped, or not running now. The map never starts
+    /// one.
+    Off,
+    /// Switched on, but not installed.
+    NotInstalled,
+    /// Coqo has no language server for it.
+    None,
+}
+
+/// What a map's links of one language came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LinksFrom {
+    /// The symbol index alone.
+    Index,
+    /// The index, with a language server's answers merged in.
+    IndexAndServer,
+}
+
+/// Per language at the map's centre: its server, and where its links came
+/// from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanguageSource {
+    /// The language id (`rust`, `typescript`).
+    pub language: String,
+    pub server: ServerReadiness,
+    pub used: LinksFrom,
+    /// A ready server didn't answer every question before the deadline.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 /// `symbols/changeMap`'s result.
@@ -453,6 +514,10 @@ pub struct ChangeMapResult {
     pub unavailable: Option<String>,
     /// How long it took.
     pub elapsed_ms: u64,
+    /// Per language of the symbols at the centre, where the links came from
+    /// (#1264).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<LanguageSource>,
 }
 
 /// `symbols/changeMap` (spike #798): the symbols the work tree changed

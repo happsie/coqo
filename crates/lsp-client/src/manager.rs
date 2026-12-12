@@ -442,6 +442,23 @@ fn modified(program: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(program).and_then(|m| m.modified()).ok()
 }
 
+/// How far a file's language servers are ([`LspManager::readiness`]), the
+/// least ready first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Readiness {
+    /// No server serves the file's language.
+    NoServer,
+    /// Its servers are off: not switched on, stopped, failed, or not
+    /// running now. The code graph never starts one.
+    Off,
+    /// Switched on, but its program is not installed.
+    NotInstalled,
+    /// Starting, or loading the project.
+    Loading,
+    /// One runs and is Ready.
+    Ready,
+}
+
 /// Every language server of every workspace.
 #[derive(Debug)]
 pub struct LspManager {
@@ -1478,6 +1495,18 @@ impl LspManager {
         doc: &DocRef,
         capability: &str,
     ) -> Result<(Vec<Arc<Server>>, Text, String, u64), ErrorObject> {
+        self.prepare_as(doc, capability, false).await
+    }
+
+    /// [`Self::prepare`]; with `ready_only`, only the instances that run
+    /// and are Ready are asked: none is started or waited for (the code
+    /// graph, #1264), and `LSP_NOT_RUNNING` says when there is none.
+    async fn prepare_as(
+        &self,
+        doc: &DocRef,
+        capability: &str,
+        ready_only: bool,
+    ) -> Result<(Vec<Arc<Server>>, Text, String, u64), ErrorObject> {
         let key: DocKey = (doc.workspace.clone(), doc.path.clone());
         let defs = self.registry().for_file(&doc.path);
         if defs.is_empty() {
@@ -1547,7 +1576,30 @@ impl LspManager {
         })?;
         let mut servers = Vec::new();
         let mut down = Vec::new();
-        for def in enabled {
+        if ready_only {
+            for def in &enabled {
+                let root = def.project_root(&doc.path, &top);
+                let ikey: InstanceKey = (doc.workspace.clone(), def.id.clone(), root);
+                let mut st = self.state();
+                let Some(inst) = st.instances.get(&ikey).cloned() else {
+                    continue;
+                };
+                if inst.status().state != Some(ServerState::Ready) {
+                    continue;
+                }
+                if let Some(server) = inst.server() {
+                    open_in(&mut st, &key, &inst, &server);
+                    servers.push(server);
+                }
+            }
+            if servers.is_empty() {
+                return Err(err(
+                    codes::LSP_NOT_RUNNING,
+                    format!("no language server is ready for {}", doc.path.display()),
+                ));
+            }
+        }
+        for def in enabled.into_iter().filter(|_| !ready_only) {
             let root = def.project_root(&doc.path, &top);
             if !self.may_run(&doc.workspace, &def, &root, &top) {
                 down.push(format!("{}: not used in this project", def.id));
@@ -2338,7 +2390,20 @@ impl LspManager {
         capability: &str,
         kind: fn() -> HandleKind,
     ) -> Result<PrepareHierarchyResult, ErrorObject> {
-        let (servers, text, uri, rev) = self.prepare(doc, capability).await?;
+        self.prepare_hierarchy_as(doc, at, method, capability, kind, false)
+            .await
+    }
+
+    async fn prepare_hierarchy_as(
+        &self,
+        doc: &DocRef,
+        at: Pos,
+        method: &'static str,
+        capability: &str,
+        kind: fn() -> HandleKind,
+        ready_only: bool,
+    ) -> Result<PrepareHierarchyResult, ErrorObject> {
+        let (servers, text, uri, rev) = self.prepare_as(doc, capability, ready_only).await?;
         let results = self
             .each(None, method, None, servers, |s| {
                 let params = Self::position_params(&text, &uri, at, &s);
@@ -2397,6 +2462,78 @@ impl LspManager {
             || HandleKind::CallItem,
         )
         .await
+    }
+
+    /// [`Self::prepare_call_hierarchy`] of the servers that are Ready only
+    /// (the code graph, #1264): none is started or waited for.
+    /// `LSP_NOT_RUNNING` when none is Ready, `LSP_UNSUPPORTED` when no Ready
+    /// one has a call hierarchy.
+    pub async fn ready_call_hierarchy(
+        &self,
+        doc: &DocRef,
+        at: Pos,
+    ) -> Result<PrepareHierarchyResult, ErrorObject> {
+        self.prepare_hierarchy_as(
+            doc,
+            at,
+            "textDocument/prepareCallHierarchy",
+            "callHierarchyProvider",
+            || HandleKind::CallItem,
+            true,
+        )
+        .await
+    }
+
+    /// The references of the symbol at `at`, its declaration left out, from
+    /// the servers that are Ready only (the code graph, #1264), without
+    /// hooks.
+    pub async fn ready_references(&self, doc: &DocRef, at: Pos) -> Result<NavResult, ErrorObject> {
+        let (servers, text, uri, rev) = self.prepare_as(doc, "referencesProvider", true).await?;
+        self.goto_on(
+            None,
+            &doc.workspace,
+            servers,
+            (text, uri, rev),
+            at,
+            "textDocument/references",
+            json!({"context": {"includeDeclaration": false}}),
+        )
+        .await
+    }
+
+    /// How far the servers of `path`'s language are in `workspace`, without
+    /// starting any: the best of its enabled servers' instances.
+    pub fn readiness(&self, workspace: &str, path: &Path) -> Readiness {
+        let defs = self.registry().for_file(path);
+        if defs.is_empty() {
+            return Readiness::NoServer;
+        }
+        let Some(top) = self.top_of(workspace, path) else {
+            return Readiness::Off;
+        };
+        let mut best = Readiness::Off;
+        for (def, _) in defs {
+            if !self.is_enabled(workspace, &def.id) {
+                continue;
+            }
+            let key: InstanceKey = (
+                workspace.to_owned(),
+                def.id.clone(),
+                def.project_root(path, &top),
+            );
+            let st = self.state();
+            let Some(inst) = st.instances.get(&key) else {
+                continue;
+            };
+            let now = match inst.status().state {
+                Some(ServerState::Ready) if inst.server().is_some() => Readiness::Ready,
+                Some(ServerState::Missing) => Readiness::NotInstalled,
+                Some(ServerState::Failed | ServerState::Stopped) => Readiness::Off,
+                _ => Readiness::Loading,
+            };
+            best = best.max(now);
+        }
+        best
     }
 
     async fn expand(

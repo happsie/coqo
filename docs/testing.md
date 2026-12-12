@@ -249,6 +249,21 @@ COQO_SMOKE_BUDGET=<seconds to reach ready, install included; default 600> \
   log (stderr and LSP messages) is under `<data>/lsp-logs/<server>/`. Both
   stay after the run.
 
+### The code graph with each server (#1264)
+
+`graph_*` in the same binary (`crates/coqod/tests/real_servers/change_map.rs`)
+check the change map's merge with a real server: per language, a small
+project with a call through a typed receiver that the symbol index misses.
+The map of the called method has no such caller with the language off, and
+has it, certain and from the server, once the bolt turns it on and its row
+is ready. Each prints one `GRAPH <server> …` line. `graph_intelephense`
+needs `COQO_CHECKLIST_INTELEPHENSE`, as the PHP checklist does.
+
+```sh
+COQO_REAL_SERVERS=1 \
+  nice -n 19 cargo test -p coqod --test real_servers graph_ -- --ignored --nocapture --test-threads=1
+```
+
 ### A language's real-server checklist (#621)
 
 The language issues of #617 share one checklist. For Java (JDT LS) it is

@@ -12,6 +12,7 @@
 //!   in docs/testing.md.
 
 mod agent_terminals;
+mod change_map_lsp;
 mod home;
 mod home_real_claude;
 mod intellisense;

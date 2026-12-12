@@ -10,9 +10,12 @@
 //! barycentre pass towards the middle), so lines cross as little as they
 //! can. Hovering a symbol brings out its links; a click opens it.
 //!
-//! The map is the symbol index's view, no language server: certain links
-//! are solid, likely ones (matched by name, an import or the package)
-//! dashed, and a card known only through likely links says so.
+//! The map is the symbol index's view, with the answers of the ready
+//! language servers merged in (#1264): certain links are solid, likely ones
+//! (matched by name, an import or the package) dashed, and a card known
+//! only through likely links says so. A certain link a server didn't list
+//! is drawn rose (disputed), and the header says per language where the
+//! links came from.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
@@ -224,6 +227,8 @@ struct Link {
     arc: Option<f32>,
     /// A fact; otherwise likely, drawn dashed.
     certain: bool,
+    /// Certain by the index, not listed by the language server (#1264).
+    disputed: bool,
     lit: bool,
     dim: bool,
 }
@@ -253,11 +258,44 @@ fn links(map: &ChangeMapResult, layout: &Layout, hovered: Option<usize>) -> Vec<
                 b,
                 arc,
                 certain,
+                disputed: e.disputed,
                 lit,
                 dim,
             })
         })
         .collect()
+}
+
+/// Per language, where the map's links came from (#1264), on one line:
+/// "Rust: index + language server · Kotlin: index, server not ready".
+/// `None` when the map doesn't say (no language servers in the daemon).
+pub fn sources_line(sources: &[sm::LanguageSource]) -> Option<String> {
+    use sm::{LinksFrom, ServerReadiness};
+    if sources.is_empty() {
+        return None;
+    }
+    let parts: Vec<String> = sources
+        .iter()
+        .map(|s| {
+            let name: &str = match coqo_syntax::Language::by_id(&s.language) {
+                Some(l) => l.name(),
+                None => &s.language,
+            };
+            let from = match (s.used, s.server) {
+                (LinksFrom::IndexAndServer, _) if s.partial => {
+                    "index + language server, not all in time"
+                }
+                (LinksFrom::IndexAndServer, _) => "index + language server",
+                (LinksFrom::Index, ServerReadiness::Ready) => "index, server didn't answer in time",
+                (LinksFrom::Index, ServerReadiness::Loading) => "index, server not ready",
+                (LinksFrom::Index, ServerReadiness::Off) => "index, server off",
+                (LinksFrom::Index, ServerReadiness::NotInstalled) => "index, server not installed",
+                (LinksFrom::Index, ServerReadiness::None) => "index",
+            };
+            format!("{name}: {from}")
+        })
+        .collect();
+    Some(parts.join(" · "))
 }
 
 /// Points along a link's curve, about 5 px apart: drawn joined for a
@@ -748,6 +786,16 @@ impl ChangeMapTab {
         // Where the map comes from is an explanation: it is in the legend's
         // tooltip (rule 3). What this map left out, or that the index is
         // still being built, stays on screen.
+        let sources = self.map.as_ref().and_then(|m| sources_line(&m.sources));
+        let served = self.map.as_ref().is_some_and(|m| {
+            m.sources
+                .iter()
+                .any(|s| s.used == sm::LinksFrom::IndexAndServer)
+        });
+        let disputed = self
+            .map
+            .as_ref()
+            .is_some_and(|m| m.edges.iter().any(|e| e.disputed));
         let note = self.map.as_ref().and_then(|m| {
             let mut parts = Vec::new();
             if m.ambiguous_calls > 0 {
@@ -808,15 +856,36 @@ impl ChangeMapTab {
                             .gap_3()
                             .text_size(m.text_xs)
                             .text_color(p.text_subtle.hsla())
-                            .tooltip(|_, cx| {
+                            .tooltip(move |_, cx| {
                                 super::pane::tooltip(
-                                    "From the symbol index, no language server. Dashed links \
-                                     are likely, not verified"
-                                        .into(),
+                                    if served {
+                                        "From the symbol index and the ready language servers. \
+                                         Dashed links are likely, not verified"
+                                    } else {
+                                        "From the symbol index, no language server. Dashed \
+                                         links are likely, not verified"
+                                    }
+                                    .into(),
                                     cx,
                                 )
                             })
                             .child(legend(p.blue.hsla(), "certain", false))
+                            .when(disputed, |d| {
+                                d.child(
+                                    div()
+                                        .id("change-map-disputed")
+                                        .test_support()
+                                        .child(legend(p.rose.hsla(), "disputed", false))
+                                        .tooltip(|_, cx| {
+                                            super::pane::tooltip(
+                                                "Certain by the symbol index, but the language \
+                                                 server didn't list it"
+                                                    .into(),
+                                                cx,
+                                            )
+                                        }),
+                                )
+                            })
                             .child(
                                 div()
                                     .id("change-map-likely")
@@ -840,6 +909,26 @@ impl ChangeMapTab {
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
             )
+            .when_some(sources, |el, line| {
+                el.child(
+                    div()
+                        .id("change-map-sources")
+                        .test_support()
+                        .truncate()
+                        .text_size(m.text_xs)
+                        .text_color(p.text_subtle.hsla())
+                        .child(line)
+                        .tooltip(|_, cx| {
+                            super::pane::tooltip(
+                                "Where each language's links came from. A ready language server \
+                                 is asked about the symbols at the centre; one that is loading, \
+                                 off or not installed is not, and Refresh asks again"
+                                    .into(),
+                                cx,
+                            )
+                        }),
+                )
+            })
             .when_some(note, |el, note| {
                 el.child(
                     div()
@@ -1084,7 +1173,7 @@ impl ChangeMapTab {
         };
         let (width, height) = (self.layout.width, self.layout.height);
         let lines = links(map, &self.layout, self.hovered);
-        let (blue, sand, muted) = (p.blue, p.sand, p.text_subtle);
+        let (blue, sand, rose, muted) = (p.blue, p.sand, p.rose, p.text_subtle);
         let edges = canvas(
             |_, _, _| (),
             move |bounds: Bounds<Pixels>, _, window, _| {
@@ -1096,6 +1185,8 @@ impl ChangeMapTab {
                 for l in order {
                     let colour = match (l.certain, l.lit, l.dim) {
                         (_, _, true) => muted.alpha(0.12),
+                        _ if l.disputed && l.lit => rose.hsla(),
+                        _ if l.disputed => rose.alpha(0.65),
                         (true, true, _) => blue.hsla(),
                         (false, true, _) => sand.hsla(),
                         (true, false, _) => blue.alpha(0.65),
@@ -1325,6 +1416,8 @@ mod tests {
             to,
             confidence: EdgeConfidence::Likely,
             sites: 1,
+            source: sm::LinkSource::Index,
+            disputed: false,
         }
     }
 
@@ -1347,6 +1440,7 @@ mod tests {
             indexing: false,
             unavailable: None,
             elapsed_ms: 12,
+            sources: Vec::new(),
         }
     }
 
