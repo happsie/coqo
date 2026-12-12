@@ -18,7 +18,9 @@
 //! - **Callers.** The references of each changed symbol
 //!   ([`crate::nav::references_at`]), each checked back: the definition
 //!   its site resolves or ranks first must be the changed symbol. The
-//!   caller is the innermost definition around the site.
+//!   caller is the innermost definition around the site, or the file itself
+//!   for code at its top level (a script, a template).
+//! - **Vendored code** (`vendor/`) is never a callee.
 //!
 //! Every edge says how sure it is ([`EdgeConfidence`]), the way navigation
 //! does.
@@ -93,7 +95,7 @@ pub struct MapNode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum EdgeConfidence {
     /// A fact: the scoped resolver followed declared types and imports to
-    /// exactly this definition (Java, Kotlin), or a plain call (no receiver,
+    /// exactly this definition (Java, Kotlin, PHP), or a plain call (no receiver,
     /// or `self`/`this`) of a definition in the same file.
     Certain,
     /// Likely, not proven: the best match by an import, the package, or the
@@ -337,6 +339,32 @@ fn qualifier_fits(qualifier: Option<&str>, d: &Definition, resolved: bool) -> bo
                 .or_else(|| part.split('.').next())
                 .is_some_and(|stem| stem == q)
         }),
+    }
+}
+
+/// Whether a file is vendored, third-party code (`vendor/`): never the
+/// target of a link.
+pub fn is_vendored(path: &str) -> bool {
+    path.split('/').rev().skip(1).any(|p| p == "vendor")
+}
+
+/// The node of a whole file, the caller of the code at its top level: a
+/// [`SymbolKind::Module`] named after the file, at its start.
+fn file_node(key: &FileKey, text: &str, lines: &LineStarts, language: &'static str) -> MapNode {
+    let name = key.path.rsplit('/').next().unwrap_or(&key.path).to_owned();
+    MapNode {
+        file: key.clone(),
+        name: name.clone(),
+        container: Vec::new(),
+        kind: SymbolKind::Module,
+        language,
+        start: Pos::default(),
+        lines: (0, to_u32(lines.line(text.len()))),
+        role: Role::Caller,
+        added: 0,
+        removed: 0,
+        more_callers: 0,
+        test: is_test(&key.path, &name),
     }
 }
 
@@ -633,6 +661,10 @@ fn add_callees(
         let Some(d) = out.definitions.first() else {
             continue;
         };
+        // Vendored code is a library's, not the workspace's.
+        if is_vendored(&d.file.path) {
+            continue;
+        }
         let Some(kind) = d.kind else { continue };
         if !(callable(kind) || is_type(kind)) {
             continue;
@@ -733,19 +765,25 @@ fn add_callers(
                     _ => continue,
                 }
         };
-        let Some(caller) = enclosing(&cp.symbols, offset) else {
-            continue;
-        };
-        let cid = (r.file.clone(), cp.lines.pos(ctext, caller.name_range.start));
-        if cid == id {
-            continue;
-        }
         let language = cp.analyzed.doc().language().id();
-        let cix = b.node(cid, || {
-            let mut n = node_of(&r.file, caller, &cp.lines, ctext, Role::Caller);
-            n.language = language;
-            n
-        });
+        // Code outside every definition (a script's or a template's top
+        // level) has the file as its caller.
+        let cix = match enclosing(&cp.symbols, offset) {
+            Some(caller) => {
+                let cid = (r.file.clone(), cp.lines.pos(ctext, caller.name_range.start));
+                if cid == id {
+                    continue;
+                }
+                b.node(cid, || {
+                    let mut n = node_of(&r.file, caller, &cp.lines, ctext, Role::Caller);
+                    n.language = language;
+                    n
+                })
+            }
+            None => b.node((r.file.clone(), Pos::default()), || {
+                file_node(&r.file, ctext, &cp.lines, language)
+            }),
+        };
         let e = found.entry(cix).or_insert((confidence, 0));
         e.0 = e.0.min(confidence);
         e.1 += 1;

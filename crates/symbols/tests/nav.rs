@@ -380,11 +380,12 @@ fn go_php_and_rust_resolve_by_name_and_scope() {
         ws.definition("pkg/shop/cart.go", "x", 1),
         [("pkg/shop/cart.go:6:x".to_owned(), Confidence::Local)]
     );
+    // PHP's resolver (#1261) reads `(new Checkout())` as a `Checkout`.
     assert_eq!(
         ws.definition("src/Checkout.php", "total", 1)[0],
         (
             "src/Checkout.php:3:Checkout.total".to_owned(),
-            Confidence::SameFile
+            Confidence::Member
         )
     );
     assert_eq!(
