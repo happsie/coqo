@@ -2,16 +2,12 @@
 
 //! The Mods page of the Settings tab (issue #929, ADR 0055, board 8).
 //!
-//! A "Mods" heading with **Install mod**, then one line per installed mod:
-//! name (its tooltip has the description and the source line), a PROCESS
-//! badge, the version, and on the right one permissions chip ("4
-//! permissions", in sand when the mod can change something; its tooltip lists
-//! every permission grouped), the on/off switch and the overflow menu. A
-//! second line shows only for a state or a problem: starting, failed,
-//! crashed, needs consent, Needs setup, an available update, manifest
-//! errors. **Turn on** first shows the consent dialog: what runs, verbatim,
-//! and what the mod asks for, with every permission in full. The page
-//! follows `mods/changes`.
+//! A "Mods" heading with **Install mod**, then one card per installed mod:
+//! name, a PROCESS badge, the on/off switch, the one-line description, the
+//! permission chips (what it can change in sand, what it can read, what it
+//! says it uses), the source line and, when it isn't running or off, its
+//! state. **Turn on** first shows the consent dialog: what runs, verbatim,
+//! and what the mod asks for. The page follows `mods/changes`.
 //!
 //! **From a git repository…** (#931) asks for the repository
 //! (`owner/repo[@ref][#folder]`, a github.com URL, or any git URL with
@@ -48,13 +44,14 @@ use coqo_ui::{
     input::{PromptInput, PromptInputEvent},
     popup,
     widgets::{
-        Icon, TestSupportExt as _, field_frame, icon, panel, section_label, spinner, tooltip,
+        Icon, TestSupportExt as _, field_frame, icon, menu_item, panel, section_label, spinner,
+        switch, tooltip,
     },
 };
 
 use super::daemon_list::{self, DaemonList};
-use super::page::{CustomPage, choice_label, register_page, switch};
-use super::widgets::{button, page_warn, small_button, warn};
+use super::page::{CustomPage, choice_label, register_page};
+use super::widgets::{button, chip_size, page_warn, warn};
 use super::{get, set};
 use crate::daemon::{Daemon, DaemonError};
 use browse::Browse;
@@ -204,52 +201,6 @@ pub fn chips(consent: &ModConsent) -> Vec<Chip> {
         });
     }
     chips
-}
-
-/// The one chip of a mod's row: "4 permissions".
-pub fn permissions_label(chips: &[Chip]) -> String {
-    match chips.len() {
-        1 => "1 permission".to_owned(),
-        n => format!("{n} permissions"),
-    }
-}
-
-/// The tooltip of that chip: every permission with what it allows, grouped
-/// as the consent shows them: what it can change, what it can read, what it
-/// says it uses.
-pub fn permissions_tip(chips: &[Chip]) -> String {
-    let mut out = String::new();
-    for (tone, heading) in [
-        (Tone::Write, "Can change"),
-        (Tone::Read, "Can read"),
-        (Tone::Declared, "Declared by the mod"),
-    ] {
-        let group: Vec<&Chip> = chips.iter().filter(|c| c.tone == tone).collect();
-        if group.is_empty() {
-            continue;
-        }
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        out.push_str(heading);
-        for c in group {
-            out.push_str(&format!("\n{}: {}", c.label, c.tip));
-        }
-    }
-    out
-}
-
-/// The tooltip of a mod's name: its description and its source line.
-pub fn name_tip(m: &ModInfo) -> String {
-    let source = source_line(&m.source, m.pin.as_ref(), m.upstream.as_ref());
-    let source = match m.upstream.as_ref().and_then(|u| u.problem.as_deref()) {
-        Some(problem) => format!("{source}\nCouldn't check upstream: {problem}"),
-        None => source,
-    };
-    match m.description.as_deref() {
-        Some(description) if !description.is_empty() => format!("{description}\n{source}"),
-        _ => source,
-    }
 }
 
 /// `~/code/x` for a path in the user's home folder.
@@ -1076,9 +1027,8 @@ impl ModsPage {
             .id(SharedString::from(format!("{id}-{}", chip.key)))
             .test_support()
             .px(px(6.))
-            .py(px(1.))
             .rounded(px(6.))
-            .text_size(t.metrics.text_label)
+            .map(|d| chip_size(d, cx))
             .child(chip.label.clone());
         let base = match chip.tone {
             Tone::Write => base
@@ -1113,9 +1063,8 @@ impl ModsPage {
             .id(id("badge"))
             .test_support()
             .px(px(6.))
-            .py(px(1.))
             .rounded(px(6.))
-            .text_size(t.metrics.text_label)
+            .map(|d| chip_size(d, cx))
             .font_weight(FontWeight::SEMIBOLD)
             .bg(p.surface.mix(p.blue, 0.16).hsla())
             .text_color(p.blue.hsla())
@@ -1153,19 +1102,9 @@ impl ModsPage {
             .when(more_open, |d| {
                 let mod_id = m.id.clone();
                 let item = |what: &str, label: &'static str| {
-                    div()
-                        .id(id(what))
+                    menu_item(id(what), cx)
                         .test_support()
-                        .flex()
-                        .items_center()
-                        .h(px(26.))
-                        .px(px(8.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .whitespace_nowrap()
-                        .text_size(t.metrics.text_sm)
                         .text_color(p.text.hsla())
-                        .hover(|d| d.bg(p.surface.hsla()))
                         .child(label)
                 };
                 let (log_id, restart_id) = (m.id.clone(), m.id.clone());
@@ -1188,19 +1127,9 @@ impl ModsPage {
                     .when(matches!(m.source, ModSource::Git(_)), |menu| {
                         let mod_id = m.id.clone();
                         menu.child(
-                            div()
-                                .id(id("check"))
+                            menu_item(id("check"), cx)
                                 .test_support()
-                                .flex()
-                                .items_center()
-                                .h(px(26.))
-                                .px(px(8.))
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .whitespace_nowrap()
-                                .text_size(t.metrics.text_sm)
                                 .text_color(p.text.hsla())
-                                .hover(|d| d.bg(p.surface.hsla()))
                                 .child("Check now")
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.more = None;
@@ -1226,19 +1155,9 @@ impl ModsPage {
                         },
                     )))
                     .child(
-                        div()
-                            .id(id("remove"))
+                        menu_item(id("remove"), cx)
                             .test_support()
-                            .flex()
-                            .items_center()
-                            .h(px(26.))
-                            .px(px(8.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .whitespace_nowrap()
-                            .text_size(t.metrics.text_sm)
                             .text_color(p.rose.hsla())
-                            .hover(|d| d.bg(p.surface.hsla()))
                             .child("Remove")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.more = None;
@@ -1254,46 +1173,19 @@ impl ModsPage {
                         .with_priority(4),
                 )
             });
-        let chips = m.consent.as_ref().map(chips).unwrap_or_default();
-        // One chip with the count; sand when the mod can change something, so
-        // the risky ones still stand out. Every permission is in its tooltip.
-        let chip = (!chips.is_empty()).then(|| {
-            let risky = chips.iter().any(|c| c.tone == Tone::Write);
-            let tip = permissions_tip(&chips);
-            let base = div()
-                .id(id("chips"))
-                .test_support()
-                .flex_none()
-                .px(px(6.))
-                .py(px(1.))
-                .rounded(px(6.))
-                .whitespace_nowrap()
-                .text_size(t.metrics.text_label)
-                .child(permissions_label(&chips));
-            let base = if risky {
-                base.bg(p.surface.mix(p.sand, 0.18).hsla())
-                    .text_color(p.sand.hsla())
-            } else {
-                base.bg(p.surface_strong.hsla())
-                    .text_color(p.text_muted.hsla())
-            };
-            base.tooltip(move |_, cx| tooltip(tip.clone(), cx))
-        });
-        // The description and the source line are the name's tooltip.
-        let name_tip = name_tip(m);
         let title = div()
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap(px(8.))
-            .min_h(t.metrics.row_height)
+            .gap(px(10.))
             .child(
                 div()
                     .id(id("name"))
                     .test_support()
-                    .flex_none()
+                    .min_w_0()
+                    .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(name_color)
-                    .tooltip(move |_, cx| tooltip(name_tip.clone(), cx))
                     .child(m.name.clone()),
             )
             .child(badge)
@@ -1307,9 +1199,46 @@ impl ModsPage {
                     .text_color(p.text_subtle.hsla())
                     .child(m.version.clone()),
             )
-            .children(chip)
             .child(switch)
             .child(more);
+        let description = m.description.clone().map(|text| {
+            let full = text.clone();
+            div()
+                .id(id("description"))
+                .test_support()
+                .truncate()
+                .text_size(t.metrics.text_sm)
+                .text_color(p.text_muted.hsla())
+                .tooltip(move |_, cx| tooltip(full.clone(), cx))
+                .child(text)
+        });
+        let chips = m.consent.as_ref().map(chips).unwrap_or_default();
+        let chip_row = (!chips.is_empty()).then(|| {
+            div()
+                .id(id("chips"))
+                .test_support()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(
+                    chips
+                        .iter()
+                        .map(|c| self.chip(&format!("mod-chip-{}", m.id), c, cx)),
+                )
+        });
+        let source = source_line(&m.source, m.pin.as_ref(), m.upstream.as_ref());
+        let source_full = match m.upstream.as_ref().and_then(|u| u.problem.as_deref()) {
+            Some(problem) => format!("{source}\nCouldn't check upstream: {problem}"),
+            None => source.clone(),
+        };
+        let source_row = div()
+            .id(id("source"))
+            .test_support()
+            .truncate()
+            .text_size(t.metrics.text_xs)
+            .text_color(p.text_subtle.hsla())
+            .tooltip(move |_, cx| tooltip(source_full.clone(), cx))
+            .child(source);
         let upstream_row = self.upstream_row(m, cx);
         let state_row = self.state_row(m, cx);
         let needs_setup = self.needs_setup_row(m, cx);
@@ -1349,12 +1278,15 @@ impl ModsPage {
             .anchor_scroll(anchor)
             .flex()
             .flex_col()
-            .gap(px(4.))
-            .px(t.metrics.row_pad_x)
-            .py(px(4.))
-            .border_b_1()
-            .border_color(p.border.hsla())
+            .gap(px(6.))
+            .px(px(14.))
+            .py(px(12.))
+            .rounded(t.metrics.radius_panel)
+            .bg(p.panel_raised.hsla())
             .child(title)
+            .children(description)
+            .children(chip_row)
+            .child(source_row)
             .children(upstream_row)
             .children(state_row)
             .when(!problems.is_empty(), |d| {
@@ -1598,66 +1530,25 @@ impl ModsPage {
         div()
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .gap(px(8.))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(4.))
+                    .gap(px(8.))
                     .child(
                         div()
                             .id("mods-title")
                             .flex_1()
                             .min_w(px(80.))
-                            .text_size(px(15.))
+                            .text_size(cx.tokens().metrics.text_title)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .tooltip(|_, cx| {
-                                tooltip(
-                                    "Mods add tabs, panes and tools to Coqo. They run as programs on your machine, so each one asks before it starts.",
-                                    cx,
-                                )
-                            })
                             .child("Mods"),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(8.))
-                            .mr(px(8.))
-                    .child(
-                        div()
-                            .id("mod-check-updates-label")
-                            .text_size(t.metrics.text_sm)
-                            .child("Check for mod updates")
-                            .tooltip(|_, cx| {
-                                tooltip(
-                                    "Look for new commits of installed mods once a day. \
-                                     Coqo never updates a mod by itself.",
-                                    cx,
-                                )
-                            }),
-                    )
-                    .child(
-                        switch("mod-check-updates".into(), check_updates, cx)
-                            .test_support()
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                set(
-                                    cx,
-                                    MODS_CHECK_FOR_UPDATES,
-                                    Some(serde_json::Value::Bool(!check_updates)),
-                                    None,
-                                )
-                            })),
-                    ),
-            )
-                    .child(
-                        div().mr(px(8.)).child(
-                            button("mod-browse-open", "Browse", false, cx).on_click(
-                                cx.listener(|this, _, window, cx| this.toggle_browse(window, cx)),
-                            ),
+                        button("mod-browse-open", "Browse", false, cx).on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_browse(window, cx)),
                         ),
                     )
                     .child(
@@ -1680,34 +1571,16 @@ impl ModsPage {
                                             cx.notify();
                                         }))
                                         .child(
-                                            div()
-                                                .id("mod-install-git")
+                                            menu_item("mod-install-git", cx)
                                                 .test_support()
-                                                .flex()
-                                                .items_center()
-                                                .h(px(26.))
-                                                .px(px(8.))
-                                                .rounded(px(6.))
-                                                .cursor_pointer()
-                                                .text_size(t.metrics.text_sm)
-                                                .hover(|d| d.bg(p.surface.hsla()))
                                                 .child("From a git repository…")
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.open_git(window, cx)
                                                 })),
                                         )
                                         .child(
-                                            div()
-                                                .id("mod-install-local")
+                                            menu_item("mod-install-local", cx)
                                                 .test_support()
-                                                .flex()
-                                                .items_center()
-                                                .h(px(26.))
-                                                .px(px(8.))
-                                                .rounded(px(6.))
-                                                .cursor_pointer()
-                                                .text_size(t.metrics.text_sm)
-                                                .hover(|d| d.bg(p.surface.hsla()))
                                                 .child("From a local folder (development)…")
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.choose_folder(cx)
@@ -1715,6 +1588,44 @@ impl ModsPage {
                                         ),
                                 ))
                             }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("mods-intro")
+                    .test_support()
+                    .text_color(p.text_muted.hsla())
+                    .child("Mods add tabs, panes and tools to Coqo. They run as programs on your machine, so each one asks before it starts."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .id("mod-check-updates-label")
+                            .text_size(t.metrics.text_sm)
+                            .child("Check for mod updates")
+                            .tooltip(|_, cx| {
+                                tooltip(
+                                    "Look for new commits of installed mods once a day. \
+                                     Coqo never updates a mod by itself.",
+                                    cx,
+                                )
+                            }),
+                    )
+                    .child(
+                        switch("mod-check-updates", check_updates, cx)
+                            .test_support()
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                set(
+                                    cx,
+                                    MODS_CHECK_FOR_UPDATES,
+                                    Some(serde_json::Value::Bool(!check_updates)),
+                                    None,
+                                )
+                            })),
                     ),
             )
             .into_any_element()
@@ -2247,14 +2158,15 @@ impl Render for ModsPage {
             .test_support()
             .relative()
             .size_full()
+            .text_size(t.metrics.text_md)
             .child(
                 panel(p.panel, cx)
                     .id("settings-mods-scroll")
                     .track_scroll(&self.scroll)
                     .size_full()
                     .px(px(16.))
-                    .py(px(12.))
-                    .gap(px(8.))
+                    .py(px(14.))
+                    .gap(px(10.))
                     .overflow_y_scroll()
                     .child(self.header(cx))
                     .when_some(self.list.error.clone(), |d, error| {
@@ -2289,9 +2201,7 @@ impl Render for ModsPage {
                                 .child("No mods installed."),
                         )
                     })
-                    .when(!browsing, |d| {
-                        d.child(div().flex().flex_col().children(cards))
-                    }),
+                    .when(!browsing, |d| d.children(cards)),
             )
             .children(git)
             .children(dialog)

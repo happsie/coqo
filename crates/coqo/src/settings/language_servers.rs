@@ -2,9 +2,7 @@
 
 //! The Language servers page of the Settings tab (issue #452, ADR 0045).
 //!
-//! One line per server Coqo knows (name, state, the MANAGED or YOURS tag and
-//! its buttons, a `⋯` menu past two; the confirm line, the progress bar and
-//! problems are extra lines only while they apply): Not installed (with what Install would
+//! One row per server Coqo knows: Not installed (with what Install would
 //! fetch, from where and how big), Installing… with a progress bar, or the
 //! version in use and whose it is: Coqo's (managed), the project's
 //! (`node_modules/.bin`, `vendor/bin` in the window's workspace, #487) or
@@ -24,16 +22,15 @@ use coqo_ui::{
     gpui::{
         AnyElement, App, AppContext as _, Context, FontWeight, InteractiveElement as _,
         IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
-        StatefulInteractiveElement, Styled as _, Subscription, Task, Window, deferred, div,
+        StatefulInteractiveElement, Styled as _, Subscription, Task, Window, div,
         prelude::FluentBuilder as _, px, relative,
     },
-    popup,
-    widgets::{TestSupportExt as _, panel, tooltip},
+    widgets::{TestSupportExt as _, panel},
 };
 
 use super::daemon_list::{self, DaemonList};
 use super::page::{CustomPage, register_page};
-use super::widgets::{page_warn, small_button, warn};
+use super::widgets::{button, chip_size, page_warn, warn};
 use crate::daemon::{Daemon, DaemonError};
 use crate::intellisense::bytes;
 
@@ -168,19 +165,6 @@ pub fn actions(s: &ManagedServer) -> Vec<&'static str> {
     out
 }
 
-/// How many buttons a row shows; the rest go in its `⋯` menu.
-const VISIBLE_ACTIONS: usize = 2;
-
-/// The row's actions split into the buttons on the line and the ones in the
-/// `⋯` menu (only when more than two apply).
-pub fn split_actions(actions: Vec<&'static str>) -> (Vec<&'static str>, Vec<&'static str>) {
-    if actions.len() <= VISIBLE_ACTIONS {
-        return (actions, Vec::new());
-    }
-    let menu = actions[VISIBLE_ACTIONS..].to_vec();
-    (actions[..VISIBLE_ACTIONS].to_vec(), menu)
-}
-
 fn label(action: &str) -> &'static str {
     match action {
         "install" => "Install",
@@ -198,8 +182,6 @@ pub struct LanguageServersPage {
     workspace: Option<WorkspaceId>,
     /// The servers, and why the page couldn't do something.
     list: DaemonList<ListResult>,
-    /// The server whose `⋯` menu is open.
-    more: Option<String>,
     _action: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -237,7 +219,6 @@ impl LanguageServersPage {
         let mut page = Self {
             workspace,
             list: DaemonList::new("the language servers"),
-            more: None,
             _action: None,
             _subscriptions: subscriptions,
         };
@@ -357,30 +338,29 @@ impl LanguageServersPage {
             _ => None,
         };
         let warn = |id: SharedString, text: String| warn(cx).id(id).test_support().child(text);
-        let full_status = status(s);
-        let tip = full_status.clone();
         let title = div()
             .flex()
+            .flex_wrap()
             .items_center()
-            .min_h(t.metrics.row_height)
-            .gap(px(8.))
+            .gap(px(12.))
             .child(
                 div()
-                    .flex_none()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(s.name.clone()),
-            )
-            .child(
-                div()
-                    .id(id("status"))
-                    .test_support()
                     .flex_1()
                     .min_w(px(0.))
-                    .truncate()
-                    .text_size(t.metrics.text_xs)
-                    .text_color(p.text_muted.hsla())
-                    .tooltip(move |_, cx| tooltip(tip.clone(), cx))
-                    .child(full_status),
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(s.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .id(id("status"))
+                            .test_support()
+                            .mt(px(2.))
+                            .text_size(t.metrics.text_xs)
+                            .text_color(p.text_muted.hsla())
+                            .child(status(s)),
+                    ),
             )
             .when_some(badge, |d, (text, sage)| {
                 d.child(
@@ -389,10 +369,9 @@ impl LanguageServersPage {
                         .test_support()
                         .flex_none()
                         .px(px(6.))
-                        .py(px(1.))
                         .rounded(px(6.))
-                        .text_size(t.metrics.text_label)
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .map(|d| chip_size(d, cx))
+                        .font_weight(FontWeight::BOLD)
                         .when(sage, |d| {
                             d.bg(p.surface.mix(p.sage, 0.25).hsla())
                                 .text_color(p.text.hsla())
@@ -476,98 +455,25 @@ impl LanguageServersPage {
                 .text_color(p.text_muted.hsla())
                 .child(text)
         });
-        let (visible, menu) = split_actions(actions(s));
-        let mut buttons = div().flex_none().flex().items_center().gap(px(8.));
-        for action in visible {
+        let mut buttons = div().flex().flex_wrap().items_center().gap(px(8.));
+        for action in actions(s) {
             let server = s.id.clone();
             let strong = matches!(action, "install" | "update");
-            buttons = buttons.child(
-                small_button(id(action), label(action), strong, cx).on_click(
+            buttons =
+                buttons.child(button(id(action), label(action), strong, cx).on_click(
                     cx.listener(move |this, _, _, cx| this.act(action, server.clone(), cx)),
-                ),
-            );
+                ));
         }
-        if !menu.is_empty() {
-            let open = self.more.as_deref() == Some(s.id.as_str());
-            let server = s.id.clone();
-            let more = div()
-                .relative()
-                .child(
-                    div()
-                        .id(id("more"))
-                        .test_support()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(t.metrics.icon_button_sm)
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_color(p.text_muted.hsla())
-                        .hover(|d| d.bg(p.surface.hsla()))
-                        .tooltip(|_, cx| tooltip("More", cx))
-                        .child("⋯")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.more = if this.more.as_deref() == Some(server.as_str()) {
-                                None
-                            } else {
-                                Some(server.clone())
-                            };
-                            cx.notify();
-                        })),
-                )
-                .when(open, |d| {
-                    let mut card = popup::dropdown(id("more-menu"), cx)
-                        .test_support()
-                        .min_w(px(140.))
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                            this.more = None;
-                            cx.notify();
-                        }));
-                    for action in menu.iter().copied() {
-                        let server = s.id.clone();
-                        card = card.child(
-                            div()
-                                .id(id(action))
-                                .test_support()
-                                .flex()
-                                .items_center()
-                                .h(px(26.))
-                                .px(px(8.))
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .whitespace_nowrap()
-                                .text_size(t.metrics.text_sm)
-                                .text_color(if action == "remove" {
-                                    p.rose.hsla()
-                                } else {
-                                    p.text.hsla()
-                                })
-                                .hover(|d| d.bg(p.surface.hsla()))
-                                .child(label(action))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.more = None;
-                                    this.act(action, server.clone(), cx)
-                                })),
-                        );
-                    }
-                    d.child(
-                        deferred(div().absolute().top_full().right_0().mt(px(4.)).child(card))
-                            .with_priority(4),
-                    )
-                });
-            buttons = buttons.child(more);
-        }
-        let title = title.child(buttons);
         div()
             .id(id("row"))
             .test_support()
             .flex()
             .flex_col()
-            .gap(px(4.))
-            .px(t.metrics.row_pad_x)
-            .py(px(2.))
-            .border_b_1()
-            .border_color(p.border.hsla())
+            .gap(px(8.))
+            .px(px(14.))
+            .py(px(12.))
+            .rounded(t.metrics.radius_panel)
+            .bg(p.panel_raised.hsla())
             .child(title)
             .children(note)
             .children(bar)
@@ -575,6 +481,7 @@ impl LanguageServersPage {
             .children(blocked)
             .children(error)
             .children(searched_line)
+            .child(buttons)
             .into_any_element()
     }
 }
@@ -590,22 +497,26 @@ impl Render for LanguageServersPage {
             .test_support()
             .size_full()
             .px(px(16.))
-            .py(px(12.))
-            .gap(px(8.))
+            .py(px(14.))
+            .gap(px(10.))
+            .text_size(t.metrics.text_md)
             .overflow_y_scroll()
             .child(
                 div()
-                    .id("ls-title")
-                    .test_support()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .tooltip(|_, cx| {
-                        tooltip(
-                            "Turning a language on installs its server when you don't have one. Coqo keeps its copies in its own data folder, never system-wide, and a server you installed yourself always wins.",
-                            cx,
-                        )
-                    })
-                    .child("Language servers"),
+                    .child(
+                        div()
+                            .text_size(cx.tokens().metrics.text_title)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Language servers"),
+                    )
+                    .child(
+                        div()
+                            .id("ls-intro")
+                            .test_support()
+                            .mt(px(4.))
+                            .text_color(p.text_muted.hsla())
+                            .child("Turning a language on installs its server when you don't have one. Coqo keeps its copies in its own data folder, never system-wide, and a server you installed yourself always wins."),
+                    ),
             )
             .when_some(self.list.error.clone(), |d, error| {
                 d.child(page_warn(cx).id("ls-page-error").test_support().child(error))
@@ -613,7 +524,7 @@ impl Render for LanguageServersPage {
             .when(loading, |d| {
                 d.child(div().text_color(p.text_muted.hsla()).child("Loading…"))
             })
-            .child(div().flex().flex_col().children(rows))
+            .children(rows)
     }
 }
 

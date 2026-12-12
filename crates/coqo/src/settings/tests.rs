@@ -170,9 +170,23 @@ impl Ui {
                 }
             }
         }
-        // A setting is on the page; the list's click scrolls it into view
-        // a frame later.
+        // A setting is in the section; scroll the main column to it when a
+        // short window doesn't show it.
         if id.starts_with("setting-") {
+            self.wait_for("the control", |ui| ui.shows(id));
+            for _ in 0..60 {
+                if self.visible(id) {
+                    break;
+                }
+                self.frame(|window, cx| {
+                    window.scroll(
+                        name("settings-main"),
+                        coqo_ui::gpui::ScrollDelta::Pixels(Point::new(px(0.), px(-60.))),
+                        cx,
+                    )
+                });
+                self.cx.run_until_parked();
+            }
             self.wait_for("the control to be in view", |ui| ui.visible(id));
         }
         let id = name(id);
@@ -339,10 +353,9 @@ fn a_text_field_is_multi_line_and_saves_its_newlines() {
     ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
     ui.wait_for("the settings tab", |ui| ui.shows("settings-nav-git"));
     ui.click("settings-nav-git");
-    // Folded to an Edit button; it opens the field in place.
-    assert!(!ui.shows(&format!("setting-{KEY}")));
-    ui.click(&format!("setting-edit-{KEY}"));
+    // Always open: no button to unfold it.
     ui.wait_for("the field", |ui| ui.shows(&format!("setting-{KEY}")));
+    assert!(!ui.shows(&format!("setting-edit-{KEY}")));
     let input = ui
         .page()
         .and_then(|page| ui.cx.read(|cx| page.read(cx).input_for(KEY)))
@@ -356,8 +369,8 @@ fn a_text_field_is_multi_line_and_saves_its_newlines() {
     let row = ui.frame(|window, _| window.find(name(&format!("setting-row-{KEY}"))).bounds());
     assert!(
         bounds.bounds().size.width > px(400.)
-            && (bounds.bounds().size.width - (row.size.width - px(16.))).abs() <= px(1.),
-        "full width, not the 200 px box: {bounds:?} in {row:?}"
+            && (bounds.bounds().size.width - row.size.width).abs() <= px(1.),
+        "full width, not the 260 px box: {bounds:?} in {row:?}"
     );
     // Typing a newline (Enter inserts one) is saved as part of the value.
     ui.frame(|window, cx| {
@@ -399,7 +412,6 @@ fn type_into_git_text(ui: &mut Ui, workspace: bool, text: &str) {
             ui.cx.read(|cx| page.read(cx).scope()) == page::Scope::Workspace
         });
     }
-    ui.click(&format!("setting-edit-{GIT_TEXT}"));
     ui.wait_for("the field", |ui| ui.shows(&format!("setting-{GIT_TEXT}")));
     let page = ui.page().unwrap();
     let input = ui
@@ -459,7 +471,6 @@ fn a_field_follows_its_file_when_it_changes_elsewhere() {
     ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
     ui.wait_for("the settings tab", |ui| ui.shows("settings-nav-git"));
     ui.click("settings-nav-git");
-    ui.click(&format!("setting-edit-{GIT_TEXT}"));
     ui.wait_for("the field", |ui| ui.shows(&format!("setting-{GIT_TEXT}")));
     let page = ui.page().unwrap();
     let input = ui
@@ -1342,13 +1353,13 @@ fn dragging_the_section_list_edge_resizes_it_within_limits() {
     );
 }
 
-// ---- the one-page layout (declutter) -------------------------------------------
+// ---- the section page (v0.5.1 layout) ------------------------------------------
 
-/// The Claude Code and Codex sections say on screen that a change applies
-/// once the daemon restarts: a notice of the section's own, beside its title,
-/// not a sentence of the description (the sign-in text, the tooltip).
+/// A section's notice (Claude Code and Codex: a change applies once the
+/// daemon restarts) shows on the page with the section's description under
+/// its title; a section without one shows none.
 #[test]
-fn a_section_notice_shows_beside_the_title() {
+fn a_section_shows_its_description_and_notice_under_the_title() {
     let mut ui = open_ui("");
     ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
     ui.wait_for("the settings tab", |ui| ui.shows("settings-nav-claude"));
@@ -1362,6 +1373,24 @@ fn a_section_notice_shows_beside_the_title() {
         ui.wait_for("the section", |ui| {
             ui.shows(&format!("settings-section-{}", section.id))
         });
+        let title = ui.frame(|w, _| {
+            w.find(name(&format!("settings-section-title-{}", section.id)))
+                .bounds()
+        });
+        let desc = format!("settings-section-desc-{}", section.id);
+        let has_desc = section
+            .description
+            .as_deref()
+            .is_some_and(|d| !d.trim().is_empty());
+        assert_eq!(ui.shows(&desc), has_desc, "{}: its description", section.id);
+        if has_desc {
+            let d = ui.frame(|w, _| w.find(name(&desc)).bounds());
+            assert!(
+                d.top() >= title.bottom() - px(1.),
+                "{}: under the title",
+                section.id
+            );
+        }
         let note = format!("settings-section-note-{}", section.id);
         match &section.notice {
             Some(notice) => {
@@ -1373,10 +1402,16 @@ fn a_section_notice_shows_beside_the_title() {
                         .as_deref()
                         .unwrap_or_default()
                         .contains("restart"),
-                    "{}: the restart sentence left the description",
+                    "{}: the restart sentence is the notice, not the description",
                     section.id
                 );
                 assert!(ui.shows(&note), "{} shows its notice", section.id);
+                let n = ui.frame(|w, _| w.find(name(&note)).bounds());
+                assert!(
+                    n.top() >= title.bottom() - px(1.),
+                    "{}: under the title",
+                    section.id
+                );
             }
             None => assert!(!ui.shows(&note), "{} has no notice", section.id),
         }
@@ -1458,11 +1493,86 @@ fn the_list_shows_one_section_at_a_time() {
     ui.wait_for("the git section", |ui| ui.shows("settings-section-git"));
 }
 
-/// In every section, at 1440 × 900 and at 900 × 600, every row is one line
-/// whose title is whole (never cut) and whose control is whole, at the
-/// right of the rows' block, and inside the window.
+/// The section list is one list in the entries' order (sections and pages
+/// of their own mixed by their order, no divider), with the note on where
+/// workspace overrides are stored at its foot.
 #[test]
-fn every_section_has_whole_one_line_rows_at_1440_and_900() {
+fn the_section_list_is_one_list_with_the_workspace_note_at_its_foot() {
+    let mut ui = open_ui("");
+    ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
+    ui.wait_for("the settings tab", |ui| ui.shows("settings-nav-files"));
+    assert!(!ui.shows("settings-nav-divider"));
+    assert!(ui.shows("settings-nav-footer"));
+    let (list, footer) = ui.frame(|w, _| {
+        (
+            w.find(name("settings-nav-list")).bounds(),
+            w.find(name("settings-nav-footer")).bounds(),
+        )
+    });
+    assert!(footer.top() >= list.bottom() - px(1.), "under the list");
+    // Themes (order 12) sits between Appearance (10) and Files (20).
+    let snapshot = ui
+        .cx
+        .read(|cx| super::get(cx).snapshot().cloned())
+        .expect("the schema");
+    let ids: Vec<String> = ui.cx.read(|cx| {
+        page::nav_entries(Some(&snapshot), cx)
+            .iter()
+            .map(|e| e.id().to_string())
+            .collect()
+    });
+    let at = |id: &str| ids.iter().position(|e| e == id).unwrap();
+    assert!(at("appearance") < at(crate::themes::page::PAGE));
+    assert!(at(crate::themes::page::PAGE) < at("files"));
+    let top = |ui: &mut Ui, id: &str| {
+        let id = name(&format!("settings-nav-{id}"));
+        ui.frame(|w, _| w.find(id).bounds().top())
+    };
+    let (appearance, themes, files) = (
+        top(&mut ui, "appearance"),
+        top(&mut ui, crate::themes::page::PAGE),
+        top(&mut ui, "files"),
+    );
+    assert!(appearance < themes && themes < files, "drawn in that order");
+}
+
+/// The scope bar holds the edited file's path at its right end, and a file
+/// problem is a banner across the main column under it.
+#[test]
+fn the_file_path_ends_the_scope_bar_and_problems_span_the_column() {
+    let mut ui = open_ui("[files]\nauto_reveel = true\n");
+    ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
+    ui.wait_for("the settings tab", |ui| ui.shows("settings-nav-files"));
+    ui.click("settings-nav-files");
+    ui.wait_for("the problem banner", |ui| ui.shows("settings-problems"));
+    let (scope, path, banner, panel) = ui.frame(|w, _| {
+        (
+            w.find(name("settings-scope")).bounds(),
+            w.find(name("settings-file-path")).bounds(),
+            w.find(name("settings-problems")).bounds(),
+            w.find(name("settings-section-panel")).bounds(),
+        )
+    });
+    assert!(
+        (path.right() - scope.right()).abs() <= px(1.) && path.top() < scope.bottom(),
+        "the path ends the scope bar: {path:?} in {scope:?}"
+    );
+    assert!(
+        banner.top() >= scope.bottom() - px(1.),
+        "under the scope bar"
+    );
+    assert!(banner.bottom() <= panel.top() + px(1.), "above the section");
+    assert!(
+        (banner.size.width - panel.size.width).abs() <= px(1.),
+        "as wide as the section: {banner:?} {panel:?}"
+    );
+}
+
+/// In every section, at 1440 × 900 and at 900 × 600, every row shows its
+/// title with its description under it, and its control whole, inside the
+/// row and the window, never over the title.
+#[test]
+fn every_section_shows_its_rows_whole_at_1440_and_900() {
     for (width, height) in [(1440., 900.), (900., 600.)] {
         let mut ui = open_ui_sized("", &[], width, height);
         ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
@@ -1477,92 +1587,52 @@ fn every_section_has_whole_one_line_rows_at_1440_and_900() {
     }
 }
 
-/// `section`'s rows fit: see [`every_section_has_whole_one_line_rows_at_1440_and_900`].
-fn gpui_point(x: coqo_ui::gpui::Pixels, y: coqo_ui::gpui::Pixels) -> Point<coqo_ui::gpui::Pixels> {
-    Point::new(x, y)
-}
-
+/// `section`'s rows fit: see [`every_section_shows_its_rows_whole_at_1440_and_900`].
 fn rows_fit(ui: &mut Ui, section: &coqo_protocol::methods::settings::SectionInfo, window: f32) {
     use coqo_protocol::methods::settings::FieldKind;
-    let block = ui.frame(|w, _| {
-        w.find(name(&format!("settings-section-{}", section.id)))
-            .bounds()
-    });
-    assert!(
-        block.size.width <= px(page::ROWS_MAX + 1.),
-        "{}: the rows' block is capped: {block:?}",
-        section.id
-    );
+    let panel = ui.frame(|w, _| w.find(name("settings-section-panel")).bounds());
     for field in &section.fields {
         let key = &field.key;
         let Some(row) = ui.frame(|w, _| w.try_find(name(&format!("setting-row-{key}")))) else {
             continue;
         };
-        let title = ui.frame(|w, _| w.find(name(&format!("setting-title-{key}"))));
-        // One line, whole: the title's text needs no more than its box.
-        let need = ui.frame(|w, cx| {
-            let m = &coqo_ui::ActiveTokens::tokens(cx).metrics;
-            let run = w.text_style().to_run(field.title.len());
-            w.text_system()
-                .shape_line(field.title.clone().into(), m.text_sm, &[run], None)
-                .width
-        });
-        let t = title.bounds();
+        let row = row.bounds();
         assert!(
-            need <= t.size.width + px(1.),
-            "{key}: the title is cut: needs {need:?}, has {t:?} in {:?}, control {:?}",
-            row.bounds(),
-            ui.frame(|w, _| w
-                .try_find(name(&format!("setting-{key}")))
-                .map(|e| e.bounds()))
+            row.right() <= panel.right() + px(1.),
+            "{key}: the row leaves the section: {row:?} {panel:?}"
         );
-        // Rows with a second line ("From your user settings", a problem, an
-        // open text field) aside, a row is one line; only a title too long
-        // for the row beside the control's least puts the control under it.
-        let open = ui.shows(&format!("setting-{key}")) && field.kind == FieldKind::Text;
-        if !open && row.bounds().size.height > px(30.5) {
-            // The control and the reset icon, as wide as their content.
-            let c = ui.frame(|w, _| {
-                let slot = w.find(name(&format!("setting-control-{key}"))).bounds();
-                let inner = w
-                    .try_find(name(&format!("setting-{key}")))
-                    .or_else(|| w.try_find(name(&format!("setting-edit-{key}"))))
-                    .map(|e| e.bounds());
-                inner.map_or(slot, |i| {
-                    Bounds::from_corners(gpui_point(i.left(), slot.top()), slot.bottom_right())
-                })
-            });
-            let least = if matches!(field.kind, FieldKind::String | FieldKind::StringList) {
-                px(page::FIELD_MIN)
-            } else {
-                c.size.width
-            };
-            assert!(
-                c.top() >= t.bottom() - px(1.)
-                    && need + px(8.) + least > row.bounds().size.width - px(16.),
-                "{key}: the row is one line, 28 to 30 px: {:?}, title {t:?}, control {c:?}",
-                row.bounds(),
-            );
-        }
-        let mut controls = vec![format!("setting-{key}"), format!("setting-edit-{key}")];
+        let title = ui.frame(|w, _| w.find(name(&format!("setting-title-{key}"))).bounds());
+        // The description is on screen, under the title.
+        let desc = format!("setting-desc-{key}");
+        assert_eq!(
+            ui.shows(&desc),
+            !field.description.is_empty(),
+            "{key}: its description"
+        );
+        let mut controls = vec![format!("setting-{key}"), format!("setting-reset-{key}")];
         controls.extend(field.values.iter().map(|v| format!("setting-{key}-{v}")));
         for id in controls {
             let Some(control) = ui.frame(|w, _| w.try_find(name(&id))) else {
                 continue;
             };
-            if id == format!("setting-{key}") && field.kind == FieldKind::Text {
-                continue; // a text field opens under its row, full width
-            }
             let c = control.bounds();
-            assert!(!t.intersects(&c), "{key}: title {t:?} overlaps {id} {c:?}");
-            assert!(
-                c.right() <= row.bounds().right() + px(1.) && c.right() <= px(window),
-                "{key}: {id} {c:?} leaves its row {:?}",
-                row.bounds()
-            );
-            if field.kind != FieldKind::Enum || id != format!("setting-{key}") {
-                assert!(c.size.height <= px(28.5), "{key}: {id} is thin: {c:?}");
+            if id == format!("setting-{key}") && field.kind == FieldKind::Text {
+                // A multi-line field is under the title, as wide as the row.
+                assert!(c.top() >= title.bottom() - px(1.), "{key}: under its title");
+                assert!(
+                    (c.size.width - row.size.width).abs() <= px(1.),
+                    "{key}: full width"
+                );
+                continue;
             }
+            assert!(
+                !title.intersects(&c),
+                "{key}: title {title:?} overlaps {id} {c:?}"
+            );
+            assert!(
+                c.right() <= row.right() + px(1.) && c.right() <= px(window),
+                "{key}: {id} {c:?} leaves its row {row:?}"
+            );
         }
         // A segmented choice is on one line.
         if field.kind == FieldKind::Enum && !field.values.is_empty() {
@@ -1581,12 +1651,12 @@ fn rows_fit(ui: &mut Ui, section: &coqo_protocol::methods::settings::SectionInfo
 }
 
 #[test]
-fn reset_is_an_icon_only_while_the_file_sets_the_value() {
+fn reset_shows_only_while_the_file_sets_the_value() {
     let mut ui = open_ui("[files]\nauto_reveal = true\n");
     ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
     ui.wait_for("the settings tab", |ui| ui.shows("settings-nav-files"));
     ui.click("settings-nav-files");
-    ui.wait_for("the reset icon", |ui| {
+    ui.wait_for("the reset", |ui| {
         ui.shows("setting-reset-files.auto_reveal")
     });
     assert!(!ui.shows("setting-reset-appearance.theme"));
@@ -1594,24 +1664,28 @@ fn reset_is_an_icon_only_while_the_file_sets_the_value() {
     ui.wait_for("the key gone from the file", |ui| {
         !ui.file().contains("auto_reveal")
     });
-    ui.wait_for("the icon gone", |ui| {
+    ui.wait_for("the reset gone", |ui| {
         !ui.shows("setting-reset-files.auto_reveal")
     });
 }
 
+/// A multi-line setting's field is always open, and shows the user's text.
 #[test]
-fn a_folded_text_setting_shows_when_it_is_edited() {
+fn a_multi_line_setting_is_always_open() {
     let mut ui = open_ui("");
     ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
     ui.wait_for("the settings tab", |ui| ui.shows("settings-nav-git"));
     ui.click("settings-nav-git");
-    ui.wait_for("the edit button", |ui| {
-        ui.shows(&format!("setting-edit-{GIT_TEXT}"))
-    });
-    assert!(!ui.shows(&format!("setting-edited-{GIT_TEXT}")));
+    ui.wait_for("the field", |ui| ui.shows(&format!("setting-{GIT_TEXT}")));
+    assert!(!ui.shows(&format!("setting-edit-{GIT_TEXT}")));
     ui.cx
         .update(|cx| super::set_local(cx, GIT_TEXT, "my own prompt"));
-    ui.wait_for("the edited mark while folded", |ui| {
-        ui.shows(&format!("setting-edited-{GIT_TEXT}")) && !ui.shows(&format!("setting-{GIT_TEXT}"))
+    let page = ui.page().unwrap();
+    ui.wait_for("the user's text in the open field", |ui| {
+        ui.shows(&format!("setting-{GIT_TEXT}"))
+            && ui
+                .cx
+                .read(|cx| page.read(cx).input_for(GIT_TEXT))
+                .is_some_and(|i| ui.cx.read(|cx| i.read(cx).text(cx)) == "my own prompt")
     });
 }

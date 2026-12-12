@@ -7,13 +7,14 @@ use coqo_ui::{
     ActiveTokens as _,
     gpui::{
         App, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-        SharedString, StatefulInteractiveElement, Styled as _, div, px,
+        SharedString, StatefulInteractiveElement, Styled, div, px,
     },
+    theme::Metrics,
     widgets::{ButtonKind, FluentBuilder as _, TestSupportExt as _, button_frame},
 };
 
-/// A page's button: `strong` is the primary one. 28 px high, from the
-/// shared [`button_frame`].
+/// A page's button: `strong` is the primary one, from the shared
+/// [`button_frame`].
 pub fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -32,24 +33,18 @@ pub fn button(
         .test_support()
 }
 
-/// A page's small button inside a row: 22 px high, from the shared
-/// [`button_frame`].
-pub fn small_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    strong: bool,
-    cx: &App,
-) -> impl StatefulInteractiveElement + IntoElement {
-    let kind = if strong {
-        ButtonKind::Primary
-    } else {
-        ButtonKind::Raised
-    };
-    button_frame(kind, true, cx)
-        .when(strong, |d| d.font_weight(FontWeight::SEMIBOLD))
-        .child(label.into())
-        .id(id)
-        .test_support()
+/// The chip size of a tag or a badge that keeps its own colors (MANAGED,
+/// PROCESS, a permission): the shared chip height and its tight line, so it
+/// fits inside a small control (thin scale, #1210).
+pub fn chip_size<E: Styled>(d: E, cx: &App) -> E {
+    let m = &cx.tokens().metrics;
+    d.flex()
+        .flex_none()
+        .items_center()
+        .h(m.chip_height)
+        .text_size(m.text_label)
+        .line_height(Metrics::tight_line(m.text_label))
+        .whitespace_nowrap()
 }
 
 /// The rose box of a warning inside a row or a card.

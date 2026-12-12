@@ -24,8 +24,9 @@ use coqo_ui::gpui::{Focusable as _, Subscription};
 use coqo_ui::input::{SecretInput, SecretInputEvent};
 use serde_json::Value;
 
-use super::super::page::{SAVE_PAUSE, parse_text, segment, segmented, value_text};
+use super::super::page::{SAVE_PAUSE, parse_text, value_text};
 use super::*;
+use coqo_ui::widgets::{segment, segmented};
 
 /// The open section of one mod.
 pub struct OwnSettings {
@@ -519,7 +520,7 @@ impl ModsPage {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
-                segmented(cx)
+                segmented(t.palette.ground, cx)
                     .children(s.options.iter().map(|o| {
                         let (key, value) = (key.clone(), o.clone());
                         segment(

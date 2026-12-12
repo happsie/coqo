@@ -391,18 +391,9 @@ impl ModsPage {
             None => format!("Pin {} again", previous.commit),
         };
         Some(
-            div()
-                .id(SharedString::from(format!("mod-rollback-{}", m.id)))
+            menu_item(SharedString::from(format!("mod-rollback-{}", m.id)), cx)
                 .test_support()
-                .flex()
-                .items_center()
-                .h(px(26.))
-                .px(px(8.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .text_size(t.metrics.text_sm)
                 .text_color(p.text.hsla())
-                .hover(|d| d.bg(p.surface.hsla()))
                 .tooltip(move |_, cx| tooltip(tip.clone(), cx))
                 .child(format!("Roll back to {}", short_commit(&previous.commit)))
                 .on_click(cx.listener(move |this, _, _, cx| {

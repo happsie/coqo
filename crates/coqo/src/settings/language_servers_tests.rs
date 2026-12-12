@@ -197,17 +197,6 @@ impl Ui {
         }
     }
 
-    fn click(&mut self, id: &str) {
-        self.cx.run_until_parked();
-        self.cx
-            .update_window(self.window, |_, window, cx| {
-                window.render_frame(cx);
-                window.click(name(id), cx);
-            })
-            .unwrap();
-        self.cx.run_until_parked();
-    }
-
     fn shows(&mut self, id: &str) -> bool {
         self.cx.run_until_parked();
         self.cx
@@ -236,34 +225,21 @@ fn the_page_renders_each_rows_state() {
     assert!(ui.shows("ls-progress-installing"));
     assert!(ui.shows("ls-cancel-installing"));
     assert!(!ui.shows("ls-install-installing"));
-    // Coqo's, with a newer pin: Update, Roll back, Remove.
-    // More than two actions: the first two are buttons, Remove is in the
-    // `⋯` menu.
-    for b in ["badge", "update", "rollback", "more", "confirm"] {
+    // Coqo's, with a newer pin: Update, Roll back, Remove, all buttons.
+    for b in ["badge", "update", "rollback", "remove", "confirm"] {
         assert!(ui.shows(&format!("ls-{b}-updatable")), "{b}");
     }
-    assert!(!ui.shows("ls-remove-updatable"), "closed menu");
-    ui.click("ls-more-updatable");
-    assert!(ui.shows("ls-remove-updatable"), "in the menu");
-    assert!(!ui.shows("ls-more-missing"), "one action, no menu");
+    assert!(!ui.shows("ls-more-updatable"), "no menu");
+    // The state is its own line under the name, and the page says what
+    // turning a language on does.
+    assert!(ui.shows("ls-status-updatable"));
+    assert!(ui.shows("ls-intro"));
     // Yours: shown as yours, nothing to install or remove.
     assert!(ui.shows("ls-badge-yours"));
     assert!(!ui.shows("ls-install-yours") && !ui.shows("ls-remove-yours"));
     // A missing runtime says so instead of offering Install.
     assert!(ui.shows("ls-blocked-blocked"));
     assert!(!ui.shows("ls-install-blocked"));
-}
-
-#[test]
-fn past_two_actions_the_rest_go_in_a_menu() {
-    assert_eq!(
-        split_actions(vec!["update", "rollback", "remove"]),
-        (vec!["update", "rollback"], vec!["remove"])
-    );
-    assert_eq!(
-        split_actions(vec!["install", "remove"]),
-        (vec!["install", "remove"], vec![])
-    );
 }
 
 fn intellij_missing() -> ManagedServer {
