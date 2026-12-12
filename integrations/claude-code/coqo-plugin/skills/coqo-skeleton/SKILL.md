@@ -25,7 +25,7 @@ Read the code the change touches until you know where each piece goes. Write no 
 - **A new body is a pseudo-code block plus a placeholder.** The block starts with `TODO(skeleton):` and is the language's line comments. It says what the body does, in order: each branch or rule, each side effect, each error path and boundary. Then the language's not-implemented placeholder: `todo!()`, `TODO()`, `throw new UnsupportedOperationException("todo")`, `raise NotImplementedError`. Never a silent default return.
 - **Logic inside an existing body** is a `TODO(skeleton):` block at the exact spot it goes, between the existing statements, which stay as they are. If it will replace a statement, the block says so.
 - **A changed signature** changes its call sites for real. Where a new argument's value is not decided yet, use the placeholder, with a block saying what it will be.
-- **Tests** the change adds are declarations named after the acceptance criteria, each body a block and the placeholder.
+- **Tests** the change adds are declarations named after the behaviour they check, each body a block and the placeholder.
 - Private helpers are yours to decide.
 - **Write it to compile.** Coqo does not check that it does.
 
@@ -47,7 +47,7 @@ Approve waits until the user has answered every entry in `decisions[]`, so each 
 
 ## 5. Propose and end your turn
 
-Call `propose_skeleton` once, with `title`, `summary` (two or three sentences: the approach), `elements`, `decisions` and, if you set acceptance criteria, their ids in `criteria_refs`. Its schema is also the MCP resource `coqo://schemas/skeleton.json`. If it lists problems, nothing was proposed: fix them all and call it again. Otherwise it is up for review and the call returns at once: end your turn with a line saying so. The outcome comes as the user's next message.
+Call `propose_skeleton` once, with `title`, `summary` (two or three sentences: the approach), `elements` and `decisions`. Its schema is also the MCP resource `coqo://schemas/skeleton.json`. If it lists problems, nothing was proposed: fix them all and call it again. Otherwise it is up for review and the call returns at once: end your turn with a line saying so. The outcome comes as the user's next message.
 - **Approved:** Coqo wrote the skeleton, with the user's edits, into the files it lists. Build on it: replace every `TODO(skeleton):` block and placeholder with the code, with the user's answers, and keep the approved declarations: names, signatures, placement and order. If it needs another declaration or file, propose a revision instead of drifting.
 - **Sent back:** the message has the user's comments and edits, and nothing was written. Call `propose_skeleton` again with a revision that starts from the user's edited code, keeps their edits as they are, and applies every comment. Start its `summary` with what changed since the last revision ("Changed: …"). Do not write code.
 - **A skeleton of one change** with nothing to show but a question: ask it with `ask_question` instead.

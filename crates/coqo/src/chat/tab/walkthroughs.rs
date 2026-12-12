@@ -556,11 +556,15 @@ impl ChatTab {
             .into_any_element()
     }
 
-    /// The session panel's "Walkthroughs" card.
-    pub(super) fn render_walkthroughs(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The session panel's "Walkthroughs" card; none until the agent
+    /// publishes one.
+    pub(super) fn render_walkthroughs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let list = &self.transcript.walkthroughs;
+        if list.is_empty() {
+            return None;
+        }
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let list = &self.transcript.walkthroughs;
         let mut card = div()
             .id("chat-walkthroughs")
             .test_support()
@@ -573,14 +577,6 @@ impl ChatTab {
             .bg(p.panel_raised.hsla())
             .text_size(m.text_sm)
             .child(section_label("Walkthroughs", cx));
-        if list.is_empty() {
-            card = card.child(
-                div()
-                    .px_2()
-                    .text_color(p.text_subtle.hsla())
-                    .child("None yet: the agent publishes one when it finishes a change"),
-            );
-        }
         // Newest first.
         for (n, w) in list.iter().rev().enumerate() {
             let coverage = w.coverage.as_ref().map(|c| {
@@ -651,7 +647,7 @@ impl ChatTab {
                     .on_click(opener(w, self.focus.clone())),
             );
         }
-        card.into_any_element()
+        Some(card.into_any_element())
     }
 }
 

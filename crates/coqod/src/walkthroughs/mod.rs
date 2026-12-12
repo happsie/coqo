@@ -48,7 +48,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use coqo_agents::SessionManager;
 use coqo_git::Side;
-use coqo_protocol::methods::agents::{AcceptanceCriterion, SessionId};
+use coqo_protocol::methods::agents::SessionId;
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::editor::LineRange;
 use coqo_protocol::methods::fs::{MAX_READ_LIMIT, ReadParams};
@@ -646,16 +646,12 @@ impl WalkthroughService {
         current_text(&self.workspaces, &self.buffers, workspace, root, path).await
     }
 
-    /// The publishing session's acceptance criteria and provider.
-    fn session_facts(&self, session: &str) -> (Vec<AcceptanceCriterion>, String) {
-        let snap = self
-            .sessions
+    /// The publishing session's provider.
+    fn session_agent(&self, session: &str) -> String {
+        self.sessions
             .as_ref()
-            .and_then(|s| s.snapshot(&SessionId(session.to_owned())).ok());
-        match snap {
-            Some(s) => (s.info.criteria, s.info.provider),
-            None => (Vec::new(), "agent".to_owned()),
-        }
+            .and_then(|s| s.snapshot(&SessionId(session.to_owned())).ok())
+            .map_or_else(|| "agent".to_owned(), |s| s.info.provider)
     }
 
     /// Check every anchor of `draft` against its file and pin it there.
@@ -1040,8 +1036,8 @@ impl WalkthroughService {
             .await?;
         let mut pr = Problems::default();
         let draft = validate::parse(&p.walkthrough, &mut pr);
-        let (session_criteria, agent) = self.session_facts(&p.session);
-        let criteria = validate::check(&draft, &session_criteria, &mut pr);
+        let agent = self.session_agent(&p.session);
+        validate::check(&draft, &mut pr);
 
         let Some(first) = ws.roots.first() else {
             return Err(ErrorObject::invalid_params(
@@ -1099,7 +1095,6 @@ impl WalkthroughService {
                 what: s.what,
                 why: s.why,
                 risks: s.risks,
-                criteria_refs: s.criteria_refs,
                 depends_on: s.depends_on,
             })
             .collect();
@@ -1118,7 +1113,6 @@ impl WalkthroughService {
             title: draft.title,
             summary: draft.summary,
             scope,
-            acceptance_criteria: criteria,
             steps,
             trivial_hunks,
             coverage,

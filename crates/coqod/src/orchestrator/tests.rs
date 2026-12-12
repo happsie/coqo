@@ -13,8 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use coqo_agents::model::{
-    self as agm, CreateSessionParams, CriterionEvidence, CriterionInput, CriterionStatus,
-    SessionId, SetCriteriaParams, SetStatusParams, StopReason,
+    self as agm, CreateSessionParams, SessionId, SetStatusParams, StopReason,
 };
 use coqo_agents::testing::{ScriptedProvider, Step};
 use coqo_protocol::methods::mcp::{self as mcpm, CallParams, CallResult, ToolsParams};
@@ -384,31 +383,6 @@ async fn agent_status_shows_one_agent_and_refuses_sessions_out_of_reach() {
         })
         .await
         .unwrap();
-    t.h.ui
-        .request::<agm::SetCriteria>(SetCriteriaParams {
-            session: child.clone(),
-            criteria: vec![
-                CriterionInput {
-                    id: Some("AC1".into()),
-                    text: Some("The lexer has its own module".into()),
-                    status: Some(CriterionStatus::Met),
-                    evidence: Some(vec![CriterionEvidence {
-                        text: "src/lexer.rs exists".into(),
-                        path: None,
-                        line: None,
-                    }]),
-                },
-                CriterionInput {
-                    id: Some("AC2".into()),
-                    text: Some("Tests pass".into()),
-                    status: None,
-                    evidence: None,
-                },
-            ],
-            replace: true,
-        })
-        .await
-        .unwrap();
 
     for caller in [&t.home, &t.alpha] {
         let (text, v) = caller
@@ -418,12 +392,7 @@ async fn agent_status_shows_one_agent_and_refuses_sessions_out_of_reach() {
         assert_eq!(v["branch"], "feature");
         assert_eq!(v["parent"], t.home.session.0.as_str());
         assert_eq!(v["status"]["text"], "Moving the lexer");
-        assert_eq!(
-            v["criteria"][0]["evidence"][0]["text"],
-            "src/lexer.rs exists"
-        );
         assert_eq!(v["changedFiles"], 1);
-        assert!(text.contains("Criteria: 1 of 2 met"), "{text}");
         assert!(text.contains("Moving the lexer"), "{text}");
     }
 

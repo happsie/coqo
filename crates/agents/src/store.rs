@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use coqo_protocol::methods::agents::{
-    AcceptanceCriterion, AgentState, AgentStatus, PermissionRule, PermissionRuleId,
-    PermissionRuleSpec, RuleDecision, SessionId, SessionInfo, SessionUpdate, ToolKind, ToolUse,
+    AgentState, AgentStatus, PermissionRule, PermissionRuleId, PermissionRuleSpec, RuleDecision,
+    SessionId, SessionInfo, SessionUpdate, ToolKind, ToolUse,
 };
 use coqo_protocol::methods::skeletons::SkeletonMode;
 use coqo_protocol::methods::walkthroughs::WalkthroughMode;
@@ -111,7 +111,7 @@ fn parse_state(s: &str) -> AgentState {
 
 const SELECT: &str = "SELECT id, provider, workspace, cwd, title, state, state_reason, mode, \
                       closed, created_at, updated_at, provider_session, change_seq, \
-                      state_since, status, criteria, tool_use, title_source, \
+                      state_since, status, tool_use, title_source, \
                       skeleton_mode, parent, history_cursor, import_after, \
                       walkthrough_mode \
                       FROM agent_sessions";
@@ -120,18 +120,6 @@ const SELECT: &str = "SELECT id, provider, workspace, cwd, title, state, state_r
 /// hint), not an error.
 fn parse_status(json: Option<String>) -> Option<AgentStatus> {
     serde_json::from_str(&json?).ok()
-}
-
-/// Stored acceptance criteria; ones that no longer parse are dropped with
-/// a warning rather than failing the session.
-fn parse_criteria(json: Option<String>) -> Vec<AcceptanceCriterion> {
-    let Some(json) = json else {
-        return Vec::new();
-    };
-    serde_json::from_str(&json).unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "dropping stored acceptance criteria that do not parse");
-        Vec::new()
-    })
 }
 
 /// Stored tool-use stats; ones that no longer parse are dropped (they are
@@ -147,7 +135,7 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<(StoredSession, u64)> {
     // A titled row from before migration 13 has no source: only
     // `sessions/create` titled sessions then.
     let title_source = row
-        .get::<_, Option<String>>(17)?
+        .get::<_, Option<String>>(16)?
         .map(|s| TitleSource::parse(&s))
         .or_else(|| title.as_ref().map(|_| TitleSource::User));
     Ok((
@@ -162,28 +150,27 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<(StoredSession, u64)> {
                 state_reason: row.get(6)?,
                 state_since: row.get(13)?,
                 status: parse_status(row.get(14)?),
-                criteria: parse_criteria(row.get(15)?),
-                tool_use: parse_tool_use(row.get(16)?),
+                tool_use: parse_tool_use(row.get(15)?),
                 mode: row.get(7)?,
                 worktrees: Vec::new(),
                 editor_tools: None,
                 editor_tools_reason: None,
                 terminal: None,
                 skeleton_mode: row
-                    .get::<_, Option<String>>(18)?
+                    .get::<_, Option<String>>(17)?
                     .and_then(|m| SkeletonMode::parse(&m)),
                 walkthrough_mode: row
-                    .get::<_, Option<String>>(22)?
+                    .get::<_, Option<String>>(21)?
                     .and_then(|m| WalkthroughMode::parse(&m)),
                 closed: row.get(8)?,
                 created_at: row.get(9)?,
                 updated_at: row.get(10)?,
-                parent: row.get::<_, Option<String>>(19)?.map(SessionId),
+                parent: row.get::<_, Option<String>>(18)?.map(SessionId),
             },
             provider_session: row.get(11)?,
             title_source,
-            history_cursor: row.get(20)?,
-            import_after: row.get(21)?,
+            history_cursor: row.get(19)?,
+            import_after: row.get(20)?,
         },
         u64_of(row.get(12)?),
     ))
@@ -213,9 +200,6 @@ impl SessionStore {
     pub fn save(&self, session: &StoredSession, change_seq: u64) -> Result<()> {
         let i = &session.info;
         let status = i.status.as_ref().map(serde_json::to_string).transpose()?;
-        let criteria = (!i.criteria.is_empty())
-            .then(|| serde_json::to_string(&i.criteria))
-            .transpose()?;
         let tool_use = (!i.tool_use.is_empty())
             .then(|| serde_json::to_string(&i.tool_use))
             .transpose()?;
@@ -224,18 +208,18 @@ impl SessionStore {
             .prepare_cached(
                 "INSERT INTO agent_sessions (id, provider, workspace, cwd, title, state,
                      state_reason, mode, closed, provider_session, created_at, updated_at,
-                     change_seq, state_since, status, criteria, tool_use, title_source,
+                     change_seq, state_since, status, tool_use, title_source,
                      skeleton_mode, parent, history_cursor, import_after,
                      walkthrough_mode)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                     ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
+                     ?16, ?17, ?18, ?19, ?20, ?21, ?22)
                  ON CONFLICT (id) DO UPDATE SET
                      title = excluded.title, state = excluded.state,
                      state_reason = excluded.state_reason, mode = excluded.mode,
                      closed = excluded.closed, provider_session = excluded.provider_session,
                      updated_at = excluded.updated_at, change_seq = excluded.change_seq,
                      state_since = excluded.state_since, status = excluded.status,
-                     criteria = excluded.criteria, tool_use = excluded.tool_use,
+                     tool_use = excluded.tool_use,
                      title_source = excluded.title_source,
                      skeleton_mode = excluded.skeleton_mode,
                      history_cursor = excluded.history_cursor,
@@ -258,7 +242,6 @@ impl SessionStore {
                 i64_of(change_seq),
                 i.state_since,
                 status,
-                criteria,
                 tool_use,
                 session.title_source.map(TitleSource::as_str),
                 i.skeleton_mode.map(SkeletonMode::as_str),
@@ -536,10 +519,7 @@ fn rule_row(row: &Row<'_>) -> rusqlite::Result<PermissionRule> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use coqo_protocol::methods::agents::{
-        ContentBlock, CriterionAuthor, CriterionEvidence, CriterionStatus, StatusProgress,
-        StatusState,
-    };
+    use coqo_protocol::methods::agents::{ContentBlock, StatusProgress, StatusState};
 
     fn session(id: &str, ws: Option<&str>, updated_at: i64) -> StoredSession {
         StoredSession {
@@ -553,7 +533,6 @@ mod tests {
                 state_reason: None,
                 state_since: None,
                 status: None,
-                criteria: Vec::new(),
                 tool_use: Vec::new(),
                 mode: None,
                 worktrees: Vec::new(),
@@ -593,18 +572,6 @@ mod tests {
             turn: Some(1),
             updated_at: 29,
         });
-        a.info.criteria = vec![AcceptanceCriterion {
-            id: "AC1".into(),
-            text: "100+ units get 10% off".into(),
-            status: CriterionStatus::Met,
-            evidence: vec![CriterionEvidence {
-                text: "test volume_discount passes".into(),
-                path: Some("/w/src/lib.rs".into()),
-                line: Some(12),
-            }],
-            changed_by: CriterionAuthor::Agent,
-            updated_at: 28,
-        }];
         store.save(&a, 3).unwrap();
 
         assert_eq!(store.get(&a.info.id).unwrap(), Some(a.clone()));

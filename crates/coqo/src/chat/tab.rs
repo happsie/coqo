@@ -3,7 +3,8 @@
 //! The chat tab (design board 1): a centred reading column with the
 //! transcript in a virtual list and the composer below it, and the session
 //! panel (state and the agent's status, the Coqo tools it used, plan,
-//! acceptance criteria, changed files) on the right.
+//! walkthroughs, skeleton, changed files) on the right. A card with nothing
+//! in it is not shown.
 //!
 //! The tab follows its session with a [`Resumable`]: `sessions/get` (info,
 //! title, provider), then `sessions/updates` from seq 0, so a restored tab
@@ -14,11 +15,9 @@
 //! The composer (mentions, slash commands, the provider and mode dropdowns,
 //! prompt history) is in [`composer`]; permission cards, their keys and the
 //! workspace's permission rules are in [`permission`]; the agent's own
-//! questions (`AskUserQuestion`, forms) are in [`question`]; the acceptance
-//! criteria card is in [`criteria`].
+//! questions (`AskUserQuestion`, forms) are in [`question`].
 
 pub(crate) mod composer;
-mod criteria;
 mod findings;
 mod handoff;
 mod images;
@@ -113,8 +112,6 @@ pub struct ChatTab {
     composer: Entity<PromptInput>,
     /// Entries the user expanded (tool calls, thoughts).
     expanded: HashSet<usize>,
-    /// Acceptance criteria the user unfolded, by id.
-    criteria_open: HashSet<String>,
     /// The session panel's width; the user drags its left edge.
     panel_width: PanelSize,
     /// Whether the session panel is open; the summary bar flips it.
@@ -279,7 +276,6 @@ impl ChatTab {
             list,
             composer,
             expanded: HashSet::new(),
-            criteria_open: HashSet::new(),
             panel_width: PanelSize::load(&resize::PANEL_WIDTH, window, cx),
             panel_open: summary::PanelOpen::load(window, cx),
             error: None,
@@ -1973,14 +1969,6 @@ impl ChatTab {
             .id("chat-plan")
             .test_support()
             .child(section_label("Plan", cx));
-        if tr.plan.is_empty() {
-            plan = plan.child(
-                div()
-                    .px_2()
-                    .text_color(p.text_subtle.hsla())
-                    .child("No plan shared yet"),
-            );
-        }
         for (n, entry) in tr.plan.iter().enumerate() {
             let (glyph, color, text) = match entry.status {
                 PlanEntryStatus::Completed => (Icon::Check, p.sage.hsla(), p.text.hsla()),
@@ -2007,13 +1995,15 @@ impl ChatTab {
         // paint over each other in a short window.)
         // The cards are the scroller's own children, so the summary row can
         // open the panel at one of them.
+        // Only cards with something in them show (the status card always
+        // does): no plan, walkthrough or skeleton, no card.
         let team = self.render_team(cx);
+        let plan = (!tr.plan.is_empty()).then_some(plan);
         let plan_ix = 1 + usize::from(team.is_some());
         if let Some(card) = self.panel_open.target.take() {
             let ix = match card {
                 summary::PanelCard::Status => 0,
                 summary::PanelCard::Plan => plan_ix,
-                summary::PanelCard::Criteria => plan_ix + 1,
             };
             self.panel_open.scroll.scroll_to_top_of_item(ix);
         }
@@ -2032,10 +2022,9 @@ impl ChatTab {
             .py(px(12.))
             .child(self.render_status(cx))
             .children(team)
-            .child(plan)
-            .child(self.render_criteria(cx))
-            .child(self.render_walkthroughs(cx))
-            .child(self.render_skeleton_area(cx))
+            .children(plan)
+            .children(self.render_walkthroughs(cx))
+            .children(self.render_skeleton_area(cx))
             // Only once there is a rule to show or forget.
             .when(!self.permissions.rules.is_empty(), |d| {
                 d.child(self.render_rules(cx))

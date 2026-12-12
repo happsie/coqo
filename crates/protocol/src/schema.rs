@@ -332,11 +332,6 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "The agent's status line, progress and claimed state (session tokens: own session).",
         ),
-        request::<agents::SetCriteria>(
-            g,
-            "client→server",
-            "Set or update the session's acceptance criteria (session tokens: own session).",
-        ),
         request::<agents::Rename>(
             g,
             "client→server",
@@ -2408,7 +2403,6 @@ fn the_walkthrough_schema_describes_the_draft() {
         assert!(required.contains(&json!(field)), "{field}");
     }
     let step = &schema["$defs"]["StepDraft"];
-    assert!(step["properties"]["criteria_refs"].is_object(), "{step}");
     assert!(step["properties"]["depends_on"].is_object(), "{step}");
     assert_eq!(step["additionalProperties"], false);
     // The committed copy the bridge serves is this schema.
@@ -2443,7 +2437,6 @@ fn schema_covers_every_builtin_method() {
         agents::Create::NAME,
         agents::Prompt::NAME,
         agents::SetStatus::NAME,
-        agents::SetCriteria::NAME,
         agents::Rename::NAME,
         agents::Reopen::NAME,
         agents::Retry::NAME,

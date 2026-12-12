@@ -58,7 +58,6 @@ const SESSION_ROUTES: &[(&str, AccessKind)] = &[
     ("questions/create", AccessKind::Check),
     ("questions/watch", AccessKind::Check),
     ("review/reply", AccessKind::Check),
-    ("sessions/setCriteria", AccessKind::Session),
     ("sessions/setStatus", AccessKind::Session),
     ("skeletons/create", AccessKind::Check),
     ("skeletons/mode", AccessKind::Check),
@@ -400,11 +399,6 @@ fn probes(
             json!({ "session": session, "status": "Probing" }),
         ),
         (
-            agm::SetCriteria::NAME,
-            RouteKind::Method,
-            json!({ "session": session, "criteria": [{ "text": "Probing works" }] }),
-        ),
-        (
             "walkthroughs/create",
             RouteKind::Method,
             json!({
@@ -635,14 +629,6 @@ async fn a_session_token_reaches_only_its_own_workspace() {
             status: "Not mine".into(),
             state: None,
             progress: None,
-        })
-        .await;
-    assert_eq!(code(&other), Some(codes::FORBIDDEN), "{other:?}");
-    let other = agent
-        .request::<agm::SetCriteria>(agm::SetCriteriaParams {
-            session: b_session.clone(),
-            criteria: vec![],
-            replace: true,
         })
         .await;
     assert_eq!(code(&other), Some(codes::FORBIDDEN), "{other:?}");

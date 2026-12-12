@@ -8,8 +8,6 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 ## Terms
 
-**Acceptance criteria.** What "done" means for an agent's task: a list the agent states with `set_acceptance_criteria` (ids `AC1`, `AC2`, ...), marks met or failed with evidence, and the user can edit. Walkthrough steps refer to them (`criteria_refs`). UI: the chat's session panel (board 1); they crowd the walkthrough steps list (open issue). Code: `crates/agents/src/criteria.rs`, `crates/coqo/src/chat/`. [ADR 0017](adr/0017-acceptance-criteria.md).
-
 **ACP.** The Agent Client Protocol. Coqo is an ACP client (a "host"), so any ACP agent can sit behind the chat. Claude runs through the Claude Agent ACP adapter on the user's own `claude`, and Codex through the Codex ACP adapter on the user's own `codex`. The chat stays agent-neutral, not Claude-only: only `crates/agent-claude` and labelled adapter hooks may know about Claude, and only `crates/agent-codex` about Codex ([design](design/chat.md#agent-neutrality-604)). Code: `crates/acp-host`, `crates/agent-claude`, `crates/agent-codex`. [ADR 0005](adr/0005-claude-integration.md), [ADR 0060](adr/0060-codex-integration.md).
 
 **Agent session.** See *Session*.
@@ -64,7 +62,7 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Editor.** The code editor tab, Coqo's own `CodeEditor` (GPUI, rope buffer, tree-sitter syntax). Not Zed's GPL `editor` crate. Code: `crates/ui/src/editor/`. [ADR 0002](adr/0002-ui-editor-component.md).
 
-**Editor MCP.** The stdio MCP server an agent launches (`coqod mcp`) that gives it Coqo's tools: live editor state, questions, notes, status, criteria, walkthroughs, skeletons, the symbol index, worktrees. A tool exists only for what the harness lacks. Code: `crates/mcp`, `crates/coqod/src/editor_mcp/`, `crates/coqod/src/mcp_tools/`. [ADR 0012](adr/0012-editor-mcp-bridge.md), [0014](adr/0014-editor-tools-and-mod-tools.md).
+**Editor MCP.** The stdio MCP server an agent launches (`coqod mcp`) that gives it Coqo's tools: live editor state, questions, notes, status, walkthroughs, skeletons, the symbol index, worktrees. A tool exists only for what the harness lacks. Code: `crates/mcp`, `crates/coqod/src/editor_mcp/`, `crates/coqod/src/mcp_tools/`. [ADR 0012](adr/0012-editor-mcp-bridge.md), [0014](adr/0014-editor-tools-and-mod-tools.md).
 
 **Elicitation.** MCP's form request from a server or a skill (Claude's `AskUserQuestion` arrives as one). Coqo pins it to the code it names, or shows a question card. Code: `crates/acp-host/src/elicit.rs`. [ADR 0029](adr/0029-agent-question-tools.md), [0030](adr/0030-skill-questions-in-code.md).
 
@@ -136,7 +134,7 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Session.** An agent conversation, owned by the daemon (`sessions/*` methods), with a state: `idle`, `working`, `needs_input`, `needs_permission`, `blocked`, `error`, `done`. A *chat tab* views it; closing the tab doesn't end it. Code: `crates/agents`, `crates/coqod/src/agents.rs`. [ADR 0015](adr/0015-agent-state-and-status.md).
 
-**Session panel.** The 300 px column at the right of a chat tab: status card, plan, acceptance criteria, walkthroughs, changes, rules, and the skeleton's stage line. UI: board 1. Code: `crates/coqo/src/chat/tab/`.
+**Session panel.** The 300 px column at the right of a chat tab: the status card, then only the cards with something in them: team, plan, walkthroughs, skeleton, rules ([ADR 0065](adr/0065-no-acceptance-criteria.md)). UI: board 1. Code: `crates/coqo/src/chat/tab/`.
 
 **Shape (skeleton element kind).** Before [ADR 0064](adr/0064-skeleton-map.md): the stored form of every skeleton element of a code skeleton ([ADR 0054](adr/0054-code-skeletons.md)), one file the change adds, modifies, removes or moves, with `stub`, its whole proposed text. The agent proposes it as `content` (a new file) or `edits` (`old_text` / `new_text` in an existing one). See *Skeleton*.
 
@@ -160,7 +158,7 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **View tree.** What a *mod* draws with: a JSON tree of a small set of primitives (`stack`, `section`, `heading`, `text`, `markdown`, `code`, `badge`, `progress`, `list`, `row`, `table`, `empty`, `button`, `input`, `select`) and actions (`event`, `open_file`, `open_diff`, `open_url`, `open_tab`, `open_proposal`, `open_settings`, `command`). Coqo renders it natively with its own widgets and theme; unknown or broken nodes are skipped, never drawn. Code: `crates/ui/src/modview/`, types in `crates/protocol`. [ADR 0055](adr/0055-process-mods.md#the-view-tree).
 
-**Walkthrough.** An agent's explanation of a change as ordered *steps* anchored in the diff, with what/why/risks, acceptance-criteria refs and a *coverage guard*. Published with `publish_walkthrough`; stored in `coqo.db`, optionally committed in `.coqo/walkthroughs/` or attached to a PR. The player lists steps with progress and opens each as an *in-code card*; steps can name skeleton elements (`skeleton_refs`). Setting `walkthrough.mode`: `always` (an agent that ends a turn with changed files and no walkthrough is reminded once), `auto`, `never`; each chat can choose its own in the Session menu. UI: board 3 (**Code walkthrough**). Code: `crates/coqo/src/walkthrough/`, `crates/coqod/src/walkthroughs/`, `crates/coqod/src/walkthrough_mode.rs`. [ADR 0020](adr/0020-walkthroughs.md), [0062](adr/0062-walkthrough-mode.md), [design](design/walkthrough.md).
+**Walkthrough.** An agent's explanation of a change as ordered *steps* anchored in the diff, with what/why/risks and a *coverage guard*. Published with `publish_walkthrough`; stored in `coqo.db`, optionally committed in `.coqo/walkthroughs/` or attached to a PR. The player lists steps with progress and opens each as an *in-code card*; steps can name skeleton elements (`skeleton_refs`). Setting `walkthrough.mode`: `always` (an agent that ends a turn with changed files and no walkthrough is reminded once), `auto`, `never`; each chat can choose its own in the Session menu. UI: board 3 (**Code walkthrough**). Code: `crates/coqo/src/walkthrough/`, `crates/coqod/src/walkthroughs/`, `crates/coqod/src/walkthrough_mode.rs`. [ADR 0020](adr/0020-walkthroughs.md), [0062](adr/0062-walkthrough-mode.md), [design](design/walkthrough.md).
 
 **Welcome back.** The summary banner of what happened while the UI was away; part of the *Agents overview*. Code: `crates/coqo/src/agents/away.rs`.
 

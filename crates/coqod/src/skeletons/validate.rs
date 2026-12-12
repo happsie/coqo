@@ -12,8 +12,7 @@
 //!    as such.
 //! 2. [`check`]: what the schema cannot say: unique and well-formed ids,
 //!    what each change needs (`content`, `edits`, `moved_from`), decisions'
-//!    options and `element_refs`, and `criteria_refs` naming the session's
-//!    criteria.
+//!    options and `element_refs`.
 //!
 //! The service adds what needs the workspace: paths inside it, targets
 //! that exist (or do not, for `add` and a move's destination), each edit's
@@ -22,7 +21,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use coqo_protocol::methods::agents::AcceptanceCriterion;
 use coqo_protocol::methods::skeletons::{
     CodeEditDraft, DecisionDraft, ElementDraft, MAX_DECISIONS, MAX_ELEMENTS, MAX_ID, MAX_LINE,
     MAX_OPTIONS, MAX_STUB, MAX_TEXT, MAX_TITLE, ShapeChange, SkeletonDraft, SkeletonProblem,
@@ -46,7 +44,7 @@ const FILLED: &[&str] = &[
 ];
 
 /// The top-level fields of a draft.
-const FIELDS: &[&str] = &["title", "summary", "criteria_refs", "elements", "decisions"];
+const FIELDS: &[&str] = &["title", "summary", "elements", "decisions"];
 
 /// The fields of the text form (ADR 0035, 0051) that an element no longer
 /// has: a skeleton is code (ADR 0054).
@@ -84,7 +82,6 @@ pub(crate) fn parse(v: &Value, pr: &mut Problems) -> (SkeletonDraft, Broken) {
     let mut draft = SkeletonDraft {
         title: String::new(),
         summary: String::new(),
-        criteria_refs: Vec::new(),
         elements: Vec::new(),
         decisions: Vec::new(),
     };
@@ -105,7 +102,6 @@ pub(crate) fn parse(v: &Value, pr: &mut Problems) -> (SkeletonDraft, Broken) {
     }
     draft.title = top.text("title", MAX_TITLE, true, pr);
     draft.summary = top.text("summary", MAX_TEXT, false, pr);
-    draft.criteria_refs = top.strings("criteria_refs", pr);
     if let Some(items) = top.array("elements", true, pr) {
         if items.is_empty() {
             pr.add(
@@ -358,14 +354,8 @@ fn unique<'a>(
     ids.insert(id, path.trim_end_matches(".id").to_owned());
 }
 
-/// Pass 2: what the schema cannot say. `session` is the proposing
-/// session's acceptance criteria.
-pub(crate) fn check(
-    draft: &SkeletonDraft,
-    broken: &Broken,
-    session: &[AcceptanceCriterion],
-    pr: &mut Problems,
-) {
+/// Pass 2: what the schema cannot say.
+pub(crate) fn check(draft: &SkeletonDraft, broken: &Broken, pr: &mut Problems) {
     // Ids: elements and decisions.
     let mut elements = HashMap::new();
     for (i, e) in draft.elements.iter().enumerate() {
@@ -452,23 +442,6 @@ pub(crate) fn check(
                     ),
                 );
             }
-        }
-    }
-
-    // Acceptance criteria (ADR 0017).
-    let known: Vec<&str> = session.iter().map(|c| c.id.as_str()).collect();
-    let mut seen = HashSet::new();
-    for (k, r) in draft.criteria_refs.iter().enumerate() {
-        let path = index("criteria_refs", k);
-        if !seen.insert(r.as_str()) {
-            pr.add(path, format!("`{r}` is listed twice"));
-        } else if !known.contains(&r.as_str()) {
-            let hint = if known.is_empty() {
-                "this session has none: set them with set_acceptance_criteria first".to_owned()
-            } else {
-                format!("this session's are {}", known.join(", "))
-            };
-            pr.add(path, format!("no acceptance criterion `{r}`; {hint}"));
         }
     }
 }
@@ -612,7 +585,6 @@ pub(crate) fn find_at(text: &str, at: &str) -> Result<u32, usize> {
 
 #[cfg(test)]
 mod tests {
-    use coqo_protocol::methods::agents::{CriterionAuthor, CriterionStatus};
     use serde_json::json;
 
     use super::*;
@@ -621,7 +593,6 @@ mod tests {
         json!({
             "title": "Partial refunds",
             "summary": "Refunds may be partial.",
-            "criteria_refs": ["AC1"],
             "elements": [{
                 "id": "api", "role": "The entry point",
                 "path": "src/refund.rs", "change": "add",
@@ -635,21 +606,10 @@ mod tests {
         })
     }
 
-    fn criteria() -> Vec<AcceptanceCriterion> {
-        vec![AcceptanceCriterion {
-            id: "AC1".into(),
-            text: "Partial refunds work".into(),
-            status: CriterionStatus::Pending,
-            evidence: Vec::new(),
-            changed_by: CriterionAuthor::Agent,
-            updated_at: 0,
-        }]
-    }
-
     fn run(v: &Value) -> (SkeletonDraft, Vec<String>) {
         let mut pr = Problems::default();
         let (draft, broken) = parse(v, &mut pr);
-        check(&draft, &broken, &criteria(), &mut pr);
+        check(&draft, &broken, &mut pr);
         (draft, pr.0.iter().map(ToString::to_string).collect())
     }
 
@@ -667,9 +627,7 @@ mod tests {
         let mut v = draft();
         v["id"] = json!("x");
         v["title"] = json!(" ");
-        v["criteria_refs"] = json!(["AC1", "AC9"]);
         v["elements"][0]["change"] = json!("remove");
-        v["criteriaRefs"] = json!(["AC1"]);
         v["elements"][1]["id"] = json!("api");
         v["elements"][1]["edits"][0]["new_text"] = json!("let order = load(id)?;");
         v["elements"].as_array_mut().unwrap().push(json!({
@@ -681,7 +639,6 @@ mod tests {
         let want = [
             "id: is filled in by Coqo; leave it out (each proposal in this session is the next revision of its skeleton)",
             "title: is empty",
-            "criteriaRefs: unknown field; did you mean `criteria_refs`?",
             "elements[1].edits[0]: changes nothing: `new_text` is `old_text`",
             "elements[2].role: must be one line",
             "elements[1].id: `api` is also the id of elements[0]; element ids must be unique",
@@ -690,7 +647,6 @@ mod tests {
             "elements[2].edits: is required for `modify`",
             "decisions[0].options: has 1 option; give none (a free-text answer) or 2 to 6",
             "decisions[0].element_refs[0]: no element has id `nope`; the element ids are api",
-            "criteria_refs[1]: no acceptance criterion `AC9`; this session's are AC1",
         ];
         for w in want {
             assert!(
@@ -836,16 +792,5 @@ mod tests {
         assert_eq!(find_at(text, "check it"), Ok(1));
         assert_eq!(find_at(text, "todo!()"), Err(2));
         assert_eq!(find_at(text, "nowhere"), Err(0));
-    }
-
-    #[test]
-    fn criteria_need_the_sessions() {
-        let mut pr = Problems::default();
-        let (draft, broken) = parse(&draft(), &mut pr);
-        check(&draft, &broken, &[], &mut pr);
-        assert_eq!(
-            pr.0[0].to_string(),
-            "criteria_refs[0]: no acceptance criterion `AC1`; this session has none: set them with set_acceptance_criteria first"
-        );
     }
 }

@@ -63,7 +63,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use coqo_agents::{AgentError, PromptNote, PromptNotes, SessionManager};
 use coqo_protocol::methods::agents::{
-    AcceptanceCriterion, AgentState, ContentBlock, SessionId, SessionUpdate, StopReason,
+    AgentState, ContentBlock, SessionId, SessionUpdate, StopReason,
 };
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::skeletons::{
@@ -566,8 +566,7 @@ impl SkeletonService {
         }
     }
 
-    /// The proposing session's acceptance criteria, provider, mode and the
-    /// seq of its last update.
+    /// The proposing session's provider, mode and the seq of its last update.
     fn session_facts(&self, session: &str) -> SessionFacts {
         let snap = self
             .sessions
@@ -575,13 +574,11 @@ impl SkeletonService {
             .and_then(|s| s.snapshot(&SessionId(session.to_owned())).ok());
         match snap {
             Some(s) => SessionFacts {
-                criteria: s.info.criteria,
                 agent: s.info.provider,
                 mode: s.modes.map(|m| m.current_mode_id),
                 head: Some(s.head),
             },
             None => SessionFacts {
-                criteria: Vec::new(),
                 agent: "agent".to_owned(),
                 mode: None,
                 head: None,
@@ -1077,13 +1074,8 @@ impl SkeletonService {
         let default_root = first.id;
         let mut pr = Problems::default();
         let (draft, broken) = validate::parse(&p.skeleton, &mut pr);
-        let SessionFacts {
-            criteria,
-            agent,
-            mode,
-            head,
-        } = self.session_facts(&p.session);
-        validate::check(&draft, &broken, &criteria, &mut pr);
+        let SessionFacts { agent, mode, head } = self.session_facts(&p.session);
+        validate::check(&draft, &broken, &mut pr);
         let shapes = self
             .shapes(&ws, &draft, &broken, default_root, &mut pr)
             .await;
@@ -1136,7 +1128,6 @@ impl SkeletonService {
                 workspace: p.workspace.clone(),
                 title: draft.title,
                 summary: draft.summary,
-                criteria_refs: draft.criteria_refs,
                 elements,
                 decisions,
                 state: SkeletonState::Proposed,
@@ -1850,7 +1841,6 @@ impl SkeletonService {
 
 /// What [`SkeletonService::create`] needs of the proposing session.
 struct SessionFacts {
-    criteria: Vec<AcceptanceCriterion>,
     agent: String,
     mode: Option<String>,
     /// The seq of its last update, to follow it from.

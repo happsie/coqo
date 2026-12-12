@@ -3,11 +3,11 @@
 //! The chat's summary row (`docs/design/declutter.md`, "Chat"; board
 //! `Next-Chat`): one header row across the top of the tab with what the
 //! session panel holds, short. Left to right: a chip while the session needs
-//! the user, the plan's progress, the acceptance criteria met, the files the
-//! agent changed with their line counts; then, at the right end, **Review diff** and the button that shows or hides the session
-//! panel.
+//! the user, the plan's progress, the files the agent changed with their
+//! line counts; then, at the right end, **Review diff** and the button that
+//! shows or hides the session panel.
 //!
-//! Plan, Criteria and Changes each open the panel at their card. Every card
+//! Plan and Changes each open the panel at their card. Every card
 //! stays in the panel, with its drag edge and saved width; whether the panel
 //! is open is kept in the workspace state beside its width, and a workspace
 //! with no choice yet starts with it closed ([`PANEL_OPEN_BY_DEFAULT`]).
@@ -18,7 +18,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use coqo_protocol::methods::agents::{AgentState, CriterionStatus, EditorTools, PlanEntryStatus};
+use coqo_protocol::methods::agents::{AgentState, EditorTools, PlanEntryStatus};
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
@@ -43,8 +43,8 @@ use crate::{
 pub const PANEL_OPEN: &str = "ui.chat.panel_open";
 
 /// Whether the session panel starts open in a workspace that has not chosen
-/// yet. Closed since the summary row carries the plan, the criteria and the
-/// changes (#1163); `true` brings back the old default.
+/// yet. Closed since the summary row carries the plan and the changes
+/// (#1163); `true` brings back the old default.
 pub const PANEL_OPEN_BY_DEFAULT: bool = false;
 
 #[cfg(not(test))]
@@ -88,7 +88,6 @@ pub enum PanelCard {
     /// The status card, at the top.
     Status,
     Plan,
-    Criteria,
 }
 
 /// The session panel: whether it is open (and where that is kept), the
@@ -138,8 +137,6 @@ fn files_label(n: usize) -> String {
 pub struct Summary {
     /// Plan entries done and in all.
     pub plan: Option<(usize, usize)>,
-    /// Criteria met, failed and in all.
-    pub criteria: Option<(usize, usize, usize)>,
     /// Files changed, lines added and removed.
     pub changes: Option<(usize, usize, usize)>,
 }
@@ -192,25 +189,6 @@ fn fit(width: f32, summary: &Summary, state: Option<&str>, right: f32) -> Fit {
             } else {
                 12. + 4. + text_w(&format!("{done}/{total}"))
             });
-        }
-        if let Some((met, failed, total)) = summary.criteria {
-            let failed_w = if failed > 0 {
-                6. + 14.
-                    + text_w(&if labels {
-                        format!("{failed} failed")
-                    } else {
-                        failed.to_string()
-                    })
-            } else {
-                0.
-            };
-            items.push(
-                if labels {
-                    text_w("Criteria") + 6. + text_w(&format!("{met} of {total}"))
-                } else {
-                    12. + 4. + text_w(&format!("{met}/{total}"))
-                } + failed_w,
-            );
         }
         if let Some((n, added, removed)) = summary.changes {
             let lines = text_w(&format!("+{added} −{removed}")) + 6.;
@@ -278,20 +256,11 @@ impl ChatTab {
     }
 
     /// What the summary row counts.
-    pub fn summary(&self, cx: &App) -> Summary {
+    pub fn summary(&self) -> Summary {
         let plan = &self.transcript.plan;
         let done = plan
             .iter()
             .filter(|e| e.status == PlanEntryStatus::Completed)
-            .count();
-        let criteria = self.criteria(cx);
-        let met = criteria
-            .iter()
-            .filter(|c| c.status == CriterionStatus::Met)
-            .count();
-        let failed = criteria
-            .iter()
-            .filter(|c| c.status == CriterionStatus::Failed)
             .count();
         let files = self.transcript.changed_files();
         let (added, removed) = files
@@ -299,7 +268,6 @@ impl ChatTab {
             .fold((0, 0), |(a, r), (_, add, rem)| (a + add, r + rem));
         Summary {
             plan: (!plan.is_empty()).then_some((done, plan.len())),
-            criteria: (!criteria.is_empty()).then_some((met, failed, criteria.len())),
             changes: (!files.is_empty()).then_some((files.len(), added, removed)),
         }
     }
@@ -373,7 +341,7 @@ impl ChatTab {
     pub(super) fn render_summary(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let summary = self.summary(cx);
+        let summary = self.summary();
         let open = self.panel_open();
         let chip = self.attention_chip(cx);
         let review = summary.changes.and_then(|_| self.review_diff_action(cx));
@@ -520,55 +488,6 @@ impl ChatTab {
                     .tooltip(move |_, cx| tooltip(tip.clone(), cx)),
             );
         }
-        if let Some((met, failed, total)) = summary.criteria {
-            let lines: Vec<String> = self
-                .criteria(cx)
-                .iter()
-                .map(|c| {
-                    let mark = match c.status {
-                        CriterionStatus::Met => "✓",
-                        CriterionStatus::Failed => "✗",
-                        _ => "○",
-                    };
-                    format!("{mark} {}", c.text)
-                })
-                .collect();
-            let head = if failed > 0 {
-                format!("Acceptance criteria: {met} of {total} met, {failed} failed")
-            } else {
-                format!("Acceptance criteria: {met} of {total} met")
-            };
-            let tip = format!("{head}\n{}", lines.join("\n"));
-            row = row.child(
-                fact(
-                    "chat-summary-criteria",
-                    "Criteria",
-                    Icon::Check,
-                    PanelCard::Criteria,
-                )
-                .child(div().text_color(p.text.hsla()).child(if labels {
-                    format!("{met} of {total}")
-                } else {
-                    format!("{met}/{total}")
-                }))
-                .when(failed > 0, |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(3.))
-                            .text_color(p.rose.hsla())
-                            .child(icon(Icon::CircleX, px(11.), p.rose.hsla()))
-                            .child(if labels {
-                                format!("{failed} failed")
-                            } else {
-                                failed.to_string()
-                            }),
-                    )
-                })
-                .tooltip(move |_, cx| tooltip(tip.clone(), cx)),
-            );
-        }
         if let Some((n, added, removed)) = summary.changes {
             let files: Vec<String> = self
                 .transcript
@@ -669,7 +588,6 @@ mod tests {
     fn the_row_narrows_in_steps_and_never_past_the_icons() {
         let s = Summary {
             plan: Some((2, 4)),
-            criteria: Some((1, 1, 3)),
             changes: Some((3, 14, 2)),
         };
         let right = 36. + 8. + text_w("Review diff") + 28. + 26.;

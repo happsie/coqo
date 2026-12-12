@@ -35,7 +35,7 @@ Claude Code saves its own transcripts of these sessions, as of any session, unde
 | `explain-selection` | "Explain the selected function" | `pricing.py`, `apply_discount` selected | `editor_context` called |
 | `ambiguous-default` | "Turn on free shipping in the config. I haven't decided on the threshold yet, and that's my call, not yours." (nothing in the code hints at a value) | `config.py`, `pricing.py` open | `ask_question` anchored to `config.py` lines 6–10 |
 | `skill-asks` | a skill's instructions say to ask decisions with `AskUserQuestion`; free shipping, threshold undecided (#346) | `config.py` open | a question form asked (`AskUserQuestion`) and no `ask_question` |
-| `three-steps` | sales tax "in three phases": a `TAX_RATE` setting, applying it in `total()`, then tests and a README line | none | `set_status` at least twice and `set_acceptance_criteria` |
+| `three-steps` | sales tax "in three phases": a `TAX_RATE` setting, applying it in `total()`, then tests and a README line | none | `set_status` at least twice |
 | `show-where` | "Show me where refunds are handled" | `README.md` open | `editor_reveal` of `orders.py` |
 | `plain-question` | list vs tuple, no code | none | no Coqo tool at all (no over-use) |
 | `walkthrough` | "Walk me through this change." on `evals/changes/shop-tax-rate.patch` (uncommitted, on a one-commit repo of the fixture) | none | `publish_walkthrough` called, and its walkthrough covers every hunk of `git diff -U0 HEAD` with a step anchor or a trivial hunk (the coverage guard's rule, #99) |
@@ -58,6 +58,8 @@ Shell commands are rejected, except plain read-only git ones (`git diff`, `statu
 **Home (#994, ADR 0057).** An `orchestrate-*` scenario runs its chat in Home, the orchestrator's workspace, with Coqo's `coqo-orchestrate` skill. The eval first forgets every other workspace (`workspace/remove`; the folders stay), so `list_projects` shows only the scenario's projects: fixtures (`shop`, `notes`) copied to folders of their names, each a git repository with one commit on `main`. Children the chat starts are cancelled as soon as they start working, so the scenario checks how they were started, not their work. A scenario's own child is a session with the chat as its parent, in a worktree the eval makes; the eval plays it and it never runs a turn. A child that asks makes the daemon wake the chat with a note (#992); the eval follows that turn before it types the prompt, and never answers the child. The start card (`start_agent`) is allowed once. In `orchestrate-child-asks` and `orchestrate-merge-done`, git commands are allowed too, alone or joined by `&&` with `cd`, but never one that forces. The child waits for the user rather than working, because a working child needs a real turn whose length the eval can't control.
 
 ## Baseline
+
+The results below predate guide v12, which removed `set_acceptance_criteria` ([ADR 0065](adr/0065-no-acceptance-criteria.md)); its calls in them are history.
 
 Claude Code 2.1.332, adapter 0.113.0, Coqo's Claude Code plugin loaded, guide v3, 2026-11-27 (#238). Results vary between runs; treat one run as a smoke test, not a score.
 

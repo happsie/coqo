@@ -167,8 +167,7 @@ impl Tool for PublishWalkthroughTool {
                  point, then flow, data model, logic, edge cases, tests. Anchor each step to the \
                  lines it explains as they are now (re-read the file first; add `text` with a \
                  line of the code to catch stale line numbers), and say what the code does, why \
-                 it is done this way, and its risks. Refer to criteria from \
-                 set_acceptance_criteria by id in `criteria_refs`, and list hunks that need no \
+                 it is done this way, and its risks. List hunks that need no \
                  explanation (formatting, imports) in `trivial_hunks`. The whole walkthrough is \
                  checked: if anything is wrong, nothing is published and every problem is listed \
                  with its JSON path, so fix them all and call it again. Coqo also diffs the scope \

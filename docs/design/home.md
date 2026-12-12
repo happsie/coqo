@@ -31,7 +31,7 @@ Over `agents.max_children`, no card is shown: the tool fails, and the agent says
 When a child is done, fails, is closed, or waits for the user with a question or a block, the daemon sends the parent a note. A permission request sends none: the card, alert and notification are in the child's chat, and the parent can't answer it (the team card still shows the state). The parent's transcript shows it as a system row, not a user message, so it doesn't look as though the user typed it:
 
 - a state dot in the child's status colour, as the team card's (8 px, in a 14 px slot);
-- the text "*Split the parser* · coqo · parser-split is done: 4 of 4 criteria met" in `text_muted`;
+- the text "*Split the parser* · coqo · parser-split is done: Split into three modules" in `text_muted`;
 - the child's title is a link that opens its chat (plain text once the child is closed).
 
 Several notes that arrive during one turn become one row per child: the daemon keeps the newest note of each child and sends them as one prompt when the turn ends.
@@ -44,7 +44,7 @@ The parent's session panel shows the team card under the status card when the se
 - **Rows:** grouped by project, with the project name as a small `text_subtle` header.
 - **A row:** two lines, as the agents overview's rows:
   - first line: the state dot, the child's title, and on the right how long it has been in its state;
-  - second line, in `text_muted`: `branch · status line`, then `criteria 2/4` and the skeleton stage (`Skeleton`, `Build` or `Walkthrough`) when there are any.
+  - second line, in `text_muted`: `branch · status line`, then the skeleton stage (`Skeleton`, `Build` or `Walkthrough`) when there are any.
 - **Waiting rows:** a sand tint, as in the overview, with the reason ("Asks: which cache?").
 - **Clicking a row** opens the child's chat in its worktree's workspace (`Shell::open_agent`). The window switches workspace, or the window that shows it is focused. Going back is one click on Home, or on "Started by" in the child.
 

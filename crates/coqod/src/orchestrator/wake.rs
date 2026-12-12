@@ -15,8 +15,8 @@
 //!   children were when the service started is seeded first, so a daemon
 //!   restart replays nothing.
 //! - **The note** goes as a prompt with [`PromptSource::Child`], a normal
-//!   turn: "Agent *Split the parser* (coqo · parser-split) is done: 4 of 4
-//!   criteria met."
+//!   turn: "Agent *Split the parser* (coqo · parser-split) is done: Split
+//!   into three modules."
 //! - **A busy parent** gets its notes as one prompt when its turn ends
 //!   ([`Queue`], which follows the parent's `sessions/updates` for
 //!   `turn_ended`), one note per child: a newer note replaces the child's
@@ -36,8 +36,8 @@ use std::time::Duration;
 
 use coqo_agents::AgentError;
 use coqo_agents::model::{
-    AgentState, ChildNote, ContentBlock, CriterionStatus, ListSessionsParams, PromptSource,
-    ProviderKind, SessionId, SessionInfo,
+    AgentState, ChildNote, ContentBlock, ListSessionsParams, PromptSource, ProviderKind, SessionId,
+    SessionInfo,
 };
 use coqo_protocol::EventFeed;
 use coqo_protocol::methods::workspace::{WorkspaceId, WorkspaceParams};
@@ -303,27 +303,17 @@ fn sentence(text: &str) -> String {
         .to_owned()
 }
 
-/// "is done: Split into three modules; 4 of 4 criteria met."
+/// "is done: Split into three modules."
 fn done(child: &SessionInfo) -> String {
-    let mut parts = Vec::new();
-    if let Some(status) = &child.status {
-        let line = sentence(&status.text);
-        if !line.is_empty() {
-            parts.push(line);
-        }
-    }
-    if !child.criteria.is_empty() {
-        let met = child
-            .criteria
-            .iter()
-            .filter(|c| c.status == CriterionStatus::Met)
-            .count();
-        parts.push(format!("{met} of {} criteria met", child.criteria.len()));
-    }
-    if parts.is_empty() {
+    let line = child
+        .status
+        .as_ref()
+        .map(|s| sentence(&s.text))
+        .unwrap_or_default();
+    if line.is_empty() {
         "is done.".to_owned()
     } else {
-        format!("is done: {}", stop(&parts.join("; ")))
+        format!("is done: {}", stop(&line))
     }
 }
 

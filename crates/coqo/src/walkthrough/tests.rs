@@ -57,11 +57,8 @@ use crate::{
 fn labels_read_well() {
     assert_eq!(kind_label(StepKind::EntryPoint), "Entry point");
     assert_eq!(severity_label(RiskSeverity::Med), "Medium");
-    assert_eq!(steps_list(&[1]), "step 1");
-    assert_eq!(steps_list(&[1, 3]), "steps 1, 3");
     assert_eq!(files_label(1), "1 file");
     assert_eq!(files_label(5), "5 files");
-    assert_eq!(criterion_label(None), "Not checked");
 }
 
 // ---- the fixture --------------------------------------------------------------------
@@ -101,7 +98,6 @@ fn draft() -> Value {
         "title": "Volume discount",
         "summary": "Orders of 100 units or more get 10% off, capped at 500.",
         "scope": { "kind": "worktree" },
-        "acceptance_criteria": [{ "id": "AC1", "text": "100+ units get 10% off" }],
         "steps": [{
             "id": "entry",
             "title": "Checkout applies the discount",
@@ -119,9 +115,8 @@ fn draft() -> Value {
                 { "path": "src/tests.rs", "start_line": 2, "end_line": 4 },
             ],
             "what": "Under 100 units there is no discount; else 10%, at most 500.",
-            "why": "AC1 counts units, not lines.",
+            "why": "The rule counts units, not lines.",
             "risks": [{ "severity": "high", "text": "No rounding mode." }],
-            "criteria_refs": ["AC1"],
             "depends_on": ["entry"],
         }, {
             "id": "tests",
@@ -378,7 +373,7 @@ fn agent_fixture(provider: &ScriptedProvider) -> (tempfile::TempDir, PathBuf, Ag
 
 #[test]
 fn the_chat_card_opens_the_player_with_the_step_popover_at_the_code() {
-    let provider = ScriptedProvider::new().turn(say("Because AC1 counts units."));
+    let provider = ScriptedProvider::new().turn(say("Because the rule counts units."));
     let (_tmp, project, daemon) = agent_fixture(&provider);
     let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
     let (session, id) = published(&mut ui, &daemon, &project);
@@ -437,13 +432,13 @@ fn the_chat_card_opens_the_player_with_the_step_popover_at_the_code() {
     // Numbered markers for both steps in the file.
     assert_eq!(ui.step_labels(&player, "src/discount.rs"), ["1", "2"]);
 
-    // `n` goes to step 2, at its first anchor; the criteria and the step to
-    // read first are listed.
+    // `n` goes to step 2, at its first anchor; the step to read first is
+    // listed.
     ui.press("n");
     ui.wait_for("step 2's popover", |ui| {
         ui.overlay(&player, "src/discount.rs") == Some(OverlayAnchor::Marker(marker(1, 0)))
     });
-    assert!(ui.exists("step-criteria") && ui.exists(("step-depends-on", 0usize)));
+    assert!(ui.exists(("step-depends-on", 0usize)));
     assert!(ui.exists("step-anchor-count"));
     // Its second anchor is in the tests file.
     ui.click("step-anchor-next");
@@ -1960,11 +1955,11 @@ fn assert_stacked(window: &mut Window, ids: &[ElementId], what: &str) {
 }
 
 #[test]
-fn small_windows_stack_the_panel_cards_and_the_player_nav_instead_of_overlapping() {
+fn small_windows_stack_the_panel_cards_and_fit_the_player_nav() {
     // About the panel's cards: the panel is shown, as for a user who
     // keeps it open.
     let _panel = crate::chat::tab::PanelShownByDefault::new();
-    let provider = ScriptedProvider::new().turn(say("Because AC1 counts units."));
+    let provider = ScriptedProvider::new().turn(say("Because the rule counts units."));
     let (_tmp, project, daemon) = agent_fixture(&provider);
     let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
     let (_session, id) = published(&mut ui, &daemon, &project);
@@ -1973,7 +1968,7 @@ fn small_windows_stack_the_panel_cards_and_the_player_nav_instead_of_overlapping
         ui.frame(|window, _| window.resize(size(px(w), px(h))));
         ui.wait_for("the panel cards", |ui| ui.exists("chat-walkthroughs"));
         ui.frame(|window, _| {
-            let cards = ["chat-criteria", "chat-walkthroughs"].map(|id| ElementId::Name(id.into()));
+            let cards = ["chat-status", "chat-walkthroughs"].map(|id| ElementId::Name(id.into()));
             assert_stacked(window, &cards, &format!("{w}x{h} session panel"));
             // The cards sit inside the panel, which scrolls.
             let panel = window.find("chat-session-panel").bounds();
@@ -1981,7 +1976,7 @@ fn small_windows_stack_the_panel_cards_and_the_player_nav_instead_of_overlapping
         });
     }
 
-    // The player's nav: the steps and the criteria.
+    // The player's nav: the steps.
     let dock = ui.dock();
     let open_id = id.clone();
     let (workspace, _) = ui.place().unwrap();
@@ -1991,11 +1986,10 @@ fn small_windows_stack_the_panel_cards_and_the_player_nav_instead_of_overlapping
     ui.wait_for("the player", |ui| ui.player(&id).is_some());
     for (w, h) in [(900., 600.), (700., 500.)] {
         ui.frame(|window, _| window.resize(size(px(w), px(h))));
-        ui.wait_for("the nav", |ui| ui.exists("walkthrough-criteria"));
+        ui.wait_for("the nav", |ui| ui.exists("walkthrough-steps"));
         ui.frame(|window, _| {
-            let ids =
-                ["walkthrough-steps", "walkthrough-criteria"].map(|id| ElementId::Name(id.into()));
-            assert_stacked(window, &ids, &format!("{w}x{h} walkthrough nav"));
+            let steps = window.find("walkthrough-steps").bounds();
+            assert!(steps.right() <= window.viewport_size().width + px(0.5));
             let nav = window.find("walkthrough-nav").bounds();
             assert!(nav.bottom() <= window.viewport_size().height);
         });
@@ -2067,11 +2061,8 @@ fn on_a_laptop_screen_the_step_card_fits_under_its_lines_and_keeps_still() {
 }
 
 #[test]
-fn many_criteria_collapse_and_every_step_stays_reachable_in_a_small_window() {
+fn many_steps_stay_reachable_in_a_small_window() {
     let mut d = draft();
-    d["acceptance_criteria"] = (1..=15)
-        .map(|n| json!({ "id": format!("AC{n}"), "text": format!("Criterion {n} holds.") }))
-        .collect();
     let steps = d["steps"].as_array().unwrap().clone();
     d["steps"] = (0..20)
         .map(|n| {
@@ -2079,7 +2070,6 @@ fn many_criteria_collapse_and_every_step_stays_reachable_in_a_small_window() {
             s["id"] = json!(format!("step{n}"));
             s["title"] = json!(format!("Step number {n}"));
             s["depends_on"] = json!([]);
-            s["criteria_refs"] = json!([]);
             s
         })
         .collect();
@@ -2093,22 +2083,11 @@ fn many_criteria_collapse_and_every_step_stays_reachable_in_a_small_window() {
     ui.frame(|window, cx| super::open(&dock, workspace, open_id, None, window, cx));
     ui.wait_for("the player", |ui| ui.player(&id).is_some());
     ui.frame(|window, _| window.resize(size(px(700.), px(500.))));
-    ui.wait_for("the criteria", |ui| ui.exists("walkthrough-criteria"));
+    ui.wait_for("the steps", |ui| ui.exists("walkthrough-steps"));
     ui.frame(|window, _| {
-        // Collapsed: only the summary line, and the steps keep their room.
-        assert!(window.try_find("walkthrough-criteria-list").is_none());
         let steps = window.find("walkthrough-steps").bounds();
         assert!(steps.size.height >= px(120.), "{steps:?}");
         let nav = window.find("walkthrough-nav").bounds();
         assert!(nav.bottom() <= window.viewport_size().height);
-    });
-    ui.click("walkthrough-criteria-toggle");
-    ui.wait_for("the list", |ui| ui.exists("walkthrough-criteria-list"));
-    ui.frame(|window, _| {
-        let list = window.find("walkthrough-criteria-list").bounds();
-        assert!(list.size.height <= px(168.) + px(0.5), "{list:?}");
-        let steps = window.find("walkthrough-steps").bounds();
-        assert!(steps.size.height >= px(120.), "{steps:?}");
-        assert!(steps.bottom() <= list.top() + px(0.5), "{steps:?} {list:?}");
     });
 }

@@ -1506,7 +1506,6 @@ fn threads_screenshots() {
                         state_reason: None,
                         state_since: None,
                         status: None,
-                        criteria: Vec::new(),
                         tool_use: Vec::new(),
                         worktrees: Vec::new(),
                         editor_tools: None,

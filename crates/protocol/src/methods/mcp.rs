@@ -31,7 +31,6 @@ pub const CORE_TOOLS: &[&str] = &[
     "ask_question",
     "await_answer",
     "annotate",
-    "set_acceptance_criteria",
     "propose_skeleton",
     "publish_walkthrough",
     "reply_to_review",

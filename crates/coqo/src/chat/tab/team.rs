@@ -6,7 +6,7 @@
 //! A session that started others (their `SessionInfo::parent` is it) shows
 //! them in the **TEAM** card under its status card, grouped by project. A
 //! row has the child's state dot, title and how long it has been in its
-//! state; its branch and status line; its criteria and skeleton stage. A
+//! state; its branch and status line; its skeleton stage. A
 //! waiting row is tinted sand and says what it waits for. A click opens
 //! the child's chat in its own workspace ([`Shell::open_agent`]).
 //!
@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 
 use coqo_protocol::methods::{
-    agents::{AgentState, ChildNote, CriterionStatus, SessionId, SessionInfo},
+    agents::{AgentState, ChildNote, SessionId, SessionInfo},
     skeletons::SkeletonState,
     workspace::WorkspaceId,
 };
@@ -262,8 +262,8 @@ impl ChatTab {
         Some(card.into_any_element())
     }
 
-    /// A row's second line, in pieces: `branch`, the status line, the
-    /// criteria and the stage.
+    /// A row's second line, in pieces: `branch`, the status line and the
+    /// stage.
     fn facts(&self, child: &SessionInfo, branch: &str, cx: &App) -> Vec<String> {
         let status = child.status.as_ref().map(|s| match s.progress {
             Some(pr) => format!("{} · {} of {}", s.text, pr.current, pr.total),
@@ -273,14 +273,6 @@ impl ChatTab {
             .into_iter()
             .flatten()
             .collect();
-        if !child.criteria.is_empty() {
-            let met = child
-                .criteria
-                .iter()
-                .filter(|c| c.status == CriterionStatus::Met)
-                .count();
-            facts.push(format!("criteria {met}/{}", child.criteria.len()));
-        }
         facts.extend(self.stage_of(child, cx).map(str::to_owned));
         facts
     }

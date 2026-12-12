@@ -19,7 +19,6 @@
 //! | `ask_question` | a question pinned to code; waits for the answer unless `wait: false` | `questions/create`, `questions/watch` |
 //! | `await_answer` | wait for the answer to an earlier question | `questions/watch` |
 //! | `annotate` | a note pinned to code, non-blocking | `questions/create` |
-//! | `set_acceptance_criteria` | the task's acceptance criteria and whether each holds | `sessions/setCriteria` |
 //! | `propose_skeleton` | the skeleton of a change before it is written; returns at once, the review's outcome comes as the next prompt | `skeletons/create` |
 //! | `publish_walkthrough` | a code walkthrough of the finished change, checked in full | `walkthroughs/create` |
 //! | `reply_to_review` | answer a thread of the user's code review, optionally resolving it | `review/reply` |
@@ -43,7 +42,6 @@ use serde_json::{Map, Value, json};
 use crate::registry::{Tool, ToolContext, ToolError, ToolRegistry};
 
 pub mod await_agent;
-mod criteria;
 pub mod daemon;
 mod editor;
 pub mod questions;
@@ -55,7 +53,6 @@ mod symbols;
 mod walkthrough;
 pub mod walkthrough_mode;
 
-pub use criteria::SetAcceptanceCriteriaTool;
 pub use editor::{EditorContextTool, EditorRevealTool};
 pub use questions::{AnnotateTool, AskQuestionTool, AwaitAnswerTool};
 pub use review::ReplyToReviewTool;
@@ -66,14 +63,13 @@ pub use walkthrough::PublishWalkthroughTool;
 
 /// Register the core tools.
 pub fn core(registry: &ToolRegistry) {
-    let tools: [Arc<dyn Tool>; 12] = [
+    let tools: [Arc<dyn Tool>; 11] = [
         Arc::new(EditorContextTool),
         Arc::new(EditorRevealTool),
         Arc::new(SetStatusTool),
         Arc::new(AskQuestionTool),
         Arc::new(AwaitAnswerTool),
         Arc::new(AnnotateTool),
-        Arc::new(SetAcceptanceCriteriaTool),
         Arc::new(ProposeSkeletonTool),
         Arc::new(PublishWalkthroughTool),
         Arc::new(ReplyToReviewTool),

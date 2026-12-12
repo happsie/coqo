@@ -27,6 +27,8 @@ fn doc() -> Value {
         "title": "Volume discount",
         "summary": "Orders of 100 units or more are discounted.",
         "scope": { "kind": "pr", "root": 1, "base": "aaa", "head": "bbb", "baseCommit": "aaa", "headCommit": "bbb" },
+        // Walkthroughs posted before acceptance criteria were removed
+        // (#1259) carry them; they still parse.
         "acceptanceCriteria": [{ "id": "AC1", "text": "bulk orders are cheaper" }],
         "steps": [
             { "id": "price", "title": "The price", "kind": "entry_point",
@@ -179,7 +181,7 @@ fn tampered(edit: impl FnOnce(&mut Value)) -> String {
 #[test]
 fn data_that_breaks_the_limits_is_refused() {
     type Edit = Box<dyn FnOnce(&mut Value)>;
-    let cases: [(&str, Edit); 8] = [
+    let cases: [(&str, Edit); 7] = [
         ("no steps", Box::new(|v| v["steps"] = json!([]))),
         (
             "../",
@@ -200,10 +202,6 @@ fn data_that_breaks_the_limits_is_refused() {
         (
             "circle",
             Box::new(|v| v["steps"][0]["dependsOn"] = json!(["rule"])),
-        ),
-        (
-            "criterion",
-            Box::new(|v| v["steps"][0]["criteriaRefs"] = json!(["AC9"])),
         ),
         (
             "anchors",

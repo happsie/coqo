@@ -119,7 +119,7 @@ async fn project(ui: &Client) -> (TempDir, WorkspaceInfo) {
     (dir, info)
 }
 
-/// An agent session in `ws`, with acceptance criterion AC1.
+/// An agent session in `ws`.
 async fn session(ui: &Client, dir: &TempDir, ws: &WorkspaceInfo) -> String {
     let id = ui
         .request::<agm::Create>(CreateSessionParams {
@@ -134,16 +134,6 @@ async fn session(ui: &Client, dir: &TempDir, ws: &WorkspaceInfo) -> String {
         .await
         .unwrap()
         .id;
-    ui.request::<agm::SetCriteria>(agm::SetCriteriaParams {
-        session: id.clone(),
-        criteria: vec![agm::CriterionInput {
-            text: Some("Partial refunds work".into()),
-            ..agm::CriterionInput::default()
-        }],
-        replace: true,
-    })
-    .await
-    .unwrap();
     id.0
 }
 
@@ -151,7 +141,6 @@ fn draft() -> Value {
     json!({
         "title": "Partial refunds",
         "summary": "Refunds may be partial, never above what was paid.",
-        "criteria_refs": ["AC1"],
         "elements": [{
             "id": "api", "role": "Refund amounts",
             "path": "src/refund.rs", "change": "add", "content": "/// A refund.\npub struct Refund;\n",
@@ -269,20 +258,18 @@ async fn a_skeleton_with_problems_is_refused_whole_and_nothing_is_stored() {
 
     let mut bad = draft();
     // Adding a file that is there, modifying one that is not, removing one
-    // outside the workspace, an edit whose old text is not in its file, a
-    // criterion the session lacks.
+    // outside the workspace, an edit whose old text is not in its file.
     bad["elements"][0]["path"] = json!("src/lib.rs");
     bad["elements"][1]["path"] = json!("src/nope.rs");
     bad["elements"].as_array_mut().unwrap().push(json!({
         "id": "gone", "role": "Out", "path": "../outside.rs", "change": "remove",
     }));
     bad["elements"][2]["edits"][0]["old_text"] = json!("fn cancel_order");
-    bad["criteria_refs"] = json!(["AC9"]);
     let e = rpc(propose(&agent, &ws, &s, bad).await);
     assert_eq!(e.code, codes::INVALID_SKELETON);
     assert!(
         e.message
-            .starts_with("the skeleton was not proposed: 5 problems. Fix every one"),
+            .starts_with("the skeleton was not proposed: 4 problems. Fix every one"),
         "{}",
         e.message
     );
@@ -291,7 +278,6 @@ async fn a_skeleton_with_problems_is_refused_whole_and_nothing_is_stored() {
     assert_eq!(
         at,
         [
-            "criteria_refs[0]",
             "elements[0].path",
             "elements[1].path",
             "elements[2].edits[0].old_text",
@@ -300,7 +286,6 @@ async fn a_skeleton_with_problems_is_refused_whole_and_nothing_is_stored() {
         "{problems:#?}"
     );
     for part in [
-        "\n- criteria_refs[0]: no acceptance criterion `AC9`; this session's are AC1",
         "\n- elements[0].path: src/lib.rs already exists in",
         "\n- elements[1].path: there is no file src/nope.rs in",
         "\n- elements[2].edits[0].old_text: is not in src/orders.rs; quote it exactly as it is now",
@@ -717,8 +702,7 @@ async fn resolve_hooks_run_before_the_outcome_is_stored_or_heard() {
         })
         .await
         .unwrap();
-    let mut d = draft();
-    d["criteria_refs"] = json!([]);
+    let d = draft();
     let s = svc
         .create(skm::CreateSkeletonParams {
             workspace: ws.id.clone(),

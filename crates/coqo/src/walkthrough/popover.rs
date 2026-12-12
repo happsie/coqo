@@ -7,8 +7,7 @@
 //! Top to bottom: the kind badge, "Step 3 of 8" and the anchor ("anchor 1
 //! of 3" with ‹ › when the step has several), the title, **What it does**
 //! and **Why it's done this way** side by side (markdown), the risks with
-//! their severity badges, the acceptance criteria the step meets and the
-//! steps to read first, the quoted code when the anchor moved or is gone,
+//! their severity badges, the steps to read first, the quoted code when the anchor moved or is gone,
 //! and the buttons: ← Previous, Ask (about this step, in its tooltip), Mark understood /
 //! ✓ Understood, Next step →. Asking opens a field under the title;
 //! `Enter` sends the question, `Esc` closes the field. In an editor shorter
@@ -29,7 +28,6 @@
 //! [`CodeEditor::overlay_room`]: coqo_ui::editor::CodeEditor::overlay_room
 
 use coqo_protocol::methods::{
-    agents::CriterionStatus,
     questions::{AnchorStatus, QuestionId},
     walkthroughs::{Step, StepState},
 };
@@ -81,14 +79,6 @@ const SNIPPET_LINES: usize = 6;
 /// of the card needs, the whole card scrolls.
 const MIN_BODY: f32 = 60.;
 
-/// A criterion a step meets, as the popover shows it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CriterionRef {
-    pub id: String,
-    pub text: String,
-    pub status: Option<CriterionStatus>,
-}
-
 /// What the popover shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepData {
@@ -99,7 +89,6 @@ pub struct StepData {
     pub state: StepState,
     /// The anchor shown.
     pub anchor: usize,
-    pub criteria: Vec<CriterionRef>,
     /// Steps to read first: index and title.
     pub depends: Vec<(usize, String)>,
     /// Who wrote it: "Claude".
@@ -119,18 +108,6 @@ pub fn step_data(
     asked: Option<QuestionId>,
 ) -> Option<StepData> {
     let step = w.steps.get(ix)?;
-    let criteria = step
-        .criteria_refs
-        .iter()
-        .map(|id| {
-            let known = w.acceptance_criteria.iter().find(|c| &c.id == id);
-            CriterionRef {
-                id: id.clone(),
-                text: known.map(|c| c.text.clone()).unwrap_or_default(),
-                status: known.and_then(|c| c.status),
-            }
-        })
-        .collect();
     let depends = step
         .depends_on
         .iter()
@@ -145,7 +122,6 @@ pub fn step_data(
         step: step.clone(),
         state: super::step_state(w, step),
         anchor: anchor.min(step.anchors.len().saturating_sub(1)),
-        criteria,
         depends,
         agent,
         asked,
@@ -529,58 +505,12 @@ impl StepPopover {
     }
 
     fn render_links(&self, d: &StepData, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if d.criteria.is_empty() && d.depends.is_empty() {
+        if d.depends.is_empty() {
             return None;
         }
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let mut col = div().flex().flex_col().gap(px(6.)).text_size(m.text_sm);
-        if !d.criteria.is_empty() {
-            let mut row = div()
-                .id("step-criteria")
-                .test_support()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .text_size(m.text_label)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.text_subtle.hsla())
-                        .child("Meets"),
-                );
-            for c in &d.criteria {
-                let (glyph, color) = match c.status {
-                    Some(CriterionStatus::Met) => (Icon::Check, p.sage.hsla()),
-                    Some(CriterionStatus::Failed) => (Icon::CircleX, p.rose.hsla()),
-                    Some(CriterionStatus::Pending) => (Icon::Circle, p.sand.hsla()),
-                    Some(CriterionStatus::Unknown) | None => {
-                        (Icon::CircleAlert, p.text_subtle.hsla())
-                    }
-                };
-                row = row.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .min_w_0()
-                        .child(icon(glyph, px(12.), color))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.blue.hsla())
-                                .child(SharedString::from(c.id.clone())),
-                        )
-                        .child(
-                            div()
-                                .text_color(p.text_muted.hsla())
-                                .child(SharedString::from(c.text.clone())),
-                        ),
-                );
-            }
-            col = col.child(row);
-        }
         if !d.depends.is_empty() {
             let mut row = div()
                 .id("step-depends")

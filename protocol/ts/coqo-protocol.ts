@@ -108,22 +108,6 @@ export type Response<R = unknown> =
   | { jsonrpc: "2.0"; id: Id | null; error: ErrorObject };
 export type Message = Request | Notification | Response;
 
-/** One acceptance criterion of a session's task. */
-export type AcceptanceCriterion = {
-  /** Who changed it last. */
-  changedBy: CriterionAuthor;
-  /** Why it has that status. */
-  evidence?: Array<CriterionEvidence>;
-  /** Stable id within the session (`AC1`, or the agent's own), which walkthroughs and trace scenarios refer to. */
-  id: string;
-  /** Whether it holds. */
-  status: CriterionStatus;
-  /** What must hold, one sentence. */
-  text: string;
-  /** When it last changed, Unix milliseconds. */
-  updatedAt: number;
-};
-
 /** How an account's polling stands. */
 export type AccountState = {
   kind: "ok";
@@ -910,7 +894,7 @@ export type ChecksSummary = {
   total: number;
 };
 
-/** What the daemon tells a parent about one of its children ([`PromptSource::Child`]): "Agent *Split the parser* (coqo · parser-split) is done: 4 of 4 criteria met." */
+/** What the daemon tells a parent about one of its children ([`PromptSource::Child`]): "Agent *Split the parser* (coqo · parser-split) is done: Split into three modules." */
 export type ChildNote = {
   /** Where it works: `project · branch`, or its workspace's name. */
   place: string;
@@ -918,7 +902,7 @@ export type ChildNote = {
   session: SessionId;
   /** Its state then. */
   state: AgentState;
-  /** What happened, after the title and place: "is done: 4 of 4 criteria met." */
+  /** What happened, after the title and place: "is done: Split into three modules." */
   text: string;
   /** Its title then. */
   title: string;
@@ -1427,42 +1411,6 @@ export type CreateThreadParams = {
   /** A suggested change: the text to put in place of `lines` of the head (`side: new`, `capabilities.suggestions`). The daemon writes it as the host's suggestion block after `body`. */
   suggestion?: string | null;
 };
-
-/** Who last changed a criterion. */
-export type CriterionAuthor = "agent" | "user";
-
-/** An acceptance criterion a walkthrough addresses. */
-export type CriterionDraft = {
-  /** Its id: one of the session's (`AC1`) or a new one. */
-  id: string;
-  /** What must hold. Default: the session criterion's text; required for a criterion that is not the session's. */
-  text?: string | null;
-};
-
-/** Why a criterion has its status: a test, a command, a place in the code. */
-export type CriterionEvidence = {
-  /** Line in `path`, **1-based**. */
-  line?: number | null;
-  /** A file that shows it: absolute (a relative path is taken from the session's `cwd`). */
-  path?: string | null;
-  /** What shows it, in a few words ("test `volume_discount_caps` passes"). */
-  text: string;
-};
-
-/** One entry of `sessions/setCriteria`: a new criterion, or a change to the one with `id`. */
-export type CriterionInput = {
-  /** Replaces its evidence (`[]` clears it). */
-  evidence?: Array<CriterionEvidence> | null;
-  /** The criterion to change; a new one gets this id (or `AC<n>`). */
-  id?: string | null;
-  /** Its status; a new criterion is `pending`. */
-  status?: CriterionStatus | null;
-  /** Its text; required for a new criterion. */
-  text?: string | null;
-};
-
-/** Whether an acceptance criterion holds. */
-export type CriterionStatus = "pending" | "met" | "failed" | "unknown";
 
 /** The cursor, in screen coordinates. */
 export type Cursor = {
@@ -6110,8 +6058,6 @@ export type SessionInfo = {
   closed: boolean;
   /** Created, Unix milliseconds. */
   createdAt: number;
-  /** The task's acceptance criteria, in order (`sessions/setCriteria`). */
-  criteria?: Array<AcceptanceCriterion>;
   /** The agent's working directory (the workspace root). */
   cwd: string;
   /** Whether its `coqo-editor` tools are connected, once its agent was started. Absent before that, and for sessions without a workspace. Not stored: a restarted daemon starts with none. */
@@ -6338,16 +6284,6 @@ export type SetConfigOptionParams = {
   value: ConfigValue;
 };
 
-/** Params of `sessions/setCriteria`. */
-export type SetCriteriaParams = {
-  /** New criteria and changes, in order. */
-  criteria: Array<CriterionInput>;
-  /** The list becomes exactly `criteria`, in that order: criteria not named are dropped, named ones keep what their entry does not change. Otherwise an entry with a known id changes that criterion in place and the others are added at the end. */
-  replace?: boolean;
-  /** The session. */
-  session: SessionId;
-};
-
 /** Params of `sessions/setMode`. */
 export type SetModeParams = {
   /** The mode id, from the session's modes. */
@@ -6571,8 +6507,6 @@ export type Skeleton = {
   createdAt: number;
   /** Who proposed it. */
   createdBy: SkeletonAuthor;
-  /** The acceptance criteria (ids) it is meant to meet. */
-  criteriaRefs?: Array<string>;
   /** The user's choices, with their answers. */
   decisions?: Array<Decision>;
   /** The pieces, in the agent's order. */
@@ -6660,8 +6594,6 @@ export type SkeletonConflicts = {
 
 /** A skeleton as an agent proposes it with `propose_skeleton`: the change's structure as **code**, before its bodies are written (ADR 0054). Every element is one file. Declarations are real (types, fields, signatures, imports); a new body is a pseudo-code comment block that starts with `TODO(skeleton):`, then the language's not-implemented placeholder (`todo!()`, `TODO()`, `throw new UnsupportedOperationException("todo")`); a change inside an existing body is such a block at the exact spot. It is written to compile. Coqo writes it into the worktree when the user approves it, and nothing before. Coqo fills in the id, revision, author and time. */
 export type SkeletonDraft = {
-  /** The acceptance criteria (ids, from `set_acceptance_criteria`) the skeleton is meant to meet. */
-  criteria_refs?: Array<string>;
   /** The choices that are the user's, each about one or more elements: at most 20. The user answers every one before approving. */
   decisions?: Array<DecisionDraft>;
   /** The files of the change, one element each: 1 to 60. */
@@ -6970,8 +6902,6 @@ export type StatusState = "working" | "blocked" | "done";
 export type Step = {
   /** The code, at least one location. */
   anchors: Array<StepAnchor>;
-  /** Acceptance criteria (ids) it helps meet. */
-  criteriaRefs?: Array<string>;
   /** Steps (ids) to read first. */
   dependsOn?: Array<string>;
   /** Unique within the walkthrough. */
@@ -7000,8 +6930,6 @@ export type StepAnchor = {
 export type StepDraft = {
   /** The code the step is about: 1 to 16 line ranges. */
   anchors: Array<AnchorDraft>;
-  /** The acceptance criteria (ids) this step helps meet. */
-  criteria_refs?: Array<string>;
   /** Steps (ids) to read before this one. */
   depends_on?: Array<string>;
   /** Unique within the walkthrough (letters, digits, `.`, `_`, `-`; at most 32), for `depends_on`: `s1`, `discount-rule`. */
@@ -7839,8 +7767,6 @@ export type VirtualDocumentResult = {
 
 /** A published walkthrough. */
 export type Walkthrough = {
-  /** The acceptance criteria it addresses. */
-  acceptanceCriteria?: Array<WalkthroughCriterion>;
   /** How much of the scope's diff the steps cover. Computed when published, and again by `get` for a worktree scope (the work tree changes); absent from walkthroughs published before it existed. */
   coverage?: WalkthroughCoverage | null;
   /** Published (last published again), Unix milliseconds. */
@@ -7905,20 +7831,8 @@ export type WalkthroughCoverage = {
   uncovered?: Array<UncoveredHunk>;
 };
 
-/** An acceptance criterion a walkthrough addresses, as it was when it was published. Steps refer to it by `id`; the session's live criteria (ADR 0017) say whether it holds now. */
-export type WalkthroughCriterion = {
-  /** Its id, e.g. `AC1`. */
-  id: string;
-  /** Its status in the session when published; absent for a criterion only the walkthrough names. */
-  status?: CriterionStatus | null;
-  /** What must hold. */
-  text: string;
-};
-
 /** A code walkthrough as an agent publishes it with `publish_walkthrough`: the change in the order a reader should follow it (entry point → flow → data → logic → edge cases → tests), every step anchored to code. Coqo fills in the id, the author and the time. Lines are 1-based. */
 export type WalkthroughDraft = {
-  /** The acceptance criteria the change addresses, by id. Default: every criterion of this session (`set_acceptance_criteria`). A criterion that is not the session's needs `text`. */
-  acceptance_criteria?: Array<CriterionDraft> | null;
   /** The id of this session's walkthrough this one replaces (publishing it again after a fix). Default: the session's latest walkthrough with the same title and scope is replaced, if there is one; otherwise this is a new walkthrough. */
   replaces?: string | null;
   /** Refuse to publish while a changed hunk of the scope is neither in a step's anchors nor in `trivial_hunks` (each is listed). Default: publish, and list the uncovered hunks in the result and to the reader. */
@@ -8422,8 +8336,6 @@ export interface Requests {
   "sessions/setConfigOption": { params: SetConfigOptionParams; result: null };
   /** The agent's status line, progress and claimed state (session tokens: own session). (client→server) */
   "sessions/setStatus": { params: SetStatusParams; result: SessionInfo };
-  /** Set or update the session's acceptance criteria (session tokens: own session). (client→server) */
-  "sessions/setCriteria": { params: SetCriteriaParams; result: SessionInfo };
   /** Give a session the user's title (kept across restarts; the agent's title no longer replaces it). (client→server) */
   "sessions/rename": { params: RenameParams3; result: SessionInfo };
   /** Reopen a closed session; its next prompt resumes the agent's session. (client→server) */

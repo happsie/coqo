@@ -4,22 +4,6 @@
 // messages (`initialize`, `shutdown`, `log`, `view/*`, `command/run`,
 // `tool/call`, `status/set`) and the mod API.
 
-/** One acceptance criterion of a session's task. */
-export type AcceptanceCriterion = {
-  /** Who changed it last. */
-  changedBy: CriterionAuthor;
-  /** Why it has that status. */
-  evidence?: Array<CriterionEvidence>;
-  /** Stable id within the session (`AC1`, or the agent's own), which walkthroughs and trace scenarios refer to. */
-  id: string;
-  /** Whether it holds. */
-  status: CriterionStatus;
-  /** What must hold, one sentence. */
-  text: string;
-  /** When it last changed, Unix milliseconds. */
-  updatedAt: number;
-};
-
 /** Result of `view/event` and `command/run` (and of `mods/event` and `mods/runCommand`): at most one action, which the window the gesture came from performs. coqod passes it on as it is. */
 export type ActionResult = {
   /** The action, if any. */
@@ -415,22 +399,6 @@ export type CreateQuestionResult = {
   /** The new question's id, as `question/answered` names it. */
   question: QuestionId;
 };
-
-/** Who last changed a criterion. */
-export type CriterionAuthor = "agent" | "user";
-
-/** Why a criterion has its status: a test, a command, a place in the code. */
-export type CriterionEvidence = {
-  /** Line in `path`, **1-based**. */
-  line?: number | null;
-  /** A file that shows it: absolute (a relative path is taken from the session's `cwd`). */
-  path?: string | null;
-  /** What shows it, in a few words ("test `volume_discount_caps` passes"). */
-  text: string;
-};
-
-/** Whether an acceptance criterion holds. */
-export type CriterionStatus = "pending" | "met" | "failed" | "unknown";
 
 /** Params of [`Delete`]. */
 export type DeleteParams = {
@@ -1424,8 +1392,6 @@ export type SessionInfo = {
   closed: boolean;
   /** Created, Unix milliseconds. */
   createdAt: number;
-  /** The task's acceptance criteria, in order (`sessions/setCriteria`). */
-  criteria?: Array<AcceptanceCriterion>;
   /** The agent's working directory (the workspace root). */
   cwd: string;
   /** Whether its `coqo-editor` tools are connected, once its agent was started. Absent before that, and for sessions without a workspace. Not stored: a restarted daemon starts with none. */

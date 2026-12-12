@@ -150,7 +150,7 @@ pub struct PickAnswer {
     pub n: usize,
 }
 
-/// Open a file a tool call or a criterion's evidence names (absolute path)
+/// Open a file a tool call names (absolute path)
 /// in a file tab, at `line` (0-based) if given, selecting through line
 /// `end` (0-based, inclusive) if given too (a walkthrough step's lines).
 #[derive(Clone, Debug, PartialEq, Eq, Action)]

@@ -8,13 +8,12 @@
 //!
 //! - **The `walkthrough` tab** ([`player::WalkthroughPlayer`]): the header
 //!   (title, scope, who wrote it, where it is kept, "3 of 8 understood"),
-//!   the summary, the step list (number, title, kind, file, state), the
-//!   acceptance criteria with the steps that meet them, and the current
-//!   step's code: the file in an editor, or the walkthrough's diff
+//!   the summary, the step list (number, title, kind, file, state), and
+//!   the current step's code: the file in an editor, or the walkthrough's diff
 //!   ([`diff::WalkthroughDiffSource`]) in the review surface.
 //! - **The step popover** ([`popover::StepPopover`]) at the step's lines:
-//!   title and kind, what, why, the risks by severity, the criteria and the
-//!   steps to read first, the anchor ("anchor 1 of 3", "code moved" with
+//!   title and kind, what, why, the risks by severity, the steps to read
+//!   first, the anchor ("anchor 1 of 3", "code moved" with
 //!   the quoted code when it is gone), and Previous / Next, **Understood**
 //!   (`walkthroughs/setStepState`) and **Ask about this step**: the question
 //!   goes to the agent that wrote the walkthrough as a thread pinned to the
@@ -48,7 +47,6 @@ pub mod player;
 pub mod popover;
 
 use coqo_protocol::methods::{
-    agents::CriterionStatus,
     questions::{AnchorSpan, AnchorStatus},
     walkthroughs::{
         RiskSeverity, ScopeKind, Step, StepAnchor, StepKind, StepState, Walkthrough, WalkthroughId,
@@ -288,16 +286,6 @@ pub fn severity_color(s: RiskSeverity, cx: &App) -> Rgb {
     }
 }
 
-/// A criterion's status as text.
-pub fn criterion_label(status: Option<CriterionStatus>) -> &'static str {
-    match status {
-        Some(CriterionStatus::Met) => "Met",
-        Some(CriterionStatus::Failed) => "Failed",
-        Some(CriterionStatus::Pending) => "Pending",
-        Some(CriterionStatus::Unknown) | None => "Not checked",
-    }
-}
-
 /// The range of an anchor now (as published, if orphaned).
 pub fn anchor_span(a: &StepAnchor) -> AnchorSpan {
     a.resolution.and_then(|r| r.range).unwrap_or(a.anchor.range)
@@ -388,26 +376,6 @@ pub fn files_label(n: usize) -> String {
         "1 file".to_owned()
     } else {
         format!("{n} files")
-    }
-}
-
-/// The steps (1-based numbers) that meet criterion `id`.
-pub fn criterion_steps(w: &Walkthrough, id: &str) -> Vec<usize> {
-    w.steps
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.criteria_refs.iter().any(|r| r == id))
-        .map(|(ix, _)| ix + 1)
-        .collect()
-}
-
-/// "step 1", "steps 1, 3".
-pub fn steps_list(steps: &[usize]) -> String {
-    let list: Vec<String> = steps.iter().map(usize::to_string).collect();
-    match steps.len() {
-        0 => "no step".to_owned(),
-        1 => format!("step {}", list[0]),
-        _ => format!("steps {}", list.join(", ")),
     }
 }
 

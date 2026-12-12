@@ -23,7 +23,7 @@ Teams that work 100% agentically ship faster, but over time they lose their grip
 | PR review is a separate context switch | **PR Inbox** using the same diff and walkthrough tools |
 | Several agents in several repos | **Multiple workspaces** in one window, plus an **alert center** for agents waiting on you |
 | Closing the editor kills the agent | **Background daemon**: agents keep working while the UI is closed, and the UI reattaches when reopened |
-| "Tests pass", but what actually ran? | **Live trace**: DAP probes record real values while the agent tests acceptance criteria, and you can replay them later |
+| "Tests pass", but what actually ran? | **Live trace**: DAP probes record real values while the agent tests its change, and you can replay them later |
 
 ### Principles
 1. **A small kernel.** The core is a small kernel with typed service and contribution registries. The editor, file tree, chat, git, and language support are built-in features that register with it. There is no mod system ([ADR 0046](adr/0046-remove-the-mod-system.md)).
@@ -268,7 +268,7 @@ A JVM language server alone can use 1–3 GB, and often you only want to read co
 
 ### 7.3 Agent chat (first-class)
 
-**Placement:** a chat session is a **full tab in the main tab area, exactly like a file**. It is not a side panel. It opens full width by default, with the conversation in a centred reading column and a **session panel** inside the tab showing the plan, acceptance criteria, changed files (with a "Review diff" link) and open questions. Like any tab it can be split, moved or dragged next to a file. The sidebar lists the workspace's chats so you can switch between them quickly. Each workspace can have several sessions, and they live in the daemon, so they keep running when the UI closes.
+**Placement:** a chat session is a **full tab in the main tab area, exactly like a file**. It is not a side panel. It opens full width by default, with the conversation in a centred reading column and a **session panel** inside the tab showing the agent's status and, once there is something in them, its plan, walkthroughs and skeleton (a card with nothing in it is not shown, ADR 0065); the changed files (with a "Review diff" link) and open questions are on the summary row above it. Like any tab it can be split, moved or dragged next to a file. The sidebar lists the workspace's chats so you can switch between them quickly. Each workspace can have several sessions, and they live in the daemon, so they keep running when the UI closes.
 
 **AgentProvider kinds.** All of them render in the same chat UI:
 
@@ -305,7 +305,7 @@ Hard rules, documented in `agent-claude` and in CONTRIBUTING: no claude.ai OAuth
 - An agent launches `coqod mcp --workspace <id> --session <id>` (the same binary in a stdio MCP server mode). It connects to the daemon socket with a one-time session token from its environment, and that token's scope routes calls to the right workspace and agent session ([ADR 0012](adr/0012-editor-mcp-bridge.md)). **This works whether or not a UI is open.**
 - **Tools are registered by built-in features** in the daemon's tool service (`McpToolService::add_builtin`), so a new feature gives agents new editor powers. The bridge lists them over `mcp/*`, and the daemon checks every call's arguments against the tool's schema. The UI publishes each window's editor context to the daemon, and reveals reach it over a daemon topic ([ADR 0014](adr/0014-editor-tools-and-mod-tools.md)).
 
-- **Editor-only tools.** A tool exists only for what no harness already offers: the editor's live state, the user (questions, notes, status), and Coqo's own features (criteria, walkthroughs, trace, the workspace symbol index). Reading, listing and searching files, outlines and LSP navigation are left to the agent's own tools (Claude Code's Read, Glob, Grep, LSP); each tool definition costs context on every turn. Every description says when to use the tool, and the server's MCP instructions say when to reach for each ([ADR 0014](adr/0014-editor-tools-and-mod-tools.md)).
+- **Editor-only tools.** A tool exists only for what no harness already offers: the editor's live state, the user (questions, notes, status), and Coqo's own features (walkthroughs, skeletons, trace, the workspace symbol index). Reading, listing and searching files, outlines and LSP navigation are left to the agent's own tools (Claude Code's Read, Glob, Grep, LSP); each tool definition costs context on every turn. Every description says when to use the tool, and the server's MCP instructions say when to reach for each ([ADR 0014](adr/0014-editor-tools-and-mod-tools.md)).
 - **Agent guidance (#216).** Claude sessions also get a short, versioned Coqo operating guide appended to Claude Code's system prompt (ACP `systemPrompt`, append mode; setting `claude.guide`). The daemon counts each session's tool calls by tool and group (Coqo core, mod, other MCP, the agent's own) on `SessionInfo.toolUse`, shown in the session panel, and `cargo run -p coqo-evals` measures tool use against the real Claude Code ([docs/evals.md](evals.md)).
 
 | Tool | Purpose |
@@ -316,7 +316,6 @@ Hard rules, documented in `agent-claude` and in CONTRIBUTING: no claude.ai OAuth
 | `await_answer` | Waits for an async question |
 | `annotate` | Non-blocking anchored info or warning note ([ADR 0016](adr/0016-anchored-questions.md)) |
 | `set_status` | A short status line, optional progress, and `working \| blocked \| done`, which feeds alerts (`needs_input` comes from questions; [ADR 0015](adr/0015-agent-state-and-status.md)) |
-| `set_acceptance_criteria` | Registers the task's acceptance criteria (`AC1`, …) and, as the agent verifies them, each one's status (`pending \| met \| failed \| unknown`) and evidence; shown in the chat's session panel, where the user can mark them too ([ADR 0017](adr/0017-acceptance-criteria.md)) |
 | `propose_skeleton` | Proposes the change's skeleton before it is written and returns at once; the agent ends its turn, and the review's outcome comes as its next prompt (§7.11). Read-only to the harness (`readOnlyHint`, `openWorldHint: false`), so it runs in plan mode, where it is the plan's approval ([ADR 0035](adr/0035-skeleton-plan-mode.md), [ADR 0036](adr/0036-skeletons.md)); not offered when `skeleton.mode` is `never` |
 | `publish_walkthrough` | Publishes a walkthrough (§7.6); not offered when `walkthrough.mode` is `never` ([ADR 0062](adr/0062-walkthrough-mode.md)) |
 | `reply_to_review` | Replies in a review thread the user sent (§7.7), optionally resolving it ([ADR 0022](adr/0022-review-threads.md)) |
@@ -342,12 +341,12 @@ Blocking calls send MCP progress notifications so they don't time out. Agents wi
 - **Schema** (`protocol/schema/walkthrough.schema.json`, generated from the Rust types and exposed to agents as the MCP resource `coqo://schemas/walkthrough.json`; the agent leaves out `id`, `created_by` and `created_at`, which Coqo fills in, and gets every problem of a bad walkthrough at once with its JSON path, [ADR 0020](adr/0020-walkthroughs.md)):
   ```
   Walkthrough { id, title, summary, scope: {kind: worktree|commits|pr, base, head},
-                acceptance_criteria[], steps[], trivial_hunks[], created_by, created_at }
+                steps[], trivial_hunks[], created_by, created_at }
   Step { id, title, kind: entry_point|flow|data_model|logic|edge_case|test|config|migration,
          anchors[], what (markdown), why (reasoning), risks[{severity: low|med|high, text}],
-         criteria_refs[], depends_on[] }
+         depends_on[] }
   ```
-- **Generation:** a `coqo-walkthrough` skill. It tells the agent to order the steps the way a reader would follow the code (entry point → flow → data → edge cases → tests), to cover every hunk or list it as trivial, to refer to the acceptance criteria, and to finish with `publish_walkthrough`. For Claude it ships in Coqo's own Claude Code plugin (`integrations/claude-code/coqo-plugin`, with the command `/coqo:walkthrough`), which Coqo writes to its data directory and loads into each of its Claude sessions through the ACP adapter; nothing is installed into the user's Claude Code configuration ([ADR 0005](adr/0005-claude-integration.md), *As built (#98)*). The native-loop form follows the skills loader (#62).
+- **Generation:** a `coqo-walkthrough` skill. It tells the agent to order the steps the way a reader would follow the code (entry point → flow → data → edge cases → tests), to cover every hunk or list it as trivial, and to finish with `publish_walkthrough`. For Claude it ships in Coqo's own Claude Code plugin (`integrations/claude-code/coqo-plugin`, with the command `/coqo:walkthrough`), which Coqo writes to its data directory and loads into each of its Claude sessions through the ACP adapter; nothing is installed into the user's Claude Code configuration ([ADR 0005](adr/0005-claude-integration.md), *As built (#98)*). The native-loop form follows the skills loader (#62).
 - **Coverage guard:** Coqo computes the diff itself and checks that every changed hunk is covered by a step or explicitly listed as trivial. Uncovered hunks are flagged, so nothing slips past the reader: the walkthrough is still published, but the agent's tool result leads with each uncovered hunk so it can explain them and publish again (which replaces the walkthrough in place, keeping the reader's progress on unchanged steps), and the reader sees a banner listing them (a draft with `require_coverage` is refused instead; overlap rules in [ADR 0020](adr/0020-walkthroughs.md)).
 - **Player:** a step list with progress. Each step opens its anchor in the editor or diff view with a popover showing what, why, and risks. Navigate with next/prev. Mark a step "understood" or "question". A question on a step goes to the agent as an anchored message.
 - **When** (`walkthrough.mode`, [ADR 0062](adr/0062-walkthrough-mode.md): a global default, a per-repo default in `.coqo/settings.toml`, and a per-session choice in the composer's Session menu, as for `skeleton.mode`): `always`: every change gets a walkthrough; when a turn ends normally with files changed since the session's last walkthrough, Coqo sends the agent one reminder, at most once per prompt of the user's, and blocks nothing. `auto` (default): the agent decides, following the guide. `never`: `publish_walkthrough` is not offered.
@@ -383,21 +382,20 @@ Blocking calls send MCP progress notifications so they don't time out. Agents wi
 
 ### 7.10 Live trace (DAP)
 
-**Idea:** while the agent tests the feature for real against its acceptance criteria, Coqo places **non-blocking snapshot probes** on the newly written code and records the actual values flowing through it. You replay each scenario afterwards as a walkthrough with real data. The whole thing runs in the daemon, so the agent can run trace sessions while the UI is closed.
+**Idea:** while the agent tests the feature for real, Coqo places **non-blocking snapshot probes** on the newly written code and records the actual values flowing through it. You replay each scenario afterwards as a walkthrough with real data. The whole thing runs in the daemon, so the agent can run trace sessions while the UI is closed.
 
 **Flow:**
-1. **Criteria:** the agent registers acceptance criteria (`set_acceptance_criteria`).
-2. **Probe planning** (`trace_plan`, which you can also edit): diff `base..HEAD`, map the changed hunks to their enclosing functions with tree-sitter and LSP symbols, then place probes at **function entry** (arguments), **each return/throw site** (locals plus the return expression), and **branch lines inside changed hunks**. Caps apply: maximum probes, a per-probe hit limit, and sampling. The probe planner is a contribution point.
-3. **Launch/attach** (`trace_launch`): Coqo starts the app with debugging enabled (for example `mvn spring-boot:run` with JDWP, `node --inspect`, or Chrome for React) and attaches the DAP adapter, or it attaches to a dev process it launched earlier.
-4. **Scenarios:** the agent calls `scenario_begin({criterion, name})`, runs the scenario (HTTP calls, Playwright, a test class), then calls `scenario_end({result, evidence})`.
-5. **Capture**, with the strategy chosen per probe:
+1. **Probe planning** (`trace_plan`, which you can also edit): diff `base..HEAD`, map the changed hunks to their enclosing functions with tree-sitter and LSP symbols, then place probes at **function entry** (arguments), **each return/throw site** (locals plus the return expression), and **branch lines inside changed hunks**. Caps apply: maximum probes, a per-probe hit limit, and sampling. The probe planner is a contribution point.
+2. **Launch/attach** (`trace_launch`): Coqo starts the app with debugging enabled (for example `mvn spring-boot:run` with JDWP, `node --inspect`, or Chrome for React) and attaches the DAP adapter, or it attaches to a dev process it launched earlier.
+3. **Scenarios:** the agent calls `scenario_begin({name})`, runs the scenario (HTTP calls, Playwright, a test class), then calls `scenario_end({result, evidence})`.
+4. **Capture**, with the strategy chosen per probe:
    - **Logpoints** (DAP `logMessage`, supported by java-debug and js-debug): *never suspend*. The template encodes the chosen expressions as a tagged payload, parsed from `output` events. Cheap, but limited to `toString`/expression values.
    - **Snapshot breakpoints:** thread-only suspend → `stackTrace`/`scopes`/`variables` to depth N → immediate `continue`. Full locals and object graphs, at a cost of a few milliseconds per hit.
    - **Adaptive:** a probe that starts as a snapshot drops to a logpoint, or stops capturing, if its hit rate goes above a threshold.
-6. **Correlation:** v1 tags hits to scenarios by time window and thread. v2 propagates a scenario id (`X-Coqo-Scenario` header) and reads it in probe expressions from the MDC (JVM) or AsyncLocalStorage (Node).
-7. **Storage:** SQLite `traces.db` per workspace, with the tables `runs`, `scenarios`, `probes`, and `hits` (ts, thread, probe, stack summary, values with depth and size limits). **Redaction rules** (password/token/secret/authorization/PII patterns, user-extensible) run *before* anything is written. A retention policy cleans up old data.
-8. **Trace explorer UI:** runs → scenarios (criterion, pass/fail) → hit timeline. **Trace walkthrough:** step through hits in execution order while the editor jumps to each line, shows **inline ghost values**, and opens a popover with the full variable tree. You can compare two scenarios and filter by probe.
-9. **Agent self-verification:** `trace_query` lets the agent check that a branch actually ran with the expected values and attach that as evidence for a criterion.
+5. **Correlation:** v1 tags hits to scenarios by time window and thread. v2 propagates a scenario id (`X-Coqo-Scenario` header) and reads it in probe expressions from the MDC (JVM) or AsyncLocalStorage (Node).
+6. **Storage:** SQLite `traces.db` per workspace, with the tables `runs`, `scenarios`, `probes`, and `hits` (ts, thread, probe, stack summary, values with depth and size limits). **Redaction rules** (password/token/secret/authorization/PII patterns, user-extensible) run *before* anything is written. A retention policy cleans up old data.
+7. **Trace explorer UI:** runs → scenarios (name, pass/fail) → hit timeline. **Trace walkthrough:** step through hits in execution order while the editor jumps to each line, shows **inline ghost values**, and opens a popover with the full variable tree. You can compare two scenarios and filter by probe.
+8. **Agent self-verification:** `trace_query` lets the agent check that a branch actually ran with the expected values and attach that as evidence to the scenario's result.
 
 **Adapters:**
 - **JVM (Java + Kotlin).** Key constraint: **a JVM accepts only one JDWP debugger connection**. In a mixed project, *one* adapter must therefore handle probes in both `.java` and `.kt` files. The candidates, in order:
@@ -442,7 +440,7 @@ The skeleton has had three earlier forms (stubs and flows, ADR 0035/0036; text s
 
 **Schema** (generated from the Rust types and served as the MCP resource `coqo://schemas/skeleton.json`; [ADR 0064](adr/0064-skeleton-map.md) has the full model):
 ```
-Draft:    { title, summary, criteria_refs[], boxes[], links[], decisions[], responses[] }
+Draft:    { title, summary, boxes[], links[], decisions[], responses[] }
 Box:      { id, touches?: { path, name, line? }, change?: modify|remove,
             new?: { path, container?, name, kind }, note, signature?, members[],
             steps[] | parts[], failures[], data? }

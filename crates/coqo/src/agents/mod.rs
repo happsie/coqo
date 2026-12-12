@@ -175,20 +175,6 @@ pub fn state_word(state: AgentState) -> Option<&'static str> {
     }
 }
 
-/// "2/3": the criteria met of all, if the session has acceptance criteria.
-pub fn criteria_short(info: &SessionInfo) -> Option<String> {
-    use coqo_protocol::methods::agents::CriterionStatus;
-    let total = info.criteria.len();
-    (total > 0).then(|| {
-        let met = info
-            .criteria
-            .iter()
-            .filter(|c| c.status == CriterionStatus::Met)
-            .count();
-        format!("{met}/{total}")
-    })
-}
-
 /// The first line of markdown, without its emphasis and code marks.
 pub fn plain_line(markdown: &str) -> String {
     let line = markdown
@@ -273,20 +259,6 @@ pub fn detail(
         AgentState::Done => Detail::text(status.unwrap_or_else(|| "Finished its turn".into())),
         AgentState::Idle => Detail::text(status.unwrap_or_else(|| "Ready for a prompt".into())),
     }
-}
-
-/// "2 of 3 criteria met", if the session has acceptance criteria.
-pub fn criteria_line(info: &SessionInfo) -> Option<String> {
-    use coqo_protocol::methods::agents::CriterionStatus;
-    let total = info.criteria.len();
-    (total > 0).then(|| {
-        let met = info
-            .criteria
-            .iter()
-            .filter(|c| c.status == CriterionStatus::Met)
-            .count();
-        format!("{met} of {total} criteria met")
-    })
 }
 
 /// How long, short: `<1m`, `18m`, `2h`, `3d`.
@@ -423,7 +395,6 @@ mod unit_tests {
             state_reason: None,
             state_since: Some(since),
             status: None,
-            criteria: Vec::new(),
             tool_use: Vec::new(),
             worktrees: Vec::new(),
             editor_tools: None,

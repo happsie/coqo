@@ -1,6 +1,6 @@
 # 20. Walkthroughs: the schema, `publish_walkthrough` and where they are kept
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [0065](0065-no-acceptance-criteria.md): no acceptance criteria (`set_acceptance_criteria`, `criteria_refs` removed)
 - **Date:** 2026-11-27
 - **Issue:** #97; coverage guard #99; publishing again #253; coverage in the player #264. Builds on ADR 0013 (anchors), 0014 (core tools), 0016 (anchor wire types) and 0017 (acceptance criteria).
 

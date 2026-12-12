@@ -49,27 +49,6 @@
       ],
       "type": "object"
     },
-    "CriterionDraft": {
-      "additionalProperties": false,
-      "description": "An acceptance criterion a walkthrough addresses.",
-      "properties": {
-        "id": {
-          "description": "Its id: one of the session's (`AC1`) or a new one.",
-          "type": "string"
-        },
-        "text": {
-          "description": "What must hold. Default: the session criterion's text; required for\na criterion that is not the session's.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "id"
-      ],
-      "type": "object"
-    },
     "Risk": {
       "additionalProperties": false,
       "description": "Something that could go wrong with a step's code.",
@@ -187,13 +166,6 @@
           },
           "maxItems": 16,
           "minItems": 1,
-          "type": "array"
-        },
-        "criteria_refs": {
-          "description": "The acceptance criteria (ids) this step helps meet.",
-          "items": {
-            "type": "string"
-          },
           "type": "array"
         },
         "depends_on": {
@@ -348,16 +320,6 @@
   "additionalProperties": false,
   "description": "A code walkthrough as an agent publishes it with `publish_walkthrough`:\nthe change in the order a reader should follow it (entry point → flow →\ndata → logic → edge cases → tests), every step anchored to code. Coqo\nfills in the id, the author and the time. Lines are 1-based.",
   "properties": {
-    "acceptance_criteria": {
-      "description": "The acceptance criteria the change addresses, by id. Default: every\ncriterion of this session (`set_acceptance_criteria`). A criterion\nthat is not the session's needs `text`.",
-      "items": {
-        "$ref": "#/$defs/CriterionDraft"
-      },
-      "type": [
-        "array",
-        "null"
-      ]
-    },
     "replaces": {
       "description": "The id of this session's walkthrough this one replaces (publishing\nit again after a fix). Default: the session's latest walkthrough with\nthe same title and scope is replaced, if there is one; otherwise this\nis a new walkthrough.",
       "type": [

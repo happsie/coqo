@@ -10,9 +10,8 @@
 //!    error would. Unknown fields are named with the field they probably
 //!    meant (`dependsOn` → `depends_on`).
 //! 2. [`check`]: what the schema cannot say: unique step ids, `depends_on`
-//!    naming existing steps without cycles, `criteria_refs` naming the
-//!    walkthrough's criteria (by default the session's, ADR 0017), line
-//!    ranges, and the scope's `base` and `head` for its kind.
+//!    naming existing steps without cycles, line ranges, and the scope's
+//!    `base` and `head` for its kind.
 //! 3. [`check_lines`]: an anchor against the file's current text: lines
 //!    inside the file, not blank, and holding the code the agent quoted.
 //!
@@ -22,13 +21,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::RangeInclusive;
 
-use coqo_protocol::methods::agents::AcceptanceCriterion;
 use coqo_protocol::methods::questions::MAX_ANCHOR_LINES;
 use coqo_protocol::methods::walkthroughs::{
-    AnchorDraft, CriterionDraft, MAX_NOTE, MAX_RISKS, MAX_STEP_ANCHORS, MAX_STEP_ID, MAX_STEPS,
-    MAX_TEXT, MAX_TITLE, MAX_TRIVIAL_HUNKS, Risk, RiskSeverity, ScopeDraft, ScopeKind, StepDraft,
-    StepKind, TrivialHunkDraft, Walkthrough, WalkthroughCriterion, WalkthroughDraft,
-    WalkthroughProblem,
+    AnchorDraft, MAX_NOTE, MAX_RISKS, MAX_STEP_ANCHORS, MAX_STEP_ID, MAX_STEPS, MAX_TEXT,
+    MAX_TITLE, MAX_TRIVIAL_HUNKS, Risk, RiskSeverity, ScopeDraft, ScopeKind, StepDraft, StepKind,
+    TrivialHunkDraft, Walkthrough, WalkthroughDraft, WalkthroughProblem,
 };
 use coqo_protocol::methods::workspace::RootId;
 use serde_json::{Map, Value};
@@ -350,7 +347,6 @@ pub(crate) fn parse(v: &Value, pr: &mut Problems) -> WalkthroughDraft {
         title: String::new(),
         summary: String::new(),
         scope: ScopeDraft::default(),
-        acceptance_criteria: None,
         steps: Vec::new(),
         trivial_hunks: Vec::new(),
         require_coverage: false,
@@ -364,7 +360,6 @@ pub(crate) fn parse(v: &Value, pr: &mut Problems) -> WalkthroughDraft {
             "title",
             "summary",
             "scope",
-            "acceptance_criteria",
             "steps",
             "trivial_hunks",
             "require_coverage",
@@ -383,25 +378,6 @@ pub(crate) fn parse(v: &Value, pr: &mut Problems) -> WalkthroughDraft {
             "is required: {\"kind\": \"worktree\"} for uncommitted changes",
         ),
         Some(v) => draft.scope = parse_scope(v, pr),
-    }
-    if let Some(items) = top.array("acceptance_criteria", false, pr) {
-        let mut out = Vec::new();
-        for (i, v) in items.iter().enumerate() {
-            let path = index("acceptance_criteria", i);
-            let Some(o) = Obj::new(v, &path, "a criterion", &["id", "text"], &[], pr) else {
-                continue;
-            };
-            let id = o.string("id", true, pr).map(str::trim).unwrap_or_default();
-            let text = o
-                .string("text", false, pr)
-                .map(|t| t.trim().to_owned())
-                .filter(|t| !t.is_empty());
-            out.push(CriterionDraft {
-                id: id.to_owned(),
-                text,
-            });
-        }
-        draft.acceptance_criteria = Some(out);
     }
     if let Some(items) = top.array("steps", true, pr) {
         if items.is_empty() {
@@ -493,7 +469,6 @@ fn parse_step(v: &Value, path: &str, pr: &mut Problems) -> StepDraft {
         what: String::new(),
         why: String::new(),
         risks: Vec::new(),
-        criteria_refs: Vec::new(),
         depends_on: Vec::new(),
     };
     let Some(o) = Obj::new(
@@ -508,7 +483,6 @@ fn parse_step(v: &Value, path: &str, pr: &mut Problems) -> StepDraft {
             "what",
             "why",
             "risks",
-            "criteria_refs",
             "depends_on",
         ],
         &[],
@@ -584,7 +558,6 @@ fn parse_step(v: &Value, path: &str, pr: &mut Problems) -> StepDraft {
             }
         }
     }
-    step.criteria_refs = o.strings("criteria_refs", pr);
     step.depends_on = o.strings("depends_on", pr);
     step
 }
@@ -713,13 +686,8 @@ pub(crate) fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// Pass 2: what the schema cannot say. Returns the walkthrough's acceptance
-/// criteria: the ones it names, or by default every one of `session`'s.
-pub(crate) fn check(
-    draft: &WalkthroughDraft,
-    session: &[AcceptanceCriterion],
-    pr: &mut Problems,
-) -> Vec<WalkthroughCriterion> {
+/// Pass 2: what the schema cannot say.
+pub(crate) fn check(draft: &WalkthroughDraft, pr: &mut Problems) {
     // Scope: what each kind needs.
     match draft.scope.kind {
         ScopeKind::Worktree => {
@@ -746,62 +714,6 @@ pub(crate) fn check(
             }
         }
     }
-
-    // Acceptance criteria.
-    let known: Vec<&str> = session.iter().map(|c| c.id.as_str()).collect();
-    let known_list = || {
-        if known.is_empty() {
-            "this session has none (set them with set_acceptance_criteria)".to_owned()
-        } else {
-            format!("this session's are {}", known.join(", "))
-        }
-    };
-    let criteria: Vec<WalkthroughCriterion> = match &draft.acceptance_criteria {
-        None => session
-            .iter()
-            .map(|c| WalkthroughCriterion {
-                id: c.id.clone(),
-                text: c.text.clone(),
-                status: Some(c.status),
-            })
-            .collect(),
-        Some(list) => {
-            let mut seen = HashSet::new();
-            let mut out = Vec::new();
-            for (i, c) in list.iter().enumerate() {
-                let path = index("acceptance_criteria", i);
-                if c.id.is_empty() {
-                    continue;
-                }
-                if !seen.insert(c.id.as_str()) {
-                    pr.add(key(&path, "id"), format!("`{}` is listed twice", c.id));
-                    continue;
-                }
-                let live = session.iter().find(|s| s.id == c.id);
-                match (live, &c.text) {
-                    (_, Some(text)) => out.push(WalkthroughCriterion {
-                        id: c.id.clone(),
-                        text: text.clone(),
-                        status: live.map(|s| s.status),
-                    }),
-                    (Some(s), None) => out.push(WalkthroughCriterion {
-                        id: s.id.clone(),
-                        text: s.text.clone(),
-                        status: Some(s.status),
-                    }),
-                    (None, None) => pr.add(
-                        key(&path, "id"),
-                        format!(
-                            "`{}` is not one of this session's acceptance criteria ({}); give its `text`, or set it with set_acceptance_criteria first",
-                            c.id,
-                            known_list()
-                        ),
-                    ),
-                }
-            }
-            out
-        }
-    };
 
     // Step ids.
     let mut ids: HashMap<&str, usize> = HashMap::new();
@@ -835,32 +747,9 @@ pub(crate) fn check(
     }
 
     // References.
-    let criterion_ids: HashSet<&str> = criteria.iter().map(|c| c.id.as_str()).collect();
-    let criterion_list = || {
-        if criteria.is_empty() {
-            "the walkthrough has none: list them in acceptance_criteria, or set them with set_acceptance_criteria".to_owned()
-        } else {
-            format!(
-                "the walkthrough's are {}",
-                criteria
-                    .iter()
-                    .map(|c| c.id.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        }
-    };
     let mut edges: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (i, s) in draft.steps.iter().enumerate() {
         let path = index("steps", i);
-        for (k, r) in s.criteria_refs.iter().enumerate() {
-            if !criterion_ids.contains(r.as_str()) {
-                pr.add(
-                    index(&key(&path, "criteria_refs"), k),
-                    format!("no acceptance criterion `{r}`; {}", criterion_list()),
-                );
-            }
-        }
         let mut seen = HashSet::new();
         for (k, d) in s.depends_on.iter().enumerate() {
             let at = index(&key(&path, "depends_on"), k);
@@ -897,7 +786,6 @@ pub(crate) fn check(
             ),
         );
     }
-    criteria
 }
 
 /// Each cycle of the `depends_on` graph once, as the steps on it starting
@@ -1037,13 +925,6 @@ pub(crate) fn stored(w: &Walkthrough) -> Result<(), String> {
             }
         }
         edges.insert(i, deps);
-        for c in &s.criteria_refs {
-            if !w.acceptance_criteria.iter().any(|a| &a.id == c) {
-                return Err(format!(
-                    "{at} refers to the criterion {c:?}, which is not listed"
-                ));
-            }
-        }
     }
     if !cycles(n, &edges).is_empty() {
         return Err("its steps depend on each other in a circle".into());
@@ -1170,7 +1051,6 @@ pub(crate) fn check_lines(
 
 #[cfg(test)]
 mod tests {
-    use coqo_protocol::methods::agents::{CriterionAuthor, CriterionStatus};
     use serde_json::json;
 
     use super::*;
@@ -1188,7 +1068,6 @@ mod tests {
                 "what": "Computes it.",
                 "why": "One place.",
                 "risks": [{ "severity": "high", "text": "Rounding." }],
-                "criteria_refs": ["AC1"],
             }, {
                 "id": "s2",
                 "title": "Tests",
@@ -1201,21 +1080,10 @@ mod tests {
         })
     }
 
-    fn criterion(id: &str) -> AcceptanceCriterion {
-        AcceptanceCriterion {
-            id: id.into(),
-            text: format!("criterion {id}"),
-            status: CriterionStatus::Met,
-            evidence: Vec::new(),
-            changed_by: CriterionAuthor::Agent,
-            updated_at: 0,
-        }
-    }
-
-    fn problems(v: &Value, session: &[AcceptanceCriterion]) -> Vec<String> {
+    fn problems(v: &Value) -> Vec<String> {
         let mut pr = Problems::default();
         let d = parse(v, &mut pr);
-        check(&d, session, &mut pr);
+        check(&d, &mut pr);
         pr.0.iter().map(ToString::to_string).collect()
     }
 
@@ -1226,12 +1094,10 @@ mod tests {
         v["replaces"] = json!("volume-discount-0a1b2c3d");
         let mut pr = Problems::default();
         let d = parse(&v, &mut pr);
-        let criteria = check(&d, &[criterion("AC1")], &mut pr);
+        check(&d, &mut pr);
         assert!(pr.is_empty(), "{:?}", pr.0);
         let serde: WalkthroughDraft = serde_json::from_value(v).unwrap();
         assert_eq!(d, serde);
-        assert_eq!(criteria[0].text, "criterion AC1");
-        assert_eq!(criteria[0].status, Some(CriterionStatus::Met));
         assert!(d.require_coverage);
     }
 
@@ -1250,7 +1116,7 @@ mod tests {
         v["scope"] = json!({ "kind": "branch" });
         v["coverage"] = json!({});
         v["require_coverage"] = json!("yes");
-        let got = problems(&v, &[criterion("AC1")]);
+        let got = problems(&v);
         let want = [
             "id: is filled in by Coqo; leave it out (to replace a walkthrough you published, name it in `replaces`)",
             "coverage: is filled in by Coqo; leave it out",
@@ -1274,10 +1140,10 @@ mod tests {
     #[test]
     fn missing_and_empty_parts() {
         assert_eq!(
-            problems(&json!([]), &[]),
+            problems(&json!([])),
             ["must be an object (a walkthrough), not an array"]
         );
-        let got = problems(&json!({ "steps": [] }), &[]);
+        let got = problems(&json!({ "steps": [] }));
         assert_eq!(
             got,
             [
@@ -1294,9 +1160,8 @@ mod tests {
         let mut v = draft();
         v["steps"][0]["depends_on"] = json!(["s2"]);
         v["steps"][1]["depends_on"] = json!(["s1", "s9", "s1"]);
-        v["steps"][1]["criteria_refs"] = json!(["AC7"]);
         v["steps"][1]["id"] = json!("s1");
-        let got = problems(&v, &[criterion("AC1")]);
+        let got = problems(&v);
         assert!(
             got.contains(
                 &"steps[1].id: `s1` is also the id of steps[0]; step ids must be unique".to_owned()
@@ -1310,17 +1175,13 @@ mod tests {
             "{got:#?}"
         );
         assert!(
-            got.contains(&"steps[1].criteria_refs[0]: no acceptance criterion `AC7`; the walkthrough's are AC1".to_owned()),
-            "{got:#?}"
-        );
-        assert!(
             got.contains(&"steps[1].depends_on[2]: `s1` is listed twice".to_owned()),
             "{got:#?}"
         );
 
         let mut v = draft();
         v["steps"][0]["depends_on"] = json!(["s2"]);
-        let got = problems(&v, &[criterion("AC1")]);
+        let got = problems(&v);
         assert_eq!(
             got,
             [
@@ -1330,38 +1191,9 @@ mod tests {
         let mut v = draft();
         v["steps"][0]["depends_on"] = json!(["s1"]);
         assert_eq!(
-            problems(&v, &[criterion("AC1")]),
+            problems(&v),
             ["steps[0].depends_on[0]: a step cannot depend on itself"]
         );
-    }
-
-    #[test]
-    fn criteria_come_from_the_session_unless_named() {
-        // No session criteria: a reference has nothing to point at.
-        let got = problems(&draft(), &[]);
-        assert_eq!(
-            got,
-            [
-                "steps[0].criteria_refs[0]: no acceptance criterion `AC1`; the walkthrough has none: list them in acceptance_criteria, or set them with set_acceptance_criteria"
-            ]
-        );
-        // Named: a session one by id, a new one with text.
-        let mut v = draft();
-        v["acceptance_criteria"] =
-            json!([{ "id": "AC1" }, { "id": "X", "text": "fast" }, { "id": "AC9" }]);
-        v["steps"][0]["criteria_refs"] = json!(["AC1", "X"]);
-        let mut pr = Problems::default();
-        let d = parse(&v, &mut pr);
-        let criteria = check(&d, &[criterion("AC1"), criterion("AC2")], &mut pr);
-        let got: Vec<String> = pr.0.iter().map(ToString::to_string).collect();
-        assert_eq!(
-            got,
-            [
-                "acceptance_criteria[2].id: `AC9` is not one of this session's acceptance criteria (this session's are AC1, AC2); give its `text`, or set it with set_acceptance_criteria first"
-            ]
-        );
-        assert_eq!(criteria.len(), 2);
-        assert_eq!(criteria[1].status, None);
     }
 
     #[test]
@@ -1369,12 +1201,12 @@ mod tests {
         let mut v = draft();
         v["scope"] = json!({ "kind": "commits", "base": "main" });
         assert_eq!(
-            problems(&v, &[criterion("AC1")]),
+            problems(&v),
             ["scope.head: is required for a `commits` scope (a commit, branch or tag)"]
         );
         v["scope"] = json!({ "kind": "worktree", "head": "main" });
         assert_eq!(
-            problems(&v, &[criterion("AC1")]),
+            problems(&v),
             [
                 "scope.head: a worktree scope has no head (the working tree is the head); leave it out, or use kind `commits`"
             ]
