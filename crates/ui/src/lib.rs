@@ -35,6 +35,8 @@ pub mod slots;
 pub mod text;
 pub mod theme;
 pub mod widgets;
+#[cfg(test)]
+mod widgets_tests;
 
 mod assets;
 pub mod fonts;

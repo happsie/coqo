@@ -75,18 +75,25 @@ These are the sizes of every surface ([declutter.md](declutter.md), "The thin sc
 | `text_md` | 13 px | Body text, the chat composer and transcript |
 | `text_sm` | 12.5 px | Rows, controls, tabs, fields |
 | `text_xs` | 11.5 px | Meta text, the status bar |
-| `text_label` | 11.5 px | Section captions (sentence case, `text_subtle`), chips and badges |
+| `text_label` | 11.5 px | Section captions (sentence case, `text_subtle`), chips |
+| `text_kbd` | 10.5 px | Key caps (mono) |
+| `text_badge` | 10 px | Count badges (bold) |
+| `text_title` | 14 px | A view's or a card's title |
 | `header_height` | 38 px | A view's header row (36 to 40) |
-| `row_height` | 28 px | One-line list rows (26 to 30) |
+| `row_height` | 28 px | One-line list rows |
+| `row_height_lg` | 32 px | Tall one-line rows: inbox rows, in-code options |
+| `menu_row_height` | 26 px | A popup menu's rows |
 | `row_pad_x` | 8 px | A row's sideways padding |
-| `tab_height` | 28 px | Dock and sidebar tabs; the strip pads them 6 × 8 px |
-| `control_height` | 28 px | Buttons (12 px sideways) |
-| `control_height_sm` | 22 px | Small buttons inside a row, segments of a segmented choice |
-| `icon_button` / `icon_button_sm` | 26 / 22 px | Icon buttons, and icon buttons inside a row |
-| `field_height` | 26 px | Single-line text and number fields (24 to 28) |
+| `tab_height` | 30 px | Dock and sidebar tabs; the strip pads them 6 × 8 px |
+| `control_height` | 30 px | Buttons (12 px sideways) |
+| `control_height_compact` | 24 px | Segments, and the small controls of a header row and the composer |
+| `control_height_sm` | 22 px | Small buttons inside a row |
+| `icon_button` / `icon_button_sm` | 30 / 22 px | Icon buttons, and icon buttons inside a row (24 px compact) |
+| `field_height` | 28 px | Single-line text and number fields |
 | `status_bar_height` | 20 px | Status bar |
+| `kbd_height` / `chip_height` / `badge_height` | 18 / 18 / 16 px | Key caps, chips, count badges |
 
-GPUI sets text at 1.618 × its size, so a 12.5 px label is about 20 px tall: a control gets its height from the token (`.h(...)`), not from vertical padding. No clickable control is under 22 px.
+GPUI sets text at 1.618 × its size, so a 12.5 px label is about 20 px tall: a control gets its height from the token (`.h(...)`), not from vertical padding. A small text box (key cap, chip, badge, caption) sets a tight line, `Metrics::tight_line(size)` (1.3 ×), so it fits inside any control; size a one-line clipped box from `Metrics::line(size)`, never from a literal. No clickable control is under 22 px.
 
 ## Controls
 
@@ -94,18 +101,26 @@ The shared controls in [`crates/ui/src/widgets.rs`](../../crates/ui/src/widgets.
 
 | Widget | Size |
 |---|---|
-| `button` / `button_frame(kind, false)` | 28 px high, 12 px sideways, radius 9, 12.5 px text; `ButtonKind::{Raised, Primary, Quiet, Ghost}` |
+| `button` / `button_frame(kind, false)` | 30 px high, 12 px sideways, radius 9, 12.5 px text; `ButtonKind::{Raised, Primary, Quiet, Ghost}` |
+| `compact_button` / `button_frame_sized(kind, ButtonSize::Compact)` | 24 px high, 10 px sideways, radius 8, 12 px text: a header's or the composer's controls |
 | `small_button` / `button_frame(kind, true)` | 22 px high, 8 px sideways, radius 7, 12 px text |
-| `icon_button(id, icon, small)` | 26 px square, 14 px icon; 22 px and 13 px inside a row |
-| `tab` / `tab_frame` | 28 px high, 11 px sideways, radius 9 |
-| `field_frame` | 26 px high, 8 px sideways, radius 8, 12.5 px text, `ground` fill and a `border` hairline. Width at the call site: about 56 px for a number, 160 to 220 px for text |
+| `icon_button(id, icon, small)` / `icon_button_sized(id, icon, size)` | 30 px square, 14 px icon; 24 px compact and 22 px inside a row, 13 px icon |
+| `tab` / `tab_frame` | 30 px high, 11 px sideways, radius 9 |
+| `field_frame` | 28 px high, 8 px sideways, radius 8, 12.5 px text, `ground` fill and a `border` hairline. Width at the call site: about 56 px for a number, 160 to 220 px for text |
 | `switch` | 30 × 18 track, 14 px knob, in a 22 px high hit box |
-| `segmented` / `segment` | 2 px track padding, 22 px segments with 12 px text, on one line |
-| `chip` | 11.5 px text, 1 px above and below, 6 px sideways |
+| `segmented` / `segment` | 2 px track padding, 24 px segments with 12 px text, on one line |
+| `chip` | 18 px high, 11.5 px text on a tight line, 6 px sideways |
+| `badge` | 16 px high and at least as wide, 10 px bold text on its colour |
+| `kbd` | 18 px high, 10.5 px mono text on a tight line, 5 px sideways, radius 5 |
+| `pill(id, label, selected)` | 24 px high, radius 8, 12 px text, at most 240 px wide; the label ends in an ellipsis with the full text in a tooltip |
 | `list_row` | 28 px high, 8 px sideways, 12.5 px text |
+| `list_row_lg` | 32 px high, 10 px sideways, 13 px text |
+| `row_label` / `truncated_label` | A row's (or control's) one-line text: an ellipsis when it has no room, the full text in a tooltip; `row_label` takes the row's room |
 | `header_row` | 38 px high, 12 px sideways, a hairline under it |
 | `menu_item` | 26 px high, 8 px sideways, inset 4 px in the menu |
-| `section_label` | 11.5 px, `text_subtle`, sentence case (never upper-cased) |
+| `section_label` | 11.5 px on a tight line, `text_subtle`, sentence case (never upper-cased) |
+
+Every fixed-height control here is `flex_none` and `whitespace_nowrap`: in a scrolling list that overflows, a row keeps its height instead of shrinking to its text, and a long label never wraps over the next row. A row built by hand in a surface must do the same, or better, use these.
 | `popover` | radius 12; tooltips pad 8 × 5 px |
 
 ## Surfaces

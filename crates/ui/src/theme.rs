@@ -515,18 +515,31 @@ pub struct Metrics {
     pub text_sm: Pixels,
     /// Meta text, chips and the status bar.
     pub text_xs: Pixels,
-    /// Section captions and badges.
+    /// Section captions and chips.
     pub text_label: Pixels,
+    /// Key caps (`Ctrl K`).
+    pub text_kbd: Pixels,
+    /// Count badges.
+    pub text_badge: Pixels,
+    /// A view's or a card's title.
+    pub text_title: Pixels,
     /// Height of a view's header row.
     pub header_height: Pixels,
     /// Height of a one-line list row.
     pub row_height: Pixels,
+    /// Height of a tall one-line list row: inbox rows, in-code options.
+    pub row_height_lg: Pixels,
+    /// Height of a popup menu's row.
+    pub menu_row_height: Pixels,
     /// Sideways padding of a list row.
     pub row_pad_x: Pixels,
     /// Height of a tab in a tab strip.
     pub tab_height: Pixels,
     /// Height of a button.
     pub control_height: Pixels,
+    /// Height of a compact control: segments, and the small controls of a
+    /// view's header row and of the composer.
+    pub control_height_compact: Pixels,
     /// Height of a small button inside a row.
     pub control_height_sm: Pixels,
     /// Size of an icon button.
@@ -537,6 +550,30 @@ pub struct Metrics {
     pub field_height: Pixels,
     /// Height of the status bar.
     pub status_bar_height: Pixels,
+    /// Height of a key cap.
+    pub kbd_height: Pixels,
+    /// Height of a chip.
+    pub chip_height: Pixels,
+    /// Height of a count badge.
+    pub badge_height: Pixels,
+}
+
+impl Metrics {
+    /// The line box GPUI gives text at `size` when nothing sets a line
+    /// height: 1.618 × the size, about 20 px at 12.5 px. A one-line box sized
+    /// from a literal shorter than this cuts the text's descenders.
+    pub fn line(size: Pixels) -> Pixels {
+        let s: f32 = size.into();
+        px((s * 1.618).ceil())
+    }
+
+    /// A tight line box for small one-line text (key caps, chips, badges,
+    /// captions): 1.3 × the size, rounded, so the element fits inside any
+    /// control it sits in.
+    pub fn tight_line(size: Pixels) -> Pixels {
+        let s: f32 = size.into();
+        px((s * 1.3).round())
+    }
 }
 
 impl Default for Metrics {
@@ -556,16 +593,25 @@ impl Default for Metrics {
             text_sm: px(12.5),
             text_xs: px(11.5),
             text_label: px(11.5),
+            text_kbd: px(10.5),
+            text_badge: px(10.),
+            text_title: px(14.),
             header_height: px(38.),
             row_height: px(28.),
+            row_height_lg: px(32.),
+            menu_row_height: px(26.),
             row_pad_x: px(8.),
-            tab_height: px(28.),
-            control_height: px(28.),
+            tab_height: px(30.),
+            control_height: px(30.),
+            control_height_compact: px(24.),
             control_height_sm: px(22.),
-            icon_button: px(26.),
+            icon_button: px(30.),
             icon_button_sm: px(22.),
-            field_height: px(26.),
+            field_height: px(28.),
             status_bar_height: px(20.),
+            kbd_height: px(18.),
+            chip_height: px(18.),
+            badge_height: px(16.),
         }
     }
 }

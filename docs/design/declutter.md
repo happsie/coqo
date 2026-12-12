@@ -32,17 +32,18 @@ Sizes follow [the thin scale](#the-thin-scale) below.
 
 ## The thin scale
 
-The first pass changed structure but kept older, larger sizes in places, so thin and fat parts sat side by side. These numbers, from the design boards, are the rule for all UI work. **Sizes come from the shared tokens and widgets ([tokens.md](tokens.md), `crates/ui/src/widgets.rs`) and are never hard-coded in a surface.** A size the scale lacks is added there first.
+The first pass changed structure but kept older, larger sizes in places, so thin and fat parts sat side by side. These numbers, measured from the design boards' rendered controls (0.6.0 shipped them 2 to 6 px under the boards, #1210), are the rule for all UI work. **Sizes come from the shared tokens and widgets ([tokens.md](tokens.md), `crates/ui/src/widgets.rs`) and are never hard-coded in a surface.** A size the scale lacks is added there first.
 
 - **Text:** 13 px base; rows and controls 12.5 px; meta, captions and the status bar 11.5 px. Section captions are 11.5 px in `text_subtle`, sentence case, not upper-case letter-spaced labels. The editor's code, the terminal and the diff's code lines follow the user's font settings; the chat transcript's prose stays 13 to 13.5 px.
 - **Window:** 8 px padding around the content, 8 px gaps between rail, sidebar and dock panels. Panels have radius 14.
 - **Rail:** 44 px wide; project tiles 36 px, radius 11; rail icon buttons 30 px.
-- **Tabs** (dock and sidebar): 28 px high (11 px sideways), radius 9; the tab strip pads them 6 × 8 px.
-- **Header row** of a view: 36 to 40 px (38). **List rows:** 26 to 30 px (28), 12.5 px text, 8 px sideways.
-- **Buttons:** 28 px high, 12 px sideways, radius 9, 12.5 px text; small buttons in rows 22 to 24 px. **Icon buttons** 26 px, 22 px inside a row. Nothing clickable is under 22 px.
-- **Fields:** single-line 24 to 28 px high (26), radius 7 to 9 (8), 12 to 12.5 px text, 8 px sideways, the quiet `ground` fill with a hairline. A number field is about 56 px wide, a text field 160 to 220 px. Multi-line fields (commit message, comments, the composer) start about two lines high and grow with their text, with the same padding; the composer's text stays 13 to 13.5 px.
-- **Switch** 30 × 18. **Segmented choice:** 2 px track padding, segments 22 px high, 12 px text, on one line.
-- **Chips and badges:** 11 to 11.5 px text, 1 to 2 px vertical padding.
+- **Tabs** (dock and sidebar): 30 px high (11 px sideways), radius 9; the tab strip pads them 6 × 8 px.
+- **Header row** of a view: 36 to 40 px (38); its controls are compact (24 px) or normal (30 px). **List rows:** 28 px, 12.5 px text, 8 px sideways; **tall rows** (inbox rows, in-code options) 32 px, 13 px text, 10 px sideways.
+- **Buttons:** 30 px high, 12 px sideways, radius 9, 12.5 px text. **Compact controls** (segments, a header's and the composer's small controls): 24 px, 10 px sideways, 12 px text. **Small buttons in rows:** 22 px. **Icon buttons** 30 px, 24 px compact, 22 px inside a row. Nothing clickable is under 22 px.
+- **Fields:** single-line 28 px high, radius 8, 12 to 12.5 px text, 8 px sideways, the quiet `ground` fill with a hairline. A number field is about 56 px wide, a text field 160 to 220 px. Multi-line fields (commit message, comments, the composer) start about two lines high and grow with their text, with the same padding; the composer's text stays 13 to 13.5 px.
+- **Switch** 30 × 18. **Segmented choice:** 2 px track padding, segments 24 px high (a 28 px track), 12 px text, on one line.
+- **Small text boxes** (key caps, chips, badges, section captions) set a tight line height (1.3 × their size), never GPUI's default 1.618: a key cap is 18 px (10.5 px mono text), a chip 18 px (11.5 px), a count badge 16 px (10 px bold). So any of them fits inside a control of 22 px or more.
+- **Fixed-height controls never shrink or wrap.** Rows, menu rows, header rows, buttons, tabs, segments, chips and fields are `flex_none` and `whitespace_nowrap`; a long label ends in an ellipsis with the full text in a tooltip (`row_label`, `truncated_label`, `pill`). Text that can be long (an option's rationale, a note) grows with `min_h` and padding instead of a fixed height.
 - **Menus:** rows 26 px. **Popovers:** radius 12.
 - **Status bar:** 20 px, 11.5 px text.
 - **Cards** are for things that float or need a decision. Regions are divided by 1 px hairlines and spacing, not by nested filled cards.
