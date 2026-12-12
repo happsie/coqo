@@ -1886,7 +1886,14 @@ fn the_provider_dropdown_lists_an_agent_that_isnt_set_up_with_its_setup() {
     ui.frame(|window, cx| window.click("chat-provider", cx));
     assert!(ui.shows("chat-menu"));
     // Its row can't be picked, and says why.
-    ui.frame(|window, cx| window.click(name("chat-provider-option-other"), cx));
+    // (On its name: its setup button shares the line.)
+    ui.frame(|window, cx| {
+        window.click_at(
+            name("chat-provider-option-other"),
+            Point::new(px(30.), px(13.)),
+            cx,
+        )
+    });
     assert!(ui.shows("chat-menu"));
     assert!(ui.shows("chat-provider-action-other-install-adapter"));
     assert!(other.calls().is_empty());
@@ -2062,6 +2069,93 @@ fn the_chat_menus_fit_a_small_window_and_keep_the_wheel() {
         )
     });
     assert!(ui.shows("chat-menu"), "scrolling does not close the menu");
+}
+
+/// The bounds of every drawn element with one of `ids`, top to bottom.
+fn drawn(ui: &mut Ui, ids: &[String]) -> Vec<(String, Bounds<coqo_ui::gpui::Pixels>)> {
+    ui.frame(|window, _| {
+        ids.iter()
+            .filter_map(|id| window.try_find(name(id)).map(|e| (id.clone(), e.bounds())))
+            .collect()
+    })
+}
+
+#[test]
+fn a_long_menu_keeps_one_line_rows_that_never_squeeze() {
+    use coqo_agents::model::{ConfigOptionKind, ConfigOptionValue};
+    // A model option with far more values than fit, each with a long
+    // description: the rows used to be name over detail and shrank into
+    // each other once the list overflowed (#1212).
+    const MANY: usize = 40;
+    let detail = "A long description of what this model is good at, how fast it \
+        is and what it costs, far wider than the menu";
+    let mut options = test_config_options();
+    options[0].kind = ConfigOptionKind::Select {
+        current_value: "m0".into(),
+        options: (0..MANY)
+            .map(|i| ConfigOptionValue {
+                value: format!("m{i}"),
+                name: format!("Model {i}"),
+                description: Some(detail.into()),
+                group: None,
+            })
+            .collect(),
+    };
+    let provider = ScriptedProvider::new().on_start([
+        AgentUpdate::Modes(test_modes()),
+        AgentUpdate::ConfigOptions(options),
+    ]);
+    let fixture = Fixture::new(provider);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let _chat = ui.new_chat();
+    ui.wait_for("the model chip", |ui| ui.shows("chat-config"));
+    ui.frame(|window, _| window.resize(size(px(900.), px(560.))));
+    ui.frame(|window, cx| window.click("chat-config", cx));
+    ui.frame(|window, cx| window.click("chat-menu-item-model", cx));
+    assert!(ui.shows("chat-submenu"));
+    let row_h = ui
+        .cx
+        .read(|cx| coqo_ui::ActiveTokens::tokens(cx).metrics.menu_row_height);
+    let ids: Vec<String> = (0..MANY)
+        .map(|i| format!("chat-config-option-model-m{i}"))
+        .collect();
+    let rows = drawn(&mut ui, &ids);
+    assert!(rows.len() > 8, "the menu draws its rows: {}", rows.len());
+    for (id, b) in &rows {
+        assert_eq!(b.size.height, row_h, "{id} is one 26 px line: {b:?}");
+    }
+    for pair in rows.windows(2) {
+        assert!(
+            pair[1].1.top() >= pair[0].1.bottom(),
+            "{} starts under {}",
+            pair[1].0,
+            pair[0].0
+        );
+    }
+    // The description is still there: on the row's line, and whole in its
+    // tooltip.
+    ui.frame(|window, cx| window.hover(name(&ids[0]), cx));
+    ui.cx.executor().advance_clock(Duration::from_secs(1));
+    ui.cx.run_until_parked();
+    ui.frame(|window, _| {
+        let tip = window.find("tooltip").label().map(str::to_owned);
+        assert!(
+            tip.as_deref().is_some_and(|t| t.contains(detail)),
+            "{tip:?}"
+        );
+    });
+    // The menu's own rows are 26 px too.
+    let items = drawn(
+        &mut ui,
+        &[
+            "chat-menu-item-model".into(),
+            "chat-menu-item-effort".into(),
+        ],
+    );
+    assert_eq!(items.len(), 2);
+    for (id, b) in &items {
+        assert_eq!(b.size.height, row_h, "{id}: {b:?}");
+    }
 }
 
 /// The current value's name of the chat's config option `id`.

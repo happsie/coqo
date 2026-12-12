@@ -439,6 +439,25 @@ fn the_overview_groups_sessions_of_every_workspace_and_leads_to_them() {
         let height = ui.frame(|window, _| window.find(("agents-row", ix)).bounds().size.height);
         assert!(height <= px(32.), "row {ix} is {height:?} high");
     }
+    // The state word is on the line of a session that needs you or failed
+    // (#1212); working and done keep their dot alone.
+    for (ix, word) in [
+        (0usize, Some("Permission")),
+        (1, Some("Needs input")),
+        (2, Some("Error")),
+        (3, None),
+        (4, None),
+    ] {
+        ui.frame(|window, _| match word {
+            Some(word) => {
+                let chip = window.find(("agents-state", ix));
+                assert_eq!(chip.label(), Some(word), "row {ix}");
+                let row = window.find(("agents-row", ix)).bounds();
+                assert!(row.contains(&chip.bounds().center()), "on row {ix}'s line");
+            }
+            None => assert!(window.try_find(("agents-state", ix)).is_none(), "row {ix}"),
+        });
+    }
     // The header's filter: every session is in exactly one of the three
     // groups, failed ones under Needs you; the filter is view state only.
     let tab = ui.overview().unwrap();
@@ -468,10 +487,10 @@ fn the_overview_groups_sessions_of_every_workspace_and_leads_to_them() {
             .bounds();
         let facts = window.find(ElementId::Name("agents-facts".into())).bounds();
         assert!(
-            filter.right() <= facts.left() + px(1.),
+            facts.right() <= filter.left() + px(1.),
             "{filter:?} / {facts:?}"
         );
-        assert!(filter.left() >= tab.left() && facts.right() <= tab.right() + px(1.));
+        assert!(facts.left() >= tab.left() && filter.right() <= tab.right() + px(1.));
         assert_eq!(
             filter.top(),
             filter.top().min(facts.top()),
@@ -1309,5 +1328,81 @@ fn agents_screenshots() {
         let path = dir.join(format!("coqo-agents-{name}.png"));
         image.save(&path).expect("save png");
         println!("wrote {}", path.display());
+    }
+}
+
+#[test]
+fn a_long_agents_list_keeps_its_row_heights() {
+    use crate::activity::AgentActivity;
+    // Far more sessions than fit: the rows used to shrink towards their
+    // text once the list overflowed, so their fills touched (#1212).
+    const MANY: usize = 40;
+    let provider = ScriptedProvider::new();
+    let fixture = Fixture::new(&provider);
+    let a = fixture.open_workspace(&fixture.a);
+    let mut ui = open_ui(&fixture, Rc::new(MemoryLastSeen::at(None)));
+    let now = now_ms();
+    let states = [
+        AgentState::NeedsInput,
+        AgentState::Error,
+        AgentState::Working,
+        AgentState::Done,
+    ];
+    let sessions: Vec<SessionInfo> = (0..MANY)
+        .map(|i| SessionInfo {
+            id: SessionId(format!("s-{i}")),
+            provider: "scripted".into(),
+            workspace: Some(a.id.0.clone()),
+            cwd: "/".into(),
+            title: Some(format!(
+                "Session {i} with a title long enough to need an ellipsis in a narrow tab"
+            )),
+            state: states[i % states.len()],
+            state_reason: Some("A reason long enough to be cut at the row's end".into()),
+            state_since: Some(now - (i as i64) * MIN),
+            status: None,
+            criteria: Vec::new(),
+            tool_use: Vec::new(),
+            worktrees: Vec::new(),
+            editor_tools: None,
+            editor_tools_reason: None,
+            terminal: None,
+            skeleton_mode: None,
+            walkthrough_mode: None,
+            mode: None,
+            closed: false,
+            created_at: 0,
+            updated_at: now - (i as i64) * MIN,
+            parent: None,
+        })
+        .collect();
+    ui.cx.update(|cx| {
+        let activity = AgentActivity::global(cx).unwrap();
+        activity.update(cx, |a, cx| a.set_for_tests(sessions, cx));
+    });
+    ui.click(ElementId::Name("rail-agents".into()));
+    ui.wait_for("the overview", |ui| ui.rows().len() == MANY);
+    ui.frame(|window, _| window.resize(size(px(900.), px(600.))));
+    let height = ui
+        .cx
+        .read(|cx| coqo_ui::ActiveTokens::tokens(cx).metrics.row_height_lg);
+    let rows: Vec<Bounds<coqo_ui::gpui::Pixels>> = ui.frame(|window, _| {
+        (0..MANY)
+            .filter_map(|ix| window.try_find(("agents-row", ix)).map(|e| e.bounds()))
+            .collect()
+    });
+    assert!(rows.len() > 10, "the list draws its rows: {}", rows.len());
+    for (ix, row) in rows.iter().enumerate() {
+        assert_eq!(
+            row.size.height, height,
+            "row {ix} keeps its height: {row:?}"
+        );
+    }
+    for (ix, pair) in rows.windows(2).enumerate() {
+        assert!(
+            pair[1].top() >= pair[0].bottom(),
+            "row {} overlaps row {ix}",
+            ix + 1
+        );
     }
 }

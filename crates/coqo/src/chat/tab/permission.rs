@@ -40,7 +40,10 @@ use coqo_ui::{
     },
     serde_json::Value,
     text::markdown,
-    widgets::{ButtonKind, Icon, TestSupportExt as _, button_frame, icon, section_label, tooltip},
+    widgets::{
+        ButtonKind, Icon, TestSupportExt as _, button_frame, icon, icon_button, section_label,
+        tooltip,
+    },
 };
 
 use super::{ChatTab, kind_icon, option_rank};
@@ -448,8 +451,11 @@ impl ChatTab {
             .test_support()
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(9.))
             .min_w_0()
+            .px(px(12.))
+            .pt(px(10.))
+            .pb(px(if pending { 8. } else { 10. }))
             .child(div().flex_none().child(icon(
                 Icon::ShieldAlert,
                 px(16.),
@@ -471,12 +477,8 @@ impl ChatTab {
                     .test_support()
                     .min_w_0()
                     .truncate()
-                    .px(px(6.))
-                    .py(px(1.))
-                    .rounded(px(6.))
-                    .bg(p.surface_strong.hsla())
                     .font_family(m.font_mono.clone())
-                    .text_size(px(12.5))
+                    .text_size(m.text_sm)
                     .child(s)
             }))
             .child(div().flex_1())
@@ -494,21 +496,25 @@ impl ChatTab {
             .when(pending, |d| {
                 d.tooltip(move |_, cx| tooltip(asks.clone(), cx))
             });
+        let (fill, ring) = (
+            p.panel_raised.mix(p.sand, 0.06),
+            p.panel_raised.mix(p.sand, 0.22),
+        );
         let mut card = div()
             .id(("chat-permission", ix))
             .test_support()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .px(px(12.))
-            .py(px(10.))
-            .rounded(px(10.))
-            .bg(if pending {
-                p.sand.alpha(0.08)
-            } else {
-                p.surface.hsla()
+            .rounded(px(12.))
+            .overflow_hidden()
+            .border_1()
+            .map(|d| {
+                if pending {
+                    d.bg(fill.hsla()).border_color(ring.hsla())
+                } else {
+                    d.bg(p.surface.hsla()).border_color(p.surface.hsla())
+                }
             })
-            .when(pending, |d| d.border_1().border_color(p.sand.alpha(0.3)))
             .child(header);
         if !pending {
             return card.into_any_element();
@@ -519,12 +525,19 @@ impl ChatTab {
                     div()
                         .id(("chat-permission-text", ix))
                         .test_support()
+                        .px(px(12.))
+                        .pb(px(8.))
                         .text_color(p.text.hsla())
                         .child(text.clone()),
                 );
             }
             if let Some(body) = &detail.body {
-                card = card.child(self.render_body(ix, request.id, body, cx));
+                card = card.child(
+                    div()
+                        .px(px(12.))
+                        .pb(px(8.))
+                        .child(self.render_body(ix, request.id, body, cx)),
+                );
             }
         }
         if let Some(command) = &ask.command {
@@ -532,6 +545,8 @@ impl ChatTab {
                 div()
                     .id(("chat-permission-command", ix))
                     .test_support()
+                    .mx(px(12.))
+                    .mb(px(8.))
                     .px(px(8.))
                     .py(px(6.))
                     .rounded(px(7.))
@@ -552,11 +567,15 @@ impl ChatTab {
             })
             .unwrap_or_default();
         for diff in &diffs {
+            // Edge to edge on `panel`, as board 2 draws it: a band of the
+            // card, not a card inside it.
             card = card.child(
                 div()
+                    .id(("chat-permission-diff", ix))
+                    .test_support()
                     .font_family(m.font_mono.clone())
                     .text_size(px(12.))
-                    .child(self.render_diff(diff, cx)),
+                    .child(self.render_diff_band(diff, cx)),
             );
         }
         if let Some(plan) = plan {
@@ -564,6 +583,8 @@ impl ChatTab {
                 div()
                     .id(("chat-permission-plan", ix))
                     .test_support()
+                    .mx(px(12.))
+                    .mb(px(8.))
                     .max_h(px(PLAN_MAX_HEIGHT))
                     .overflow_y_scroll()
                     .px(px(10.))
@@ -581,28 +602,40 @@ impl ChatTab {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(6.));
+            .gap(px(6.))
+            .px(px(12.))
+            .pt(px(9.))
+            .pb(px(9.));
+        let mut rejects = Vec::new();
         for option in options {
+            let reject = matches!(
+                option.kind,
+                PermissionOptionKind::RejectOnce | PermissionOptionKind::RejectAlways
+            );
             let base = button_frame(
-                if option.kind == PermissionOptionKind::AllowOnce {
-                    ButtonKind::Primary
-                } else {
-                    ButtonKind::Raised
+                match option.kind {
+                    PermissionOptionKind::AllowOnce => ButtonKind::Primary,
+                    _ if reject => ButtonKind::Ghost,
+                    _ => ButtonKind::Raised,
                 },
                 false,
                 cx,
             );
             let (id, request_id) = (option.id.clone(), request.id);
-            buttons = buttons.child(
-                base.id(ElementId::Name(
+            let button = base
+                .id(ElementId::Name(
                     format!("chat-permission-{ix}-{}", option.id).into(),
                 ))
                 .test_support()
                 .child(option.name.clone())
                 .on_click(
                     cx.listener(move |this, _, _, cx| this.respond(request_id, id.clone(), cx)),
-                ),
-            );
+                );
+            if reject {
+                rejects.push(button);
+            } else {
+                buttons = buttons.child(button);
+            }
         }
         if let Some(spec) = &request.suggested_rule {
             let ticked = self.permissions.remember.contains(&request.id);
@@ -625,7 +658,7 @@ impl ChatTab {
                 .when(ticked, |d| {
                     d.child(icon(Icon::Check, px(12.), p.ground.hsla()))
                 });
-            buttons = buttons.child(div().flex_1()).child(
+            buttons = buttons.child(
                 div()
                     .id(ElementId::Name(
                         format!("chat-permission-{ix}-remember").into(),
@@ -657,7 +690,7 @@ impl ChatTab {
                     })),
             );
         }
-        card = card.child(buttons);
+        card = card.child(buttons.child(div().flex_1()).children(rejects));
         if first {
             card = card
                 .key_context("ChatPermission")
@@ -786,15 +819,8 @@ impl ChatTab {
                             .child(rule_text(&rule.spec())),
                     )
                     .child(
-                        div()
-                            .id(("chat-rule-delete", id.0))
+                        icon_button(("chat-rule-delete", id.0), Icon::X, true, cx)
                             .test_support()
-                            .flex_none()
-                            .p(px(3.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .hover(|d| d.bg(p.surface.hsla()))
-                            .child(icon(Icon::X, px(12.), p.text_subtle.hsla()))
                             .tooltip(|_, cx| tooltip("Forget this answer", cx))
                             .on_click(cx.listener(move |this, _, _, cx| this.delete_rule(id, cx))),
                     ),

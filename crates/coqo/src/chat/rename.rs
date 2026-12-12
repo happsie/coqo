@@ -172,7 +172,8 @@ pub fn field(
     width: Option<f32>,
     cx: &App,
 ) -> AnyElement {
-    let p = &cx.tokens().palette;
+    let t = cx.tokens();
+    let p = &t.palette;
     div()
         .id(id)
         .test_support()
@@ -181,7 +182,9 @@ pub fn field(
             None => d.w_full(),
         })
         .min_w_0()
-        .h(px(22.))
+        // The compact control's height: its text's line box (about 20 px at
+        // 12.5 px) fits inside the border, so it never scrolls.
+        .h(t.metrics.control_height_compact)
         .flex()
         .items_center()
         .px(px(6.))

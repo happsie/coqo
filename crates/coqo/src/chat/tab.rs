@@ -1391,13 +1391,19 @@ impl ChatTab {
             .into_any_element()
     }
 
-    fn render_diff(&self, diff: &DiffPreview, cx: &App) -> AnyElement {
-        self.render_diff_on(diff, cx.tokens().palette.panel.hsla(), cx)
+    /// A diff as a band across a card (the permission card, board 2): on
+    /// `panel`, edge to edge, no corners of its own.
+    fn render_diff_band(&self, diff: &DiffPreview, cx: &App) -> AnyElement {
+        self.diff_block(diff, cx.tokens().palette.panel.hsla(), false, cx)
     }
 
-    /// [`Self::render_diff`] on `bg` (a tool call's row sits on the tab's
-    /// own `panel`, so its diff takes `surface`).
+    /// A diff on `bg` (a tool call's row sits on the tab's own `panel`, so
+    /// its diff takes `surface`), in a block with rounded corners.
     fn render_diff_on(&self, diff: &DiffPreview, bg: Hsla, cx: &App) -> AnyElement {
+        self.diff_block(diff, bg, true, cx)
+    }
+
+    fn diff_block(&self, diff: &DiffPreview, bg: Hsla, rounded: bool, cx: &App) -> AnyElement {
         let t = cx.tokens();
         let p = &t.palette;
         let header = format!(
@@ -1405,6 +1411,7 @@ impl ChatTab {
             self.relative(&diff.path),
             if diff.created { " (new)" } else { "" }
         );
+        let pad = if rounded { px(8.) } else { px(12.) };
         let line = |l: &DiffLine| {
             let (bg, fg, mark): (Option<Hsla>, Hsla, &str) = match l.kind {
                 LineKind::Added => (Some(p.green.alpha(0.12)), p.text.hsla(), "+"),
@@ -1419,7 +1426,7 @@ impl ChatTab {
             };
             div()
                 .flex()
-                .px(px(8.))
+                .px(pad)
                 .when_some(bg, |d, bg| d.bg(bg))
                 .text_color(fg)
                 .child(
@@ -1434,13 +1441,13 @@ impl ChatTab {
         div()
             .flex()
             .flex_col()
-            .rounded(px(8.))
+            .when(rounded, |d| d.rounded(px(8.)))
             .bg(bg)
             .overflow_hidden()
             .py(px(4.))
             .child(
                 div()
-                    .px(px(8.))
+                    .px(pad)
                     .pb(px(4.))
                     .text_color(p.text_subtle.hsla())
                     .child(header),
@@ -1449,7 +1456,7 @@ impl ChatTab {
             .when(diff.truncated > 0, |d| {
                 d.child(
                     div()
-                        .px(px(8.))
+                        .px(pad)
                         .pt(px(4.))
                         .text_color(p.text_subtle.hsla())
                         .child(format!("… {} more lines", diff.truncated)),

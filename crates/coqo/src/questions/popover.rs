@@ -41,13 +41,14 @@ use coqo_ui::{
         EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement,
         ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
         Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _,
-        pulsating_between, px,
+        pulsating_between, px, relative,
     },
     input::{PromptInput, PromptInputEvent},
     text::markdown,
+    theme::Metrics,
     widgets::{
-        ButtonKind, Icon, TestSupportExt as _, button_frame, button_frame_enabled, icon, popover,
-        raised,
+        ButtonKind, Icon, TestSupportExt as _, button_frame, button_frame_enabled, icon,
+        icon_button, list_row_lg, popover, small_button,
     },
 };
 
@@ -155,8 +156,8 @@ impl QuestionPopover {
         };
         let mut subscriptions = vec![cx.observe(&store, |_, _, cx| cx.notify())];
         let reply = placeholder.map(|placeholder| {
-            let rows = if thread_of.is_some() { 1 } else { 2 };
-            let reply = cx.new(|cx| PromptInput::new(placeholder, rows, 6, window, cx));
+            // One line to start (board 2), growing with the answer up to six.
+            let reply = cx.new(|cx| PromptInput::new(placeholder, 1, 6, window, cx));
             subscriptions.push(cx.subscribe_in(
                 &reply,
                 window,
@@ -441,9 +442,10 @@ impl QuestionPopover {
                     .child(
                         div()
                             .text_size(m.text_label)
-                            .font_weight(FontWeight::BOLD)
+                            .line_height(Metrics::tight_line(m.text_label))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.blue.hsla())
-                            .child("YOU"),
+                            .child("You"),
                     )
                     .child(
                         div()
@@ -481,6 +483,7 @@ impl QuestionPopover {
                     .child(
                         div()
                             .text_size(m.text_label)
+                            .line_height(Metrics::tight_line(m.text_label))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text_subtle.hsla())
                             .child(self.store.read(cx).asker(&q.session, cx)),
@@ -507,7 +510,7 @@ impl QuestionPopover {
     fn render_header(&self, q: &Question, cx: &mut Context<Self>) -> AnyElement {
         let links = self.render_links(q, cx);
         let t = cx.tokens();
-        let (p, m) = (&t.palette, &t.metrics);
+        let p = &t.palette;
         let store = self.store.read(cx);
         let meta = if !q.author.is_user() {
             format!("{} · {}", store.asker_of(q, cx), ago(q.created_at))
@@ -518,60 +521,57 @@ impl QuestionPopover {
                 ago(q.created_at)
             )
         };
-        let mut row = div()
+        let color = kind_color(q, cx);
+        // Board 2: a 7 px dot in the kind's colour (it pulses while the agent
+        // waits), the kind in sentence case, "blocks the agent", who asked
+        // and when; the links at the right end.
+        let dot = div()
+            .size(px(7.))
+            .flex_none()
+            .rounded_full()
+            .bg(color.hsla());
+        let dot = if q.waiting {
+            dot.with_animation(
+                "question-waiting-dot",
+                Animation::new(std::time::Duration::from_millis(1400))
+                    .repeat()
+                    .with_easing(pulsating_between(0.35, 1.)),
+                |dot, delta| dot.opacity(delta),
+            )
+            .into_any_element()
+        } else {
+            dot.into_any_element()
+        };
+        let row = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(8.))
             .px(px(14.))
             .pt(px(10.))
+            .text_size(px(12.))
+            .text_color(p.text_subtle.hsla())
+            .child(dot)
             .child(
                 div()
                     .id("question-kind")
                     .test_support()
-                    .px(px(7.))
-                    .py(px(1.))
-                    .rounded(px(7.))
-                    .bg(kind_color(q, cx).hsla())
-                    .text_color(p.panel.hsla())
-                    .text_size(m.text_label)
-                    .font_weight(FontWeight::BOLD)
+                    .aria_label(kind_label(q))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color.hsla())
                     .child(kind_label(q)),
             )
-            .child(
-                div()
-                    .text_size(m.text_sm)
-                    .text_color(p.text_muted.hsla())
-                    .child(meta),
-            )
-            .child(div().flex_1());
-        row = row.children(links);
-        if q.waiting {
-            row = row.child(
-                div()
-                    .id("question-waiting")
-                    .test_support()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(m.text_sm)
-                    .text_color(p.text_subtle.hsla())
-                    .child(
-                        div()
-                            .size(px(7.))
-                            .rounded_full()
-                            .bg(p.sand.hsla())
-                            .with_animation(
-                                "question-waiting-dot",
-                                Animation::new(std::time::Duration::from_millis(1400))
-                                    .repeat()
-                                    .with_easing(pulsating_between(0.35, 1.)),
-                                |dot, delta| dot.opacity(delta),
-                            ),
-                    )
-                    .child("Blocking the agent"),
-            );
-        }
+            .when(q.waiting, |d| {
+                d.child(
+                    div()
+                        .id("question-waiting")
+                        .test_support()
+                        .child("blocks the agent"),
+                )
+            })
+            .child(div().min_w_0().truncate().child(meta))
+            .child(div().flex_1())
+            .children(links);
         row.into_any_element()
     }
 
@@ -594,17 +594,16 @@ impl QuestionPopover {
             .gap(px(6.))
             .child(
                 div()
-                    .text_size(px(13.5))
+                    .text_size(m.text_title)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(px(20.))
+                    .line_height(Metrics::line(m.text_title))
                     .child(markdown(("question-title", self.id.0 as usize), title)),
             )
             .when(!rest.is_empty(), |d| {
                 d.child(
                     div()
-                        .text_size(m.text_md)
+                        .text_size(m.text_sm)
                         .text_color(p.text_muted.hsla())
-                        .line_height(px(21.))
                         .child(markdown(
                             ("question-detail", self.id.0 as usize),
                             rest.to_owned(),
@@ -743,7 +742,7 @@ impl QuestionPopover {
 
     fn render_options(&self, q: &Question, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = cx.tokens();
-        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let p = t.palette.clone();
         match q.kind {
             QuestionKind::Decision => {
                 let mut list = div().px(px(14.)).pt(px(8.)).flex().flex_col().gap(px(4.));
@@ -755,17 +754,19 @@ impl QuestionPopover {
                         Some(d) => format!("{}: {d}", option.label),
                         None => option.label.clone(),
                     };
-                    let button = raised(div(), cx)
-                        .id(("question-option", ix))
+                    // A tall row (board 2: 13 px, 12 px sideways, flat on
+                    // `surface_selected` with a hairline); the rationale is
+                    // one line ending in an ellipsis, whole in the tooltip.
+                    let button = list_row_lg(("question-option", ix), cx)
                         .test_support()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .h(m.control_height)
-                        .px(px(10.))
+                        .gap(px(10.))
+                        .px(px(12.))
                         .rounded(px(9.))
+                        .bg(p.surface_selected.hsla())
+                        .border_1()
+                        .border_color(if selected { p.sand } else { p.border_strong }.hsla())
                         .cursor_pointer()
-                        .when(selected, |d| d.border_color(p.sand.hsla()))
+                        .hover(|d| d.bg(p.surface_strong.hsla()))
                         .tooltip(move |_, cx| coqo_ui::widgets::tooltip(full.clone(), cx))
                         .child(
                             div()
@@ -776,28 +777,24 @@ impl QuestionPopover {
                         )
                         .child(
                             div()
+                                .flex_none()
+                                .max_w(relative(0.6))
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(option.label.clone()),
+                        )
+                        .children(option.description.clone().map(|d| {
+                            div()
                                 .flex_1()
                                 .min_w_0()
                                 .overflow_hidden()
-                                .whitespace_nowrap()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap(px(8.))
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(option.label.clone()),
-                                        )
-                                        .children(option.description.clone().map(|d| {
-                                            div()
-                                                .text_size(m.text_sm)
-                                                .text_color(p.text_muted.hsla())
-                                                .child(d.lines().next().unwrap_or("").to_owned())
-                                        })),
-                                ),
-                        )
+                                .text_ellipsis()
+                                .text_size(px(12.))
+                                .text_color(p.text_subtle.hsla())
+                                .child(d.lines().next().unwrap_or("").to_owned())
+                        }))
                         .on_click(cx.listener(move |this, _, _, cx| this.select(&id, cx)));
                     list = list.child(button);
                 }
@@ -828,17 +825,9 @@ impl QuestionPopover {
     /// Open in chat, Dismiss / Resolve and Dismiss all, as small links in
     /// the header row.
     fn render_links(&self, q: &Question, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let t = cx.tokens();
-        let (p, m) = (t.palette.clone(), t.metrics.clone());
         let thread = self.replies.is_some();
         let link = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .test_support()
-                .text_size(m.text_sm)
-                .text_color(p.blue.hsla())
-                .cursor_pointer()
-                .child(label)
+            small_button(id, label, ButtonKind::Ghost, cx).test_support()
         };
         let id = self.id.0;
         // The other notes made from the same chat message (#345).
@@ -850,7 +839,9 @@ impl QuestionPopover {
         });
         let (session, message) = (q.session.clone(), q.origin.map(|o| o.message));
         let mut out = vec![
-            link("question-open-chat", "Open in chat")
+            icon_button("question-open-chat", Icon::MessageCircle, true, cx)
+                .test_support()
+                .tooltip(|_, cx| coqo_ui::widgets::tooltip("Open in chat", cx))
                 .on_click(move |_, window, cx| {
                     window.dispatch_action(Box::new(OpenQuestionChat { id }), cx)
                 })
@@ -860,7 +851,6 @@ impl QuestionPopover {
             let store = self.store.clone();
             out.push(
                 link("question-dismiss-all", "Dismiss all from this message")
-                    .text_color(p.text_subtle.hsla())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(message) = message {
                             this.error = None;
@@ -887,7 +877,6 @@ impl QuestionPopover {
                     "question-dismiss",
                     if thread { "Resolve" } else { "Dismiss" },
                 )
-                .text_color(p.text_subtle.hsla())
                 .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx)))
                 .into_any_element(),
             );
@@ -918,7 +907,10 @@ impl QuestionPopover {
                 .test_support()
                 .flex_1()
                 .min_w_0()
-                .min_h(m.control_height)
+                .min_h(m.field_height)
+                .flex()
+                .flex_col()
+                .justify_center()
                 .px(px(8.))
                 .py(px(3.))
                 .rounded(m.radius_field)
@@ -934,12 +926,12 @@ impl QuestionPopover {
             .pt(px(8.))
             .pb(px(12.))
             .flex()
-            .items_end()
-            .gap(px(8.))
+            .items_center()
+            .gap(px(6.))
             .children(field)
             .when(no_field, |d| d.child(div().flex_1()))
             .child(
-                button_frame(ButtonKind::Raised, false, cx)
+                button_frame(ButtonKind::Ghost, false, cx)
                     .id("question-later")
                     .test_support()
                     .child("Later")

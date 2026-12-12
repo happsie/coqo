@@ -294,7 +294,7 @@ fn card(updates: &Entity<Updates>, cx: &App) -> AnyElement {
 
     let title = |text: String| {
         div()
-            .text_size(px(15.))
+            .text_size(m.text_title)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(p.text.hsla())
             .child(text)

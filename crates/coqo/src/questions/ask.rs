@@ -282,28 +282,10 @@ impl AskPopover {
     fn render_targets(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
+        // The shared pill: one line, an ellipsis and the whole label in its
+        // tooltip when a chat's title is long (#1212).
         let pill = |id: SharedString, ix: usize, label: String, on: bool, cx: &App| {
-            let d = div()
-                .id((id, ix))
-                .test_support()
-                .flex()
-                .items_center()
-                .h(px(24.))
-                .px(px(8.))
-                .rounded(px(999.))
-                .text_size(m.text_sm)
-                .cursor_pointer()
-                .border_1();
-            let d = if on {
-                d.bg(p.blue.hsla().opacity(0.16))
-                    .border_color(p.blue.hsla())
-                    .text_color(p.text.hsla())
-            } else {
-                d.border_color(p.border.hsla())
-                    .text_color(p.text_muted.hsla())
-            };
-            let _ = cx;
-            d.child(label)
+            coqo_ui::widgets::pill((id, ix), label, on, cx).test_support()
         };
         let store = self.store.read(cx);
         let mut row = div()

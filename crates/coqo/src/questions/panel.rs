@@ -4,7 +4,7 @@
 //! workspace's open questions and notes, grouped by file, and the answered
 //! history.
 //!
-//! A card shows the kind (and "BLOCKING" while an agent waits), how long ago
+//! A card shows the kind (and "blocks the agent" while an agent waits), how long ago
 //! it was asked, the question's first line and where it is pinned. Clicking
 //! a card shows it in its file with the popover open ([`OpenQuestion`]). A
 //! confirmation can be answered right on its card (Yes / No).
@@ -19,13 +19,16 @@ use coqo_ui::{
     ActiveTokens as _,
     dock::Dock,
     gpui::{
-        AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-        ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-        Subscription, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+        AnyElement, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+        Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+        WeakEntity, Window, div, prelude::FluentBuilder as _, px,
     },
+    popup::{below, dropdown},
     text::markdown,
+    theme::Metrics,
     widgets::{
-        ButtonKind, Icon, TestSupportExt as _, button_frame, icon, status_dot, tab, tooltip,
+        ButtonKind, ButtonSize, Icon, TestSupportExt as _, button_frame, button_frame_sized, icon,
+        icon_button, menu_item, segment, segmented, status_dot, tooltip,
     },
 };
 
@@ -62,12 +65,21 @@ impl Filter {
     }
 }
 
+/// The filter's choices: id, label, filter.
+const FILTERS: [(&str, &str, Filter); 3] = [
+    ("questions-filter-all", "All", Filter::All),
+    ("questions-filter-agents", "Agents", Filter::Agents),
+    ("questions-filter-yours", "Yours", Filter::Yours),
+];
+
 /// The Questions pane.
 pub struct QuestionsPane {
     workspaces: Option<Entity<Workspaces>>,
     store: Option<Entity<WorkspaceQuestions>>,
     showing: Showing,
     filter: Filter,
+    /// The filter's dropdown is open.
+    filter_open: bool,
     /// Cards the user opened out to the whole text.
     expanded: HashSet<u64>,
     /// Questions the user has looked at; the rest are unread.
@@ -102,6 +114,7 @@ impl QuestionsPane {
             store: None,
             showing: Showing::Open,
             filter: Filter::All,
+            filter_open: false,
             expanded: HashSet::new(),
             seen: HashSet::new(),
             errors: HashMap::new(),
@@ -143,7 +156,7 @@ impl QuestionsPane {
         let blocking = q.waiting && q.status == QuestionStatus::Open;
         let mut kind = kind_label(q).to_owned();
         if blocking {
-            kind.push_str(" · BLOCKING");
+            kind.push_str(" · blocks the agent");
         }
         let body = q.body.trim().to_owned();
         let expanded = self.expanded.contains(&q.id.0);
@@ -197,22 +210,32 @@ impl QuestionsPane {
         };
         let when_text = when.clone();
         let tip = format!("{tip} · {when_text}\n\n{body}");
+        // The question as plain text, up to two lines (#1212: it is what the
+        // user acts on); the whole of it, Markdown and all, opens out below.
+        let question = coqo_protocol::text::plain(&first_line);
+        let (fill, ring) = (
+            p.panel_raised.mix(p.sand, 0.06),
+            p.panel_raised.mix(p.sand, 0.22),
+        );
         let mut card = div()
             .id(("question-card", id as usize))
             .test_support()
-            .px(px(8.))
-            .py(px(5.))
-            .rounded(px(8.))
+            .group(SharedString::from(format!("question-card-{id}")))
             .flex()
+            .flex_none()
             .flex_col()
             .gap(px(2.))
+            .px(px(8.))
+            .py(px(4.))
+            .min_h(m.row_height)
+            .justify_center()
+            .rounded(px(8.))
             .cursor_pointer()
-            .bg(if blocking {
-                p.sand.alpha(0.08)
-            } else {
-                p.surface.hsla()
+            // Board 2: plain rows; the one that blocks an agent is tinted.
+            .when(blocking, |d| {
+                d.bg(fill.hsla()).border_1().border_color(ring.hsla())
             })
-            .when(blocking, |d| d.border_1().border_color(p.sand.alpha(0.3)))
+            .when(!blocking, |d| d.hover(|s| s.bg(p.surface_selected.hsla())))
             .tooltip(move |_, cx| tooltip(tip.clone(), cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.seen.insert(id);
@@ -222,56 +245,62 @@ impl QuestionsPane {
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap(px(8.))
-                    .text_size(m.text_md)
-                    .child(dot)
+                    .text_size(m.text_sm)
+                    .child(
+                        // The dot sits on the first line's middle.
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .h(Metrics::line(m.text_sm))
+                            .child(dot),
+                    )
                     .child(
                         div()
                             .id(("question-card-body", id as usize))
                             .test_support()
                             .flex_1()
                             .min_w_0()
-                            .h(px(19.))
-                            .line_height(px(19.))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(markdown(("question-card-md", id as usize), first_line)),
+                            .text_color(if unread { p.text } else { p.text_muted }.hsla())
+                            .line_clamp(2)
+                            .child(question),
                     )
                     .child(
                         div()
+                            .flex()
                             .flex_none()
+                            .items_center()
+                            .h(Metrics::line(m.text_sm))
                             .font_family(m.font_mono.clone())
-                            .text_size(m.text_xs)
-                            .text_color(p.text_muted.hsla())
+                            .text_size(m.text_label)
+                            .text_color(p.text_subtle.hsla())
                             .child(row_place),
                     )
                     .child(
-                        div()
-                            .id(("question-card-expand", id as usize))
-                            .test_support()
-                            .flex_none()
-                            .cursor_pointer()
-                            .tooltip(move |_, cx| {
-                                tooltip(if expanded { "Show less" } else { "Show all" }, cx)
-                            })
-                            .child(icon(
-                                if expanded {
-                                    Icon::ChevronDown
-                                } else {
-                                    Icon::ChevronRight
-                                },
-                                px(12.),
-                                p.text_subtle.hsla(),
-                            ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                if !this.expanded.remove(&id) {
-                                    this.expanded.insert(id);
-                                }
-                                this.seen.insert(id);
-                                cx.notify();
-                            })),
+                        icon_button(
+                            ("question-card-expand", id as usize),
+                            if expanded {
+                                Icon::ChevronDown
+                            } else {
+                                Icon::ChevronRight
+                            },
+                            true,
+                            cx,
+                        )
+                        .test_support()
+                        .tooltip(move |_, cx| {
+                            tooltip(if expanded { "Show less" } else { "Show all" }, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if !this.expanded.remove(&id) {
+                                this.expanded.insert(id);
+                            }
+                            this.seen.insert(id);
+                            cx.notify();
+                        })),
                     ),
             )
             .when(expanded, |d| {
@@ -280,8 +309,9 @@ impl QuestionsPane {
                         .id(("question-card-full", id as usize))
                         .test_support()
                         .pl(px(16.))
-                        .text_size(m.text_md)
-                        .line_height(px(19.))
+                        .pr(px(4.))
+                        .pb(px(4.))
+                        .text_size(m.text_sm)
                         .child(markdown(
                             ("question-card-full-md", id as usize),
                             body.clone(),
@@ -293,6 +323,7 @@ impl QuestionsPane {
                 QuestionStatus::Dismissed => "Dismissed".to_owned(),
                 _ => format!("**Answered:** {}", answer_text(q).unwrap_or_default()),
             };
+            let folded = coqo_protocol::text::plain(&outcome).replace('\n', " ");
             card = card.child(
                 div()
                     .id(("question-card-outcome", id as usize))
@@ -300,9 +331,17 @@ impl QuestionsPane {
                     .text_size(m.text_sm)
                     .text_color(p.text_muted.hsla())
                     .pl(px(16.))
-                    .overflow_hidden()
-                    .when(!expanded, |d| d.max_h(px(18.)).whitespace_nowrap())
-                    .child(markdown(("question-card-outcome-md", id as usize), outcome)),
+                    .min_w_0()
+                    .map(|d| {
+                        if expanded {
+                            d.child(markdown(("question-card-outcome-md", id as usize), outcome))
+                        } else {
+                            d.overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(folded)
+                        }
+                    }),
             );
         } else if q.kind == QuestionKind::Confirmation {
             let mut row = div().flex().gap(px(6.)).pl(px(16.));
@@ -404,57 +443,75 @@ impl Render for QuestionsPane {
             None => (Vec::new(), Vec::new()),
         };
         let showing = self.showing;
-        let tabs = div()
-            .flex()
-            .gap(px(6.))
+        // Board 2: Open / Answered as a segmented choice; who asked is a
+        // small dropdown beside it, so the header stays one row in the
+        // sidebar's width.
+        let tabs = segmented(p.ground, cx)
             .child(
-                tab(
+                segment(
                     "questions-open",
                     format!("Open {}", open.len()),
                     showing == Showing::Open,
                     cx,
                 )
                 .test_support()
-                .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| this.show(Showing::Open, cx))),
             )
             .child(
-                tab(
+                segment(
                     "questions-answered",
                     format!("Answered {}", closed.len()),
                     showing == Showing::Answered,
                     cx,
                 )
                 .test_support()
-                .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| this.show(Showing::Answered, cx))),
             );
-        let mut filters = div().flex().gap(px(4.)).px(px(4.));
-        for (id, label, f) in [
-            ("questions-filter-all", "All", Filter::All),
-            ("questions-filter-agents", "Agents", Filter::Agents),
-            ("questions-filter-yours", "Yours", Filter::Yours),
-        ] {
-            filters = filters.child(
-                div()
-                    .id(id)
+        let filter_menu = self.filter_open.then(|| {
+            let mut menu = dropdown("questions-filter-menu", cx)
+                .test_support()
+                .w(px(150.));
+            for (id, label, f) in FILTERS {
+                menu = menu.child(
+                    menu_item(id, cx)
+                        .test_support()
+                        .mx_0()
+                        .text_color(if filter == f { p.text } else { p.text_muted }.hsla())
+                        .child(div().w(px(14.)).flex_none().when(filter == f, |d| {
+                            d.child(icon(Icon::Check, px(13.), p.sage.hsla()))
+                        }))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.filter_open = false;
+                            this.filter(f, cx);
+                        })),
+                );
+            }
+            menu.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.filter_open = false;
+                cx.notify();
+            }))
+        });
+        let filter_label = FILTERS
+            .iter()
+            .find(|(_, _, f)| *f == filter)
+            .map_or("All", |(_, label, _)| *label);
+        let filters = div()
+            .relative()
+            .flex_none()
+            .child(
+                button_frame_sized(ButtonKind::Ghost, ButtonSize::Compact, cx)
+                    .id("questions-filter")
                     .test_support()
-                    .px(px(8.))
-                    .py(px(2.))
-                    .rounded(px(999.))
-                    .text_size(m.text_xs)
-                    .cursor_pointer()
-                    .map(|d| {
-                        if filter == f {
-                            d.bg(p.surface.hsla()).text_color(p.text.hsla())
-                        } else {
-                            d.text_color(p.text_subtle.hsla())
-                        }
-                    })
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| this.filter(f, cx))),
-            );
-        }
+                    .child(filter_label)
+                    .child(icon(Icon::ChevronDown, px(12.), p.text_subtle.hsla()))
+                    .tooltip(|_, cx| tooltip("Whose questions: all, the agents' or yours", cx))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.filter_open = !this.filter_open;
+                        cx.notify();
+                    })),
+            )
+            .children(filter_menu.map(|menu| below(div().w(px(150.)).child(menu))));
 
         let mut list = div().flex().flex_col().gap(px(3.));
         let shown = match showing {
@@ -508,7 +565,7 @@ impl Render for QuestionsPane {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(px(6.))
             .pt(px(6.))
             .overflow_y_scroll()
             .child(
@@ -516,30 +573,19 @@ impl Render for QuestionsPane {
                     .id("questions-header")
                     .test_support()
                     .flex()
-                    .items_baseline()
+                    .flex_none()
+                    .items_center()
                     .justify_between()
-                    .px(px(4.))
+                    .gap(px(6.))
                     .tooltip(|_, cx| {
                         tooltip(
-                            "Answers go back to the agent as the result of its question, and are saved in the chat with a link to the code.",
+                            "Questions in this workspace. Answers go back to the agent as the result of its question, and are saved in the chat with a link to the code.",
                             cx,
                         )
                     })
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(14.))
-                            .child("Questions"),
-                    )
-                    .child(
-                        div()
-                            .text_size(m.text_xs)
-                            .text_color(p.text_subtle.hsla())
-                            .child("this workspace"),
-                    ),
+                    .child(tabs)
+                    .child(filters),
             )
-            .child(tabs)
-            .child(filters)
             .child(list)
     }
 }

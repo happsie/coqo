@@ -29,7 +29,8 @@ use coqo_ui::{
     },
     serde_json::Value,
     widgets::{
-        ButtonKind, Icon, TestSupportExt as _, header_row, icon, icon_button, small_button, tooltip,
+        ButtonKind, Icon, TestSupportExt as _, compact_button, header_row, icon, icon_button,
+        tooltip,
     },
 };
 
@@ -171,8 +172,8 @@ fn fit(width: f32, summary: &Summary, state: Option<&str>, right: f32) -> Fit {
         return Fit::Full;
     }
     const GAP: f32 = 16.;
-    // `header_row`'s 12 px each side.
-    const PAD: f32 = 24.;
+    // The row's 16 px each side (board: `7px 16px`).
+    const PAD: f32 = 32.;
     let need = |fit: Fit| {
         let labels = fit <= Fit::NoBar;
         let mut items: Vec<f32> = Vec::new();
@@ -424,6 +425,7 @@ impl ChatTab {
             .id("chat-summary")
             .test_support()
             .relative()
+            .px(px(16.))
             .gap(px(16.))
             .text_size(px(12.))
             .text_color(p.text_muted.hsla())
@@ -608,7 +610,7 @@ impl ChatTab {
         row = row.child(div().flex_1().min_w_0());
         let review = review.map(|action| {
             let focus = self.focus.clone();
-            small_button("chat-review-diff", "Review diff", ButtonKind::Raised, cx)
+            compact_button("chat-review-diff", "Review diff", ButtonKind::Raised, cx)
                 .test_support()
                 .tooltip(|_, cx| tooltip("Open the unstaged changes in a diff", cx))
                 .on_click(move |_, window, cx| {

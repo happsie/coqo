@@ -56,12 +56,12 @@ use coqo_ui::{
         HighlightStyle, Hsla, InteractiveElement as _, IntoElement, MouseButton,
         ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _,
         Styled as _, StyledText, Window, canvas, deferred, div, prelude::FluentBuilder as _,
-        pulsating_between, px, relative, white,
+        pulsating_between, px, relative,
     },
     input::{Mention, MentionSpan, PromptKey},
     widgets::{
-        ButtonKind, Icon, TestSupportExt as _, button_frame, icon, primary, primary_text,
-        section_label, spinner, tooltip,
+        ButtonKind, Icon, TestSupportExt as _, button_frame, icon, menu_item, primary_text,
+        section_label, small_button, spinner, tooltip,
     },
 };
 use futures_util::future::join_all;
@@ -2132,25 +2132,28 @@ fn window_start(selected: usize) -> usize {
     (selected + 1).saturating_sub(VISIBLE)
 }
 
-/// A small on/off switch for a toggle row.
-fn switch(on: bool, cx: &App) -> AnyElement {
-    let p = cx.tokens().palette.clone();
+/// A toggle row's on/off switch: the shared 30 × 18 switch (22 px high, so
+/// it fits the 26 px menu row). The row takes the click.
+fn switch(key: &str, on: bool, cx: &App) -> AnyElement {
+    coqo_ui::widgets::switch(
+        SharedString::from(format!("chat-config-switch-{key}")),
+        on,
+        cx,
+    )
+    .into_any_element()
+}
+
+/// A menu row's detail beside its name, on the same line: muted, ending in
+/// an ellipsis when it has no room, the whole text in the row's tooltip.
+fn menu_detail(detail: String, color: Hsla) -> AnyElement {
     div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .mt(px(2.))
-        .w(px(28.))
-        .h(px(16.))
-        .px(px(2.))
-        .rounded_full()
-        .bg(if on {
-            p.sage.hsla()
-        } else {
-            p.text_subtle.alpha(0.4)
-        })
-        .when(on, |d| d.justify_end())
-        .child(div().w(px(12.)).h(px(12.)).rounded_full().bg(white()))
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_color(color)
+        .child(detail)
         .into_any_element()
 }
 
@@ -2167,17 +2170,10 @@ impl ChatTab {
     + coqo_ui::gpui::StatefulInteractiveElement
     + use<> {
         let p = cx.tokens().palette.clone();
-        div()
-            .id(coqo_ui::gpui::ElementId::Name(id))
+        // The shared 26 px menu row: one line, never squeezed in a
+        // scrolling menu (#1212).
+        menu_item(coqo_ui::gpui::ElementId::Name(id), cx)
             .test_support()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .min_h(px(26.))
-            .px(px(8.))
-            .py(px(3.))
-            .rounded(px(6.))
-            .cursor_pointer()
             .when(selected, |d| d.bg(p.surface_selected.hsla()))
             .on_click(cx.listener(move |this, _, window, cx| this.pick(ix, window, cx)))
     }
@@ -2207,7 +2203,7 @@ impl ChatTab {
             Popover::Mention {
                 matches, selected, ..
             } => {
-                let mut list = div().flex().flex_col().px(px(6.));
+                let mut list = div().flex().flex_col().px(px(2.));
                 let start = window_start(*selected);
                 for (ix, fm) in matches.iter().enumerate().skip(start).take(VISIBLE) {
                     let display = &fm.file.display;
@@ -2268,7 +2264,7 @@ impl ChatTab {
             Popover::Command {
                 matches, selected, ..
             } => {
-                let mut list = div().flex().flex_col().px(px(6.));
+                let mut list = div().flex().flex_col().px(px(2.));
                 let start = window_start(*selected);
                 for (ix, c) in matches.iter().enumerate().skip(start).take(VISIBLE) {
                     list = list.child(
@@ -2338,22 +2334,27 @@ impl ChatTab {
         )
     }
 
-    /// The setup buttons, progress and failure under a provider that isn't
-    /// ready, in the agent dropdown.
-    fn render_setup(&self, provider: &ProviderInfo, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// The setup of a provider that isn't ready, in the agent dropdown: its
+    /// buttons or its progress, on the provider's row, and why it failed,
+    /// under the row (the user must act on it, so it is on screen).
+    fn render_setup(
+        &self,
+        provider: &ProviderInfo,
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, Option<AnyElement>) {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let mut out = Vec::new();
+        let mut inline = Vec::new();
         let setup = self.setup.get(&provider.id);
         if let Some(Setup::Running(label)) = setup {
-            out.push(
+            inline.push(
                 div()
                     .id(format!("chat-provider-setup-running-{}", provider.id))
                     .test_support()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(px(6.))
-                    .pt(px(4.))
                     .text_size(m.text_xs)
                     .text_color(p.text_muted.hsla())
                     .child(spinner(
@@ -2370,51 +2371,46 @@ impl ChatTab {
                 .iter()
                 .flat_map(|s| s.actions.iter())
                 .filter(|a| !matches!(a.run, ProviderActionRun::ChatCommand { .. }));
-            let buttons: Vec<AnyElement> = actions
-                .map(|action| {
-                    let (id, pid, a) = (action.id.clone(), provider.id.clone(), action.clone());
-                    let tip = action.description.clone();
-                    primary(div().px(px(8.)).py(px(2.)).rounded(px(8.)), cx)
-                        .id(format!("chat-provider-action-{}-{id}", provider.id))
-                        .test_support()
-                        .cursor_pointer()
-                        .text_size(m.text_xs)
-                        .when_some(tip, |d, tip| {
-                            d.tooltip(move |_, cx| tooltip(tip.clone(), cx))
-                        })
-                        .child(action.label.clone())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.run_setup(pid.clone(), a.clone(), window, cx);
-                        }))
-                        .into_any_element()
-                })
-                .collect();
-            if !buttons.is_empty() {
-                out.push(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(6.))
-                        .pt(px(4.))
-                        .children(buttons)
-                        .into_any_element(),
+            for action in actions {
+                let (id, pid, a) = (action.id.clone(), provider.id.clone(), action.clone());
+                let tip = action.description.clone();
+                inline.push(
+                    small_button(
+                        format!("chat-provider-action-{}-{id}", provider.id),
+                        action.label.clone(),
+                        ButtonKind::Primary,
+                        cx,
+                    )
+                    .test_support()
+                    .when_some(tip, |d, tip| {
+                        d.tooltip(move |_, cx| tooltip(tip.clone(), cx))
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.run_setup(pid.clone(), a.clone(), window, cx);
+                    }))
+                    .into_any_element(),
                 );
             }
         }
-        if let Some(Setup::Failed(error)) = setup {
-            out.push(
+        let failed = match setup {
+            Some(Setup::Failed(error)) => Some(
                 div()
                     .id(format!("chat-provider-setup-error-{}", provider.id))
                     .test_support()
-                    .pt(px(4.))
+                    .flex_none()
+                    .mx(px(4.))
+                    .pl(px(30.))
+                    .pr(px(8.))
+                    .pb(px(4.))
                     .text_size(m.text_xs)
                     .text_color(p.rose.hsla())
                     .child(error.clone())
                     .into_any_element(),
-            );
-        }
-        out
+            ),
+            _ => None,
+        };
+        (inline, failed)
     }
 
     /// A dropdown above its chip.
@@ -2436,10 +2432,12 @@ impl ChatTab {
             .id("chat-menu-list")
             .flex()
             .flex_col()
-            .px(px(6.))
+            .px(px(2.))
             .max_h(px(360.))
             .overflow_y_scroll()
             .track_scroll(&self.menu_scroll);
+        // One 26 px line: the check, the name, its detail muted beside it
+        // (the whole detail in the tooltip), then any setup controls.
         let row = |id: String,
                    ix: usize,
                    current: bool,
@@ -2449,26 +2447,29 @@ impl ChatTab {
                    extra: Vec<AnyElement>,
                    this: &Self,
                    cx: &mut Context<Self>| {
+            let tip = detail
+                .clone()
+                .map(|d| SharedString::from(format!("{name}\n{d}")));
             this.render_row(id.into(), ix, ix == selected, cx)
-                .items_start()
-                .when(!enabled, |d| d.opacity(0.55).cursor_default())
-                .child(div().pt(px(2.)).w(px(14.)).flex_none().when(current, |d| {
+                .when(!enabled, |d| d.cursor_default())
+                .when_some(tip, |d, tip| {
+                    d.tooltip(move |_, cx| tooltip(tip.clone(), cx))
+                })
+                .child(div().w(px(14.)).flex_none().when(current, |d| {
                     d.child(icon(Icon::Check, px(13.), p.sage.hsla()))
                 }))
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .child(div().text_color(p.text.hsla()).child(name))
-                        .children(detail.map(|d| {
-                            div()
-                                .text_size(m.text_xs)
-                                .text_color(p.text_subtle.hsla())
-                                .child(d)
-                        }))
-                        .children(extra),
+                        .flex_none()
+                        .text_color(p.text.hsla())
+                        .when(!enabled, |d| d.opacity(0.55))
+                        .child(name),
                 )
+                .child(menu_detail(
+                    detail.unwrap_or_default(),
+                    p.text_subtle.hsla(),
+                ))
+                .children(extra)
         };
         match popover_state {
             Popover::Provider { .. } => {
@@ -2484,8 +2485,8 @@ impl ChatTab {
                                 .unwrap_or_else(|| format!("{} isn't set up yet", provider.name)),
                         )
                     };
-                    let setup = if provider.available {
-                        Vec::new()
+                    let (setup, failed) = if provider.available {
+                        (Vec::new(), None)
                     } else {
                         self.render_setup(provider, cx)
                     };
@@ -2500,6 +2501,7 @@ impl ChatTab {
                         self,
                         cx,
                     ));
+                    list = list.children(failed);
                 }
                 card = card.child(list).child(
                     self.render_hint("Applies to this chat until you send the first message", cx),
@@ -2537,7 +2539,7 @@ impl ChatTab {
                                     .text_color(p.text.hsla())
                                     .child(r.title.clone()),
                             )
-                            .child(switch(r.current, cx))
+                            .child(switch(&r.key, r.current, cx))
                             .into_any_element()
                         }
                         MenuItem::Submenu {
@@ -2588,7 +2590,7 @@ impl ChatTab {
                         .id("chat-submenu-list")
                         .flex()
                         .flex_col()
-                        .px(px(6.))
+                        .px(px(2.))
                         .max_h(px(360.))
                         .overflow_y_scroll()
                         .track_scroll(&self.sub_scroll);
@@ -2618,18 +2620,17 @@ impl ChatTab {
                                 format!("chat-walkthrough-option-{}", mode.as_str())
                             }
                         };
+                        let tip = r
+                            .detail
+                            .clone()
+                            .map(|d| SharedString::from(format!("{}\n{d}", r.name)));
                         values = values.child(
-                            div()
-                                .id(coqo_ui::gpui::ElementId::Name(id.into()))
+                            menu_item(coqo_ui::gpui::ElementId::Name(id.into()), cx)
                                 .test_support()
-                                .flex()
-                                .items_start()
-                                .gap(px(8.))
-                                .px(px(8.))
-                                .py(px(4.))
-                                .rounded(px(6.))
-                                .cursor_pointer()
                                 .when(Some(opt) == Some(at), |d| d.bg(p.surface_selected.hsla()))
+                                .when_some(tip, |d, tip| {
+                                    d.tooltip(move |_, cx| tooltip(tip.clone(), cx))
+                                })
                                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                                     if *hovered {
                                         this.hover_option(opt, cx);
@@ -2638,31 +2639,19 @@ impl ChatTab {
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.pick_option(item, opt, window, cx);
                                 }))
+                                .child(div().w(px(14.)).flex_none().when(r.current, |d| {
+                                    d.child(icon(Icon::Check, px(13.), p.sage.hsla()))
+                                }))
                                 .child(
                                     div()
-                                        .pt(px(2.))
-                                        .w(px(14.))
                                         .flex_none()
-                                        .when(r.current, |d| {
-                                            d.child(icon(Icon::Check, px(13.), p.sage.hsla()))
-                                        }),
+                                        .text_color(p.text.hsla())
+                                        .child(r.name.clone()),
                                 )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(
-                                            div().text_color(p.text.hsla()).child(r.name.clone()),
-                                        )
-                                        .children(r.detail.clone().map(|d| {
-                                            div()
-                                                .text_size(m.text_xs)
-                                                .text_color(p.text_subtle.hsla())
-                                                .child(d)
-                                        })),
-                                ),
+                                .child(menu_detail(
+                                    r.detail.clone().unwrap_or_default(),
+                                    p.text_subtle.hsla(),
+                                )),
                         );
                     }
                     sub_el = Some(
@@ -2762,7 +2751,7 @@ impl ChatTab {
             .items_center()
             .gap(px(6.))
             .min_w_0()
-            .h(px(24.))
+            .h(m.control_height_compact)
             .px(px(8.))
             .rounded(px(7.))
             .text_size(m.text_sm)
@@ -2856,7 +2845,7 @@ impl ChatTab {
                     .flex_none()
                     .items_center()
                     .gap(px(6.))
-                    .h(px(26.))
+                    .h(cx.tokens().metrics.control_height_compact)
                     .px(px(4.))
                     .text_color(p.text_subtle.hsla())
                     .child(
