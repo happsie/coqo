@@ -110,13 +110,14 @@ Each entry lists what changes. Everything not listed stays as it is.
 - Alerts: one line per alert, with the summary in a tooltip and the action on the row.
 
 ### Settings ([settings.md](settings.md))
-- **One section per page.** The section list picks a section and the main column shows that section only; the list highlights it. Pages of their own (Themes, Code hosts, Language servers, Mods, Keyboard shortcuts, About) stay pages, below a divider in the list. One scrolling page of every section, in two columns, was tried (#1175, #1186) and rejected by the maintainer as too busy.
-- The section uses the tab's width, with its rows' block capped at 720 px from the left so a title and its control stay together. Titles are whole, never cut. Thin sizes: 28 px rows, 26 px fields (56 px numbers, 160 to 200 px text), a 30 × 18 switch, segmented choices on one line, 28 px list entries.
-- One line per setting: title left, control right, description in the title's tooltip. Reset is an undo icon, shown only when the edited file sets the value. A problem with a row's key stays under the row in rose.
-- A multi-line text setting folds to an **Edit** button that opens the field in place.
-- Scope bar, file path (as a button that opens the file) and file-level problems share the page's one header row. "From your user settings" and "Only in your user settings" stay on their rows.
-- A section's own notice that the user needs (for example that a change applies when `coqod` restarts) stays as a short note in the section's header.
-- The pages of their own follow the rules above: one line per mod, server or shortcut, with detail on hover and a second line only for a problem.
+Settings keep the **v0.5.1 structure**; only their sizes follow the thin scale (#1215). The declutter pass restructured them (#1192, #1199, #1204), which was not intended: the maintainer asked for alignment, not a redesign, so the structure went back and every feature added since stayed.
+
+- **One section per page**, as in v0.5.1: the section list picks a section or a page of its own and the main column shows it. One list in the entries' order, no divider, with the "Workspace overrides are stored in `.coqo/settings.toml`" note at its foot. One scrolling page of every section, in two columns, was tried (#1175, #1186) and rejected by the maintainer as too busy.
+- The scope bar with the file's path at its right, file-level problems as banners across the column, then the section card: title, description and the section's notice (for example that a change applies when `coqod` restarts) on screen.
+- Each setting shows its title with its description under it, and its control at the right (under the title in a narrow column). A multi-line setting's field is always open, under the title. **Reset** is the word, shown when the edited file sets the value.
+- The pages of their own keep their v0.5.1 cards and lines: a mod's description, permission chips and source line; a code host's token source line and every action as a button; a language server's state line and every button; a shortcut's command id under its title with Change and Reset always visible; About's daemon line; a theme's detail line; every page's intro sentence.
+- Kept from after v0.5.1: the new settings, the drag edge of the section list, the scroll back to the top on a new section, keyboard selection of a shortcut row, section notices, the Workspace segment's tooltip, sentence-case group captions.
+- Sizes come from the shared widgets (`switch`, `segmented`/`segment`, `field_frame`, `button_frame`, `menu_item`), so the thin scale's numbers reach Settings without local copies.
 
 ## Keeping the branch current
 

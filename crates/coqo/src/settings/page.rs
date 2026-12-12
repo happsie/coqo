@@ -25,7 +25,7 @@
 //! "Open settings" in the palette and `Ctrl/Cmd+,` open the tab, or bring
 //! it forward; [`OpenSettingsAt`] opens it at a section.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use coqo_protocol::methods::settings::{
@@ -45,7 +45,10 @@ use coqo_ui::{
     input::{PromptInput, PromptInputEvent},
     popup::popup,
     resize::{Axis, edge},
-    widgets::{Icon, TestSupportExt as _, icon, panel, raised, tooltip},
+    widgets::{
+        ButtonKind, Icon, TestSupportExt as _, button_frame, field_frame, field_frame_multiline,
+        icon, menu_item, panel, raised, segment, segmented, switch, tooltip,
+    },
 };
 use serde_json::Value;
 
@@ -179,23 +182,11 @@ const TEXT_MAX_ROWS: usize = 12;
 
 pub(super) const SAVE_PAUSE: std::time::Duration = std::time::Duration::from_millis(700);
 
-/// A single-line text field's width (text, lists, the font family) ...
-const FIELD_WIDTH: f32 = 200.;
-/// ... which it gives up, down to this, before a title would wrap.
-pub(super) const FIELD_MIN: f32 = 160.;
-/// A number field's width.
-const NUMBER_WIDTH: f32 = 56.;
-/// A single-line field's height.
-pub(super) const FIELD_HEIGHT: f32 = 26.;
-/// A row's height, at least.
-const ROW_HEIGHT: f32 = 28.;
-/// The gap between a row's title, its reset icon and its control.
-const ROW_GAP: f32 = 8.;
-/// The reset icon's size.
-const RESET_SIZE: f32 = 22.;
-/// The rows' block spans the main column up to this width, from the left,
-/// so a title and its control at the right stay readable together.
-pub(super) const ROWS_MAX: f32 = 720.;
+/// A single-line field's width (text, numbers, lists, the font family).
+const FIELD_WIDTH: f32 = 260.;
+/// A row's title column gives up width down to this before the control
+/// goes under it.
+const TITLE_MIN: f32 = 220.;
 /// The section's padding in its panel.
 const SECTION_PAD: f32 = 12.;
 
@@ -318,8 +309,6 @@ pub struct SettingsPage {
     families_loading: bool,
     /// The open font family dropdown.
     font_pick: Option<FontPick>,
-    /// The multi-line settings opened for editing, by key.
-    open_text: HashSet<String>,
     /// The section's scroll; back to the top when another is chosen.
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -398,7 +387,6 @@ impl SettingsPage {
             families: None,
             families_loading: false,
             font_pick: None,
-            open_text: HashSet::new(),
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
@@ -704,84 +692,8 @@ pub fn choice_label(value: &str) -> String {
 
 // ---- rendering ----------------------------------------------------------------
 
-/// A switch: a 30 × 18 track, the knob right and sage when on (board 8).
-pub(crate) fn switch(id: SharedString, on: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
-    let p = &cx.tokens().palette;
-    div()
-        .id(id)
-        .relative()
-        .w(px(30.))
-        .h(px(18.))
-        .flex_none()
-        .rounded(px(9.))
-        .cursor_pointer()
-        .bg(if on {
-            p.sage.hsla()
-        } else {
-            p.border_strong.hsla()
-        })
-        .child(
-            div()
-                .absolute()
-                .top(px(2.))
-                .when(on, |k| k.right(px(2.)))
-                .when(!on, |k| k.left(px(2.)))
-                .size(px(14.))
-                .rounded_full()
-                .bg(if on {
-                    p.ground.hsla()
-                } else {
-                    p.text_muted.hsla()
-                }),
-        )
-}
-
-/// A segmented choice's frame: an inset track (board 8's "Mode"), on a
-/// card; [`segmented_on_ground`] off one.
-pub(crate) fn segmented(cx: &App) -> gpui::Div {
-    segmented_track(cx.tokens().palette.ground, cx)
-}
-
-fn segmented_on_ground(cx: &App) -> gpui::Div {
-    segmented_track(cx.tokens().palette.panel, cx)
-}
-
-fn segmented_track(fill: coqo_ui::Rgb, _cx: &App) -> gpui::Div {
-    let p = fill;
-    div()
-        .flex()
-        .flex_wrap()
-        .p(px(2.))
-        .gap(px(2.))
-        .rounded(px(8.))
-        .bg(p.hsla())
-}
-
-pub(crate) fn segment(
-    id: SharedString,
-    label: String,
-    selected: bool,
-    cx: &App,
-) -> gpui::Stateful<gpui::Div> {
-    let t = cx.tokens();
-    let p = &t.palette;
-    let base = div()
-        .px(px(9.))
-        .py(px(2.))
-        .rounded(px(6.))
-        .text_size(t.metrics.text_sm)
-        .whitespace_nowrap()
-        .cursor_pointer();
-    let base = if selected {
-        raised(base, cx).text_color(p.text.hsla())
-    } else {
-        base.border_1()
-            .border_color(gpui::transparent_black())
-            .text_color(p.text_muted.hsla())
-    };
-    base.id(id).child(label)
-}
-
+/// A file problem across the main column, above the section (rose on
+/// `surface`).
 fn problem_banner(
     id: &'static str,
     lines: Vec<String>,
@@ -793,11 +705,12 @@ fn problem_banner(
     div()
         .id(id)
         .test_support()
+        .w_full()
         .flex()
         .flex_col()
-        .gap(px(2.))
-        .px(px(10.))
-        .py(px(5.))
+        .gap(px(4.))
+        .px(px(12.))
+        .py(px(8.))
         .rounded(t.metrics.radius_control)
         .bg(p.surface.mix(p.rose, 0.14).hsla())
         .border_1()
@@ -818,45 +731,36 @@ impl SettingsPage {
         selected: Option<&SharedString>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let item = |entry: &NavEntry, cx: &mut Context<Self>| {
-            let t = cx.tokens();
-            let p = &t.palette;
-            let id = entry.id().clone();
-            let on = selected == Some(&id);
-            let base = div()
-                .px(px(8.))
-                .py(px(3.))
-                .rounded(t.metrics.radius_control)
-                .text_size(t.metrics.text_sm)
-                .cursor_pointer();
-            let base = if on {
-                raised(base, cx)
-                    .text_color(p.text.hsla())
-                    .font_weight(FontWeight::SEMIBOLD)
-            } else {
-                base.border_1()
-                    .border_color(gpui::transparent_black())
-                    .text_color(p.text_muted.hsla())
-            };
-            base.id(SharedString::from(format!("settings-nav-{id}")))
-                .test_support()
-                .child(entry.title().clone())
-                .on_click(cx.listener(move |this, _, _, cx| this.select(id.clone(), cx)))
-                .into_any_element()
-        };
-        let sections: Vec<AnyElement> = entries
-            .iter()
-            .filter(|e| matches!(e, NavEntry::Section { .. }))
-            .map(|e| item(e, cx))
-            .collect();
-        let pages: Vec<AnyElement> = entries
-            .iter()
-            .filter(|e| matches!(e, NavEntry::Page { .. }))
-            .map(|e| item(e, cx))
-            .collect();
-        let has_both = !sections.is_empty() && !pages.is_empty();
         let t = cx.tokens();
         let p = &t.palette;
+        let items: Vec<AnyElement> = entries
+            .iter()
+            .map(|entry| {
+                let id = entry.id().clone();
+                let on = selected == Some(&id);
+                let base = div()
+                    .flex_none()
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(t.metrics.radius_control)
+                    .text_size(t.metrics.text_sm)
+                    .cursor_pointer();
+                let base = if on {
+                    raised(base, cx)
+                        .text_color(p.text.hsla())
+                        .font_weight(FontWeight::SEMIBOLD)
+                } else {
+                    base.border_1()
+                        .border_color(gpui::transparent_black())
+                        .text_color(p.text_muted.hsla())
+                };
+                base.id(SharedString::from(format!("settings-nav-{id}")))
+                    .test_support()
+                    .child(entry.title().clone())
+                    .on_click(cx.listener(move |this, _, _, cx| this.select(id.clone(), cx)))
+                    .into_any_element()
+            })
+            .collect();
         panel(p.panel, cx)
             .w(self.nav_width.get())
             .flex_none()
@@ -874,8 +778,8 @@ impl SettingsPage {
                     .text_color(p.text.hsla())
                     .child("Settings"),
             )
-            // The sections scroll when the window is too short for them.
-            // Pages of their own come below a divider.
+            // One list in the entries' order; it scrolls when the window is
+            // too short for it.
             .child(
                 div()
                     .id("settings-nav-list")
@@ -886,44 +790,46 @@ impl SettingsPage {
                     .min_h_0()
                     .gap(px(2.))
                     .overflow_y_scroll()
-                    .children(sections)
-                    .when(has_both, |d| {
-                        d.child(
-                            div()
-                                .id("settings-nav-divider")
-                                .test_support()
-                                .my(px(6.))
-                                .mx(px(10.))
-                                .h(px(1.))
-                                .flex_none()
-                                .bg(p.border.hsla()),
-                        )
-                    })
-                    .children(pages),
+                    .children(items),
+            )
+            .child(
+                div()
+                    .id("settings-nav-footer")
+                    .test_support()
+                    .flex_none()
+                    .px(px(8.))
+                    .pt(px(8.))
+                    .text_size(t.metrics.text_xs)
+                    .text_color(p.text_subtle.hsla())
+                    .child("Workspace overrides are stored in ")
+                    .child(
+                        div()
+                            .font_family(t.metrics.font_mono.clone())
+                            .child(".coqo/settings.toml"),
+                    ),
             )
             .into_any_element()
     }
 
-    /// The segmented User / Workspace switch.
+    /// The scope bar: the segmented User / Workspace switch, and the edited
+    /// file's path at the right.
     fn render_scope(
         &self,
         workspace: Option<&WorkspaceInfo>,
+        file: Option<&FileSettings>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let user = segment(
-            "settings-scope-user".into(),
-            "User".into(),
-            self.scope == Scope::User,
-            cx,
-        )
-        .on_click(cx.listener(|this, _, _, cx| this.set_scope(Scope::User, cx)))
-        .test_support();
+        let t = cx.tokens();
+        let p = &t.palette;
+        let user = segment("settings-scope-user", "User", self.scope == Scope::User, cx)
+            .on_click(cx.listener(|this, _, _, cx| this.set_scope(Scope::User, cx)))
+            .test_support();
         let ws_label = match workspace {
             Some(w) => format!("Workspace · {}", w.name),
             None => "Workspace".to_owned(),
         };
         let ws = segment(
-            "settings-scope-workspace".into(),
+            "settings-scope-workspace",
             ws_label,
             self.scope == Scope::Workspace,
             cx,
@@ -934,9 +840,26 @@ impl SettingsPage {
         })
         .when(workspace.is_none(), |s| s.opacity(0.5).cursor_default())
         .test_support();
-        segmented_on_ground(cx)
-            .child(user)
-            .child(ws)
+        div()
+            .id("settings-scope")
+            .test_support()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(12.))
+            .child(segmented(p.panel, cx).child(user).child(ws))
+            .child(div().flex_1())
+            .when_some(file, |d, file| {
+                d.child(
+                    div()
+                        .id("settings-file-path")
+                        .test_support()
+                        .text_size(t.metrics.text_xs)
+                        .text_color(p.text_subtle.hsla())
+                        .font_family(t.metrics.font_mono.clone())
+                        .child(file.path.clone()),
+                )
+            })
             .into_any_element()
     }
 
@@ -984,18 +907,11 @@ impl SettingsPage {
         };
         let open = self.font_pick.as_ref().is_some_and(|f| f.key == key);
         let toggle_key = key.to_owned();
-        let button = div()
+        let button = field_frame(cx)
             .id(SharedString::from(format!("setting-{key}")))
             .test_support()
-            .w_full()
-            .h(px(FIELD_HEIGHT))
-            .px(px(8.))
-            .items_center()
-            .rounded(m.radius_control)
-            .bg(p.ground.hsla())
-            .text_size(m.text_sm)
+            .w(px(FIELD_WIDTH))
             .cursor_pointer()
-            .flex()
             .justify_between()
             .gap(px(8.))
             .text_color(if missing {
@@ -1006,12 +922,16 @@ impl SettingsPage {
             .when(missing, |d| {
                 d.tooltip(|_, cx| tooltip("This font is not installed on this computer.", cx))
             })
-            .child(div().truncate().child(label))
-            .child(
-                div()
-                    .text_color(p.text_subtle.hsla())
-                    .child(if open { "▴" } else { "▾" }),
-            )
+            .child(div().min_w_0().truncate().child(label))
+            .child(icon(
+                if open {
+                    Icon::ChevronUp
+                } else {
+                    Icon::ChevronDown
+                },
+                px(12.),
+                p.text_subtle.hsla(),
+            ))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if this.font_pick.as_ref().is_some_and(|f| f.key == toggle_key) {
                     this.font_pick = None;
@@ -1020,15 +940,7 @@ impl SettingsPage {
                 }
                 cx.notify();
             }));
-        // The slot is the row's flex item: it gives up width to a narrow
-        // column's title, as a text field does.
-        let mut slot = div()
-            .relative()
-            .flex_none()
-            .w(px(FIELD_MIN))
-            .flex_grow(1.)
-            .max_w(px(FIELD_WIDTH))
-            .child(button);
+        let mut slot = div().relative().flex_none().child(button);
         if let Some(pick) = self.font_pick.as_ref().filter(|f| f.key == key) {
             let query = pick.query.read(cx).text(cx);
             let rows: Vec<AnyElement> = fonts::choices(&families, &value, &query, pick.show_all)
@@ -1038,27 +950,20 @@ impl SettingsPage {
                     let name = choice.name.clone();
                     let key = key.to_owned();
                     let chosen = choice.name == value;
-                    div()
-                        .id(SharedString::from(format!("font-choice-{ix}")))
+                    menu_item(SharedString::from(format!("font-choice-{ix}")), cx)
                         .test_support()
-                        .px(px(10.))
-                        .py(px(4.))
-                        .rounded(px(8.))
-                        .truncate()
-                        .cursor_pointer()
                         .text_color(if choice.missing {
                             p.rose.hsla()
                         } else {
                             p.text.hsla()
                         })
                         .when(chosen, |d| d.bg(p.surface_selected.hsla()))
-                        .hover(|s| s.bg(p.surface_selected.hsla()))
                         .when(choice.missing, |d| {
                             d.tooltip(|_, cx| {
                                 tooltip("Not installed on this computer; kept as your choice.", cx)
                             })
                         })
-                        .child(choice.name)
+                        .child(div().min_w_0().truncate().child(choice.name))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.font_pick = None;
                             this.write(&key, Some(Value::String(name.clone())), cx);
@@ -1079,14 +984,7 @@ impl SettingsPage {
                     this.font_pick = None;
                     cx.notify();
                 }))
-                .child(
-                    div()
-                        .px(px(8.))
-                        .py(px(3.))
-                        .rounded(px(8.))
-                        .bg(p.ground.hsla())
-                        .child(pick.query.clone()),
-                )
+                .child(field_frame(cx).w_full().child(pick.query.clone()))
                 .child(
                     div()
                         .id("font-show-all")
@@ -1121,7 +1019,14 @@ impl SettingsPage {
                     )
                 });
             slot = slot.child(
-                deferred(div().absolute().right_0().top(px(34.)).child(card)).with_priority(3),
+                deferred(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .top(m.field_height + px(4.))
+                        .child(card),
+                )
+                .with_priority(3),
             );
         }
         slot.into_any_element()
@@ -1135,25 +1040,17 @@ impl SettingsPage {
             .map(|t| t.name.to_string())
             .unwrap_or_else(|| "System".to_owned());
         let t = cx.tokens();
-        raised(
-            div()
-                .flex_none()
-                .px(px(10.))
-                .py(px(2.))
-                .rounded(t.metrics.radius_control)
-                .text_size(t.metrics.text_sm)
-                .cursor_pointer()
-                .flex()
-                .gap(px(8.))
-                .child(name)
-                .child(div().text_color(t.palette.text_subtle.hsla()).child("›")),
-            cx,
-        )
-        .text_color(t.palette.text.hsla())
-        .id(SharedString::from(format!("setting-{}", super::THEME)))
-        .test_support()
-        .on_click(cx.listener(|this, _, _, cx| this.select(crate::themes::page::PAGE, cx)))
-        .into_any_element()
+        button_frame(ButtonKind::Raised, false, cx)
+            .child(name)
+            .child(icon(
+                Icon::ChevronRight,
+                px(12.),
+                t.palette.text_subtle.hsla(),
+            ))
+            .id(SharedString::from(format!("setting-{}", super::THEME)))
+            .test_support()
+            .on_click(cx.listener(|this, _, _, cx| this.select(crate::themes::page::PAGE, cx)))
+            .into_any_element()
     }
 
     /// Open the dropdown for `key`, its search field focused.
@@ -1200,14 +1097,10 @@ impl SettingsPage {
             .or_else(|| self.input_errors.get(&field.key).cloned());
         let key = field.key.clone();
         let wide = field.kind == FieldKind::Text;
-        // A multi-line setting is folded to a button; it opens in place.
-        let open_text = wide
-            && (self.open_text.contains(&field.key) || self.input_errors.contains_key(&field.key));
-        let mut control: Option<AnyElement> = None;
-        let mut control_slot: Option<AnyElement> = Some(match field.kind {
+        let control: AnyElement = match field.kind {
             FieldKind::Boolean => {
                 let on = current.as_bool().unwrap_or(false);
-                switch(format!("setting-{key}").into(), on, cx)
+                switch(SharedString::from(format!("setting-{key}")), on, cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.write(&key, Some(Value::Bool(!on)), cx)
                     }))
@@ -1223,7 +1116,7 @@ impl SettingsPage {
                         let value = v.clone();
                         let key = key.clone();
                         segment(
-                            format!("setting-{}-{v}", field.key).into(),
+                            SharedString::from(format!("setting-{}-{v}", field.key)),
                             choice_label(v),
                             *v == chosen,
                             cx,
@@ -1234,10 +1127,7 @@ impl SettingsPage {
                         .test_support()
                     })
                     .collect();
-                // One line: a three-value choice never wraps.
-                segmented(cx)
-                    .flex_none()
-                    .flex_nowrap()
+                segmented(cx.tokens().palette.ground, cx)
                     .children(options)
                     .into_any_element()
             }
@@ -1246,117 +1136,89 @@ impl SettingsPage {
                 self.render_font_control(&key, &current, window, cx)
             }
             FieldKind::Text => {
-                if open_text {
-                    let input = self.input(field, &current, window, cx);
-                    let t = cx.tokens();
-                    control = Some(
-                        div()
-                            .id(SharedString::from(format!("setting-{key}")))
-                            .test_support()
-                            .w_full()
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(t.metrics.radius_control)
-                            .bg(t.palette.ground.hsla())
-                            .text_size(t.metrics.text_sm)
-                            .child(input)
-                            .into_any_element(),
-                    );
-                }
-                self.render_edit_button(field, &current, own.is_some(), open_text, cx)
-            }
-            _ => {
+                // Always open, full width, under the row's title.
                 let input = self.input(field, &current, window, cx);
-                let t = cx.tokens();
-                // A text field is 160 px and grows to 200 with the room the
-                // row has; a number field is 56.
-                let (least, most) = match field.kind {
-                    FieldKind::Integer | FieldKind::Number => (NUMBER_WIDTH, NUMBER_WIDTH),
-                    _ => (FIELD_MIN, FIELD_WIDTH),
-                };
-                div()
+                field_frame_multiline(cx)
                     .id(SharedString::from(format!("setting-{key}")))
                     .test_support()
-                    .flex_none()
-                    .w(px(least))
-                    .flex_grow(1.)
-                    .max_w(px(most))
-                    .h(px(FIELD_HEIGHT))
-                    .flex()
-                    .items_center()
-                    // The input has no inset of its own: the frame pads it.
-                    .px(px(8.))
-                    .rounded(t.metrics.radius_control)
-                    .bg(t.palette.ground.hsla())
-                    .text_size(t.metrics.text_sm)
-                    .overflow_hidden()
+                    .w_full()
                     .child(input)
                     .into_any_element()
             }
-        });
+            _ => {
+                let input = self.input(field, &current, window, cx);
+                field_frame(cx)
+                    .id(SharedString::from(format!("setting-{key}")))
+                    .test_support()
+                    .w(px(FIELD_WIDTH))
+                    .child(input)
+                    .into_any_element()
+            }
+        };
         let t = cx.tokens();
         let p = &t.palette;
         let inherited = workspace.is_some() && own.is_none();
         let reset = own.is_some().then(|| {
             let key = field.key.clone();
             let tip = if workspace.is_some() {
-                "Reset: remove it from this file and use your user settings"
+                "Remove it from this file and use your user settings"
             } else {
-                "Reset: remove it from this file and use the default"
+                "Remove it from this file and use the default"
             };
             div()
                 .id(SharedString::from(format!("setting-reset-{key}")))
                 .test_support()
                 .flex_none()
-                .size(px(RESET_SIZE))
                 .flex()
                 .items_center()
-                .justify_center()
-                .rounded(px(6.))
+                .min_h(t.metrics.control_height_sm)
+                .text_size(t.metrics.text_xs)
+                .text_color(p.text_subtle.hsla())
                 .cursor_pointer()
-                .hover(|s| s.bg(p.surface_selected.hsla()))
                 .tooltip(move |_, cx| tooltip(tip, cx))
-                .child(icon(Icon::Undo, px(14.), p.text_subtle.hsla()))
+                .child("Reset")
                 .on_click(cx.listener(move |this, _, _, cx| this.write(&key, None, cx)))
         });
         let user_only = workspace.is_some() && field.scope == FieldScope::User;
-        let mut title = div()
-            .id(SharedString::from(format!("setting-title-{}", field.key)))
-            .test_support()
-            // One line, whole: the row takes room from a text field first.
-            .whitespace_nowrap()
-            .text_color(p.text.hsla())
-            .child(field.title.clone());
-        if !field.description.is_empty() {
-            let desc = field.description.clone();
-            title = title.tooltip(move |_, cx| tooltip(desc.clone(), cx));
-        }
+        let mut control = Some(control);
         div()
             .id(SharedString::from(format!("setting-row-{}", field.key)))
             .test_support()
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .px(px(8.))
+            .gap(px(4.))
+            .py(px(8.))
             .child(
-                // Title left, whole, on one line; control right. A text
-                // field takes what the row has left, 160 to 200 px; when
-                // even 160 doesn't fit beside the title, the control goes
-                // under it (never cut).
+                // The title and its description on the left, the control on
+                // the right; a narrow column puts the control under them.
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(ROW_GAP))
-                    .min_h(px(ROW_HEIGHT))
-                    .text_size(t.metrics.text_sm)
+                    .gap(px(12.))
                     .child(
                         div()
-                            .flex_grow(1.)
-                            .flex_shrink_0()
+                            .id(SharedString::from(format!("setting-title-{}", field.key)))
+                            .test_support()
+                            .flex_1()
+                            .min_w(px(TITLE_MIN))
                             .flex()
                             .flex_col()
-                            .child(title)
+                            .gap(px(2.))
+                            .child(div().text_color(p.text.hsla()).child(field.title.clone()))
+                            .when(!field.description.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "setting-desc-{}",
+                                            field.key
+                                        )))
+                                        .test_support()
+                                        .text_size(t.metrics.text_sm)
+                                        .text_color(p.text_muted.hsla())
+                                        .child(field.description.clone()),
+                                )
+                            })
                             .when(inherited && !user_only, |d| {
                                 d.child(
                                     div()
@@ -1374,22 +1236,10 @@ impl SettingsPage {
                                 )
                             }),
                     )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("setting-control-{}", field.key)))
-                            .test_support()
-                            .flex_grow(1.)
-                            .flex()
-                            .justify_end()
-                            .items_center()
-                            .gap(px(ROW_GAP))
-                            .children(reset)
-                            .when(!user_only, |d| d.child(control_slot.take().unwrap())),
-                    ),
+                    .children(reset)
+                    .when(!user_only && !wide, |d| d.child(control.take().unwrap())),
             )
-            .when(!user_only && open_text, |d| {
-                d.child(control.take().unwrap())
-            })
+            .when(!user_only && wide, |d| d.child(control.take().unwrap()))
             .when_some(problem, |d, problem| {
                 d.child(
                     div()
@@ -1398,59 +1248,6 @@ impl SettingsPage {
                         .child(problem),
                 )
             })
-            .into_any_element()
-    }
-
-    /// A multi-line setting, folded: a mark when its value is not the
-    /// default, and the button that opens its field in place.
-    fn render_edit_button(
-        &mut self,
-        field: &FieldInfo,
-        current: &Value,
-        set_here: bool,
-        open: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = cx.tokens();
-        let p = &t.palette;
-        let edited = set_here || *current != field.default;
-        let key = field.key.clone();
-        let button = raised(
-            div()
-                .px(px(10.))
-                .py(px(2.))
-                .rounded(t.metrics.radius_control)
-                .text_size(t.metrics.text_sm)
-                .cursor_pointer()
-                .child(if open { "Done" } else { "Edit" }),
-            cx,
-        )
-        .text_color(p.text.hsla())
-        .id(SharedString::from(format!("setting-edit-{key}")))
-        .test_support()
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if !this.open_text.remove(&key) {
-                this.open_text.insert(key.clone());
-            }
-            cx.notify();
-        }));
-        div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .when(edited, |d| {
-                d.child(
-                    div()
-                        .id(SharedString::from(format!("setting-edited-{}", field.key)))
-                        .test_support()
-                        .text_size(t.metrics.text_xs)
-                        .text_color(p.sage.hsla())
-                        .tooltip(|_, cx| tooltip("Not the default text", cx))
-                        .child("Edited"),
-                )
-            })
-            .child(button)
             .into_any_element()
     }
 
@@ -1479,14 +1276,13 @@ impl SettingsPage {
         } else {
             None
         };
-        // The description is the title's tooltip; the notice (a change that
-        // applies once the daemon restarts, say) stays on screen.
-        let tooltip_text = section
+        let description = section
             .description
             .as_deref()
             .map(str::trim)
             .filter(|d| !d.is_empty())
             .map(str::to_owned);
+        // A change that applies once the daemon restarts, say.
         let notice = section
             .notice
             .as_deref()
@@ -1495,19 +1291,6 @@ impl SettingsPage {
             .map(str::to_owned);
         let t = cx.tokens();
         let p = &t.palette;
-        let mut title = div()
-            .id(SharedString::from(format!(
-                "settings-section-title-{}",
-                section.id
-            )))
-            .test_support()
-            .text_size(t.metrics.text_md)
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(p.text.hsla())
-            .child(section.title.clone());
-        if let Some(text) = tooltip_text {
-            title = title.tooltip(move |_, cx| tooltip(text.clone(), cx));
-        }
         div()
             .id(SharedString::from(format!(
                 "settings-section-{}",
@@ -1515,22 +1298,39 @@ impl SettingsPage {
             )))
             .test_support()
             .w_full()
-            .max_w(px(ROWS_MAX))
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(px(4.))
             .child(
                 div()
-                    .flex()
-                    .flex_wrap()
-                    .items_baseline()
-                    .gap_x(px(10.))
-                    .px(px(8.))
                     .pb(px(6.))
-                    .mb(px(4.))
-                    .border_b_1()
-                    .border_color(p.border.hsla())
-                    .child(title)
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "settings-section-title-{}",
+                                section.id
+                            )))
+                            .test_support()
+                            .text_size(cx.tokens().metrics.text_title)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text.hsla())
+                            .child(section.title.clone()),
+                    )
+                    .when_some(description, |d, desc| {
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "settings-section-desc-{}",
+                                    section.id
+                                )))
+                                .test_support()
+                                .text_color(p.text_muted.hsla())
+                                .child(desc),
+                        )
+                    })
                     .when_some(notice, |d, notice| {
                         d.child(
                             div()
@@ -1539,8 +1339,6 @@ impl SettingsPage {
                                     section.id
                                 )))
                                 .test_support()
-                                // On a line of its own when narrow, it wraps.
-                                .max_w_full()
                                 .text_size(t.metrics.text_xs)
                                 .text_color(p.text_subtle.hsla())
                                 .child(notice),
@@ -1551,9 +1349,7 @@ impl SettingsPage {
                 d.child(
                     div()
                         .id("settings-notifications-note")
-                        .px(px(8.))
-                        .py(px(4.))
-                        .text_size(t.metrics.text_sm)
+                        .pb(px(6.))
                         .text_color(p.sand.hsla())
                         .child(note),
                 )
@@ -1583,13 +1379,13 @@ impl Render for SettingsPage {
             .and_then(|id| entries.iter().find(|e| e.id() == id).cloned());
         let is_section = matches!(page, Some(NavEntry::Section { .. })) || page.is_none();
 
-        // The header row: the scope bar, the file's problems and its path.
-        let mut header: Vec<AnyElement> = Vec::new();
+        // From the top: the scope bar, the problem banners, the section.
+        let mut main: Vec<AnyElement> = Vec::new();
         if is_section {
-            header.push(self.render_scope(workspace.as_ref(), cx));
+            main.push(self.render_scope(workspace.as_ref(), file.as_ref(), cx));
         }
         if let Some(error) = settings.error() {
-            header.push(problem_banner(
+            main.push(problem_banner(
                 "settings-error",
                 vec![format!("Couldn't save: {error}")],
                 None,
@@ -1609,7 +1405,7 @@ impl Render for SettingsPage {
                 .collect();
             if !lines.is_empty() {
                 let broken = file.problems.iter().any(|p| p.key.is_none());
-                header.push(problem_banner(
+                main.push(problem_banner(
                     "settings-problems",
                     lines,
                     broken.then_some("Coqo keeps using the values from before the error."),
@@ -1617,30 +1413,6 @@ impl Render for SettingsPage {
                 ));
             }
         }
-        if is_section && let Some(file) = &file {
-            let t = cx.tokens();
-            header.push(
-                div()
-                    .id("settings-file-path")
-                    .test_support()
-                    .text_size(t.metrics.text_xs)
-                    .text_color(t.palette.text_subtle.hsla())
-                    .font_family(t.metrics.font_mono.clone())
-                    .child(file.path.clone())
-                    .into_any_element(),
-            );
-        }
-        let header = (!header.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(10.))
-                .children(header)
-                .into_any_element()
-        });
-
-        let mut main: Vec<AnyElement> = Vec::new();
         match (page, &snapshot) {
             (Some(NavEntry::Section { id, .. }), Some(snapshot)) => {
                 let target = match self.scope {
@@ -1719,27 +1491,18 @@ impl Render for SettingsPage {
                     )
                     .child(
                         div()
+                            .id("settings-main")
+                            .test_support()
+                            .track_scroll(&self.scroll)
                             .relative()
                             .flex_1()
                             .min_w(px(0.))
                             .h_full()
+                            .overflow_y_scroll()
                             .flex()
                             .flex_col()
                             .gap(cx.tokens().metrics.gap)
-                            .children(header)
-                            .child(
-                                div()
-                                    .id("settings-main")
-                                    .test_support()
-                                    .track_scroll(&self.scroll)
-                                    .flex_1()
-                                    .min_h_0()
-                                    .overflow_y_scroll()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(cx.tokens().metrics.gap)
-                                    .children(main),
-                            ),
+                            .children(main),
                     ),
             )
     }

@@ -25,11 +25,11 @@ use coqo_ui::{
         prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
-    widgets::{TestSupportExt as _, field_frame, kbd, panel, section_label, tooltip},
+    widgets::{TestSupportExt as _, field_frame, kbd, panel, section_label},
 };
 
 use super::page::{CustomPage, KEYBOARD_PAGE, OpenSettingsAt, register_page};
-use super::widgets::{button, page_warn, small_button, warn};
+use super::widgets::{button, chip_size, page_warn, warn};
 use crate::commands::{
     self, Command,
     keyfile::{self},
@@ -105,8 +105,8 @@ pub struct KeybindingsEditor {
     focus: gpui::FocusHandle,
     /// Takes every keystroke while recording.
     intercept: Option<Subscription>,
-    /// One focus handle per command's row: Tab (or a click) selects a row, and
-    /// a selected row shows its Change and Reset like a hovered one does.
+    /// One focus handle per command's row: Tab (or a click) selects a row;
+    /// Enter changes a selected row's keys, Backspace or Delete resets them.
     row_focus: std::collections::HashMap<SharedString, gpui::FocusHandle>,
     _subscriptions: Vec<Subscription>,
 }
@@ -367,28 +367,33 @@ impl Render for KeybindingsEditor {
             .test_support()
             .size_full()
             .px(px(16.))
-            .py(px(12.))
-            .gap(px(8.))
+            .py(px(14.))
+            .gap(px(10.))
+            .text_size(t.metrics.text_md)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .min_h(t.metrics.control_height)
-                    .gap(px(8.))
+                    .gap(px(12.))
                     .child(
                         div()
-                            .id("kb-title")
-                            .test_support()
                             .flex_1()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .tooltip(|_, cx| {
-                                tooltip(
-                                    "Every command and the keys that run it. Changes are saved to your keybindings file.",
-                                    cx,
-                                )
-                            })
-                            .child("Keyboard shortcuts"),
+                            .child(
+                                div()
+                                    .id("kb-title")
+                                    .test_support()
+                                    .text_size(cx.tokens().metrics.text_title)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Keyboard shortcuts"),
+                            )
+                            .child(
+                                div()
+                                    .id("kb-intro")
+                                    .test_support()
+                                    .mt(px(4.))
+                                    .text_color(p.text_muted.hsla())
+                                    .child("Every command and the keys that run it. Changes are saved to your keybindings file."),
+                            ),
                     )
                     .when(overridden && !self.confirm_reset_all, |d| {
                         d.child(button("kb-reset-all", "Reset all", false, cx).on_click(
@@ -451,7 +456,7 @@ impl Render for KeybindingsEditor {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap(px(1.))
+                    .gap(px(2.))
                     .children(rows)
                     .when(empty, |d| {
                         d.child(
@@ -466,7 +471,7 @@ impl Render for KeybindingsEditor {
                     .child(
                         div()
                             .pt(px(8.))
-                            .text_size(t.metrics.text_xs)
+                            .text_size(t.metrics.text_sm)
                             .font_family(t.metrics.font_mono.clone())
                             .text_color(p.text_subtle.hsla())
                             .child(path),
@@ -495,9 +500,8 @@ impl KeybindingsEditor {
                 .w(px(64.))
                 .flex()
                 .justify_center()
-                .py(px(1.))
                 .rounded(px(6.))
-                .text_size(t.metrics.text_label)
+                .map(|d| chip_size(d, cx))
                 .font_weight(FontWeight::SEMIBOLD)
                 .when(mine, |d| {
                     d.bg(p.surface.mix(p.sage, 0.25).hsla())
@@ -536,7 +540,6 @@ impl KeybindingsEditor {
 
         let row_focus = self.row_focus.get(&id);
         let selected = row_focus.is_some_and(|f| f.contains_focused(window, cx));
-        let group = SharedString::from(format!("kb-group-{id}"));
         let actions = div()
             .flex()
             .flex_none()
@@ -547,24 +550,18 @@ impl KeybindingsEditor {
         let actions = match recording {
             Some(r) if r.conflicts.is_empty() => actions
                 .child(
-                    small_button(format!("kb-save-{id}"), "Save", true, cx)
+                    button(format!("kb-save-{id}"), "Save", true, cx)
                         .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                 )
                 .child(
-                    small_button(format!("kb-cancel-{id}"), "Cancel", false, cx)
+                    button(format!("kb-cancel-{id}"), "Cancel", false, cx)
                         .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
                 ),
             Some(_) => actions,
             None => {
                 let change_id = id.clone();
                 let reset_id = id.clone();
-                // Change and Reset show while the pointer is on the row or the
-                // row is selected from the keyboard; the primary action while
-                // recording (Save) is never hover-only.
-                let group = group.clone();
                 actions
-                    .opacity(if selected { 1. } else { 0. })
-                    .group_hover(group, |s| s.opacity(1.))
                     .when(own, |d| {
                         d.child(
                             div()
@@ -580,7 +577,7 @@ impl KeybindingsEditor {
                         )
                     })
                     .child(
-                        small_button(format!("kb-change-{id}"), "Change", false, cx).on_click(
+                        button(format!("kb-change-{id}"), "Change", false, cx).on_click(
                             cx.listener(move |this, _, window, cx| {
                                 this.record(change_id.clone(), window, cx)
                             }),
@@ -607,21 +604,19 @@ impl KeybindingsEditor {
                     titles.join(", ")
                 )))
                 .child(
-                    small_button(format!("kb-replace-{id}"), "Replace", true, cx)
+                    button(format!("kb-replace-{id}"), "Replace", true, cx)
                         .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
                 )
                 .child(
-                    small_button(format!("kb-cancel-{id}"), "Cancel", false, cx)
+                    button(format!("kb-cancel-{id}"), "Cancel", false, cx)
                         .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
                 )
         });
 
-        let title_tip = id.to_string();
         let key_id = id.clone();
         div()
             .id(SharedString::from(format!("kb-row-{id}")))
             .test_support()
-            .group(group)
             .when_some(row_focus.cloned(), |d, f| d.track_focus(&f))
             .on_key_down(
                 cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
@@ -647,11 +642,10 @@ impl KeybindingsEditor {
             )
             .flex()
             .flex_col()
-            .gap(px(4.))
-            .px(t.metrics.row_pad_x)
-            .py(px(1.))
-            .rounded(px(7.))
-            .text_size(t.metrics.text_sm)
+            .gap(px(6.))
+            .px(px(12.))
+            .py(px(6.))
+            .rounded(px(10.))
             .when(selected && recording.is_none(), |d| d.bg(p.surface.hsla()))
             .when(recording.is_some(), |d| {
                 d.bg(p.panel_raised.hsla())
@@ -662,16 +656,22 @@ impl KeybindingsEditor {
                 div()
                     .flex()
                     .items_center()
-                    .min_h(t.metrics.row_height)
-                    .gap(px(8.))
+                    .gap(px(12.))
                     .child(
                         div()
                             .id(SharedString::from(format!("kb-title-{id}")))
                             .flex_1()
                             .min_w(px(0.))
-                            .truncate()
-                            .tooltip(move |_, cx| tooltip(title_tip.clone(), cx))
-                            .child(command.title.clone()),
+                            .child(div().child(command.title.clone()))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("kb-id-{id}")))
+                                    .test_support()
+                                    .text_size(t.metrics.text_xs)
+                                    .font_family(t.metrics.font_mono.clone())
+                                    .text_color(p.text_subtle.hsla())
+                                    .child(id.clone()),
+                            ),
                     )
                     .child(div().flex_1().min_w(px(0.)).child(shown))
                     .child(tag(if own { "YOURS" } else { "DEFAULT" }, own))
