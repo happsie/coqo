@@ -17,18 +17,18 @@
 //! saved under the window's local key (`"default"`); the first workspace
 //! opened that has no layout of its own adopts it.
 //!
-//! **Pull requests** (#1231, ADR 0063) is a place of its own on the
-//! worktree strip, not a workspace: the PR inbox and the PR views live in a
-//! second dock ([`Shell::place_dock`]) whose layout is the user's
-//! ([`PULL_REQUESTS_KEY`]). While the window shows it
+//! **Pull requests** (#1231, ADR 0063) is a place of the window, not a
+//! workspace: it takes over the strip as Home does, and the PR inbox and
+//! the PR views live in a second dock ([`Shell::place_dock`]) whose layout
+//! is the user's ([`PULL_REQUESTS_KEY`]). While the window shows it
 //! ([`Workspaces::shows_pull_requests`]) that dock fills the row and the
 //! sidebar is not drawn; the workspace stays current, its dock kept as it
 //! was. A tab the user shows in the workspace's dock (a chat, a file, a
 //! walkthrough) shows the workspace again, so nothing of a worktree opens
 //! inside the place; one shown in the background (an agent's reveal) waits
 //! there. An inbox or PR tab never opens in a workspace's dock: ones an old
-//! layout holds move into the place. The place's layout says where it
-//! stood, and a window that starts puts it back so.
+//! layout holds move into the place. The place's layout says whether it
+//! was shown, and a window that starts shows it again if so.
 
 use std::{
     collections::HashMap,
@@ -47,7 +47,7 @@ use coqo_ui::{
     collapse::Collapse,
     dock::{
         AnyTab, Dock, DockEvent, PaneTree, TabState,
-        store::{LAYOUT_VERSION, LayoutStore, PlaceState, SidebarLayout, WorkbenchLayout},
+        store::{LAYOUT_VERSION, LayoutStore, SidebarLayout, WorkbenchLayout},
     },
     gpui::{
         AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, Context, Div, DragMoveEvent,
@@ -85,7 +85,7 @@ use crate::{
     questions::{self, QuestionsEvent, navigate},
     welcome,
     workspace::{
-        KnownWorkspaces, OpenFolder, PullRequests, SwitchToWorkspace, Workspaces, WorkspacesEvent,
+        KnownWorkspaces, OpenFolder, SwitchToWorkspace, Workspaces, WorkspacesEvent,
         prompt_open_folder_in,
     },
     worktrees::{self, WorktreeSwitcher},
@@ -244,8 +244,7 @@ struct DraggedSidebarEdge;
 #[derive(Clone, Copy, Debug)]
 struct DraggedChatsEdge;
 
-/// The Pull requests place's dock, while the place is on the window's
-/// strip (ADR 0063).
+/// The Pull requests place's dock, while the window shows it (ADR 0063).
 struct Place {
     dock: Entity<Dock>,
     _events: Subscription,
@@ -279,10 +278,8 @@ pub struct Shell {
     /// The workspace's dock: where chats, files and every tab but the
     /// inbox and the PR views open.
     dock: Entity<Dock>,
-    /// The Pull requests place, while it is on the strip.
+    /// The Pull requests place, while the window shows it.
     place: Option<Place>,
-    /// Whether the window showed the place at the last sync.
-    place_was_shown: bool,
     /// Code navigation: history, picker and notices (#451).
     navigator: Entity<crate::codenav::Navigator>,
     store: Rc<dyn LayoutStore>,
@@ -496,7 +493,6 @@ impl Shell {
             context: ContextPublisher::new(window),
             dock,
             place: None,
-            place_was_shown: false,
             store,
             workspaces,
             rail,
@@ -775,18 +771,15 @@ impl Shell {
 
     // ---- the Pull requests place (#1231) ------------------------------------
 
-    /// The Pull requests place's dock, while the place is on the strip.
+    /// The Pull requests place's dock, while the window shows it.
     pub fn place_dock(&self) -> Option<&Entity<Dock>> {
         self.place.as_ref().map(|p| &p.dock)
     }
 
     /// The dock the window draws: the place's while it shows Pull
     /// requests, else the workspace's.
-    pub fn shown_dock(&self, cx: &App) -> &Entity<Dock> {
-        match self.place_dock() {
-            Some(dock) if self.shows_pull_requests(cx) => dock,
-            _ => &self.dock,
-        }
+    pub fn shown_dock(&self, _cx: &App) -> &Entity<Dock> {
+        self.place_dock().unwrap_or(&self.dock)
     }
 
     /// Whether the window shows the Pull requests place.
@@ -794,48 +787,45 @@ impl Shell {
         self.workspaces.read(cx).shows_pull_requests()
     }
 
-    /// Follow [`Workspaces::pull_requests`]: make the place's dock when it
-    /// comes onto the strip (from its saved layout), save and drop it when
-    /// it leaves, and move the focus into the dock that is drawn when the
-    /// one that had it is no longer drawn. Where the place stands is saved
-    /// with its layout, for the next start.
+    /// Follow [`Workspaces::shows_pull_requests`]: make the place's dock
+    /// from its saved layout when the window shows it, save and drop it
+    /// when the window leaves it, and move the focus into the dock that is
+    /// drawn when the one that had it is no longer drawn. Whether it is
+    /// shown is saved with its layout, for the next start.
     fn sync_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let place = self.workspaces.read(cx).pull_requests();
-        let closing = place == PullRequests::Closed;
-        // Where the focus is before the dock that had it may go.
-        let from = match (self.place_was_shown, self.place_dock()) {
-            (true, Some(place)) => place.clone(),
-            _ => self.dock.clone(),
-        };
+        let shown = self.shows_pull_requests(cx);
+        if shown == self.place.is_some() {
+            return;
+        }
+        let from = self.shown_dock(cx).clone();
         let had_focus = from.read(cx).focus_handle(cx).contains_focused(window, cx);
-        if closing && self.place.is_some() {
-            self.save_place(cx);
-            self.place = None;
-        } else if !closing && self.place.is_none() {
+        if shown {
             self.place = Some(self.load_place(window, cx));
-            self.save_place(cx);
         }
-        let shown = place == PullRequests::Shown;
-        if shown != self.place_was_shown {
-            self.place_was_shown = shown;
-            self.save_place(cx);
-            // A tab opened in the dock now drawn took the focus already.
-            if had_focus || window.focused(cx).is_none() {
-                let focus = self.shown_dock(cx).read(cx).focus_handle(cx);
-                window.focus(&focus, cx);
-            }
-            ContextPublisher::schedule(self, cx);
-            cx.notify();
+        self.save_place(cx);
+        if !shown {
+            self.place = None;
         }
+        // A tab opened in the dock now drawn took the focus already.
+        if had_focus || window.focused(cx).is_none() {
+            let focus = self.shown_dock(cx).read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+        ContextPublisher::schedule(self, cx);
+        cx.notify();
+    }
+
+    /// The place's saved layout, if there is one this build reads.
+    fn saved_place(&self) -> Option<WorkbenchLayout> {
+        self.store.load(PULL_REQUESTS_KEY).unwrap_or_else(|err| {
+            eprintln!("coqo: couldn't load the Pull requests layout: {err}");
+            None
+        })
     }
 
     /// The place's dock, from its saved layout.
     fn load_place(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Place {
-        let saved = self.store.load(PULL_REQUESTS_KEY).unwrap_or_else(|err| {
-            eprintln!("coqo: couldn't load the Pull requests layout: {err}");
-            None
-        });
-        let dock = new_place_dock(saved.as_ref(), window, cx);
+        let dock = new_place_dock(self.saved_place().as_ref(), window, cx);
         let events = cx.subscribe(&dock, |this, _, _: &DockEvent, cx| this.schedule_save(cx));
         Place {
             dock,
@@ -843,58 +833,42 @@ impl Shell {
         }
     }
 
-    /// The place's layout, as it would be saved, while it is on the strip.
+    /// The place's layout, as it would be saved, while the window shows
+    /// it.
     pub fn place_layout(&self, cx: &App) -> Option<WorkbenchLayout> {
         let dock = self.place_dock()?;
-        Some(WorkbenchLayout {
-            version: LAYOUT_VERSION,
-            // The place has no sidebar; the format has the field.
-            sidebar: SidebarLayout {
-                width: cx.tokens().metrics.sidebar_width.as_f32(),
-                pane: None,
-                collapsed: None,
-                chats_height: None,
-            },
-            dock: dock.read(cx).snapshot(cx),
-            // Where it stands, restored as a workspace is (ADR 0063).
-            place: match self.workspaces.read(cx).pull_requests() {
-                PullRequests::Closed => None,
-                PullRequests::Open => Some(PlaceState::Open),
-                PullRequests::Shown => Some(PlaceState::Shown),
-            },
-        })
+        Some(place_layout_of(dock, self.shows_pull_requests(cx), cx))
     }
 
-    /// Put the Pull requests place back as it stood at the last quit: on
-    /// the strip, and shown if it was. Not when another window has it.
+    /// Show the Pull requests place again if the window showed it at the
+    /// last quit. Not when another window shows it.
     fn restore_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if Workspaces::window_with_pull_requests(cx).is_some() {
+        if Workspaces::window_with_pull_requests(cx).is_some()
+            || !self.saved_place().is_some_and(|l| l.place_shown)
+        {
             return;
         }
-        let saved = self.store.load(PULL_REQUESTS_KEY).ok().flatten();
-        let place = match saved.and_then(|l| l.place) {
-            Some(PlaceState::Open) => PullRequests::Open,
-            Some(PlaceState::Shown) => PullRequests::Shown,
-            None => return,
-        };
         self.workspaces
-            .update(cx, |w, cx| w.set_pull_requests(place, cx));
+            .update(cx, |w, cx| w.set_pull_requests(true, cx));
         self.sync_place(window, cx);
     }
 
-    /// Save the place's layout, if it is on the strip.
+    /// Save the place's layout, while the window shows it.
     fn save_place(&self, cx: &App) {
-        if let Some(layout) = self.place_layout(cx)
-            && let Err(err) = self.store.save(PULL_REQUESTS_KEY, &layout)
-        {
+        if let Some(layout) = self.place_layout(cx) {
+            self.store_place(&layout);
+        }
+    }
+
+    fn store_place(&self, layout: &WorkbenchLayout) {
+        if let Err(err) = self.store.save(PULL_REQUESTS_KEY, layout) {
             eprintln!("coqo: couldn't save the Pull requests layout: {err}");
         }
     }
 
-    /// Show the Pull requests place (putting it on the strip), then run
-    /// `then` with its dock. The window that has it on its strip already
-    /// shows it instead, and is focused: the place is in one window at a
-    /// time, as a workspace is (ADR 0063).
+    /// Show the Pull requests place, then run `then` with its dock. The
+    /// window that shows it already is focused instead, and runs `then`:
+    /// the place is in one window at a time, as a workspace is (ADR 0063).
     pub fn with_place(
         &mut self,
         window: &mut Window,
@@ -913,16 +887,17 @@ impl Shell {
             return;
         }
         self.workspaces
-            .update(cx, |w, cx| w.set_pull_requests(PullRequests::Shown, cx));
+            .update(cx, |w, cx| w.set_pull_requests(true, cx));
         self.sync_place(window, cx);
         if let Some(dock) = self.place_dock().cloned() {
             then(&dock, window, cx);
         }
     }
 
-    /// Move tabs taken from a workspace's old layout into the place: the
-    /// window that has it on its strip, else this one (putting it on the
-    /// strip, not shown). One already open there is kept, not doubled.
+    /// Move tabs taken from a workspace's old layout into the place: into
+    /// the window that shows it, else into its saved layout (through a dock
+    /// made for that and dropped, which doesn't show it). One already open
+    /// there is kept, not doubled.
     fn adopt_place_tabs(
         &mut self,
         moved: Vec<TabState>,
@@ -942,13 +917,10 @@ impl Shell {
                 .ok();
             return;
         }
-        if self.workspaces.read(cx).pull_requests() == PullRequests::Closed {
-            self.workspaces
-                .update(cx, |w, cx| w.set_pull_requests(PullRequests::Open, cx));
-        }
-        self.sync_place(window, cx);
-        let Some(dock) = self.place_dock().cloned() else {
-            return;
+        let saved = self.saved_place();
+        let (dock, live) = match self.place_dock() {
+            Some(dock) => (dock.clone(), true),
+            None => (new_place_dock(saved.as_ref(), window, cx), false),
         };
         let active = dock.read(cx).active_tab();
         dock.update(cx, |dock, cx| {
@@ -960,7 +932,11 @@ impl Shell {
                 dock.activate_tab(active, window, cx);
             }
         });
-        self.save_place(cx);
+        if live {
+            self.save_place(cx);
+        } else {
+            self.store_place(&place_layout_of(&dock, false, cx));
+        }
     }
 
     /// The window's workspace.
@@ -968,7 +944,7 @@ impl Shell {
         &self.workspaces
     }
 
-    /// Show the workspace again, leaving Pull requests on the strip.
+    /// Show the workspace again, if the window shows Pull requests.
     pub fn show_workspace(&mut self, cx: &mut Context<Self>) {
         self.workspaces.update(cx, |w, cx| w.show_workspace(cx));
     }
@@ -1093,7 +1069,7 @@ impl Shell {
                 chats_height: self.chats_height.map(|h| h.as_f32()),
             },
             dock: self.dock.read(cx).snapshot(cx),
-            place: None,
+            place_shown: false,
         }
     }
 
@@ -1990,6 +1966,22 @@ fn new_place_dock(
         dock.set_corner_items(corner_items);
         dock
     })
+}
+
+/// `dock` as the place's saved layout, `shown` or not (ADR 0063).
+fn place_layout_of(dock: &Entity<Dock>, shown: bool, cx: &App) -> WorkbenchLayout {
+    WorkbenchLayout {
+        version: LAYOUT_VERSION,
+        // The place has no sidebar; the format has the field.
+        sidebar: SidebarLayout {
+            width: cx.tokens().metrics.sidebar_width.as_f32(),
+            pane: None,
+            collapsed: None,
+            chats_height: None,
+        },
+        dock: dock.read(cx).snapshot(cx),
+        place_shown: shown,
+    }
 }
 
 /// What the place shows with no tab open: the way back to the inbox.

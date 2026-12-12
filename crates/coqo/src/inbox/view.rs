@@ -389,7 +389,7 @@ impl TabItem for InboxTab {
 
     fn title(&self, _: &App) -> SharedString {
         // It is the first tab of the Pull requests place (#1231), whose
-        // strip item says "Pull requests".
+        // strip says "Pull requests".
         "Inbox".into()
     }
 

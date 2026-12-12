@@ -153,7 +153,7 @@ const REOPEN_GUARD: Duration = Duration::from_millis(250);
 const RAIL_GAP: Pixels = px(8.);
 const RAIL_PAD: Pixels = px(4.);
 
-/// The rail's icon buttons (sidebar, pull requests, agents, bell, settings):
+/// The rail's icon buttons (sidebar, agents, bell, settings):
 /// smaller than a project's tile (`Metrics::rail_button`).
 const RAIL_ICON: Pixels = px(30.);
 
@@ -565,16 +565,25 @@ impl Rail {
     }
 
     /// Switch to `project`'s most recently opened worktree, unless the
-    /// window shows one of its worktrees already.
+    /// window shows one of its worktrees already. While the window shows
+    /// Pull requests it shows none (#1231): this leaves Pull requests, also
+    /// for the project the window had, as leaving Home does.
     fn switch_to_project(&mut self, project: &RailProject, cx: &mut Context<Self>) {
-        let current = self.workspaces.read(cx).current().map(|w| w.id.clone());
+        let current = self.shown_workspace(cx);
         if current.as_ref().is_some_and(|id| project.contains(id)) {
             self.close_menu(cx);
-            // From Pull requests, back to the worktree the window has.
-            self.workspaces.update(cx, |w, cx| w.show_workspace(cx));
             return;
         }
         self.switch_to(project.latest().id.clone(), cx);
+    }
+
+    /// The workspace the window shows: none while it shows Pull requests,
+    /// so no project's button (nor Home) is lit then (#1231).
+    fn shown_workspace(&self, cx: &App) -> Option<WorkspaceId> {
+        let w = self.workspaces.read(cx);
+        w.current()
+            .filter(|_| !w.shows_pull_requests())
+            .map(|w| w.id.clone())
     }
 
     fn switch_to(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
@@ -761,7 +770,7 @@ impl Rail {
 impl Render for Rail {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list = self.list(cx);
-        let current = self.workspaces.read(cx).current().map(|w| w.id.clone());
+        let current = self.shown_workspace(cx);
         let activity = AgentActivity::global(cx);
         // A drag that ended off the rail leaves nothing behind.
         if !cx.has_active_drag() {
@@ -800,7 +809,7 @@ impl Render for Rail {
         }
         self.reveal_lit(lit_at, list.len(), window, cx);
         let open_folder = self.workspaces.downgrade();
-        let home = self.render_home(current.as_ref(), cx);
+        let top = self.render_top(current.as_ref(), cx);
         let list_view = self.list_view(buttons, &attention, cx);
         let t = cx.tokens();
         let (p, m) = (&t.palette, &t.metrics);
@@ -822,10 +831,10 @@ impl Render for Rail {
             .on_drop(
                 cx.listener(|this, dragged: &DraggedProject, _, cx| this.drop_project(dragged, cx)),
             )
-            // Three parts: Home above, fixed; the project list, which takes
-            // the rest of the height and scrolls; the core buttons below,
-            // always whole.
-            .children(home)
+            // Three parts: Home and Pull requests above, fixed; the project
+            // list, which takes the rest of the height and scrolls; the core
+            // buttons below, always whole.
+            .child(top)
             .child(list_view)
             // Pinned under the list, never scrolled out of reach: opening a
             // folder is always one click.
@@ -842,7 +851,6 @@ impl Render for Rail {
             )
             .child(div().flex_1().min_h_0())
             .child(self.render_sidebar_button(window, cx))
-            .child(self.render_inbox(window, cx))
             .child(self.render_agents(window, cx))
             .child(self.render_bell(cx))
             .child(
@@ -1042,23 +1050,34 @@ impl Rail {
                 Badge::of(activity).map(|badge| render_badge(HOME_IX, badge, false, &p, light)),
             )
             .children(Dot::of(activity).map(|dot| render_dot(HOME_IX, dot, &p)));
+        Some(slot.into_any_element())
+    }
+
+    /// The rail's fixed top (#1231): Home, Pull requests under it as its
+    /// pair, and the hairline over the project list. Neither is a project:
+    /// no key, no drag, no project menu.
+    fn render_top(&self, current: Option<&WorkspaceId>, cx: &mut Context<Self>) -> AnyElement {
+        let home = self.render_home(current, cx);
+        let inbox = self.render_inbox(cx);
         let hairline = div()
             .id("rail-home-separator")
             .test_support()
             .w(px(20.))
             .h(px(1.))
             .flex_none()
-            .bg(p.border.hsla());
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(RAIL_GAP)
-                .child(slot)
-                .child(hairline)
-                .into_any_element(),
-        )
+            .bg(cx.tokens().palette.border.hsla());
+        div()
+            .id("rail-top")
+            .test_support()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .items_center()
+            .gap(RAIL_GAP)
+            .children(home)
+            .child(inbox)
+            .child(hairline)
+            .into_any_element()
     }
 
     /// The agents overview button (board 6): lit in sage while the overview
@@ -1121,22 +1140,24 @@ impl Rail {
             .into_any_element()
     }
 
-    /// The pull-request button (board 5, Strip-PR): lit in sage while the
-    /// window shows the Pull requests place, with the number of pull
-    /// requests that ask for the user's review in a `sand` badge. A click
-    /// shows the place (#1231).
-    fn render_inbox(&self, _: &Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The pull-request button (board 5, Strip-PR), under Home and shaped
+    /// as it: lit while the window shows the Pull requests place (as Home
+    /// while it shows Home), with the number of pull requests that ask for
+    /// the user's review in a `sand` badge. A click shows the place
+    /// (#1231).
+    fn render_inbox(&self, cx: &mut Context<Self>) -> AnyElement {
         let lit = self.workspaces.read(cx).shows_pull_requests();
         let waiting = Inbox::global(cx).map_or(0, |i| i.read(cx).review_requested());
         let t = cx.tokens();
-        let p = t.palette.clone();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
         let light = t.appearance == Appearance::Light;
         let name: SharedString = match waiting {
             0 => "Pull requests".into(),
             1 => "Pull requests · 1 review requested".into(),
             n => format!("Pull requests · {n} reviews requested").into(),
         };
-        let button = rail_button("rail-inbox", cx)
+        let button = rail_tile("rail-inbox", cx)
+            .size(m.icon_button)
             .cursor_pointer()
             .hover(|s| s.bg(p.surface.hsla()))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(RailEvent::ShowInbox)))
@@ -1152,11 +1173,11 @@ impl Rail {
         let button = if lit {
             workspace_surface(button, true, &p, light).child(icon(
                 Icon::GitPullRequest,
-                px(18.),
+                px(16.),
                 p.text.hsla(),
             ))
         } else {
-            button.child(icon(Icon::GitPullRequest, px(18.), p.text_muted.hsla()))
+            button.child(icon(Icon::GitPullRequest, px(16.), p.text_muted.hsla()))
         };
         // Dark text on the light accent in the dark appearance, and the other
         // way round, as the workspace badges.
@@ -1188,7 +1209,7 @@ impl Rail {
         });
         div()
             .relative()
-            .size(RAIL_ICON)
+            .size(m.icon_button)
             .flex_none()
             .child(button.test_support())
             .children(badge)

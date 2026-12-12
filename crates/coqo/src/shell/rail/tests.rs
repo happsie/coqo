@@ -751,12 +751,22 @@ fn the_home_button_is_first_apart_and_shows_home() {
             (30., 30.)
         );
         assert!(home.bottom() < first.top(), "Home is above the projects");
+        // Pull requests under Home, its pair (#1231): the same size, 8 px
+        // under it, then the hairline over the projects.
+        let inbox = window.find("rail-inbox").bounds();
+        assert_eq!(inbox.size, home.size);
+        assert_eq!(inbox.left(), home.left());
+        assert_eq!((inbox.top() - home.bottom()).as_f32(), 8.);
         let line = window.find("rail-home-separator").bounds();
-        assert!(home.bottom() < line.top() && line.bottom() < first.top());
+        assert!(inbox.bottom() < line.top() && line.bottom() < first.top());
         assert_eq!(line.size.width.as_f32(), 20.);
         // 8 px round the hairline.
-        assert_eq!((line.top() - home.bottom()).as_f32(), 8.);
+        assert_eq!((line.top() - inbox.bottom()).as_f32(), 8.);
         assert_eq!((first.top() - line.bottom()).as_f32(), 8.);
+        // The core buttons below the list don't hold it any more.
+        let sidebar = window.find("rail-sidebar").bounds();
+        let agents = window.find("rail-agents").bounds();
+        assert_eq!((agents.top() - sidebar.bottom()).as_f32(), 8.);
     });
     // Ctrl/Cmd+1 still goes to the first project.
     ui.press(0, &format!("{MOD}-1"));
@@ -895,15 +905,22 @@ fn a_short_window_scrolls_the_projects_and_keeps_the_core_buttons() {
         within(ui.bounds(0, ("workspace", 19usize)), list)
     });
 
+    // Home and Pull requests are whole above the list, the hairline
+    // between (#1231).
+    let top = ["rail-home", "rail-inbox", "rail-home-separator"];
+    let list = ui.bounds(0, "rail-projects");
+    let mut below = px(0.);
+    for id in top {
+        let b = ui.bounds(0, id);
+        assert!(b.top() >= below, "{id} overlaps the one above: {b:?}");
+        assert!(b.bottom() <= list.top(), "{id} runs into the list: {b:?}");
+        below = b.bottom();
+    }
+    let inbox = ui.bounds(0, "rail-inbox");
+
     // Every core button is whole, inside the window, in order and clear of
     // the list and of the + under it.
-    let core = [
-        "rail-sidebar",
-        "rail-inbox",
-        "rail-agents",
-        "alerts",
-        "settings",
-    ];
+    let core = ["rail-sidebar", "rail-agents", "alerts", "settings"];
     let window = ui.frame(0, |window, _| window.viewport_size());
     let list = ui.bounds(0, "rail-projects");
     let add = ui.bounds(0, "add-workspace");
@@ -961,6 +978,8 @@ fn a_short_window_scrolls_the_projects_and_keeps_the_core_buttons() {
     assert!(!ui.shows(0, ("rail-more-error", 0usize)));
     let list = ui.bounds(0, "rail-projects");
     assert!(!within(ui.bounds(0, ("workspace", 19usize)), list));
+    // Scrolled, Pull requests stays where it was, whole and clickable.
+    assert_eq!(ui.bounds(0, "rail-inbox"), inbox);
 
     // Dragging a button onto another reorders, scrolled or not.
     let names = ui.rail_names(0);

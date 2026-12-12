@@ -590,7 +590,7 @@ fn layout_with_sidebar(width: f32) -> WorkbenchLayout {
             chats_height: None,
         },
         dock: PaneTree::new().root().clone(),
-        place: None,
+        place_shown: false,
     }
 }
 

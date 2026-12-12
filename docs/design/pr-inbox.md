@@ -6,32 +6,39 @@ This doc covers the list of open pull requests that involve the user, across eve
 
 ## The Pull requests place
 
-![Pull requests shown: the rail's button lit, the strip's item lit after the worktrees, no sidebar, one dock with Inbox and two PR views, the window's controls at the end of its strip](screenshots/pull-requests-shown-dark.png)
+![Pull requests shown: Home and the lit pull-request button at the top of the rail, no project lit, the strip saying only "Pull requests" with its count, no sidebar, one dock with Inbox and two PR views, the window's controls at the end of its strip](screenshots/pull-requests-shown-dark.png)
 
-The inbox and every PR view live in **Pull requests**, a place of the window on the [worktree strip](workbench.md#worktree-strip), not in a workspace's dock (#1231, [ADR 0063](../adr/0063-pull-requests-place.md); board *Worktree strip*, `Strip-PR`, its strip styled as `Strip-B2`). Pull requests are account-wide, so they no longer mix with one worktree's files and chats, nor go when the window switches worktree.
+The inbox and every PR view live in **Pull requests**, a place of the window, not in a workspace's dock (#1231, [ADR 0063](../adr/0063-pull-requests-place.md); board *Worktree strip*, `Strip-PR`). It takes over the window the way Home does. Pull requests are account-wide, so they no longer mix with one worktree's files and chats, nor go when the window switches worktree.
 
-- **On the strip:** after the worktrees (or Home, a folder, "No workspace open") and a thin divider, one `strip_pill`: the pull-request icon, **Pull requests**, the count of review requests in a `sand` badge (as the rail's button; none at zero), and a close cross (`strip_close_button`, tooltip "Close Pull requests"), the only strip item with one. Its tooltip is the rail button's ("Pull requests · 3 reviews requested"). It never scrolls with the worktree pills or shrinks: the pills give way first. While the window shows it, it is lit like a shown worktree (the rail's sage, `text` in semibold, the icon in `sage`) and no worktree pill is; otherwise it is a plain label with its icon, count and cross. A click shows it.
-- **Shown:** the sidebar is not drawn and one dock fills the row: **Inbox** and a tab per opened PR view, in one tab strip (a PR view opens as a tab beside the inbox's, in front), its top-right strip ending with the window's controls (search, slot items, bolt, `coqod`, split) as every top-right group does. Splits, tab groups, drag, closing and the palette work as in any dock. With no tab it says "No pull request open" and offers **Show the inbox**. The project's rail tile stays lit (the window still has that worktree).
-- **Its layout is the user's**, not a workspace's: tabs, splits and each PR view's saved state, in `layouts/pull-requests.json` in the UI's data dir, saved with the workspace's layout. Switching worktree and back, or closing and reopening it, keeps its tabs.
-- **Restored as a workspace is:** on the strip at quit, it is on the strip after a restart; shown at quit, it is shown again, with the keyboard in it, and the worktree the window reopens behind it doesn't take the window. Closed at quit, it stays closed, and its tabs come back on the first click. Where it stood is saved with its layout.
-- **Leaving it:** a click on a worktree pill, the window's project tile on the rail, the rail's sidebar button or a sidebar pane shows the worktree again, and the place stays on the strip. The cross closes it: its tabs are kept as saved and the window shows its worktree. Anything of a worktree the user opens (a chat, a file, a walkthrough, a terminal, the agents overview, Settings) opens in the worktree's dock and shows it: nothing of a worktree opens inside the place.
-- **Nothing takes the window out of it but the user:** what opens without the user (an agent's reveal of a file) opens in the worktree's dock, where it waits; the window stays on the pull request being read and the keyboard stays in the place.
-- **From a pull request:** **Open worktree**, **Open project**, a clone, and what a walkthrough or review starts (a session in the PR's worktree) switch the window to that worktree as before; Pull requests stays on the strip, so going back is one click.
+- **The strip:** while the window shows Pull requests, the [worktree strip](workbench.md#worktree-strip) says only that, as Home's row says "Home": the pull-request glyph, **Pull requests** in semibold `text`, and the count of review requests in a `sand` badge (as the rail's button; none at zero). There is no project name, no worktree pills, no chevron or plus. While a worktree is shown, the strip has no Pull requests item.
+- **The rail:** the pull-request button, under Home, is lit, and no project's tile is (nor Home's), as when Home is shown.
+- **Shown:** the sidebar is not drawn and one dock fills the row: **Inbox** and a tab per opened PR view, in one tab strip (a PR view opens as a tab beside the inbox's, in front). Its top-right strip ends with the window's controls (search, slot items, bolt, `coqod`, split), as every top-right group does. Splits, tab groups, drag, closing and the palette work as in any dock. With no tab it says "No pull request open" and offers **Show the inbox**.
+- **Its layout is the user's**, not a workspace's: tabs, splits and each PR view's saved state, in `layouts/pull-requests.json` in the UI's data dir. It is saved with the workspace's layout and when the window leaves the place. Switching worktree and back keeps its tabs.
+- **After a restart:** if the window showed Pull requests at quit, it shows it again, with its tabs and the keyboard in it, and the worktree the window reopens behind it doesn't take the window. Otherwise the window starts on its worktree, and the place's tabs come back on the first click.
+- **Going back to a project**, as leaving Home does:
+  - Any project's tile on the rail (also the project the window had), `Ctrl/Cmd+1..9`, the Home button and the palette's switch commands show that project's most recently opened worktree, or Home.
+  - The rail's sidebar button and a sidebar pane go back to the window's worktree, with the sidebar open.
+  - Anything of a worktree the user opens (a chat, a file, a walkthrough, a terminal, the agents overview, Settings) opens in the worktree's dock and shows it. Nothing of a worktree opens inside the place.
+- **Nothing takes the window out of it but the user:** what opens without the user (an agent's reveal of a file) opens in the worktree's dock, where it waits. The window stays on the pull request being read, and the keyboard stays in the place.
+- **From a pull request:** **Open worktree**, **Open project**, a clone, and what a walkthrough or review starts (a session in the PR's worktree) switch the window to that worktree as before. The rail's button goes back.
 - **Status bar:** while it is shown, the items about the workspace (branch, problems, the language and navigation chips) are left out, as in a window with no workspace; the others stay.
-- **Windows:** the place is in one window at a time, as a workspace is: opening it from another window focuses the window that has it on its strip.
-- **Old layouts:** inbox and PR tabs saved in a workspace's layout before #1231 move into the place when that layout loads (one already open there is kept, not doubled), and the place comes onto the strip.
+- **Windows:** one window at a time shows the place, as a workspace is shown: opening it from another window focuses the window that shows it.
+- **Old layouts:** inbox and PR tabs saved in a workspace's layout before #1231 move into the place's layout when that layout loads. One already there is kept, not doubled.
 
-![The strip while a worktree is shown: Pull requests after the divider, unlit, with its count and cross](screenshots/pull-requests-on-strip-dark.png)
+![A worktree shown: the project's strip has no Pull requests item, the rail's button is unlit under Home](screenshots/pull-requests-worktree-dark.png)
 
-![Pull requests in a 900 x 600 window: the pills give way, the item stays whole](screenshots/pull-requests-small-dark.png)
+![Pull requests in a 900 x 600 window](screenshots/pull-requests-small-dark.png)
 
-**Differences from board Strip-PR.** Its strip is drawn in the older boxed style; the strip here is Strip-B2's (pills, the shown one in the rail's sage). The Inbox tab keeps the pull-request icon (the board's list icon is not bundled). The board's status bar text "Pull requests · 2 accounts" is not added: the inbox's header already shows the accounts.
+**Differences from board Strip-PR.**
+- The board draws Pull requests as an item on a project's strip, in the older boxed style. Since the maintainer's take-over decision the strip says only "Pull requests" while it is shown, as Home's does.
+- The Inbox tab keeps the pull-request icon: the board's list icon is not bundled.
+- The board's status bar text "Pull requests · 2 accounts" is not added: the inbox's header already shows the accounts.
 
-In the light appearance: [shown](screenshots/pull-requests-shown-light.png), [on the strip](screenshots/pull-requests-on-strip-light.png), [900 x 600](screenshots/pull-requests-small-light.png).
+In the light appearance: [shown](screenshots/pull-requests-shown-light.png), [a worktree shown](screenshots/pull-requests-worktree-light.png), [900 x 600](screenshots/pull-requests-small-light.png).
 
 ## Opening it
 
-- **Rail button:** a 30 px button with Lucide's `git-pull-request` icon, above the agents overview button. A click shows the Pull requests place with the inbox in front. It is lit (the current workspace's raised surface) while the window shows the place.
+- **Rail button:** in the rail's fixed top, directly under Home and above the hairline over the projects, with Home's size and shape (a 30 px tile, Lucide's `git-pull-request` glyph at 16 px), so the two read as a pair. Like Home it is not a project: no `Ctrl/Cmd+1..9`, no drag, no menu. A click shows the Pull requests place with the inbox in front. It is lit (the current workspace's raised surface) while the window shows the place.
 - **Badge:** the number of pull requests in *Review requested*, in a `sand` badge at the top right, the same as the workspace buttons' waiting badge. "99+" above 99. There is no badge at zero. The tooltip reads "Pull requests · 3 reviews requested".
 - **Command:** "Show pull requests" (`inbox.show`) in the palette. It has no default key.
 - The inbox is a tab of kind `inbox`, keyed `inbox`, titled **Inbox**, in the Pull requests place, so there is at most one. Showing it again brings that tab forward. It is restored with the place's layout.

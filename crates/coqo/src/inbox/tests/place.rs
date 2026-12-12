@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Pull requests place (#1231, ADR 0063): the inbox and the PR views
-//! open in a dock of their own on the worktree strip, never in a
-//! workspace's dock; the place keeps its tabs over a worktree switch, a UI
-//! restart and an old layout that held them, comes back after a restart as
-//! it stood, and only the user takes the window out of it.
+//! The Pull requests place (#1231, ADR 0063): it takes over the window's
+//! strip as Home does, and the inbox and the PR views open in a dock of
+//! its own, never in a workspace's dock; the place keeps its tabs over a
+//! worktree switch, a UI restart and an old layout that held them, is
+//! shown again after a restart if it was shown, and only the user takes
+//! the window out of it.
 
 use coqo_protocol::methods::editor::RevealEvent;
 use coqo_ui::dock::{
     Dock, NodeId, PaneNode, PaneTree, TabGroup, TabId, TabState,
-    store::{LAYOUT_VERSION, LayoutStore as _, PlaceState, SidebarLayout, WorkbenchLayout},
+    store::{LAYOUT_VERSION, LayoutStore as _, SidebarLayout, WorkbenchLayout},
 };
 use coqo_ui::gpui::Focusable as _;
 use coqo_ui::serde_json::json;
@@ -22,7 +23,6 @@ use crate::{
         editor as file_editor,
     },
     layout::PULL_REQUESTS_KEY,
-    workspace::PullRequests,
 };
 
 impl Ui {
@@ -40,16 +40,31 @@ impl Ui {
         }
     }
 
-    fn place(&mut self) -> PullRequests {
-        let shell = self.shell.clone();
-        self.cx
-            .read(|cx| shell.read(cx).workspaces().read(cx).pull_requests())
-    }
-
     /// Whether the keyboard is in the Pull requests place's dock.
     fn place_has_focus(&mut self) -> bool {
         let dock = self.place_dock().expect("the place");
         self.frame(|window, cx| dock.read(cx).focus_handle(cx).contains_focused(window, cx))
+    }
+
+    /// The strip says "Pull requests" and nothing of the project, the
+    /// sidebar is not drawn, and the place's dock is.
+    fn assert_place_shown(&mut self) {
+        assert!(self.shows_pull_requests());
+        assert!(self.shows(name("pull-requests-header")));
+        assert!(!self.shows(name("folder-header")));
+        assert!(!self.shows(name("workspace-name")));
+        assert!(!self.shows("sidebar"));
+        assert!(self.place_dock().is_some());
+    }
+
+    /// The window shows its workspace: its strip, its sidebar, and no
+    /// Pull requests anywhere on the strip.
+    fn assert_workspace_shown(&mut self) {
+        assert!(!self.shows_pull_requests());
+        assert!(!self.shows(name("pull-requests-header")));
+        assert!(self.shows(name("folder-header")));
+        assert!(self.shows("sidebar"));
+        assert!(self.place_dock().is_none());
     }
 
     /// No inbox or PR tab in the workspace's dock.
@@ -61,6 +76,11 @@ impl Ui {
                 .any(|k| k == crate::inbox::KIND || k == crate::pr_view::KIND),
             "the workspace's dock holds {kinds:?}"
         );
+    }
+
+    fn pr_id(&mut self) -> Option<ChangeRef> {
+        let view = self.pr_view()?;
+        Some(self.cx.read(|cx| view.read(cx).id().clone()))
     }
 }
 
@@ -129,62 +149,64 @@ fn layout_of(tabs: &[(&str, coqo_ui::serde_json::Value)]) -> WorkbenchLayout {
             active: 0,
             clusters: Vec::new(),
         }),
-        place: None,
+        place_shown: false,
     }
 }
 
 #[test]
-fn the_rail_button_shows_the_place_and_no_workspace_tab_opens() {
+fn the_rail_button_takes_over_the_strip_and_no_workspace_tab_opens() {
     let rows = board();
     let fixture = Fixture::new(snapshot(
         vec![account("github.com", AccountState::Ok)],
         &rows,
     ));
     let mut ui = open_ui(&fixture);
-    assert_eq!(ui.place(), PullRequests::Closed);
-    assert!(!ui.shows(name("pull-requests-item")));
-    assert!(ui.shows("sidebar"));
+    let workspace = ui.workspace().unwrap();
+    ui.assert_workspace_shown();
     assert!(ui.shows("status-problems"));
 
     ui.show_inbox();
-    assert!(ui.shows_pull_requests());
     assert_eq!(ui.place_kinds(), vec![crate::inbox::KIND.to_owned()]);
     ui.assert_workspace_clean();
-    // The strip has the item, the sidebar is not drawn and the place's
-    // dock ends with the window's controls.
-    assert!(ui.shows(name("pull-requests-item")));
-    assert!(ui.shows(name("pull-requests-close")));
-    assert!(!ui.shows("sidebar"));
+    // The strip says Pull requests only, as Home's says Home; the place's
+    // dock ends with the window's controls; the status bar's workspace
+    // items go quiet.
+    ui.assert_place_shown();
     assert!(ui.shows("command-search"));
     assert!(ui.shows("inbox"));
-    // The status bar's workspace items go quiet.
     assert!(!ui.shows("status-problems"));
 
-    // A row opens its PR view as a tab beside the inbox's, in the place:
-    // one tab group, the board's.
+    // A row opens its PR view as a tab beside the inbox's, in front, in
+    // the place: one tab group, the board's.
     let id = id_of(&rows, 482);
     ui.wait_for("the row", |ui| ui.shows(row_id(&id)));
     ui.click(row_id(&id));
     ui.wait_for("the PR view", |ui| ui.pr_view().is_some());
     ui.assert_workspace_clean();
     let place = ui.place_dock().unwrap();
-    assert_eq!(ui.cx.read(|cx| place.read(cx).tree().groups().len()), 1);
+    let (groups, front) = ui.cx.read(|cx| {
+        let d = place.read(cx);
+        let front = d.active_tab().and_then(|t| d.tab(t)).map(|t| t.kind(cx));
+        (d.tree().groups().len(), front)
+    });
+    assert_eq!(groups, 1);
+    assert_eq!(front.as_deref(), Some(crate::pr_view::KIND));
 
-    // The project's worktree on the strip (here a folder's header, a click
-    // on the rail's project) or the cross go back to the workspace.
-    ui.click(name("pull-requests-close"));
-    assert_eq!(ui.place(), PullRequests::Closed);
-    assert!(!ui.shows(name("pull-requests-item")));
-    assert!(ui.shows("sidebar"));
+    // The window's own project on the rail goes back to its worktree, as
+    // leaving Home does.
+    ui.click(("workspace", 0usize));
+    ui.wait_for("the workspace", |ui| !ui.shows_pull_requests());
+    ui.assert_workspace_shown();
+    assert_eq!(ui.workspace().map(|w| w.id), Some(workspace.id));
     assert!(ui.shows("status-problems"));
-    assert!(ui.place_dock().is_none());
 
-    // Reopened, its tabs are back as they were.
+    // Shown again, its tabs are back as they were.
     ui.click(name("rail-inbox"));
-    ui.wait_for("the place", |ui| ui.shows("inbox"));
+    ui.wait_for("the place", |ui| ui.shows_pull_requests());
     let mut kinds = ui.place_kinds();
     kinds.sort();
     assert_eq!(kinds, vec!["inbox", "pull-request"]);
+    assert_eq!(ui.pr_id(), Some(id));
 }
 
 #[test]
@@ -199,15 +221,13 @@ fn an_alert_and_the_palette_show_the_place_too() {
     let shell = ui.shell.clone();
     ui.frame(|window, cx| shell.update(cx, |s, cx| s.open_alert(alert_for(&id), window, cx)));
     ui.wait_for("the PR view", |ui| ui.pr_view().is_some());
-    assert!(ui.shows_pull_requests());
+    ui.assert_place_shown();
     ui.assert_workspace_clean();
 
-    // Back to the workspace (the rail's project), then the palette's
-    // "Show pull requests".
+    // Back to the workspace, then the palette's "Show pull requests".
     ui.cx
         .update(|cx| shell.update(cx, |s, cx| s.show_workspace(cx)));
-    assert!(!ui.shows_pull_requests());
-    assert!(ui.shows(name("pull-requests-item")));
+    ui.assert_workspace_shown();
     ui.frame(|window, cx| {
         let dock = shell.read(cx).dock().clone();
         let focus = dock.read(cx).focus_handle(cx);
@@ -216,9 +236,9 @@ fn an_alert_and_the_palette_show_the_place_too() {
     });
     ui.wait_for("the place", |ui| ui.shows_pull_requests());
     ui.assert_workspace_clean();
-    // The inbox is in front; the PR view stays open in a tab beside it.
+    // The inbox is in front; the PR view is in a tab beside it.
     ui.wait_for("the inbox", |ui| ui.shows("inbox"));
-    assert!(ui.pr_view().is_some());
+    assert_eq!(ui.pr_id(), Some(id));
 }
 
 #[test]
@@ -229,23 +249,21 @@ fn a_tab_shown_in_the_workspace_leaves_the_place() {
     ));
     let mut ui = open_ui(&fixture);
     ui.show_inbox();
-    assert!(ui.shows_pull_requests());
+    ui.assert_place_shown();
     // The agents overview (a workspace tab, as a chat or a file) shows the
-    // workspace again; Pull requests stays on the strip.
+    // workspace again.
     let shell = ui.shell.clone();
     ui.frame(|window, cx| shell.update(cx, |s, cx| s.show_agents(window, cx)));
     ui.wait_for("the workspace", |ui| !ui.shows_pull_requests());
-    assert_eq!(ui.place(), PullRequests::Open);
+    ui.assert_workspace_shown();
     assert!(
         ui.workspace_kinds()
             .contains(&crate::agents::KIND.to_owned())
     );
-    assert!(ui.shows(name("pull-requests-item")));
-    assert!(ui.shows("sidebar"));
-    // The strip's item shows the place again.
-    ui.click(name("pull-requests-item"));
-    assert!(ui.shows_pull_requests());
-    assert!(ui.shows("inbox"));
+    // The rail's button shows the place again.
+    ui.click(name("rail-inbox"));
+    ui.wait_for("the place", |ui| ui.shows("inbox"));
+    ui.assert_place_shown();
 }
 
 #[test]
@@ -263,9 +281,8 @@ fn switching_worktree_and_back_keeps_the_place_and_its_tabs() {
     let id = id_of(&rows, 1290);
     ui.frame(|window, cx| shell.update(cx, |s, cx| s.open_change_request(id.clone(), window, cx)));
     ui.wait_for("the PR view", |ui| ui.pr_view().is_some());
-    let view = ui.pr_view().unwrap();
 
-    // Another workspace: the window shows it, Pull requests stays.
+    // Another workspace (as a row's Open project does): the window shows it.
     let workspaces = ui.cx.read(|cx| shell.read(cx).workspaces().clone());
     let to = other.id.clone();
     ui.cx
@@ -273,30 +290,33 @@ fn switching_worktree_and_back_keeps_the_place_and_its_tabs() {
     ui.wait_for("the other workspace", |ui| {
         ui.workspace().is_some_and(|w| w.id == other.id)
     });
-    assert!(!ui.shows_pull_requests());
-    assert!(ui.shows(name("pull-requests-item")));
+    ui.assert_workspace_shown();
     ui.assert_workspace_clean();
 
-    // Back to Pull requests: the same PR view, not a new one.
-    ui.click(name("pull-requests-item"));
-    assert!(ui.shows_pull_requests());
-    assert_eq!(ui.pr_view(), Some(view.clone()));
+    // Back to Pull requests: the same PR, not a new one beside it.
+    ui.click(name("rail-inbox"));
+    ui.wait_for("the place", |ui| ui.shows_pull_requests());
+    assert_eq!(ui.pr_id(), Some(id.clone()));
+    let mut kinds = ui.place_kinds();
+    kinds.sort();
+    assert_eq!(kinds, vec!["inbox", "pull-request"]);
 
-    // And back to the first workspace (the rail's switch, as the strip's).
+    // And back to the first workspace.
     let to = first.id.clone();
     ui.cx
         .update(|cx| workspaces.update(cx, |w, cx| w.switch_to(to, cx)));
     ui.wait_for("the first workspace", |ui| {
         ui.workspace().is_some_and(|w| w.id == first.id)
     });
-    assert!(!ui.shows_pull_requests());
+    ui.assert_workspace_shown();
     ui.assert_workspace_clean();
-    ui.click(name("pull-requests-item"));
-    assert_eq!(ui.pr_view(), Some(view));
+    ui.click(name("rail-inbox"));
+    ui.wait_for("the place", |ui| ui.shows_pull_requests());
+    assert_eq!(ui.pr_id(), Some(id));
 }
 
 #[test]
-fn the_place_comes_back_after_a_restart_as_it_stood() {
+fn the_place_is_shown_again_after_a_restart_if_it_was() {
     let rows = board();
     let fixture = Fixture::new(snapshot(
         vec![account("github.com", AccountState::Ok)],
@@ -304,8 +324,7 @@ fn the_place_comes_back_after_a_restart_as_it_stood() {
     ));
     let store = MemoryLayoutStore::default();
     let id = id_of(&rows, 470);
-    let saved_place =
-        |store: &MemoryLayoutStore| store.load(PULL_REQUESTS_KEY).unwrap().expect("saved").place;
+    let saved = |store: &MemoryLayoutStore| store.load(PULL_REQUESTS_KEY).unwrap().expect("saved");
     {
         let mut ui = open_ui_with(&fixture, store.clone());
         ui.show_inbox();
@@ -315,47 +334,36 @@ fn the_place_comes_back_after_a_restart_as_it_stood() {
         ui.wait_for("the PR view", |ui| ui.pr_view().is_some());
         ui.cx.update(|cx| shell.update(cx, |s, cx| s.save_now(cx)));
     }
-    // Saved as the user's, not under a workspace, with where it stood.
-    let saved = store.load(PULL_REQUESTS_KEY).unwrap().expect("saved");
-    assert_eq!(saved_kinds(&saved), vec!["inbox", "pull-request"]);
-    assert_eq!(saved.place, Some(PlaceState::Shown));
+    // Saved as the user's, not under a workspace, and that it was shown.
+    let layout = saved(&store);
+    assert_eq!(saved_kinds(&layout), vec!["inbox", "pull-request"]);
+    assert!(layout.place_shown);
 
-    // Shown at quit: shown again, with its tabs, and the workspace that
-    // opens behind it doesn't take the window.
+    // Shown at quit: shown again, with its tabs and the keyboard, and the
+    // workspace that opens behind it doesn't take the window.
     {
         let mut ui = open_ui_with(&fixture, store.clone());
-        assert!(ui.shows_pull_requests());
-        assert!(ui.shows(name("pull-requests-item")));
-        assert!(!ui.shows("sidebar"));
+        ui.assert_place_shown();
         ui.assert_workspace_clean();
-        let view = ui.pr_view().expect("the PR view");
-        assert_eq!(ui.cx.read(|cx| view.read(cx).id().clone()), id);
+        assert_eq!(ui.pr_id(), Some(id.clone()));
         assert!(ui.tab().is_some());
         assert!(ui.place_has_focus());
-        // Behind the workspace: saved so at once.
+        // Left for the workspace: saved so at once, its tabs kept.
         let shell = ui.shell.clone();
         ui.cx
             .update(|cx| shell.update(cx, |s, cx| s.show_workspace(cx)));
-        assert_eq!(saved_place(&store), Some(PlaceState::Open));
+        let layout = saved(&store);
+        assert!(!layout.place_shown);
+        assert_eq!(saved_kinds(&layout), vec!["inbox", "pull-request"]);
     }
 
-    // On the strip at quit: on the strip again, the workspace shown.
-    {
-        let mut ui = open_ui_with(&fixture, store.clone());
-        assert_eq!(ui.place(), PullRequests::Open);
-        assert!(ui.shows(name("pull-requests-item")));
-        assert!(ui.shows("sidebar"));
-        ui.click(name("pull-requests-close"));
-        assert_eq!(saved_place(&store), None);
-    }
-
-    // Closed at quit: not on the strip; the first click brings it back
-    // with its tabs.
+    // Not shown at quit: the window starts on its workspace; the first
+    // click brings the place back with its tabs.
     let mut ui = open_ui_with(&fixture, store);
-    assert_eq!(ui.place(), PullRequests::Closed);
-    assert!(!ui.shows(name("pull-requests-item")));
+    ui.assert_workspace_shown();
     ui.click(name("rail-inbox"));
     ui.wait_for("the PR view", |ui| ui.pr_view().is_some());
+    assert_eq!(ui.pr_id(), Some(id));
     assert!(ui.tab().is_some());
 }
 
@@ -367,7 +375,7 @@ fn an_agents_reveal_waits_in_the_workspace_and_the_place_stays() {
     ));
     let mut ui = open_ui(&fixture);
     ui.show_inbox();
-    assert!(ui.shows_pull_requests());
+    ui.assert_place_shown();
     assert!(ui.place_has_focus());
     let workspace = ui.workspace().unwrap();
     let root = workspace.roots[0].id;
@@ -392,8 +400,7 @@ fn an_agents_reveal_waits_in_the_workspace_and_the_place_stays() {
         });
     });
     ui.cx.run_until_parked();
-    assert!(ui.shows_pull_requests());
-    assert_eq!(ui.place(), PullRequests::Shown);
+    ui.assert_place_shown();
     assert!(ui.shows("inbox"));
     assert!(ui.place_has_focus());
     assert_eq!(ui.workspace_kinds(), vec![file_editor::KIND.to_owned()]);
@@ -416,8 +423,7 @@ fn an_agents_reveal_waits_in_the_workspace_and_the_place_stays() {
         )
     });
     ui.wait_for("the workspace", |ui| !ui.shows_pull_requests());
-    assert_eq!(ui.place(), PullRequests::Open);
-    assert!(ui.shows(name("pull-requests-item")));
+    ui.assert_workspace_shown();
     assert_eq!(ui.workspace_kinds(), vec![file_editor::KIND.to_owned()]);
 }
 
@@ -429,8 +435,8 @@ fn an_old_layouts_inbox_and_pr_tabs_move_into_the_place() {
         &rows,
     ));
     // The workspace the window opens, and a layout saved before #1231:
-    // the inbox and two PR views among its tabs. One of those is open in
-    // the place already.
+    // the inbox and two PR views among its tabs. One of those is in the
+    // place's layout already.
     let workspace = fixture.daemon.open(&fixture.project);
     let (a, b) = (id_of(&rows, 482), id_of(&rows, 1290));
     let store = MemoryLayoutStore::default();
@@ -452,16 +458,18 @@ fn an_old_layouts_inbox_and_pr_tabs_move_into_the_place() {
         )
         .unwrap();
     let mut ui = open_ui_with(&fixture, store.clone());
-    ui.wait_for("the place", |ui| ui.place_dock().is_some());
-    // The workspace keeps its own tab; the others moved, none doubled, and
-    // the place is on the strip without taking the window.
-    assert_eq!(ui.workspace_kinds(), vec!["agents"]);
-    let mut kinds = ui.place_kinds();
+    // The workspace keeps its own tab, and the window shows it; the others
+    // went into the place's layout, none doubled.
+    ui.wait_for("the workspace's layout", |ui| {
+        ui.workspace_kinds() == vec!["agents"]
+    });
+    ui.assert_workspace_shown();
+    let place = store.load(PULL_REQUESTS_KEY).unwrap().unwrap();
+    let mut kinds = saved_kinds(&place);
     kinds.sort();
     assert_eq!(kinds, vec!["inbox", "pull-request", "pull-request"]);
-    assert_eq!(ui.place(), PullRequests::Open);
-    assert!(ui.shows(name("pull-requests-item")));
-    // Saved so: the workspace's layout without them, the place's with.
+    assert!(!place.place_shown);
+    // The workspace's layout is saved without them.
     let shell = ui.shell.clone();
     ui.cx.update(|cx| shell.update(cx, |s, cx| s.save_now(cx)));
     let saved = store.load(&workspace.id.0).unwrap().unwrap();
@@ -470,14 +478,18 @@ fn an_old_layouts_inbox_and_pr_tabs_move_into_the_place() {
             .iter()
             .all(|k| k != "inbox" && k != "pull-request")
     );
-    let place = store.load(PULL_REQUESTS_KEY).unwrap().unwrap();
-    assert_eq!(saved_kinds(&place).len(), 3);
+    // Shown, the place has them.
+    ui.click(name("rail-inbox"));
+    ui.wait_for("the place", |ui| ui.shows_pull_requests());
+    let mut kinds = ui.place_kinds();
+    kinds.sort();
+    assert_eq!(kinds, vec!["inbox", "pull-request", "pull-request"]);
 }
 
 /// Renders the Pull requests place offscreen, for comparison with the
 /// board (Strip-PR, its strip styled as Strip-B2): shown with the inbox and
-/// two PR views at 1440 × 900 and 900 × 600, and on the strip while a
-/// worktree is shown. Needs a GPU:
+/// two PR views at 1440 × 900 and 900 × 600, and a worktree shown, its
+/// strip with no Pull requests item. Needs a GPU:
 /// `COQO_SHOT_DIR=<dir> cargo test -p coqo --bin coqo -- --ignored pull_requests_screenshots`.
 #[test]
 #[ignore = "needs a GPU; run manually"]
@@ -548,7 +560,7 @@ fn pull_requests_screenshots() {
         .unwrap_or_else(std::env::temp_dir);
     for (shot, (w, h), shown) in [
         ("shown", (1440., 900.), true),
-        ("on-strip", (1440., 900.), false),
+        ("worktree", (1440., 900.), false),
         ("small", (900., 600.), true),
     ] {
         for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {

@@ -463,7 +463,7 @@ impl Ui {
         self.tab().unwrap()
     }
 
-    /// The Pull requests place's dock, while it is on the strip.
+    /// The Pull requests place's dock, while the window shows it.
     fn place_dock(&mut self) -> Option<Entity<coqo_ui::dock::Dock>> {
         let shell = self.shell.clone();
         self.cx.read(|cx| shell.read(cx).place_dock().cloned())
@@ -849,11 +849,12 @@ fn the_local_action_follows_where_the_code_is() {
     ui.wait_for("the project", |ui| {
         ui.workspace().is_some_and(|w| w.id == project.id)
     });
-    // The window shows the project; Pull requests stays on the strip, one
-    // click away (#1231).
+    // The window shows the project, its strip without Pull requests
+    // (#1231); the place's tabs are kept for the rail's button.
     assert!(!ui.shows_pull_requests());
-    assert!(ui.shows(name("pull-requests-item")));
-    assert!(ui.tab().is_some(), "the place keeps its tabs");
+    assert!(!ui.shows(name("pull-requests-header")));
+    ui.click(name("rail-inbox"));
+    ui.wait_for("the place again", |ui| ui.tab().is_some());
 
     // A worktree made outside Coqo: its folder opens as a workspace.
     ui.show_inbox();

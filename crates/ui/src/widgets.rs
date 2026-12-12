@@ -1312,31 +1312,6 @@ pub fn strip_icon_button(id: impl Into<ElementId>, glyph: Icon, cx: &App) -> Sta
         .child(icon(glyph, px(14.), p.text_subtle.hsla()))
 }
 
-/// The close cross inside a [`strip_pill`] (the Pull requests place's, the
-/// only strip item with one): a 20 px square, radius 6, a 12 px `x` in
-/// `text_subtle`, flat until hovered. A pill that holds it keeps
-/// [`STRIP_CLOSE_PAD`] on its right instead of [`STRIP_PILL_PAD`].
-pub fn strip_close_button(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
-    let p = &cx.tokens().palette;
-    let hover = p.surface_strong.hsla();
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(STRIP_CLOSE_SIZE))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .hover(move |d| d.bg(hover))
-        .child(icon(Icon::X, px(12.), p.text_subtle.hsla()))
-}
-
-/// The size of [`strip_close_button`].
-pub const STRIP_CLOSE_SIZE: f32 = 20.;
-/// The right padding of a strip pill that ends in [`strip_close_button`].
-pub const STRIP_CLOSE_PAD: f32 = 4.;
-
 /// The worktree strip's thin divider: 1 × 18 px in `border`, 4 px on each
 /// side.
 pub fn strip_divider(cx: &App) -> Div {

@@ -67,8 +67,7 @@ use coqo_ui::{
     input::{PromptInput, PromptInputEvent},
     widgets::{
         ButtonKind, Icon, TestSupportExt as _, button_frame, field_frame, icon, menu_item, raised,
-        section_label, strip_close_button, strip_divider, strip_icon_button, strip_pill, strip_row,
-        tooltip,
+        section_label, strip_divider, strip_icon_button, strip_pill, strip_row, tooltip,
     },
 };
 
@@ -78,7 +77,7 @@ use crate::{
     git::model::{GitModel, GitModelEvent},
     inbox::Inbox,
     shell::rail::{Badge, Dot},
-    workspace::{KnownWorkspaces, PullRequests, RailProject, Workspaces, WorkspacesEvent},
+    workspace::{KnownWorkspaces, RailProject, Workspaces, WorkspacesEvent},
 };
 
 #[allow(unused_imports)]
@@ -376,6 +375,11 @@ impl WorktreeSwitcher {
         ];
         if let Some(known) = KnownWorkspaces::global(cx) {
             subscriptions.push(cx.observe(&known, |_, _, cx| cx.notify()));
+        }
+        // Pull requests shown or not (#1231), and its count.
+        subscriptions.push(cx.observe(&workspaces, |_, _, cx| cx.notify()));
+        if let Some(inbox) = Inbox::global(cx) {
+            subscriptions.push(cx.observe(&inbox, |_, _, cx| cx.notify()));
         }
         if let Some(activity) = AgentActivity::global(cx) {
             subscriptions.push(cx.observe(&activity, |_, _, cx| cx.notify()));
@@ -1013,60 +1017,21 @@ fn branch_label(wt: &Worktree) -> String {
 impl Render for WorktreeSwitcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let row = strip_row(cx).id("worktree-strip").relative();
-        let place = self.workspaces.read(cx).pull_requests();
-        let (row, worktrees) = match self.current(cx) {
-            None => (row.child(render_no_workspace(cx)), false),
-            Some(current) if current.home => (row.child(render_home(cx)), false),
-            Some(current) if current.project.is_none() => {
-                (row.child(render_folder(&current, cx)), false)
-            }
-            Some(current) => (self.render_strip(row, &current, window, cx), true),
+        // Pull requests takes over the strip, as Home does (#1231).
+        if self.workspaces.read(cx).shows_pull_requests() {
+            return row
+                .child(render_pull_requests(cx))
+                .test_support()
+                .into_any_element();
+        }
+        let row = match self.current(cx) {
+            None => row.child(render_no_workspace(cx)),
+            Some(current) if current.home => row.child(render_home(cx)),
+            Some(current) if current.project.is_none() => row.child(render_folder(&current, cx)),
+            Some(current) => self.render_strip(row, &current, window, cx),
         };
-        // After the worktrees, a divider, then the Pull requests place
-        // while it is on the strip (#1231), pinned and whole; the room after.
-        let open = place != PullRequests::Closed;
-        row.when(worktrees || open, |r| r.child(strip_divider(cx)))
-            .when(open, |r| {
-                r.child(self.render_pull_requests(place == PullRequests::Shown, cx))
-            })
-            .child(div().flex_1())
-            .test_support()
-            .into_any_element()
+        row.test_support().into_any_element()
     }
-}
-
-/// The text of the Pull requests place's strip item.
-const PULL_REQUESTS: &str = "Pull requests";
-
-/// The Pull requests item's width: its padding, icon, name, the count of
-/// review requests while there are some, and its close cross.
-fn pull_requests_width(shown: bool, waiting: usize, window: &Window, cx: &App) -> Pixels {
-    use coqo_ui::widgets::{STRIP_CLOSE_PAD, STRIP_CLOSE_SIZE, STRIP_PILL_GAP, STRIP_PILL_PAD};
-    let m = &cx.tokens().metrics;
-    let gap = px(STRIP_PILL_GAP);
-    let mut width = px(STRIP_PILL_PAD + STRIP_CLOSE_PAD + STRIP_CLOSE_SIZE)
-        + px(14.)
-        + gap * 2.
-        + text_width(PULL_REQUESTS, shown, m.text_md, window);
-    if waiting > 0 {
-        let count = text_width(&count_label(waiting), true, m.text_badge, window) + px(8.);
-        width += gap + count.max(m.badge_height);
-    }
-    width
-}
-
-/// A count as the rail's badges write it: "99+" past 99.
-fn count_label(n: usize) -> String {
-    if n > 99 {
-        "99+".to_owned()
-    } else {
-        n.to_string()
-    }
-}
-
-/// The number of pull requests that ask for the user's review.
-fn review_requested(cx: &App) -> usize {
-    Inbox::global(cx).map_or(0, |i| i.read(cx).review_requested())
 }
 
 /// The most of the strip the project's name takes; a longer one ends in an
@@ -1082,9 +1047,8 @@ const MAIN_LABEL: &str = "main worktree";
 
 /// The room the strip has for its pills, with `name` the project's name:
 /// the window less its padding, the rail, the strip's padding, the name and
-/// its chevron, and the all-worktrees chevron, the plus and the divider,
-/// and `after`: the Pull requests item, while it is on the strip.
-fn pill_room(name: &str, after: Pixels, window: &Window, cx: &App) -> Pixels {
+/// its chevron, and the all-worktrees chevron, the plus and the divider.
+fn pill_room(name: &str, window: &Window, cx: &App) -> Pixels {
     let m = &cx.tokens().metrics;
     let name = text_width(name, true, m.text_md, window).min(NAME_MAX) + px(4.);
     let gaps = px(2.) * 5.;
@@ -1098,7 +1062,6 @@ fn pill_room(name: &str, after: Pixels, window: &Window, cx: &App) -> Pixels {
         - m.strip_item * 2.
         - px(9.)
         - gaps
-        - after
 }
 
 /// The width of `text` at `size`, semibold when `bold`.
@@ -1231,6 +1194,44 @@ fn render_home(cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// The text of the Pull requests place's strip.
+const PULL_REQUESTS: &str = "Pull requests";
+
+/// The window shows Pull requests (#1231, ADR 0063): the pull-request
+/// glyph, **Pull requests** and the count of review requests (as the
+/// rail's button) in the strip's place, as Home's row says "Home".
+fn render_pull_requests(cx: &App) -> AnyElement {
+    let t = cx.tokens();
+    let p = &t.palette;
+    let light = t.appearance == coqo_ui::Appearance::Light;
+    let waiting = Inbox::global(cx).map_or(0, |i| i.read(cx).review_requested());
+    let count = if waiting > 99 {
+        "99+".to_owned()
+    } else {
+        waiting.to_string()
+    };
+    div()
+        .id("pull-requests-header")
+        .aria_label(PULL_REQUESTS)
+        .test_support()
+        .flex()
+        .items_center()
+        .gap(px(7.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.text.hsla())
+        .child(icon(Icon::GitPullRequest, px(14.), p.text_muted.hsla()))
+        .child(PULL_REQUESTS)
+        .children((waiting > 0).then(|| {
+            coqo_ui::widgets::badge(count, p.sand, cx)
+                // As the rail's badges: dark text on sand in the dark
+                // appearance, light in the light one.
+                .when(light, |b| b.text_color(p.panel_raised.hsla()))
+                .id("pull-requests-count")
+                .test_support()
+        }))
+        .into_any_element()
+}
+
 impl WorktreeSwitcher {
     /// The worktrees of the window's project that have a workspace, in the
     /// strip's order ([`strip_order`]). Empty outside a repository.
@@ -1242,8 +1243,6 @@ impl WorktreeSwitcher {
             return Vec::new();
         };
         let shown_path = root_of(&current);
-        // While the window shows Pull requests no worktree is lit.
-        let place = self.workspaces.read(cx).shows_pull_requests();
         let mut workspaces: Vec<WorkspaceInfo> = vec![current.clone()];
         if let Some(known) = KnownWorkspaces::global(cx) {
             for w in known.read(cx).all() {
@@ -1278,8 +1277,8 @@ impl WorktreeSwitcher {
         .map(|w| {
             let path = root_of(&w);
             let wt = listed.iter().find(|wt| wt.path == path);
-            let current = path == shown_path;
-            let branch = match (current, &live_branch, wt) {
+            let shown = path == shown_path;
+            let branch = match (shown, &live_branch, wt) {
                 (true, Some(live), _) => live.clone(),
                 (_, _, Some(wt)) => branch_label(wt),
                 _ => folder_name(&path),
@@ -1289,7 +1288,7 @@ impl WorktreeSwitcher {
                 changes: wt.and_then(|wt| wt.changes),
                 path,
                 branch,
-                shown: current && !place,
+                shown,
             }
         })
         .collect()
@@ -1335,14 +1334,7 @@ impl WorktreeSwitcher {
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let name = self.project_name(current, cx);
         let items = self.strip_items(cx);
-        let after = match self.workspaces.read(cx).pull_requests() {
-            PullRequests::Closed => px(0.),
-            place => {
-                let shown = place == PullRequests::Shown;
-                pull_requests_width(shown, review_requested(cx), window, cx) + px(2.)
-            }
-        };
-        let label = main_label_fits(&items, pill_room(&name, after, window, cx), window, cx);
+        let label = main_label_fits(&items, pill_room(&name, window, cx), window, cx);
         // The lit pill comes into view when the window switches.
         let shown = items.iter().position(|i| i.shown);
         let shown_path = shown.map(|ix| items[ix].path.clone());
@@ -1439,60 +1431,9 @@ impl WorktreeSwitcher {
                     .tooltip(|_, cx| tooltip("New worktree", cx))
                     .on_click(cx.listener(|this, _, window, cx| this.start_new(window, cx))),
             )
-    }
-
-    /// The Pull requests place's item: its icon, "Pull requests", the
-    /// count of review requests (as the rail's button) and the close cross,
-    /// the only strip item with one. Lit as the worktrees are while the
-    /// window shows it; a click shows it, the cross closes it (its tabs
-    /// are kept) and shows the worktree again.
-    fn render_pull_requests(&self, shown: bool, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens();
-        let p = t.palette.clone();
-        let light = t.appearance == coqo_ui::Appearance::Light;
-        let waiting = review_requested(cx);
-        let tip: SharedString = match waiting {
-            0 => PULL_REQUESTS.into(),
-            1 => "Pull requests · 1 review requested".into(),
-            n => format!("Pull requests · {n} reviews requested").into(),
-        };
-        strip_pill("pull-requests-item", shown, cx)
-            .test_support()
-            .aria_label(PULL_REQUESTS)
-            .pr(px(coqo_ui::widgets::STRIP_CLOSE_PAD))
-            .child(
-                icon(
-                    Icon::GitPullRequest,
-                    px(14.),
-                    if shown { p.sage } else { p.text_subtle }.hsla(),
-                )
-                .flex_none(),
-            )
-            .child(div().flex_none().child(PULL_REQUESTS))
-            .children((waiting > 0).then(|| {
-                coqo_ui::widgets::badge(count_label(waiting), p.sand, cx)
-                    // As the rail's badges: dark text on sand in the dark
-                    // appearance, light in the light one.
-                    .when(light, |b| b.text_color(p.panel_raised.hsla()))
-                    .id("pull-requests-count")
-                    .test_support()
-            }))
-            .child(
-                strip_close_button("pull-requests-close", cx)
-                    .test_support()
-                    .tooltip(|_, cx| tooltip("Close Pull requests", cx))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.workspaces
-                            .update(cx, |w, cx| w.set_pull_requests(PullRequests::Closed, cx));
-                    })),
-            )
-            .tooltip(move |_, cx| tooltip(tip.clone(), cx))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.workspaces
-                    .update(cx, |w, cx| w.set_pull_requests(PullRequests::Shown, cx));
-            }))
-            .into_any_element()
+            // The room after the divider is for what the strip holds next.
+            .child(strip_divider(cx))
+            .child(div().flex_1())
     }
 
     /// One pill of the strip: the branch icon, the branch (and "main
@@ -1571,11 +1512,8 @@ impl WorktreeSwitcher {
             }))
             .tooltip(move |_, cx| tooltip(tip.clone(), cx))
             .on_click(cx.listener(move |this, _, _, cx| {
-                let current = this.current(cx).is_some_and(|w| root_of(&w) == path);
-                if current {
-                    // From Pull requests, back to this worktree.
-                    this.workspaces.update(cx, |w, cx| w.show_workspace(cx));
-                } else {
+                let shown = this.current(cx).is_some_and(|w| root_of(&w) == path);
+                if !shown {
                     this.select(&path, cx);
                 }
             }))
