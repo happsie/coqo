@@ -11,17 +11,17 @@ Agent sessions, one standing alert per session: a permission request, a question
 ## Bell
 
 - A 42 px rail button with the bell icon, at the bottom of the rail above settings. Tooltip: "Alerts · 3 unread".
-- **Badge:** the unread count in a 15 px pill (9.5 px bold text, a 1.5 px `ground` ring) at the top right, coloured by the most urgent unread alert: `sand` needs you, else `rose` error, else `blue` info, else `sage` done. Board 6 draws an 8 px dot there; Coqo shows the count, since the bell sums every workspace and the number is the point.
+- **Badge:** the unread count in the shared count badge (16 px, 10 px bold on a tight line, a 1 px `ground` ring) at the top right, coloured by the most urgent unread alert: `sand` needs you, else `rose` error, else `blue` info, else `sage` done. Board 6 draws an 8 px dot there; Coqo shows the count, since the bell sums every workspace and the number is the point.
 - The bell sits on `surface` while the center is open (and on hover). A click toggles the center; a click outside closes it.
 
 ## Alert center
 
 - A popover anchored to the bell, 340 px wide, at most 520 px of list, on `panel_raised` with the popover's radius and shadow.
-- **Header:** "Alerts" (15 px, semibold) and a **Do not disturb** switch on the right (38 × 22 px; the knob turns `sage` when on). Do not disturb keeps recording alerts but shows no toasts (and, with #77, no desktop notifications); it is stored in the daemon.
+- **Header:** "Alerts" (14 px, semibold) and a **Do not disturb** switch on the right (the shared 30 × 18 switch; the knob turns `sage` when on). Do not disturb keeps recording alerts but shows no toasts (and, with #77, no desktop notifications); it is stored in the daemon.
 - **Grouped by workspace** (the workspace's name in capitals, semibold, `text_subtle`), groups ordered by their newest alert; alerts without a workspace are grouped under "Other". Board 6 groups by time ("TODAY"); a center that spans workspaces reads better grouped by where you'd go.
-- **Row (declutter):** one 28 px line: an 8 px dot in the kind's colour, the title (truncated), the mod marker and mod name when a mod raised it, and the age ("now", "4m", "2h", "3d", plus " · resolved") in `text_subtle`. The title with the body is the row's tooltip. Unread rows sit on `surface` with a medium-weight title; read and resolved ones on the popover. Hover lifts the row to `surface_selected` and shows a ✕ that dismisses it. A click opens the target.
+- **Row:** two short lines that never shrink in a long list. The first: an 8 px dot in the kind's colour, the title (truncated), the mod marker and mod name when a mod raised it, and the age ("now", "4m", "2h", "3d", plus " · resolved") in `text_subtle`. The second, in 11.5 px `text_subtle`: **what it is about**, the chat's title (from the alert's session) and the alert's own detail when it says more ("Partial refunds · Which cache should it use?"). 0.6.0 had moved it to the tooltip; #1212 brought it back, since an alert can't be triaged without it. The whole alert is the row's tooltip. Unread rows sit on `surface` with a medium-weight title; read and resolved ones on the popover. Hover lifts the row to `surface_selected` and shows a 22 px ✕ that dismisses it. A click opens the target.
 - **Click** opens the alert's target and marks it read: the chat tab of the session, or the file at the question's line. An alert from another workspace first switches the window there (or focuses the window that shows it).
-- **Dismiss all** at the bottom right (12 px, `text_subtle`); "Nothing needs you right now." when the list is empty.
+- **Dismiss all** at the bottom right (a small ghost button); "Nothing needs you right now." when the list is empty.
 
 ## Toast
 

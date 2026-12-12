@@ -64,7 +64,7 @@ The board draws the popover inline, with the code pushed apart around it (a view
 What the popover contains, top to bottom:
 
 - **Header:**
-  - the kind badge, upper case on the kind colour with `panel` text (DECISION `sand`, CLARIFICATION `blue`, CONFIRM `sage`, INFO `lavender`, NOTE `blue`, WARNING `rose`);
+  - a 7 px dot in the kind's colour (it pulses while the agent waits), then the kind in sentence case and that colour, semibold (Decision `sand`, Clarification `blue`, Confirm `sage`, Info `lavender`, Note `blue`, Warning `rose`), then "blocks the agent" while it waits, then who asked and when, all 12 px `text_subtle` (board 2);
   - "provider · how long ago";
   - while the agent waits, "Blocking the agent" with a pulsing `sand` dot on the right.
 - **Body:** the first line as a 15 px semibold title, then the rest as markdown.
@@ -75,9 +75,9 @@ What the popover contains, top to bottom:
   - *Confirmation:* a Yes / No row.
   - *Info and notes:* no controls.
 - **Compact layout (declutter):**
-  - **Open in chat**, **Dismiss** (**Resolve** in a thread) and **Dismiss all from this message** are small links in the header row, left of "Blocking the agent".
-  - Each decision option is one line: letter, label and the first line of its description, clipped to the width. The label and the whole description are in the option's tooltip.
-  - The last row is the reply field with **Later** and the primary button (**Send answer**, **OK** for info, **Dismiss** for a note) beside it. The primary button is disabled until there is an answer. The reply's own label ("Or reply in your own words", "Comment") is gone; its placeholder says it.
+  - At the header row's right end: **Open in chat** as a 22 px icon button (a speech bubble, its name in the tooltip), and **Dismiss** (**Resolve** in a thread) and **Dismiss all from this message** as small ghost buttons.
+  - Each decision option is a tall row (`list_row_lg`: 32 px, 13 px, 12 px sideways, radius 9, flat on `surface_selected` with a `border_strong` hairline): letter, label and the first line of its description in 12 px `text_subtle`, ending in an ellipsis. The label and the whole description are in the option's tooltip. The title is 14 px and the detail 12.5 px.
+  - The last row is the reply field (one line, 28 px, growing with its text up to six lines) with **Later** (ghost) and the primary button (**Send answer**, **OK** for info, **Dismiss** for a note) beside it. The primary button is disabled until there is an answer. The reply's own label ("Or reply in your own words", "Comment") is gone; its placeholder says it.
 
 ## Keyboard
 
@@ -95,12 +95,13 @@ The Questions pane is a sidebar pane, between Files and Git, showing the current
 
 - **Tabs:** **Open N** and **Answered N**. The answered history is behind the second tab.
 - **Open list:** grouped under file headers (mono, `text_subtle`), in F8 order.
-- **Rows (declutter):** one line each: a dot in the kind colour (full while unread, dim once read, with a halo while an agent waits), the title (first line, markdown), the line (`:16-17` under a file header; the whole `path:line` in the Answered list) and a chevron that opens the whole text under the row.
-  - The tooltip has the kind (with "BLOCKING"), the location with "+N anchors", unread, the age and the whole text.
-  - A waiting question's row has a `sand` border. A confirmation's row has inline Yes / No buttons beneath it.
+- **Header:** one row (board 2): **Open n** / **Answered n** as the shared segmented choice, and the filter (**All**, **Agents**, **Yours**) as a small dropdown at its right, so the row fits the sidebar's width. "This workspace" and what an answer does are in the row's tooltip.
+- **Rows:** plain rows (no card per row): a dot in the kind colour (full while unread, dim once read, with a halo while an agent waits), **the question** as plain text on up to two lines (0.6.0 cut it to one line of about 20 characters; #1212 brought it back, since it is what the user acts on), the line on the right in 11.5 px mono `text_subtle` (`:16-17` under a file header; the whole `path:line` in the Answered list) and a 22 px chevron button that opens the whole text, as Markdown, under the row.
+  - The tooltip has the kind (with "blocks the agent"), the location with "+N anchors", unread, the age and the whole text.
+  - A waiting question's row is tinted `sand` with a hairline ring; the others lift on hover. A confirmation's row has inline Yes / No buttons beneath it.
   - A click on a row opens it in the editor.
   - There is no explainer text at the bottom; it is the tooltip of the "Questions" header. The empty state keeps its sentence.
-- **Answered rows:** a second line, "Answered: …" or "Dismissed".
+- **Answered rows:** a second line, "Answered: …" or "Dismissed", one line ending in an ellipsis until the row is opened out.
 
 The board shows these cards in a right-hand column of the editor. Coqo puts them in a sidebar pane, so the editor keeps its width and the list works with any tab.
 
@@ -126,10 +127,10 @@ Light: [ask](screenshots/ask-light.png), [thread](screenshots/thread-light.png),
 1. **Ask.** A blue speech-bubble button sits in the diamond's gap on the line under the mouse and, while the editor has the keyboard, on the first selected line (not on a line with a marker). A click on it, or `Ctrl Shift /` (`Cmd Shift /` on macOS; also `Ctrl ?` / `Cmd ?`) in a file tab, opens the **ask popover** under the selected lines (the cursor's line with no selection; a selection ending at the start of a line leaves that line out). Alt-click (`Option`-click) on the button starts a review comment instead (#311, [diff.md](diff.md#starting-a-thread-in-a-file-tab-311)); the button's tooltip is just "Ask an agent" (no key hint). While the ask popover is open its lines follow edits, as a marker does (#248): a line typed, or written by an agent, above them moves the popover, its "src/cart.rs:7–8" and the lines it sends down with them.
 2. **Choose the chat.** A row of pills: up to four of the workspace's open chats, the default first, and **New chat**. The default is the chat shown in the workbench (the active tab, then the other groups' visible tabs, then any open chat tab), else the workspace's most recently active chat, else **New chat**. A new chat uses Claude when it is available, else the first available provider, and is listed under CHATS.
 3. **Send** (`Enter`, or **Ask**; `Esc` or **Cancel** closes it). `questions/ask` pins the thread and prompts the chat with the question and the code. The ask popover gives way to the **thread popover** at the same lines, with a blue marker.
-4. **The thread.** A "YOU ASKED" badge and "You → Claude · <chat> · <age>", then each of the user's messages and, under it, the agent's reply to it streamed from that turn of the chat ("Thinking…" until it starts). The conversation scrolls past 240 px and stays at its end while a reply streams in or a message is added, unless the user scrolled up to read; scrolling back to the end follows it again, and sending a follow-up jumps there. The field below sends a follow-up (`questions/reply`), which empties it once sent. **Open in chat**, **Resolve** (closes the thread, `questions/dismiss`), **Later** (closes the popover).
+4. **The thread.** A "You asked" kind and "You → Claude · <chat> · <age>", then each of the user's messages and, under it, the agent's reply to it streamed from that turn of the chat ("Thinking…" until it starts). The conversation scrolls past 240 px and stays at its end while a reply streams in or a message is added, unless the user scrolled up to read; scrolling back to the end follows it again, and sending a follow-up jumps there. The field below sends a follow-up (`questions/reply`), which empties it once sent. **Open in chat**, **Resolve** (closes the thread, `questions/dismiss`), **Later** (closes the popover).
 5. **Afterwards.** The marker stays on the lines and follows edits and restarts like a question's; a click on it reopens the thread. F8 skips threads (they need nothing from the user) and badges do not count them. In the chat the thread is a card, "YOU ASKED about src/cart.rs:42–48", with "Pinned to the code" or "Resolved"; the agent's answer is an ordinary turn of the chat. The prompt shows in short (#248), in the user's bubble with a blue speech bubble: "You asked about src/cart.rs:16–17: <the question's first line>…" ("Follow-up on …" for a follow-up). **Show** / **Hide** opens the whole prompt with the attached code, as the "Review sent" card does. The chat recognises these prompts by their text (`ThreadPrompt` in the protocol, which the daemon writes them with).
 
-The Questions pane lists threads with the questions. Under the Open / Answered tabs a filter shows **All**, **Agents** (questions and notes) or **Yours** (threads).
+The Questions pane lists threads with the questions. The filter dropdown beside Open / Answered shows **All**, **Agents** (questions and notes) or **Yours** (threads).
 
 To regenerate these screenshots, run `COQO_SHOT_DIR=<dir> cargo test -p coqo -- --ignored ask_screenshots` and downscale to 1440×900 as `ask-<appearance>.png`, `thread-<appearance>.png` and `asked-chat-<appearance>.png`.
 
@@ -154,7 +155,7 @@ Light: [chat](screenshots/findings-chat-light.png), [code](screenshots/findings-
 
 1. **When.** A completed agent message that arrives while its chat is open is scanned once. History (a chat reopened, the replay after a restart) and the user's own messages are never scanned. `questions.findings_in_gutter` in `settings.toml` turns it off; it is on by default.
 2. **What counts.** References outside fenced code: `path:12`, `path:12-14`, `path#L12`, bare continuations (`` `a.py:17`, `:32` ``), "`path` ... (line 12)", "line 12 of `path`" and GitHub blob links. Each is checked against the workspace: the file must exist under a root (an exact path, or the one file the name ends with, narrowed by the files the turn touched) and the line must be in range. Anything else (`localhost:8080`, a stale name, a line past the end) is dropped without a word.
-3. **The note.** An annotation (ADR 0016) whose origin is the message, anchored like any other, so it follows edits and renames (#288). Its badge says FINDING and its body is the message's line. F8 skips findings: there can be many and nobody waits on them.
+3. **The note.** An annotation (ADR 0016) whose origin is the message, anchored like any other, so it follows edits and renames (#288). Its kind says Finding and its body is the message's line. F8 skips findings: there can be many and nobody waits on them.
 4. **Colour by severity words.** The nearest heading's words set the level, else the line's:
 
    | Words | Level | Colour |
