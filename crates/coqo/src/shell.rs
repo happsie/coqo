@@ -46,8 +46,8 @@ use coqo_ui::{
     resize::{Axis, edge},
     slots::{PaneBuilder, SidebarPanes, Slot, Slots},
     widgets::{
-        FluentBuilder as _, Icon, TestSupportExt as _, icon, kbd, panel, primary_text, tab_frame,
-        tooltip,
+        ButtonSize, FluentBuilder as _, Icon, TestSupportExt as _, icon, icon_button_sized, kbd,
+        panel, primary_text, tab_frame, tooltip,
     },
 };
 
@@ -93,7 +93,7 @@ const SAVE_DELAY: Duration = Duration::from_millis(300);
 const SIDEBAR_MIN: Pixels = px(180.);
 const SIDEBAR_MAX: Pixels = px(520.);
 /// The Chats section's shortest dragged height, and what the pane above it
-/// keeps (the worktree switcher and the tab strip not counted).
+/// keeps (the tab strip not counted).
 const CHATS_MIN: Pixels = px(60.);
 const PANE_MIN: Pixels = px(160.);
 /// The width of the Chats section's resize handle, and the room under it.
@@ -1133,37 +1133,70 @@ impl Render for Shell {
                     ))
                     .child(rail)
                     .child(div().w(m.gap).flex_none())
-                    .children(sidebar)
-                    .map(|body| {
-                        if folded {
-                            return body;
-                        }
-                        body.child(
-                            edge("sidebar-handle", Axis::Width, m.gap, DraggedSidebarEdge)
-                                .test_support(),
-                        )
-                    })
                     .child(
+                        // The worktree strip on the window's ground, over the
+                        // sidebar and the dock, there whether or not the
+                        // sidebar is (#1230); then the panels.
                         div()
-                            .id("main")
-                            .test_support()
+                            .id("workbench-column")
                             .flex()
                             .flex_col()
-                            .gap(m.gap)
                             .flex_1()
                             .min_w_0()
-                            .children(welcome)
-                            .child(div().flex().flex_1().min_h_0().child(self.dock.clone())),
+                            .min_h_0()
+                            .child(self.switcher.clone())
+                            .child(
+                                div()
+                                    .id("panels")
+                                    .flex()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .pt(m.strip_gap)
+                                    .children(sidebar)
+                                    .map(|body| {
+                                        if folded {
+                                            return body;
+                                        }
+                                        body.child(
+                                            edge(
+                                                "sidebar-handle",
+                                                Axis::Width,
+                                                m.gap,
+                                                DraggedSidebarEdge,
+                                            )
+                                            .test_support(),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .id("main")
+                                            .test_support()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(m.gap)
+                                            .flex_1()
+                                            .min_w_0()
+                                            .children(welcome)
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_1()
+                                                    .min_h_0()
+                                                    .child(self.dock.clone()),
+                                            ),
+                                    ),
+                            ),
                     ),
             )
             .child(status)
             .children(toast)
-            // The command palette, centred near the window's top: its search
-            // button sits in a tab strip, which may be narrow (#1163).
+            // The command palette, centred near the window's top, under the
+            // dock's tab strip: its search button sits there, and the strip
+            // may be narrow (#1163).
             .children(palette.map(|palette| {
                 div()
                     .absolute()
-                    .top(m.gap + PALETTE_TOP)
+                    .top(m.gap + m.strip_height + m.strip_gap + PALETTE_TOP)
                     .left_0()
                     .right_0()
                     .flex()
@@ -1326,10 +1359,6 @@ impl Shell {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let panes = SidebarPanes::all(cx);
-        // The switcher's button gives the branch the room in a narrow one.
-        let shown = self.shown_sidebar_width(window, cx);
-        self.switcher
-            .update(cx, |s, cx| s.set_sidebar_width(shown, cx));
         // A pane that was unregistered (a mod turned off) lets its view go.
         self.pane_views
             .retain(|id, _| panes.iter().any(|p| &p.id == id));
@@ -1352,10 +1381,10 @@ impl Shell {
         let active_ix = active
             .as_ref()
             .and_then(|id| panes.iter().position(|p| &p.id == id));
-        // The header row (a workspace's name, Home, or "No workspace open")
-        // holds the close button, so the strip has the whole width.
+        // The close button ends the strip (#1230).
         let avail = self.shown_sidebar_width(window, cx).as_f32()
             - (m.gap * 2.).as_f32()
+            - SIDEBAR_CLOSE_BUTTON
             - 2.
             // Text widths are fractions of a pixel: a strip that fits to the pixel fits.
             + 0.5;
@@ -1435,14 +1464,11 @@ impl Shell {
             strip = strip.child(self.more_panes(&overflow, cx));
         }
 
-        // The close button sits in the sidebar's top-right corner, at the
-        // end of the header's row (the worktree switcher, Home, a folder's
-        // name, or "No workspace open").
-        let strip = strip.child(div().flex_1());
-        let header = div()
-            .relative()
-            .child(self.switcher.clone())
-            .child(self.close_sidebar_button(true, cx));
+        // The pane tab strip is the header's only row; the close button
+        // ends it, in the sidebar's top-right corner (#1230).
+        let strip = strip
+            .child(div().flex_1())
+            .child(self.close_sidebar_button(cx));
         let content = active.and_then(|id| self.pane_view(&id, window, cx));
 
         panel(p.panel_raised, cx)
@@ -1455,7 +1481,6 @@ impl Shell {
             )
             .w(self.shown_sidebar_width(window, cx))
             .flex_none()
-            .child(header)
             .child(strip)
             .child(
                 div()
@@ -1568,29 +1593,10 @@ impl Shell {
         anchor.into_any_element()
     }
 
-    /// The cross that closes the sidebar. The rail's sidebar button opens
-    /// it again.
-    /// In the `corner`, it is placed at the end of the header's row
-    /// ([`worktrees::HEADER_ROW`] high, under the sidebar's padding).
-    fn close_sidebar_button(&self, corner: bool, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens();
-        let (p, m) = (t.palette.clone(), t.metrics.clone());
-        div()
-            .id("sidebar-close")
-            .size(px(22.))
-            .when(corner, |d| {
-                d.absolute()
-                    .top(m.gap + (worktrees::HEADER_ROW - px(22.)) / 2.)
-                    .right(px(6.))
-            })
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .rounded(m.radius_control)
-            .cursor_pointer()
-            .hover(|s| s.bg(p.surface.hsla()))
-            .child(icon(Icon::X, px(14.), p.text_muted.hsla()))
+    /// The cross that closes the sidebar, at the end of its pane tab strip
+    /// (as the board). The rail's sidebar button opens it again.
+    fn close_sidebar_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        icon_button_sized("sidebar-close", Icon::X, ButtonSize::Compact, cx)
             .tooltip(|_, cx| tooltip("Hide sidebar", cx))
             .on_click(cx.listener(|this, _, _, cx| this.set_sidebar_collapsed(true, cx)))
             .test_support()
@@ -1662,8 +1668,8 @@ fn new_dock(layout: Option<&WorkbenchLayout>, window: &mut Window, cx: &mut App)
     })
 }
 
-/// The command palette's top, under the window's padding: below the tab
-/// strip that holds its search button.
+/// The command palette's top, under the window's padding and the worktree
+/// strip: below the tab strip that holds its search button.
 const PALETTE_TOP: Pixels = px(44.);
 
 /// A click on the search button this soon after the palette closed is the

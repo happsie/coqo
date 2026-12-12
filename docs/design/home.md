@@ -12,7 +12,7 @@ This doc describes Home: a place above every project where chats start, follow a
 
 ## The Home window
 
-Home is an ordinary workspace, so the window is the workbench with the home folder's Files pane, terminals and the CHATS list. The sidebar's header reads **Home**, with a house glyph, where a project shows its name and worktree switcher. Home has no worktrees, so there is no switcher. **New chat** in Home starts an orchestrator.
+Home is an ordinary workspace, so the window is the workbench with the home folder's Files pane, terminals and the CHATS list. The worktree strip reads **Home**, with a house glyph, where a project shows its name and worktrees. Home has no worktrees, so there are no worktree items, chevron or plus. **New chat** in Home starts an orchestrator.
 
 The first time Home is shown and has no chats, the empty dock shows one short text in `text_muted`: "Chats here can start and follow agents in any project's worktrees."
 

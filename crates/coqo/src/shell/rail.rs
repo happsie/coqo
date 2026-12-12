@@ -1764,12 +1764,11 @@ fn project_surface(
     ];
     let text = glyph_color(selected, accent, p);
     let (top, bottom, border, hover) = match (selected, accent) {
-        (true, None) => (
-            p.ground.mix(p.sage, 0.28),
-            p.ground.mix(p.sage, 0.2),
-            p.ground.mix(p.sage, 0.42),
-            p.surface_selected,
-        ),
+        (true, None) => {
+            // The same sage as the worktree strip's shown item.
+            let (top, bottom, ring) = coqo_ui::widgets::lit_sage(p);
+            (top, bottom, ring, p.surface_selected)
+        }
         (false, None) => (
             p.surface_selected,
             p.surface,
@@ -2045,6 +2044,13 @@ mod screenshots {
 
     const MAIN: &str = "/home/you/code/checkout-service";
 
+    /// The worktrees the strip's screenshots add to checkout-service's three.
+    const STRIP_BRANCHES: [&str; 3] = [
+        "chore/bump-http-client",
+        "feature/loyalty-points-for-returning-customers",
+        "spike/new-checkout-flow",
+    ];
+
     fn workspace(ix: i64, name: &str) -> WorkspaceInfo {
         WorkspaceInfo {
             id: WorkspaceId(format!("ws-{ix}")),
@@ -2136,10 +2142,16 @@ mod screenshots {
             // scrolls, with a dot on each cut edge for a project out of
             // view that failed or waits.
             ("-many", false, false),
+            // The worktree strip (#1230) with six worktrees, and in a
+            // 900 x 600 window, where its items shrink and scroll.
+            ("-strip", false, false),
+            ("-strip-small", false, false),
         ] {
             for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
                 let view = if suffix == "-many" {
                     size(1100., 600.)
+                } else if suffix == "-strip-small" {
+                    size(900., 600.)
                 } else {
                     size(1440., 900.)
                 };
@@ -2165,6 +2177,14 @@ mod screenshots {
                         list = (0..20)
                             .map(|n| workspace(100 + n, &format!("project-{:02}", n + 1)))
                             .collect();
+                    }
+                    let strip = suffix.starts_with("-strip");
+                    if strip {
+                        list.extend(STRIP_BRANCHES.iter().enumerate().map(|(ix, b)| {
+                            let mut w = worktree(10 + ix as i64, b);
+                            w.created_at = 10 + ix as i64;
+                            w
+                        }));
                     }
                     if suffix == "-look" {
                         // checkout-service (lit), web-storefront and
@@ -2199,6 +2219,9 @@ mod screenshots {
                                     session(4, AgentState::Error),
                                     session(5, AgentState::Working),
                                     session(6, AgentState::NeedsInput),
+                                    // Two of the strip's extra worktrees.
+                                    session(11, AgentState::Done),
+                                    session(12, AgentState::Error),
                                     SessionInfo {
                                         workspace: Some(home.id.0.clone()),
                                         title: Some("Split the parser".into()),
@@ -2251,7 +2274,7 @@ mod screenshots {
                         root.status = Some(status);
                         GitModel::for_window(window, cx)
                             .update(cx, |m, cx| m.set_for_tests(current.clone(), vec![root], cx));
-                        let rows = WorktreesResult {
+                        let mut rows = WorktreesResult {
                             worktrees: vec![
                                 row(MAIN, "main", true, 0),
                                 row(&current.roots[0].path, "feature/volume-discount", false, 3),
@@ -2275,6 +2298,12 @@ mod screenshots {
                             ],
                             worktrees_dir: format!("{MAIN}-worktrees"),
                         };
+                        if strip {
+                            rows.worktrees.extend(STRIP_BRANCHES.iter().map(|b| {
+                                let path = format!("{MAIN}-worktrees/{}", b.replace('/', "-"));
+                                row(&path, b, false, 0)
+                            }));
+                        }
                         shell.switcher().update(cx, |s, cx| {
                             s.set_for_tests(rows, switcher, cx);
                             if suffix == "-worktrees-locked" {

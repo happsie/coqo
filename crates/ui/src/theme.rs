@@ -556,6 +556,13 @@ pub struct Metrics {
     pub chip_height: Pixels,
     /// Height of a count badge.
     pub badge_height: Pixels,
+    /// Height of the worktree strip, the row over the sidebar and the dock
+    /// that says which worktree the window shows.
+    pub strip_height: Pixels,
+    /// Height of a worktree strip's items (its pills and icon buttons).
+    pub strip_item: Pixels,
+    /// The room between the worktree strip and the panels under it.
+    pub strip_gap: Pixels,
 }
 
 impl Metrics {
@@ -612,6 +619,9 @@ impl Default for Metrics {
             kbd_height: px(18.),
             chip_height: px(18.),
             badge_height: px(16.),
+            strip_height: px(34.),
+            strip_item: px(28.),
+            strip_gap: px(6.),
         }
     }
 }

@@ -208,10 +208,18 @@ fn renders_board_one_chrome() {
         // Rail, sidebar and main sit left to right, 8 px apart.
         assert_eq!(sidebar.left() - rail.right(), px(8.));
         assert_eq!(main.left() - sidebar.right(), px(8.));
-        // No top bar (#1163): the panels start at the window's padding, the
-        // status bar is below them, and the controls end the tab strip.
+        // No top bar (#1163): the rail starts at the window's padding, the
+        // status bar is below the panels, and the controls end the tab
+        // strip. The worktree strip (#1230) is on the ground over the
+        // sidebar and the dock, 34 px high and 6 px above them.
         assert_eq!(rail.top(), rail.left());
-        assert_eq!(main.top(), rail.left());
+        let worktrees = window.find("worktree-strip").bounds();
+        assert_eq!(worktrees.top(), rail.top());
+        assert_eq!(worktrees.left(), sidebar.left());
+        assert_eq!(worktrees.right(), main.right());
+        assert_eq!(worktrees.size.height, px(34.));
+        assert_eq!(sidebar.top() - worktrees.bottom(), px(6.));
+        assert_eq!(main.top(), sidebar.top());
         // The band under the panels is 28 px, as the boards: 4, the 20 px
         // status bar, 4 (#1223).
         assert_eq!(status.top() - main.bottom(), px(4.));
@@ -638,14 +646,17 @@ fn the_controls_end_the_tab_strip_and_no_workspace_is_said() {
                 left = b.right();
             }
             assert!(left <= window.find(("split", group.0)).bounds().left());
+            // Where the worktree strip is, over the sidebar (#1230).
             let name = window.find("workspace-name");
             assert!(name.visible());
+            assert_eq!(name.label(), Some("No workspace open"));
             assert!(
                 window
-                    .find("sidebar")
+                    .find("worktree-strip")
                     .bounds()
                     .contains(&name.bounds().center())
             );
+            assert!(name.bounds().bottom() <= window.find("sidebar").bounds().top());
         });
         // The search is a compact button that opens the palette.
         h.frame(|window, cx| window.click("command-search", cx));
@@ -663,6 +674,11 @@ fn the_controls_end_the_tab_strip_and_no_workspace_is_said() {
             assert!(window.find("command-search").visible());
             assert!(window.find("bolt").visible());
             assert!(window.find("daemon-status").visible());
+            // The strip stays, and still says so.
+            assert_eq!(
+                window.find("workspace-name").label(),
+                Some("No workspace open")
+            );
         });
     }
 }
