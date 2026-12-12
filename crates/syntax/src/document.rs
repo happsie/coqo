@@ -172,6 +172,14 @@ impl Document {
         symbols::symbols(self)
     }
 
+    /// The signature of `symbol` (one of this document's [`symbols`](Self::symbols)):
+    /// its declaration without the body, normalised for whitespace, comments
+    /// and modifier order. `None` for a language without signature rules
+    /// (Python, data and markup). The rules are in the `signature` module.
+    pub fn signature(&self, symbol: &Symbol) -> Option<String> {
+        crate::signature::signature(self, symbol)
+    }
+
     /// The symbols as a tree: each item holds the symbols inside it.
     pub fn outline(&self) -> Vec<OutlineItem> {
         symbols::outline(self.symbols())

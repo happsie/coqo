@@ -12,6 +12,8 @@
 //!   tree-sitter tags queries, each with its kind, ranges and container path,
 //!   flat or as an outline tree. Anchors re-attach to code by them, and
 //!   agents ask about them.
+//! - **Signatures** ([`Document::signature`]): a definition's declaration
+//!   without its body, normalised, to compare what a definition promises.
 //! - **Folding** ([`FoldingRange`]): foldable line ranges.
 //!
 //! This crate has no GPUI dependency: the daemon serves it to agents
@@ -27,6 +29,7 @@ use coqo_workspace_hack as _;
 mod document;
 mod folding;
 mod language;
+mod signature;
 mod symbols;
 
 pub use document::{Document, EditError, TextEdit};

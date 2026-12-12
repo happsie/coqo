@@ -269,6 +269,28 @@ The reference answers come from JDT LS and kotlin-lsp, at Coqo's pinned versions
 
 The warm budget (under 20 ms) holds with a wide margin. The first click in a very large file pays for one parse.
 
+## Amendment (#1271): a definition's signature
+
+A definition's **signature** is its declaration without its body, whitespace normalised, so two spellings of one declaration are equal and a changed parameter, return type or modifier is not. The skeleton map shows it for a box the agent will change (ADR 0064) and the drift check compares it with the approved one. `Document::signature(&Symbol)` (`coqo-syntax`) computes it on demand from the file's text and the definition's syntax node; `coqo_symbols::signature(doc, &SymbolRef)` and `signatures(doc)` serve index entries. The saved index does not hold it, so its format is unchanged.
+
+It is built token by token from the tree and joined by one set of spacing rules, so whitespace, line breaks, trailing commas and comments never matter. It exists for Rust, TypeScript, TSX, JavaScript, Java, Kotlin, Go and PHP. Python and the data languages return `None`: they compare names only.
+
+| | In the signature | Left out |
+|---|---|---|
+| Function, method, constructor | Modifiers and visibility, name, generics, parameters with types and defaults, return type, `where` / `throws` / `extends` clauses | The body |
+| Type (class, struct, trait, interface, enum, module, impl, record) | Its header: modifiers, name, type parameters, supertypes, bounds, a record's components, Go's `type`, `struct` and `interface` keywords | Its members (each is a definition of its own) |
+| Field, constant, variable | Modifiers, name and declared type | The initialiser, so `const X: u32 = 5` is `const X: u32` |
+| Enum member | Its name (Rust: also a variant's payload, `B(i32)`) | Arguments, values |
+| Function-valued constant (`const f = (a) => ...`) | `const f = (a: number): string`: parameters and return type | The body |
+| Type alias | The aliased type (TypeScript object types are `{}`: their members are definitions) | |
+| Declaration without a body (trait or interface method, abstract method, overload signature) | The whole declaration, without its `;` | |
+
+- **Comments, attributes, annotations and decorators** are not part of a signature: they are metadata, and their order means nothing.
+- **Modifier order** is sorted in Java, Kotlin and PHP (`public static` equals `static public`); in Rust and TypeScript the grammar fixes it.
+- **`export`** (TypeScript, JavaScript) and the introducing keyword (`const`, `let`, Go's `type`, `const`, `var`) are part of it; Rust's `pub` is a modifier, Go's visibility is its name's case.
+- **Inferred types** are not visible to a syntax tree: `const X = 5` is `const X`, so a change of a value's type alone is not a signature change. A language server could close this gap later.
+- A declaration with several names (`public $x, $y;`) gives each name its own element.
+
 ## Consequences
 
 - #301: the palette's `@` mode and a Symbols section in the mixed list. Each row has the kind's icon, the name with the matched characters lit, "in Container · path", and opens the file at the name.

@@ -16,6 +16,8 @@
 //!   with open buffers' symbols laid over the files they replace.
 //! - **Navigation** ([`nav`]): the approximate definition and references of
 //!   the identifier at a position, by name, scope and import heuristics.
+//! - **Signatures** ([`signature()`]): a definition's declaration without its
+//!   body, whitespace normalised, computed on demand (#1271).
 //! - **Persistence** ([`persist`]): the index on disk, so a restart is warm.
 //!
 //! Positions are 0-based lines and characters (Unicode scalar values), as
@@ -33,6 +35,7 @@ pub mod nav;
 pub mod persist;
 mod resolve;
 mod search;
+mod signature;
 
 pub use file::{
     Arity, FileSymbols, FileSymbolsBuilder, INDEXED_LANGUAGES, Import, LineStarts, MAX_FILE_BYTES,
@@ -42,3 +45,4 @@ pub use file::{
 pub use fuzzy::{Matcher, Pattern};
 pub use index::{Entry, FileKey, Listing, Snapshot, Stamp, SymbolIndex};
 pub use search::{Hit, PathFilter, SearchOutcome, SearchQuery, exact, rescore, search};
+pub use signature::{definition, signature, signatures};
