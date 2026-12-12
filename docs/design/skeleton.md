@@ -1,193 +1,157 @@
 # Skeleton review
 
-This page covers design board 9, "Skeleton review": how a proposed skeleton is reviewed in the workbench, and the skeleton's smaller surfaces. It comes from PLAN §7.11 and principle 9 ("Care over speed"), and issue #273. The board is in the private design canvas (`project/SkeletonReview.dc.html`). This page records its layout and visual language in words and tokens; the canvas itself is not copied here.
+This page covers how a proposed skeleton is reviewed: the **skeleton map** of [ADR 0064](../adr/0064-skeleton-map.md) (epic #1256), and the skeleton's smaller surfaces. It comes from PLAN §7.11 and principle 9 ("Care over speed"). The boards are on the private design canvas, page **Skeleton map**: `project/SkelMap-Map`, `SkelMap-Box`, `SkelMap-Long`, `SkelMap-Focus` and `SkelMap-Feedback` (they replace board 9, `project/SkeletonReview`, for the review). This page records their layout and visual language in words and tokens; the canvas itself is not copied here.
 
-The board's example is a skeleton for partial refunds in a Kotlin payments service. It has two new files, one changed function with four flow steps, a removed function, a moved enum, a new enum constant and three decisions.
+The boards' example is invented: partial refunds in a Kotlin payments service. One existing method changes (`RefundService.refund`, which hands over to the new one), and three boxes are new: `refundPartial`, `RefundPolicy.check` in a new file, and the field `Payment.refundedAmount`. Three callers and four callees are computed; there are two decisions.
 
-## v1 and later
-
-The skeleton ships in two parts. The board draws the v1 surfaces in full and the later ones as lighter sketches in a section of their own, labelled "Later".
-
-| Part | Surfaces |
-|---|---|
-| **v1** | `propose_skeleton`; the review (the proposed code in the shared diff view, its file list as the outline with the seen ticks, decisions as in-code cards, review comments on lines, Approve gated on every decision answered and every file seen, Send back); editing the proposed code in the review; the chat card; the `skeleton.mode` control. Since #851 a skeleton is code (ADR 0054): see *As built (#851)* at the end, which supersedes the board where they differ |
-| **Later** | the drift banner; the session panel's stage line; the walkthrough grouped by skeleton element |
+> **As built today.** The map is designed, not built: the shipped review is still ADR 0054's code skeleton in the diff view, described under [As built today (ADR 0054)](#as-built-today-adr-0054) at the end. The sections before it describe the map review that the sub-issues of #1256 build. Until they land, this page does not claim it exists.
 
 ## Colours
 
-The skeleton adds no tokens. Its code is drawn by the shared diff view (board 4, [diff.md](diff.md)), with the editor's syntax theme. It uses these, with the meanings they have elsewhere:
+The map adds no tokens. It uses these, with the meanings they have elsewhere ([tokens.md](tokens.md)):
 
-| Token | In the skeleton |
+| Token | In the map |
 |---|---|
-| `blue` | The skeleton's own colour: the `TODO(skeleton):` pseudo-code tint, the review tab's icon, the `skeleton.mode` chip while it is not `never`, "edited" marks, the code editor's hairline |
-| `sand` | What still needs the user: unanswered decisions, the Approve reason, pending review comments, the open decision's line, the proposed-skeleton chat card, the size and older-form banners |
-| `sage` | Answered decisions, Approve itself, the ready state |
-| `green` / `rose` | Added and removed lines, as in every diff; `rose` for a refusal notice |
-| `text_subtle` | Counts, a file's revision tag in the file list |
+| `text_subtle` | Computed links (Coqo's): solid for certain, dashed 4/4 for likely; column captions; counts. The boards draw the grey a step darker than `text_subtle`; the build uses the token (or adds a `link` token to tokens.md first, never a hard-coded colour) |
+| `blue` | What the agent adds: a new box's fill (`blue` 14 % over `panel_raised`) and hairline (`blue` about 40 %), the `new` chip, planned links (solid), the call chip on a step, the skeleton tab's icon |
+| `rose` | A link the change removes: dotted 2/5, with its arrowhead |
+| `sand` | What needs the user: an open decision (`◆`), the decision card, the footer's reason, feedback not sent yet |
+| `sage` | An answered decision (`◆` in `sage`), Approve |
+| `surface` / `surface_selected` | Boxes of computed symbols / the open box |
+| `text` / `text_muted` | A box's name (mono) / its file path and note |
 
-## The review tab (v1)
+Link strokes are 1.5 px with a small open arrowhead at the target.
 
-The review is a workbench tab, "Skeleton · <title>", with the `list-tree` icon in `blue`. It opens from the chat card, from the alert, and from the session panel. The tab is the `panel` card at the panel radius. Inside it, top to bottom: the header, banners, the side panel beside the code, and the footer.
+## The map (board SkelMap-Map)
+
+The review is a workbench tab, "Skeleton · <title>", with the skeleton's icon. Top to bottom: one header row, the body (side panel and map), the footer.
+
+### Header
+
+One row with a hairline under it (declutter rule 1): the title at `text_md` semibold, "skeleton r1" in `text_muted`, and the counts in `text_subtle`: "4 in the change · 3 new · 3 callers · 4 called". On the right, the proposing session's open questions ("2 questions", `sand`) and, while the provider's read-only mode holds the session, "Claude Code in plan mode · read-only". No seen count.
+
+### Side panel
+
+280 px on the left, no fill, a `border` hairline on its right; it folds to a slim strip that shows "answered/total" decisions (as today).
+
+- **Intent:** the caption and "4 boxes · 2 decisions" on the right, then the summary as markdown at 13 px.
+- **Decisions:** the caption and "1 of 2 answered", then one 24 px row each: the `◆` (`sand` open, `sage` answered), the question ellipsised, and `open` (`sand`) or the answer's letter (`sage`). An open row is `sand` 8 % with a `sand` 30 % hairline. A click opens the decision's box at its step.
+- **Questions:** the proposing session's open questions, as today.
+- **Links:** the legend, one row each with a 34 px sample stroke: "certain", "likely: matched by name", "planned by the agent", "goes away". Under it in `text_subtle`: "Boxes and grey links come from Coqo's code graph. The agent added only the blue boxes and links, and each of its links ends at a real symbol." (a tooltip on the caption when space is short).
+
+### Three columns
+
+The map is the change map's layered layout (ADR 0052), not a force graph:
+
+- **Left, "Calls this · computed":** callers of the touched boxes. Each a `surface` card 240 px wide, radius 10: the name in mono (`Container.name`), the path under it in `text_muted`, or for a likely-only caller "likely · matched by name". A test caller has a `test` chip and "6 tests call refund".
+- **Middle, "The change":** the boxes, grouped by file. A file group is a quiet `panel_raised` frame, radius 12, with the path in mono at the top and "new file" in `blue` for a file the change adds. Inside, one box per row, 300 px wide:
+  - first line: the name in mono, then on the right the `new` chip (new boxes only) and the decision mark (`◆` `sand` while a decision on it is open, `sage` once all are answered);
+  - second line, `text_muted` 11.5 px, what is inside: "7 steps · 4 calls · 1 decision", "16 steps in 4 parts · 5 calls · 1 decision", "field · Money, starts at zero", or for a touched box its note ("changes: hands over to refundPartial");
+  - a touched box is `surface`; a new box has the `blue` fill and hairline; the open box has a 1.5 px `blue` ring.
+- **Right, "Is called · computed":** callees, and every existing symbol a planned link ends at, as on the left ("likely · matched by an import").
+- **Links:** grey links from the computed graph, blue planned links, rose dotted removed links; links between boxes of the change arc out to the right of the middle column. Hovering a box brings out its links and dims the rest.
+
+### Footer
+
+One action bar behind a hairline: on the left "No code is written until you approve." in `text_muted`; on the right the reason in `sand` 12.5 px ("1 decision open"; with feedback pending, "3 changes to send · 1 decision open"), then **Send back** (raised, always enabled) and **Approve** (primary `sage`, disabled at 45 % while a decision is open). Nothing else gates Approve: there is no seen or read state anywhere (ADR 0064 §6).
+
+## A box opened (board SkelMap-Box)
+
+A click on a box opens a **500 px panel** at the right of the map; the map narrows (cards shrink, names ellipsise) and the side panel folds to its strip. The panel scrolls on its own.
+
+- **Header row:** the name in mono semibold, the `new` chip, the file in `text_muted`; on the right **Focus** and a close cross.
+- **Signature:** the signature in mono, in a `panel_raised` block, radius 10, wrapped by parameter when long.
+- **What it will do:** the caption, and on the right "7 steps · 4 of them are calls on the map". Then the steps, one row each: the number in `text_subtle` mono (right-aligned in 18 px), the words at 13 px. A step that is a call carries a **call chip** on the right: `›` and the target's name in mono `blue`, on `blue` 10 %, radius 6. Hovering the chip (or the step) lights its link on the map and dims the rest.
+- **A decision** sits under the step where it arises: the `sand` card (`sand` 6 % fill, `sand` 45 % hairline, radius 10) with `◆` and the question in semibold, then option rows ("A Reject the refund and say why") with a radio, each a `surface` row radius 6. Under the options, "Or answer in your own words" (the free-text answer, as today's card; *not on a board yet*), with Clear answer once answered.
+- **When it goes wrong:** a bullet list, "PSP timeout: the payment is unchanged, the result is Pending."
+- **Data:** "reads `capturedAmount`, `refundedAmount` · writes `refundedAmount`, `status`", names in mono.
+
+## A long function (board SkelMap-Long)
+
+A box with parts shows them as folds:
+
+- **Filters** under the caption, segmented pills: **All 16 steps** | **Calls 5** | **Decisions 1** | **Failures 3**. A filter shows only the matching steps (with their part headers), and every step keeps its number.
+- **A part** is a header row on `surface`, radius 8: a chevron, "1 · Check the request" in semibold, "4 steps · 1 call" in `text_muted`, and the decision mark when one is open in it. Folded, it shows one line under the header: its summary and its call chips. The part with an open decision starts open; the others start folded.
+- **Branches nest:** "6 If the payment has line items:" in semibold, then "6.1", "6.2" indented 16 px; "7 Otherwise: …" back at the step level. Numbers run through the whole function.
+- "When it goes wrong · 3 cases" and "Data · reads 2 · writes 2" fold to one line each at the end.
+
+## Focus (board SkelMap-Focus)
+
+**Focus** gives the box the whole tab; the map is one click away.
+
+- **Header row:** "‹ Map" (raised, back to the map), the breadcrumb "RefundService.kt › **refundPartial** `new`", and on the right "box 2 of 4" with previous and next.
+- **Left column (240 px), the neighbours as lists:** "Called by", "Calls" and "Touches", each with its count; a row has a 16 px stroke sample of the link kind, the name in mono and "new · planned", "planned", "likely" or "new field · writes" under it. A click focuses that box, or opens the symbol.
+- **Middle:** all parts and steps, as in the panel, with the filters.
+- **Right column (380 px), the shape:** "Signature" in its block; "Returns" for a new type: one row per member, name in mono and its line ("Rejected · the policy's reason"), with "RefundResult · new type" on the caption's right; "When it goes wrong" with each case as a card naming its step ("The PSP times out (step 9)"); "Data" as reads and writes rows.
+- No code anywhere except the signature and the members' names.
+
+## Feedback (board SkelMap-Feedback)
+
+- **On a step:** hovering it shows three small icon buttons at its end: comment, edit the words, remove. The same three work on a part header, a box (in its panel header and on the map's card menu) and a planned link (its tooltip card on the map).
+- **Comment:** a field under the step, placeholder "Say what should change in step 8". Saved, it is a card under the step: "You · on step 6.2 · not sent yet" in `text_muted`, the text, a discard cross. `sand` 30 % hairline.
+- **Edit:** the step's words become an inline field; saved, the new words show with the changed part in `blue` and a "you edited" chip (`blue` on `blue` 14 %).
+- **Remove:** the step stays, struck through in `text_subtle`, with a "you removed" chip (`rose` on `rose` 14 %). Each mark has a discard on hover.
+- **The footer counts them:** "3 changes to send · 1 decision open", and the button reads **Send back · 3**.
+- **The next revision** marks what the agent changed: "r2" chips on changed steps and boxes (`blue`), added ones with "new in r2", removed ones struck with "removed in r2"; hovering a changed step shows its r1 words. Each of the user's notes shows under its target with its outcome (`sage` "done", `blue` "done differently", `sand` "declined") and the agent's one-line note.
+
+### Not on a board yet (ADR 0064)
+
+- **Asking about a step** without sending back: a fourth hover action, ask, opens a user thread under the step (ADR 0016); the agent's answer streams into it. It never blocks Approve and does not go with the send-back.
+- **Approving with notes:** with feedback pending, Approve reads "Approve · 2 notes" and sends them as the agent's instructions with the approval.
+- **A free-text answer** to a decision when no option fits (the decision card's own-words field).
+
+## States
+
+- **Ready to approve:** every decision `sage`; the footer reads "Every decision answered" with a `sage` check, Approve enabled.
+- **A large skeleton:** above 12 boxes in the change or 80 steps, a `sand` banner under the header: "A large skeleton: 14 boxes · 96 steps", "Smaller skeletons are easier to review well. You can still approve this one.", **Suggest a split**.
+- **A closed revision:** no actions; its state stays in the footer ("Approved. …", "Sent back. …", "A newer revision replaced this one.", "This skeleton was abandoned.").
+- **An older revision** (code, ADR 0054; text, ADR 0051): read only, with a banner "Written as code by an older Coqo" (or "as text") and "It can't be approved. Send it back, and the agent proposes it as a map."
+- **A refusal** (`rose` banner): what the daemon said.
+- **Unchecked box:** a box in a language the index doesn't map shows "not checked" in `text_subtle` and has no computed links.
+
+## Open
+
+- **Many boxes (10 to 20) in the middle column** crowd the links. Needs a board; the options are in ADR 0064's open questions.
+
+## Rules
+
+- No key hints anywhere.
+- Approve is enabled by answering every decision, and by nothing else. A disabled Approve always has its reason beside it. No "approve all", no default answer, no auto-approve.
+- Nothing in the review is code except signatures and a new type's members.
+
+## In the chat
+
+### Chat card
+
+The card for a proposed skeleton: the skeleton's icon in `sand`, "Skeleton proposed: <title> · r1" in semibold, "4 boxes · 16 steps · 2 decisions · waiting for your review" at 12 px `text_muted`, and **Review skeleton**. A later state replaces it in place: **Sent back** ("3 answers · 3 changes · Claude is revising", **Open r1**) and **Approved** ("Claude is writing the code", **Open r2**). As built (#420), the card is blue under review with **Review**, and its counts follow `skeletons/changes`.
+
+### `skeleton.mode` control
+
+Unchanged by ADR 0064. A chip in the composer's settings row after the mode chip, "Skeleton: Auto ▾", `blue` text on `blue` 14 % with a 45 % hairline while not `never`. The dropdown (`surface`, `border_strong`, radius 14, 380 px) has the three rows **Always**, **Auto**, **Never** with their descriptions, the current one `surface_selected` with a `sage` check, and where the default comes from.
+
+**As built (#280).** `skeleton.mode` (`always`, `auto`, `never`; default `auto`) in settings, with a per-repo override; a pick in the chip is stored on the session (`sessions/setSkeletonMode`). `never` takes `propose_skeleton` out of the session's tools. `always` starts ACP chats in the agent's plan mode and refuses file edits until a skeleton is approved. A terminal chat keeps its own mode.
+
+## Later
+
+Drawn as sketches on board 9, to be redrawn for the map:
+
+- **Session stage line:** Skeleton → Build → Walkthrough pills, with "Approved r2 · 12 min ago · 2 drifts".
+- **Drift banner** (`sand`, flagged not blocked) in the walkthrough player and the diff review: "n differences from the skeleton you approved (r2).", one line per item (box missing, extra, signature changed, planned link missing, unplanned call, change outside; "can't confirm" items folded under their own line), each with the agent's explanation when it gave one; and "n approved steps no walkthrough step covers".
+- **Walkthrough grouped by box:** the player's steps grouped under the boxes they implement (`skeleton_refs`).
+
+## As built today (ADR 0054)
+
+Until the map lands, the review is ADR 0054's code skeleton on the shared diff view (#851):
 
 ![The review on a 1440×900 screen: the side panel folded, a decision open at its line](screenshots/skeleton-review-dark.png)
 
 ![The same in the light appearance](screenshots/skeleton-review-light.png)
 
-### Header
+- **Header:** title, "skeleton r1" and state; the diff's "3 files +14 −2", file stepper and layout toggle; the plan-mode chip, "2 questions", and from r2 on **r2 vs r1** | **r2 vs working tree**.
+- **Banners:** a large skeleton (above 400 changed lines or 8 files) with **Suggest a split**; the older text form; refusals.
+- **Side panel** (280 px, folds below 1200 px): Intent, Decisions ("n of m answered"), the session's open questions, and for a text revision its steps.
+- **The code:** one file at a time in unified mode; the file list is the outline, its viewed tick the seen mark ("n of m seen"); `TODO(skeleton):` blocks tinted `blue` 8 %; decisions as `◆` gutter marks opening the decision card (options, own words, Clear answer, Open in chat, Done); comments on lines as PENDING thread cards; per file "edited by you", **Revert to proposal** and **Edit** (the proposed text in a code editor, Cancel / Save).
+- **Footer:** the reason ("2 decisions to answer · 1 file not seen yet"), **Next unseen**, **Send back** (with a note field), **Approve and build →**.
+- **Seen:** every changed line of a file on screen for about a second, or the tick. Approve waits for every decision and every file seen; approving writes the files (`SKELETON_CONFLICT` if one is in the way).
 
-One row (#1170), with a hairline under it; the diff view's own header is folded into it (the view draws none, `DiffView::set_own_header(false)`). What doesn't fit in a narrow tab wraps.
-
-- **Left:** the title at `text_md` semibold ("Skeleton review · <title>" in its tooltip; the tab names the kind, #1225), then, on the same line at `text_xs` in `text_muted`, "skeleton r1" and the state when it is not an open proposal ("sent back", "approved"). Who proposed it, where, and "nothing is written until you approve" are its tooltip (#1213, board 9).
-- **The diff's:** "3 files +14 −2" (`<head> vs <base>`, for example "r1 proposal vs working tree", in its tooltip), the file stepper ("1 of 3", previous, next) and the layout toggle ([diff.md](diff.md#layout)).
-- **Right:**
-  - a `surface` chip, "Claude Code in plan mode · read-only", while the provider's read-only mode holds the session (spike S8);
-  - "2 questions" in `sand` while the proposing session has questions open (#561);
-  - from r2 on, a segmented control on `ground` (as board 4's layout toggle): **r2 vs r1** | **r2 vs working tree**.
-
-### Banners
-
-Under the header, each a card at radius 14 with a 8 % fill and a 30 % hairline of its colour:
-
-- **A large skeleton** (`sand`): "A large skeleton: 9 files · 420 changed lines", "Smaller skeletons are easier to review well. You can still approve this one.", and a raised **Suggest a split**, which opens Send back with a note asking for a split. It shows above 400 changed lines or 8 files (ADR 0054) and never blocks Approve.
-- **The older text form** (`sand`): a revision stored by an older Coqo, as text steps (ADR 0051), reads "Written as text by an older Coqo" and "It can't be approved. Send it back, and Claude proposes it as code."
-- **A refusal** (`rose`): what the daemon said when it refused a request (Approve before review, a file in the way).
-
-### Side panel
-
-A 280 px side pane left of the code, with no fill: a `border` hairline on its right (#1213); folded, a strip with the same hairline. The code runs flush beside it, under the header's hairline, with no card. It scrolls on its own, and its rows keep their height.
-
-- **It folds** (#769, #871): the `panel-left-close` button beside `INTENT` folds it to a slim strip with the `panel-left-open` button and "answered/total" decisions. It folds on its own in a tab narrower than 1200 px, so on a 1440×900 screen the code and its decision cards get the room; a choice the user makes holds until the tab's width crosses that again.
-
-- **Intent:** the `INTENT` section label, the counts ("3 files · +40 −3 · 2 decisions", 11.5 px `text_subtle`), and the proposal's `summary` rendered as markdown at 13 px.
-- **Decisions:** a `DECISIONS` label with "n of m answered", then one 24 px line per decision, radius 10: the mark (`◆` `sand` while open, `✓` `sage` once answered), the question (ellipsised) and the answer's letter in `sage` or `open` in `sand`. The question in full, the file and the answer are in the tooltip. A click opens the decision's card at its line.
-  - An unanswered row is `sand` 8 % with a `sand` 30 % hairline; an answered one is `surface`; the open one is `surface_selected` with a `sand` 50 % hairline.
-- **Questions:** the proposing session's open questions, a card each; a click opens the question in its file, where it is answered.
-- **Steps (older form):** for a revision in the older text form only, its flows' steps, one numbered line each, read only (the whole text in the tooltip).
-
-### The code
-
-The code is board 4's review surface, the shared diff view (`crate::diff::DiffView`, [diff.md](diff.md)), in unified mode, one file at a time. The old side is each file as it is in the working tree (the r1 proposal when comparing r2 with r1); the new side is the proposal with the user's edits. A skeleton overlay (`SkeletonOverlay`) adds what is the skeleton's:
-
-- **The file list is the outline.** A row per file in proposal order, with the change letter and counts of every diff. Its **viewed** tick is the seen mark: "n of m seen" heads the list. A row's badge says `◆2` (`sand`) for decisions still open on the file, `edited` (`blue`) when the user edited it, and `r2` (`text_subtle`) for a file the revision changed.
-- **Pseudo-code is set apart.** The `TODO(skeleton):` blocks of the proposed text (the marked line comment and the line comments right under it, in `//`, `#` or `--`) have a `blue` 8 % tint over the add tint, so the reader tells intent from real code at a glance.
-- **A decision** is a `◆` in the gutter of its line (`sand`, `✓` `sage` once answered); the line is its `at` line of the proposed text, or the file's first change. A click on it opens its card under the line, and a second click closes it. While the card is open the line has a 2 px `sand` bar over a `sand` 12 % fill (#529, #1225). The card sits 6 px under its line and 8 px over the next. A decision on a removed file sits under the file's header.
-- **The decision card** is the board-2 card, kept compact so it fits a laptop screen's diff (#871): a 7 px `sand` dot and "Decision" in `sand` semibold (sentence case, #1213), "Claude · skeleton r1 · <declaration>" (the element's role in its tooltip), "Needed to approve", a close button, the question, lettered option rows (each at least 30 px, padded 5 px, 8 px apart, a flat `surface_selected` fill on a `border_strong` hairline, growing with its text so a long option wraps and never draws over the next, as in 0.5.1; #1213, #1225), then the field, whose placeholder says "Or answer in your own words" (no caption row, #1225), with **Clear answer** once answered and **Open in chat** beside it (the shared multi-line field frame: it grows with its lines, never clamped) with **Done** beside it ("Your answer goes to Claude with the review" in its tooltip). A click on an option answers; typing answers in the user's words. **Done** closes it and opens the next decision still open. The first unanswered decision is open when a revision opens.
-- **Comments** go on any lines: the diff's `+` beside a line, or on a selection. A comment on lines of the proposed text sits under its last line, and the lines get a `sand` 8 % tint; old lines alone comment on the whole file, under its header. The card is the board-4 thread card: "You · lines 8–9", the `PENDING` pill, the text, "Goes to Claude when you send the review back", **Edit** and **Discard**.
-- **The file's header** has, on the right, "edited by you" (`blue`), a flat **Revert to proposal**, and a flat **Edit** (not on a removed file).
-
-### Editing the code
-
-**Edit** puts the file's proposed text, whole, in the code editor in place of the diff: one header row: the file's glyph and path ("Your text replaces the proposal's. Nothing is written until you approve." in its tooltip), a quiet **Cancel** and a primary **Save**, both compact, over the editor in a `blue` 60 % hairline box. **Save** is one `skeletons/edit`; the review goes back to the diff with the edit in it, and the file is seen and edited. Saving the proposal's own text drops the edit. **Revert to proposal** drops it from the diff. Edits never touch answers.
-
-### Footer
-
-The footer is one action bar at the bottom of the tab, behind a hairline (#1170). While the revision is open it names what blocks approval and nothing else:
-
-- **What sending back and approving do** are in the buttons' tooltips: **Send back**'s says "Your changes so far: 1 comment · 1 file edited. Sending back gives them to Claude with your answers, and Claude proposes r2."; **Approve**'s says "Approving writes this code, with your edits, to the working tree." (or what still blocks it). A closed revision has no actions, and its state stays on the bar, one line with the whole text in its tooltip (#752): "Approved. …", "Sent back. …", "A newer revision replaced this one.", "This skeleton was abandoned."
-- **The reason:** with a lock icon, in `sand` 12.5 px: "2 decisions to answer · 1 file not seen yet" (in a later revision, "1 changed file not seen yet"); for the older form, "Written as text by an older Coqo: send it back for code". When nothing is missing it reads "Every decision answered and every file seen", in `sage` with a check.
-- **Next unseen** is raised and sits before Send back while a file is unseen.
-- **Send back** is raised and always enabled. It opens a note field in the footer, then sends the note, the comments and the answers.
-- **Approve and build →** is the primary sage button. It is disabled (45 % opacity, no pointer) until the reason is empty. A disabled Approve always has the reason beside it, and nothing else can approve.
-
-### Seen
-
-Seen follows ADR 0035 Decision 9 and ADR 0054. A file (an element) is seen once **every changed line of it** has been on screen in the diff, with the review tab focused, for about a second each: in any order and across visits. Lines on screen are the diff body's own (`DiffView::visible_lines`). A removed file, a move alone and an older revision's flow are seen by their file's header. Comparing r2 with r1, the changed lines are those r2 changed. Commenting on lines counts them; editing a file makes it seen. Showing a file from the list only navigates.
-
-The file list's tick marks a file seen, or not seen yet, by hand (#752); a mark cleared by hand stays cleared, whatever is on screen, until it is set by hand again (`skeletons/markSeen`, `skeletons/unmarkSeen`). **Next unseen** marks the current file seen (the user is done with it) and goes to the next unseen file after it, around to the first, at its first changed line still to be seen.
-
-The seen mark is per element and revision. A later revision keeps the marks of unchanged elements and clears those of changed ones, and the answers of decisions about a changed element are cleared too (the daemon's `carry_review`).
-
-## States (v1)
-
-- **Ready to approve:** "3 of 3 seen" in the file list, every decision row answered, the footer reads "Approving writes this code, with your edits, to the working tree." with the sage reason and Approve enabled.
-- **A later revision (r2 vs r1):** the header says "r2 · Claude's answer to your review of r1", and the compare toggle is on **r2 vs r1**. The diff shows what r2 changed against r1; a file r2 left alone has no changed lines. Changed files carry the `r2` badge and their tick is clear again. The footer's reason is "1 changed file not seen yet".
-
-## In the chat (v1)
-
-### Chat card
-
-The card for a proposed skeleton is board 1's "Answer in code" card. It is `#2A2620` with the `#4A4232` hairline and radius 16, and holds:
-
-- the `list-tree` icon in `sand`;
-- "Skeleton proposed: <title> · r1" in semibold;
-- "5 files · 7 elements · 4 flow steps · 3 decisions · waiting for your review" at 12 px `text_muted`;
-- the sand raised button **Review skeleton**.
-
-The agent's message before it says why it proposed one ("This touches four files and adds public symbols, so I sketched it first. Nothing is written yet."). A later state of the same skeleton replaces the card in place. The card is then `surface`, radius 16:
-
-- **Sent back:** the `undo` icon in `text_muted`, "Sent back: <title> · r1", and "3 answers · 1 comment · 1 step reworded · Claude is revising", with an **Open r1** link.
-- **Approved:** a `sage` check, "Skeleton approved: <title> · r2", and "Stubs written to 5 files · Claude is building from them", with an **Open r2** link.
-
-### `skeleton.mode` control
-
-The control is a chip in the composer's settings row, right after the mode chip: "Skeleton: Auto ▾" with the `list-tree` icon.
-
-- **Colours:** `blue` text on `blue` 14 % with a 45 % hairline, the on-state of a toggle chip in `blue` (chat.md uses `sage` for on/off options; the skeleton keeps its own colour). When the mode is `never` the chip is raised and muted.
-- **Dropdown:** the shared popover card (`surface`, `border_strong`, radius 14, the deep shadow), 380 px wide.
-  - A `SKELETON FIRST` label.
-  - Three rows, each with a name in semibold and a 12 px `text_muted` description. The current row is `surface_selected` with a `sage` check.
-    - **Always:** "Every code change starts with a skeleton. The session stays read-only until you approve."
-    - **Auto:** "Claude proposes one when the change spans files, adds public symbols or holds several decisions. Speed is never a reason to skip it."
-    - **Never:** "The skeleton tool isn't offered in this chat."
-  - A hint line in `text_subtle` 11 px with where the default comes from: "This repo's default is Auto (.coqo/settings.toml)".
-- **Scope:** a pick applies to this session. The global and per-repo defaults are in settings.
-
-**As built (#280).** The setting is `skeleton.mode` (`always`, `auto` or `never`; default `auto`) in a "Skeleton" section of the settings page, with a global value in `settings.toml` and an override in a repo's `.coqo/settings.toml`. A pick in the chip is stored on the session in the daemon (`sessions/setSkeletonMode`), so it survives a restart, and it beats the setting; the dropdown's last line says whether the default comes from Settings or from this workspace. The chip is blue unless the mode is `never`. It has no `list-tree` icon yet, because the icon ships with the review tab. `never` takes `propose_skeleton` out of the session's `tools/list`. `always` starts ACP chats in the agent's plan mode and, until a skeleton is approved, refuses the agent's file edits with a plain deny (the request shows "Propose a skeleton first: skeleton mode is Always"). The agent's plan-mode exit is never answered by Coqo, because a reject there ends the turn. A terminal chat keeps its own mode.
-
-## Later (after v1)
-
-These are drawn as lighter sketches, in dashed `border_strong` frames, and are not final.
-
-- **Session stage line:** a session-panel card, `#222327`, radius 14, with the `SKELETON` label and **Open review**.
-  - Three pills joined by `→`:
-    - **Skeleton:** done, `sage` on `sage` 16 %, with a check;
-    - **Build:** current, `blue` on `blue` 16 %, with a dot;
-    - **Walkthrough:** not yet, `text_muted` on `surface_strong`, with a hollow circle.
-  - Under the pills: "Approved r2 · 12 min ago · 2 drifts", with the drift count in semibold `sand`.
-- **Drift banner:** in the walkthrough player and the diff review, where board 3's coverage banner sits.
-  - It is the sand card (`#2A2620`, `#4A4232` hairline, radius 14). Drift is flagged, not blocked, so it is sand rather than the coverage banner's rose.
-  - Its first row: a circle-alert, "n differences from the skeleton you approved (r2)." in semibold `sand`, "Flagged, not blocked." in `text_muted`, and **Ask Claude to explain them**.
-  - Then one line per difference, led by a coloured word:
-    - **Added** in `green`, a public symbol;
-    - **Renamed** in `lavender`, `old → new`;
-    - **No hunk** in `rose`, a flow step with no code;
-    - **Outside every element** in `sand`, a hunk.
-    - Symbols and hunks are mono `blue` links.
-- **Walkthrough grouped by element:** the step list's `STEPS · BY SKELETON ELEMENT`.
-  - Each group starts with a `#222327` header: the element in mono and "You approved 5 flow steps; here is how they were filled in".
-  - Its walkthrough steps follow, indented, each with the skeleton step badges it implements on the right (`1`, `3–4`).
-  - Hunks outside the skeleton end the list as a sand row, "Not in the skeleton · Money.kt:40–52".
-
-## Rules
-
-- No key hints anywhere (README rule). The board's text has none, and nothing in it explains a key.
-- Approve is never a single click on arrival. It is enabled only by answering every decision and seeing every element, and the reason is always shown while it is disabled.
-- There is no "approve all", no default answer and no auto-approve.
-
-## Decided (were open questions)
-
-The maintainer answered the board's open questions:
-
-- **Seen:** the corrected rule above: every changed line of the element on screen, the tab focused, about a second per screenful. Opening an element from the outline is navigation, not seeing.
-- **Decisions across revisions:** an answer is cleared when the revision changes an element it is about. Other answers carry over.
-- **Drift banner colour:** `sand`, as drawn.
-- **`skeleton.mode` chip:** `blue`, as drawn.
-- **Light appearance:** the light theme follows tokens.md (no separate board).
-- **Board layout:** one tall board is fine.
-
-## As built (#420)
-
-The chat card and the waiting state came ahead of the stage line and drift banner (#282). The card follows the workspace's skeletons (`skeleton_status`: `skeletons/list` and `skeletons/changes`), so the counts move while the review is open, and falls back to the transcript's record. `SkeletonSummary` gained `written` for "n files written" (removed with #753: approving writes nothing). The card is blue under review, with a **Review** button, and plain once the revision ended (an "Open rN" link when approved or sent back). The agents overview and the welcome-back banner lead a session that waits for its skeleton to the review (`AgentTarget::Skeleton`), with "Waiting for your skeleton approval" as the link.
-
-## As built (#851): code on the shared diff view
-
-A skeleton is code ([ADR 0054](../adr/0054-code-skeletons.md)): each element is one file, added, changed, removed or moved, with real declarations, `TODO(skeleton):` pseudo-code blocks and not-implemented placeholders where the bodies go. The review draws it with the diff view every other review uses, so it reads and behaves as a pull request does. This supersedes the review's earlier renderers: the flat rows of #278, the code editor with ghost step lines and line labels of #610, and the text-only steps of #753 (ADR 0051).
-
-How it differs from board 9, and why:
-
-- **The outline is the diff's file list.** Board 9 has an outline of files, elements and flow steps beside the diff; with one element per file, the file list is that outline, and its viewed tick is the seen mark. Declarations are not listed under a file; the code shows them.
-- **One file at a time**, as the diff view shows any review, in unified mode so a decision's card has the code's width.
-- **Questions** of the proposing session are cards in the side panel and open in their file; they are no longer drawn in the review's code.
-- **Comments** go on lines of the proposed text, or on the whole file; old lines alone comment on the file.
-- **The older text form** loads and shows its steps read only in the side panel, with a banner; it can be sent back but not approved (the daemon refuses too).
-- **Offscreen renders:** `skeleton_screenshots` (ignored; needs a GPU) renders the review at 1440×900 with a decision open, in both appearances (#871).
+ADR 0064 replaces all of it except what its §11 keeps. Offscreen renders: `skeleton_screenshots` (ignored; needs a GPU).
