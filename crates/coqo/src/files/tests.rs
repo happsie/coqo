@@ -354,6 +354,12 @@ fn opens_the_folder_and_lists_it() {
         // The rail shows the workspace, lit as current.
         assert!(window.find(("workspace", 0usize)).visible());
         assert!(window.try_find("daemon-retry").is_none());
+        // No label row: the strip names the workspace, and the tree starts
+        // at the pane's top.
+        assert_eq!(
+            window.find("file-tree-body").bounds().top(),
+            window.find("sidebar-files-pane").bounds().top()
+        );
     });
 }
 

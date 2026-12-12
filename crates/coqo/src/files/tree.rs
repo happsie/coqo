@@ -56,7 +56,7 @@ use coqo_ui::{
         deferred, div, px, uniform_list,
     },
     input::{PromptInput, PromptInputEvent},
-    widgets::{Icon, TestSupportExt as _, icon, kbd, popover, raised, section_label},
+    widgets::{Icon, TestSupportExt as _, icon, kbd, popover, raised},
 };
 
 use super::{
@@ -2593,10 +2593,6 @@ fn announce_late(event: FileEvent, cx: &mut AsyncWindowContext) {
 
 impl Render for FileTree {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let label: SharedString = self
-            .workspace
-            .as_ref()
-            .map_or_else(|| "Explorer".into(), |w| w.name.clone().into());
         let note = self.render_note(cx);
         let banner = self.render_banner(cx);
         let menu = self.menu.as_ref().map(|menu| self.render_menu(menu, cx));
@@ -2619,6 +2615,7 @@ impl Render for FileTree {
         });
         let mut body = div()
             .id("file-tree-body")
+            .test_support()
             .flex_1()
             .min_h_0()
             .flex()
@@ -2676,7 +2673,6 @@ impl Render for FileTree {
             .flex()
             .flex_col()
             .gap_1()
-            .child(section_label(label, cx))
             .children(banner)
             .children(note)
             .child(body)
