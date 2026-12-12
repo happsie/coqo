@@ -170,6 +170,72 @@ const LIST_BLEED: Pixels = px(4.);
 /// list's edge at which a dragged button scrolls it.
 const FADE: Pixels = px(18.);
 const DRAG_EDGE: Pixels = px(28.);
+/// The chevron on a cut edge's fade: a hit area of the smallest clickable size.
+const EDGE_HIT: Pixels = px(22.);
+
+/// The nearest project past a cut edge that needs the user, and how many do.
+#[derive(Debug, PartialEq, Eq)]
+struct Hidden {
+    badge: Badge,
+    ix: usize,
+    n: usize,
+}
+
+impl Hidden {
+    /// What the edge's chevron says on hover.
+    fn tip(&self, above: bool) -> String {
+        let what = match self.badge {
+            Badge::Waiting(_) => "waiting",
+            Badge::Error => "failed",
+        };
+        format!(
+            "{} {} {what} {}",
+            self.n,
+            if self.n == 1 { "project" } else { "projects" },
+            if above { "above" } else { "below" },
+        )
+    }
+}
+
+/// The projects out of view past one edge of the list (a project is out of
+/// view when the middle of its button is) that need the user: waiting ones
+/// if any, else failed ones. `at` is the list's scroll offset.
+fn hidden_past(
+    attention: &[Option<Badge>],
+    above: bool,
+    at: Pixels,
+    view: Pixels,
+    pitch: Pixels,
+    tile: Pixels,
+) -> Option<Hidden> {
+    let (mut waiting, mut failed) = (Vec::new(), Vec::new());
+    for (ix, badge) in attention.iter().enumerate() {
+        let centre = LIST_PAD + pitch * ix as f32 + tile / 2. + at;
+        let out = if above {
+            centre < px(0.)
+        } else {
+            centre > view
+        };
+        match badge {
+            Some(Badge::Waiting(_)) if out => waiting.push(ix),
+            Some(Badge::Error) if out => failed.push(ix),
+            _ => {}
+        }
+    }
+    // Waiting first, as on the button itself.
+    let (badge, ixs) = if waiting.is_empty() {
+        (Badge::Error, failed)
+    } else {
+        (Badge::Waiting(1), waiting)
+    };
+    // Nearest the edge: the last one above, the first one below.
+    let nearest = if above { ixs.last() } else { ixs.first() };
+    nearest.map(|&ix| Hidden {
+        badge,
+        ix,
+        n: ixs.len(),
+    })
+}
 
 /// The key of the Home button's badges and dot: no project's index.
 const HOME_IX: usize = usize::MAX;
@@ -508,6 +574,12 @@ impl Rail {
             return;
         }
         self.revealed = Some((key, view));
+        self.scroll_to_project(ix, count, cx);
+    }
+
+    /// Scroll the list the least that shows project `ix` of `count` whole.
+    fn scroll_to_project(&mut self, ix: usize, count: usize, cx: &mut Context<Self>) {
+        let view = self.projects.bounds().size.height;
         let tile = cx.tokens().metrics.rail_button;
         let top = LIST_PAD + (tile + RAIL_GAP) * ix as f32;
         // The list's content height, from its parts: its own measure lags a
@@ -525,6 +597,7 @@ impl Rail {
         let y = y.clamp(-most, px(0.));
         if y != at.y {
             self.projects.set_offset(point(at.x, y));
+            cx.notify();
         }
     }
 
@@ -876,14 +949,16 @@ impl Rail {
     /// The project list: the buttons in a scroll area that takes the height
     /// the rail has left and scrolls when they do not fit, with a soft fade
     /// at each cut edge. A project out of view that waits for the user or
-    /// failed shows as a `sand` or `rose` dot on the fade of the edge it is
-    /// past, since its badge cannot be seen.
+    /// failed shows as a `sand` or `rose` chevron on the fade of the edge it
+    /// is past (its badge cannot be seen); a click scrolls to the nearest
+    /// such project, and the tooltip says how many there are.
     fn list_view(
         &self,
         buttons: Vec<AnyElement>,
         attention: &[Option<Badge>],
-        cx: &App,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
+        let count = attention.len();
         let t = cx.tokens();
         let (p, m) = (&t.palette, &t.metrics);
         let view = self.projects.bounds().size.height;
@@ -893,30 +968,8 @@ impl Rail {
         let more_below = view > px(0.) && max > px(0.5) && at > -max + px(0.5);
         // A project is out of view when the middle of its button is.
         let pitch = m.rail_button + RAIL_GAP;
-        let hidden = |above: bool| {
-            let mut waiting = false;
-            let mut failed = false;
-            for (ix, badge) in attention.iter().enumerate() {
-                let centre = LIST_PAD + pitch * ix as f32 + m.rail_button / 2. + at;
-                let out = if above {
-                    centre < px(0.)
-                } else {
-                    centre > view
-                };
-                match badge {
-                    Some(Badge::Waiting(_)) if out => waiting = true,
-                    Some(Badge::Error) if out => failed = true,
-                    _ => {}
-                }
-            }
-            // Waiting first, as on the button itself.
-            if waiting {
-                Some(Badge::Waiting(1))
-            } else {
-                failed.then_some(Badge::Error)
-            }
-        };
-        let fade = |id: &'static str, top: bool, badge: Option<Badge>| {
+        let hidden = |above: bool| hidden_past(attention, above, at, view, pitch, m.rail_button);
+        let fade = |id: &'static str, top: bool, hidden: Option<Hidden>| {
             let mut clear = p.ground.hsla();
             clear.a = 0.;
             let (from, to) = if top {
@@ -943,18 +996,42 @@ impl Rail {
             } else {
                 el.bottom_0().items_end()
             };
-            el.children(badge.map(|badge| {
+            el.children(hidden.map(|Hidden { badge, ix, n }| {
                 let (id, color) = match badge {
                     Badge::Waiting(_) => ("rail-more-waiting", p.sand),
                     Badge::Error => ("rail-more-error", p.rose),
                 };
-                div()
+                let glyph = if top {
+                    Icon::ChevronUp
+                } else {
+                    Icon::ChevronDown
+                };
+                let tip = Hidden { badge, ix, n }.tip(top);
+                // The hit area is a full 22 px square, reaching past the
+                // fade's own edge, away from the list, for what the fade is
+                // too low to hold.
+                let reach = EDGE_HIT - FADE;
+                let hit = div()
                     .id((id, usize::from(top)))
                     .test_support()
-                    .my(px(3.))
-                    .size(px(7.))
-                    .rounded_full()
-                    .bg(color.hsla())
+                    .absolute()
+                    .w(EDGE_HIT)
+                    .h(EDGE_HIT)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(icon(glyph, px(14.), color.hsla()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.scroll_to_project(ix, count, cx);
+                    }))
+                    .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx));
+                // The glyph stays centred in the fade, not in the whole area.
+                if top {
+                    hit.top(-reach).pt(reach)
+                } else {
+                    hit.bottom(-reach).pb(reach)
+                }
             }))
         };
         // Wider than the rail by the bleed on each side, so a badge over a
@@ -2162,7 +2239,7 @@ mod screenshots {
             // Colours and icons (#1150), with the picker open.
             ("-look", false, false),
             // Twenty projects in a window 600 px high (#1163): the list
-            // scrolls, with a dot on each cut edge for a project out of
+            // scrolls, with a chevron on each cut edge for a project out of
             // view that failed or waits.
             ("-many", false, false),
             // The worktree strip (#1230) with six worktrees, and in a

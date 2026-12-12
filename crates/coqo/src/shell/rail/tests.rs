@@ -974,8 +974,20 @@ fn a_short_window_scrolls_the_projects_and_keeps_the_core_buttons() {
             && ui.shows(0, "rail-fade-bottom")
             && !ui.shows(0, "rail-fade-top")
     });
+    // The edge's mark is a chevron, never a dot, and a click on it scrolls
+    // the waiting project into view.
     assert!(ui.shows(0, ("rail-more-waiting", 0usize)));
     assert!(!ui.shows(0, ("rail-more-error", 0usize)));
+    ui.click(0, ("rail-more-waiting", 0usize));
+    ui.wait_for("the waiting project in view", |ui| {
+        let list = ui.bounds(0, "rail-projects");
+        within(ui.bounds(0, ("workspace", 18usize)), list)
+    });
+    ui.wheel(0, "rail-projects", 5000.);
+    ui.wait_for("the top of the list again", |ui| {
+        let list = ui.bounds(0, "rail-projects");
+        within(ui.bounds(0, ("workspace", 0usize)), list)
+    });
     let list = ui.bounds(0, "rail-projects");
     assert!(!within(ui.bounds(0, ("workspace", 19usize)), list));
     // Scrolled, Pull requests stays where it was, whole and clickable.
@@ -1009,4 +1021,55 @@ fn a_short_window_scrolls_the_projects_and_keeps_the_core_buttons() {
         let list = ui.bounds(0, "rail-projects");
         within(ui.bounds(0, ("workspace", 8usize)), list)
     });
+}
+
+#[test]
+fn a_cut_edge_names_the_nearest_project_that_needs_the_user() {
+    use super::{Hidden, hidden_past};
+    let (tile, pitch, view) = (px(36.), px(42.), px(200.));
+    let w = Some(Badge::Waiting(1));
+    let e = Some(Badge::Error);
+    // Ten projects, scrolled down by 150 px: 0..=2 are above, 8..=9 below.
+    let at = px(-150.);
+    let list = |marks: &[(usize, Option<Badge>)]| {
+        let mut l = vec![None; 10];
+        for (ix, b) in marks {
+            l[*ix] = *b;
+        }
+        l
+    };
+    // Nothing needs the user: nothing shows.
+    assert_eq!(hidden_past(&list(&[]), true, at, view, pitch, tile), None);
+    // A project in view is not hidden.
+    assert_eq!(
+        hidden_past(&list(&[(5, w)]), true, at, view, pitch, tile),
+        None
+    );
+    // Waiting wins over failed, and the nearest to the edge is the target.
+    let above = hidden_past(
+        &list(&[(0, w), (1, e), (2, w)]),
+        true,
+        at,
+        view,
+        pitch,
+        tile,
+    );
+    assert_eq!(
+        above,
+        Some(Hidden {
+            badge: Badge::Waiting(1),
+            ix: 2,
+            n: 2
+        })
+    );
+    assert_eq!(above.unwrap().tip(true), "2 projects waiting above");
+    // Only failed ones: rose, and singular.
+    let below = hidden_past(&list(&[(8, e)]), false, at, view, pitch, tile).unwrap();
+    assert_eq!(below.badge, Badge::Error);
+    assert_eq!(below.tip(false), "1 project failed below");
+    // Past the other edge, nothing.
+    assert_eq!(
+        hidden_past(&list(&[(8, e)]), true, at, view, pitch, tile),
+        None
+    );
 }
