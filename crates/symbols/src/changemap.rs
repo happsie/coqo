@@ -24,6 +24,10 @@
 //!
 //! Every edge says how sure it is ([`EdgeConfidence`]), the way navigation
 //! does.
+//!
+//! [`named_map`] builds the same map around symbols that are named rather
+//! than found in a diff (a plan, before any code changes; #1258), and
+//! [`neighbours`] one more layer around any one definition.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -642,32 +646,235 @@ pub fn change_map(
         }
     }
 
+    let changed_ids: Vec<usize> = changed_ids.into_iter().map(|(ix, _, _)| ix).collect();
+    one_hop(
+        &mut b,
+        &mut map,
+        &mut parsed,
+        &changed_ids,
+        files,
+        read,
+        index,
+        limits,
+    );
+    finish(b, map)
+}
+
+/// Steps 2 and 3 of a map, for the symbols at the centre (`centre`, by
+/// node index): what they call, and what calls them, checked back.
+#[allow(clippy::too_many_arguments)]
+fn one_hop(
+    b: &mut Builder,
+    map: &mut ChangeMap,
+    parsed: &mut HashMap<FileKey, Option<Parsed>>,
+    centre: &[usize],
+    files: &FileListing,
+    read: ReadText<'_>,
+    index: IndexFiles<'_>,
+    limits: MapLimits,
+) {
     // 2. Callees: the calls inside each changed callable.
-    for (ix, _, _) in &changed_ids {
+    for &ix in centre {
         // A test's helpers say nothing about the change.
-        if !b.nodes[*ix].test {
-            add_callees(&mut b, &mut map, &mut parsed, *ix, read, index);
+        if !b.nodes[ix].test {
+            add_callees(b, map, parsed, ix, read, index);
         }
     }
 
     // 3. Callers: the references of each changed symbol, checked back.
-    for (ix, _, _) in &changed_ids {
+    for &ix in centre {
         if limits.deadline.is_some_and(|d| Instant::now() >= d) {
             map.truncated = true;
             break;
         }
-        add_callers(
-            &mut b,
-            &mut map,
-            &mut parsed,
-            *ix,
-            files,
-            read,
-            index,
-            limits,
-        );
+        add_callers(b, map, parsed, ix, files, read, index, limits);
     }
-    finish(b, map)
+}
+
+/// A symbol named for a map ([`named_map`]): the file it is defined in and
+/// its name, narrowed when that is not enough by the end of its container
+/// path, its kind, or a line of its definition.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SymbolName {
+    /// The file it is defined in: an indexed file (or an open buffer's).
+    pub file: FileKey,
+    /// Its own name, as the index has it (`total`, not `Cart.total`).
+    pub name: String,
+    /// The innermost containers, outermost first: `["Cart"]` matches a
+    /// method of `shop::Cart`, `["shop", "Cart"]` too. Empty: any.
+    pub container: Vec<String>,
+    /// Only these kinds. Empty: any.
+    pub kinds: Vec<SymbolKind>,
+    /// A line (0-based) of its definition, from its first to its last.
+    pub line: Option<u32>,
+}
+
+/// A definition a name could mean, to name it better.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub name: String,
+    pub container: Vec<String>,
+    pub kind: SymbolKind,
+    /// Its file's language id.
+    pub language: &'static str,
+    /// Where its name starts.
+    pub start: Pos,
+    /// Its first and last line, 0-based, inclusive.
+    pub lines: (u32, u32),
+}
+
+/// What became of a [`SymbolName`]. A name is never guessed: one that
+/// matches no definition, or several, is reported and left off the map.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Named {
+    /// It is node `.0` of the map (role [`Role::Changed`]).
+    Mapped(usize),
+    /// Found, but past [`MapLimits::max_changed`]: counted in
+    /// [`ChangeMap::more_changed`].
+    LeftOut,
+    /// The file is not one the index has.
+    NoFile,
+    /// No definition in the file matches. The candidates are the file's
+    /// definitions with that name that the container, kind or line ruled
+    /// out (often none).
+    Unknown(Vec<Candidate>),
+    /// Several definitions match: name one with its container, kind or a
+    /// line.
+    Ambiguous(Vec<Candidate>),
+}
+
+/// The map of named symbols: [`ChangeMap`], plus what became of each name,
+/// in the order given.
+#[derive(Clone, Debug, Default)]
+pub struct NamedMap {
+    pub map: ChangeMap,
+    pub names: Vec<Named>,
+}
+
+/// The map of symbols that exist, named rather than found in a diff (the
+/// skeleton's plan, #1258): the named symbols at the centre (role
+/// [`Role::Changed`], with nothing added or removed), their callers and
+/// their callees, by the same rules, confidence and limits as
+/// [`change_map`]. For the same symbols the links are the same. The
+/// first [`MapLimits::max_changed`] found are mapped, in the order given.
+pub fn named_map(
+    names: &[SymbolName],
+    files: &FileListing,
+    read: ReadText<'_>,
+    index: IndexFiles<'_>,
+    limits: MapLimits,
+) -> NamedMap {
+    let mut b = Builder::default();
+    let mut map = ChangeMap::default();
+    let mut parsed: HashMap<FileKey, Option<Parsed>> = HashMap::new();
+    let mut outcomes: Vec<Named> = Vec::with_capacity(names.len());
+    let mut centre: Vec<usize> = Vec::new();
+    let mut mapped_ids: Vec<Option<Id>> = Vec::with_capacity(names.len());
+    for n in names {
+        // Only a file the index has: never a path the caller made up.
+        let known = files.iter().any(|(k, _)| *k == n.file)
+            || index.overlay.iter().any(|(k, _)| *k == n.file);
+        let entry = parsed.entry(n.file.clone()).or_insert_with(|| {
+            if !known {
+                return None;
+            }
+            read(&n.file).and_then(|t| parse(&n.file, t))
+        });
+        let Some(p) = entry.as_ref() else {
+            outcomes.push(Named::NoFile);
+            mapped_ids.push(None);
+            continue;
+        };
+        let text = p.analyzed.doc().text();
+        let language = p.analyzed.doc().language().id();
+        let candidate = |s: &Symbol| Candidate {
+            name: s.name.clone(),
+            container: s.container.clone(),
+            kind: s.kind,
+            language,
+            start: p.lines.pos(text, s.name_range.start),
+            lines: (to_u32(s.start_line), to_u32(s.end_line)),
+        };
+        let same_name: Vec<&Symbol> = p
+            .symbols
+            .iter()
+            .filter(|s| on_map(s.kind) && s.name == n.name)
+            .collect();
+        let mut hits: Vec<&Symbol> = same_name
+            .iter()
+            .copied()
+            .filter(|s| s.container.ends_with(&n.container))
+            .filter(|s| n.kinds.is_empty() || n.kinds.contains(&s.kind))
+            .filter(|s| n.line.is_none_or(|l| overlaps_lines(s, (l, l))))
+            .collect();
+        // A line inside a nested definition of the same name means the
+        // innermost.
+        if n.line.is_some()
+            && let Some(min) = hits.iter().map(|s| s.range.len()).min()
+        {
+            hits.retain(|s| s.range.len() == min);
+        }
+        let s = match hits.as_slice() {
+            [] => {
+                outcomes.push(Named::Unknown(
+                    same_name.iter().map(|s| candidate(s)).collect(),
+                ));
+                mapped_ids.push(None);
+                continue;
+            }
+            [s] => *s,
+            many => {
+                outcomes.push(Named::Ambiguous(
+                    many.iter().map(|s| candidate(s)).collect(),
+                ));
+                mapped_ids.push(None);
+                continue;
+            }
+        };
+        let id: Id = (n.file.clone(), p.lines.pos(text, s.name_range.start));
+        let existing = b.ids.get(&id).copied();
+        if existing.is_none() && centre.len() >= limits.max_changed {
+            map.more_changed += 1;
+            outcomes.push(Named::LeftOut);
+            mapped_ids.push(None);
+            continue;
+        }
+        let ix = b.node(id.clone(), || {
+            let mut node = node_of(&n.file, s, &p.lines, text, Role::Changed);
+            node.language = language;
+            node
+        });
+        if existing.is_none() {
+            centre.push(ix);
+        }
+        outcomes.push(Named::Mapped(ix));
+        mapped_ids.push(Some(id));
+    }
+    one_hop(
+        &mut b,
+        &mut map,
+        &mut parsed,
+        &centre,
+        files,
+        read,
+        index,
+        limits,
+    );
+    let map = finish(b, map);
+    // The nodes' indices after `finish` (the named ones are all kept).
+    let names = outcomes
+        .into_iter()
+        .zip(mapped_ids)
+        .map(|(o, id)| match (o, id) {
+            (Named::Mapped(_), Some((file, start))) => map
+                .nodes
+                .iter()
+                .position(|n| n.file == file && n.start == start)
+                .map_or(Named::LeftOut, Named::Mapped),
+            (o, _) => o,
+        })
+        .collect();
+    NamedMap { map, names }
 }
 
 /// Which way [`neighbours`] looks.

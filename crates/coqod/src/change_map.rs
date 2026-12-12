@@ -4,6 +4,10 @@
 //! symbols. The hunks come from git as the coverage guard computes them
 //! (`walkthroughs::coverage`, untracked files included), the symbols,
 //! callers and callees from the symbol index ([`coqo_symbols::changemap`]).
+//!
+//! `symbols/namedMap` (#1258) is the same map around symbols named rather
+//! than found in a diff: the skeleton's plan, and the agent's `map_symbols`
+//! tool.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,6 +16,7 @@ use coqo_git::Side;
 use coqo_protocol::methods::editor::{Position, Range};
 use coqo_protocol::methods::symbols::{
     self as sm, ChangeMapEdge, ChangeMapNode, ChangeMapParams, ChangeMapResult, ChangeRole,
+    MAX_NAMED_SYMBOLS, NameCandidate, NameStatus, NamedMapParams, NamedMapResult, NamedSymbol,
     NeighbourDirection, NeighboursParams,
 };
 use coqo_protocol::methods::walkthroughs::WholeFile;
@@ -19,12 +24,12 @@ use coqo_protocol::methods::workspace::RootId;
 use coqo_protocol::{Access, ErrorObject, Router};
 use coqo_symbols::FileKey;
 use coqo_symbols::changemap::{
-    ChangeMap, ChangedFile, Direction, EdgeConfidence, Hunk, MapLimits, Role, change_map,
-    neighbours,
+    Candidate, ChangeMap, ChangedFile, Direction, EdgeConfidence, Hunk, MapLimits, Named, Role,
+    SymbolName, change_map, named_map, neighbours,
 };
 
 use crate::git::GitService;
-use crate::symbols::SymbolService;
+use crate::symbols::{SymbolService, syntax_kind};
 use crate::syntax::wire_kind;
 use crate::walkthroughs::coverage::{self, HunksError};
 
@@ -154,6 +159,85 @@ impl ChangeMaps {
             .await?;
         Ok(to_wire(map, String::new(), 0, indexing, started))
     }
+
+    /// `symbols/namedMap`: the map of named symbols.
+    pub async fn named_map(&self, p: NamedMapParams) -> Result<NamedMapResult, ErrorObject> {
+        let started = Instant::now();
+        if p.symbols.len() > MAX_NAMED_SYMBOLS {
+            return Err(ErrorObject::invalid_params(format!(
+                "{} symbols named; at most {MAX_NAMED_SYMBOLS}",
+                p.symbols.len()
+            )));
+        }
+        let names: Vec<SymbolName> = p
+            .symbols
+            .into_iter()
+            .map(|n| SymbolName {
+                file: FileKey::new(n.root.0, n.path.trim_start_matches("./")),
+                name: n.name,
+                container: n.container,
+                kinds: n.kinds.into_iter().filter_map(syntax_kind).collect(),
+                line: n.line,
+            })
+            .collect();
+        let mut files: Vec<&FileKey> = names.iter().map(|n| &n.file).collect();
+        files.sort();
+        files.dedup();
+        let files = u32::try_from(files.len()).unwrap_or(u32::MAX);
+        let limits = MapLimits {
+            deadline: Some(Instant::now() + BUDGET),
+            ..MapLimits::default()
+        };
+        let (named, indexing) = self
+            .symbols
+            .with_index(&p.workspace, move |listing, read, index| {
+                named_map(&names, listing, read, index, limits)
+            })
+            .await?;
+        let names = named.names.into_iter().map(named_wire).collect();
+        Ok(NamedMapResult {
+            map: to_wire(named.map, String::new(), files, indexing, started),
+            names,
+        })
+    }
+}
+
+/// What became of a name, as the protocol carries it.
+fn named_wire(n: Named) -> NamedSymbol {
+    let candidates = |c: Vec<Candidate>| {
+        c.into_iter()
+            .map(|c| NameCandidate {
+                range: name_range(c.start, &c.name),
+                kind: wire_kind(c.kind),
+                language: c.language.to_owned(),
+                start_line: c.lines.0,
+                end_line: c.lines.1,
+                name: c.name,
+                container: c.container,
+            })
+            .collect()
+    };
+    let (status, node, candidates) = match n {
+        Named::Mapped(ix) => (NameStatus::Mapped, u32::try_from(ix).ok(), Vec::new()),
+        Named::LeftOut => (NameStatus::LeftOut, None, Vec::new()),
+        Named::NoFile => (NameStatus::NoFile, None, Vec::new()),
+        Named::Unknown(c) => (NameStatus::Unknown, None, candidates(c)),
+        Named::Ambiguous(c) => (NameStatus::Ambiguous, None, candidates(c)),
+    };
+    NamedSymbol {
+        status,
+        node,
+        candidates,
+    }
+}
+
+/// The range of a name that starts at `start`.
+fn name_range(start: coqo_symbols::Pos, name: &str) -> Range {
+    let end = coqo_symbols::Pos::new(start.line, start.character + name.chars().count() as u32);
+    Range::new(
+        Position::new(start.line, start.character),
+        Position::new(end.line, end.character),
+    )
 }
 
 /// A map as the protocol carries it.
@@ -164,35 +248,28 @@ fn to_wire(
     indexing: bool,
     started: Instant,
 ) -> ChangeMapResult {
-    let pos = |q: coqo_symbols::Pos| Position::new(q.line, q.character);
     let nodes = map
         .nodes
         .into_iter()
-        .map(|n| {
-            let end = coqo_symbols::Pos::new(
-                n.start.line,
-                n.start.character + n.name.chars().count() as u32,
-            );
-            ChangeMapNode {
-                root: RootId(n.file.root),
-                path: n.file.path.to_string(),
-                container: n.container,
-                kind: wire_kind(n.kind),
-                language: n.language.to_owned(),
-                range: Range::new(pos(n.start), pos(end)),
-                start_line: n.lines.0,
-                end_line: n.lines.1,
-                role: match n.role {
-                    Role::Changed => ChangeRole::Changed,
-                    Role::Caller => ChangeRole::Caller,
-                    Role::Callee => ChangeRole::Callee,
-                },
-                added: n.added,
-                removed: n.removed,
-                more_callers: n.more_callers,
-                test: n.test,
-                name: n.name,
-            }
+        .map(|n| ChangeMapNode {
+            root: RootId(n.file.root),
+            path: n.file.path.to_string(),
+            container: n.container,
+            kind: wire_kind(n.kind),
+            language: n.language.to_owned(),
+            range: name_range(n.start, &n.name),
+            start_line: n.lines.0,
+            end_line: n.lines.1,
+            role: match n.role {
+                Role::Changed => ChangeRole::Changed,
+                Role::Caller => ChangeRole::Caller,
+                Role::Callee => ChangeRole::Callee,
+            },
+            added: n.added,
+            removed: n.removed,
+            more_callers: n.more_callers,
+            test: n.test,
+            name: n.name,
         })
         .collect();
     let edges = map
@@ -224,10 +301,16 @@ fn to_wire(
 }
 
 /// Register `symbols/changeMap` and `symbols/neighbours` (daemon token
-/// only).
+/// only), and `symbols/namedMap` (also a session in its own workspace, for
+/// the agent's `map_symbols`).
 pub fn register(router: Router, svc: Arc<ChangeMaps>) -> Router {
     let layers = Arc::clone(&svc);
+    let named = Arc::clone(&svc);
     router
+        .method_with::<sm::NamedMap, _, _>(Access::workspace(|p| &p.workspace.0), move |_ctx, p| {
+            let s = Arc::clone(&named);
+            async move { s.named_map(p).await }
+        })
         .method_with::<sm::ChangeMap, _, _>(Access::daemon(), move |_ctx, p| {
             let s = Arc::clone(&svc);
             async move { s.change_map(p).await }

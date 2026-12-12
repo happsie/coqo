@@ -64,7 +64,7 @@ Results come back in one response, not as a stream as #301's scope suggested: a 
   - Each reference says whether it is a definition, and has a one-line preview.
   - Limits: 500 results by default (at most 5,000), and a 5-second budget, after which `truncated` is set.
 
-**Access.** `symbols/search` and `symbols/referencesAt` take the daemon token or a session token for its own workspace (`Access::workspace`), for #205's `find_symbol` and `find_references_approx` tools ([ADR 0014](0014-editor-tools-and-mod-tools.md) records that exception to its editor-only rule). `symbols/definitionAt` takes the daemon token only.
+**Access.** `symbols/search` and `symbols/referencesAt` take the daemon token or a session token for its own workspace (`Access::workspace`), for #205's `find_symbol` and `find_references_approx` tools ([ADR 0014](0014-editor-tools-and-mod-tools.md) records that exception to its editor-only rule). `symbols/definitionAt` takes the daemon token only. `symbols/namedMap`, the change map of named symbols, takes both too, for the `map_symbols` tool ([ADR 0052](0052-change-map.md), #1258).
 
 ## Measurements
 

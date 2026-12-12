@@ -20,7 +20,7 @@ ADR 0012 gave every agent session a `coqo-editor` MCP server (`coqod mcp`) with 
 - the editor's **live state**: what the user is looking at (`editor_context`) and showing them a place (`editor_reveal`);
 - the **user**: questions and notes pinned to code (`ask_question`, `await_answer`, `annotate`) and the agent's status (`set_status`);
 - **Coqo's own features**: acceptance criteria (`set_acceptance_criteria`, #96), walkthroughs (`publish_walkthrough`, #97), replies to a review the user sent (`reply_to_review`, #95, [ADR 0022](0022-review-threads.md)), a pull request review's findings as drafts the user accepts, edits or discards (`propose_review_comments`, #110, [ADR 0039](0039-githost.md#ai-review-drafts-110)), the live trace (M9) and the like;
-- **Coqo's own index**: the workspace symbol index of [ADR 0043](0043-workspace-symbol-index.md), kept warm in the daemon with unsaved buffers over it (`find_symbol`, `find_references_approx`, #205).
+- **Coqo's own index**: the workspace symbol index of [ADR 0043](0043-workspace-symbol-index.md), kept warm in the daemon with unsaved buffers over it (`find_symbol`, `find_references_approx`, #205), and the change map built on it (`map_symbols`, [ADR 0052](0052-change-map.md)'s amendment, #1258).
 
 Generic code tools (reading, listing or searching files, outlines, LSP navigation and diagnostics) are left to the harness: Claude Code's own Read, Glob, Grep and LSP, or the native loop's. So `workspace_info`, `read_file`, `list_files`, `find_files` and `file_outline` were removed, and `lsp_*` (#204) is not planned. The workspace's roots and the session id that `workspace_info` gave are part of `editor_context`'s result.
 

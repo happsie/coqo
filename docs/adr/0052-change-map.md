@@ -1,6 +1,6 @@
 # 52. The change map: a code graph around a change, from the symbol index, for every language
 
-- **Status:** Proposed (spike #798). The engine is go; the view waits for a design board.
+- **Status:** Proposed (spike #798). The engine is go; the view waits for a design board. Amended 2026-12-12 (#1258): the map of named symbols, and the agent's `map_symbols` tool.
 - **Date:** 2026-12-04
 - **Issue:** #798. Builds on [ADR 0043](0043-workspace-symbol-index.md) (the symbol index and its navigation) and the coverage guard's hunks ([ADR 0020](0020-walkthroughs.md)).
 
@@ -193,3 +193,30 @@ A hand-judged measurement (nest and excalidraw in TypeScript, eslint and svelte 
 - Recall on the cases that were 0: svelte's runtime `get` has 81 certain callers (283 sites; 1 likely before), `LayerUI` 53 certain callees (its components and hooks; 1 before), eslint's `hash` 3 certain callers through `require` (0 before), `#skips` 5 callers (0), and the compiler's `b.call(…)` through `import * as b from '#compiler/builders'` 119 callers (115 of them likely: the alias is matched by its path segment; 67 likely before, by unique name). `executeAction` stays at 0 of 66: every call goes through a typed receiver (#1264).
 - A sample of the new certain links was read at both ends (about 20, in all four repos: relative imports, JSX tags, `require`, a package-folder import, block scope, the file as caller); all were right. One likely link in the sample was a mock (`mockReflector.getAllAndOverride.mockReturnValue`, by unique name). The likely links were re-counted, not re-judged.
 - Index build, one thread, median of three: nest 883 → 905 ms, svelte 505 → 535 ms, excalidraw 844 → 883 ms (more definitions from the query changes, and the import facts). A commit map can take longer, since a site in the web family now builds the resolver's view (excalidraw a0351b8: 0.48 → 1.8 s, within the 8 s budget).
+
+## Amendment (2026-12-12, #1258): the map of named symbols, and as a tool for the agent
+
+The skeleton is being rebuilt on this map (epic #1256). At planning time there is no diff: the agent names the existing symbols it will change, and Coqo answers with the same map for them. The agent asks for it itself.
+
+**The engine: `changemap::named_map`.** The named symbols take the place of the changed ones (role `changed`, nothing added or removed), and steps 2 and 3 above run unchanged: the same callees and callers code, the same checking back, confidence, test rule and limits (40 symbols at the centre, in the order given, the rest counted in `moreChanged`; 8 callers each; 400 references; the 8 s budget). There is no second resolver. For the same symbols the map is the same, and a test per language checks that (below).
+
+**How a symbol is named.** By its **file and its own name**, narrowed only when that is not enough:
+- `path` (root-relative, with its root) and `name` (`total`, not `Cart.total`) are required;
+- `container`: the innermost containers, outermost first, matched as a suffix (`["Cart"]` matches a method of `shop::Cart`);
+- `kinds`: only definitions of these kinds;
+- `line`: a line of the definition, from its first to its last (a nested definition of the same name: the innermost).
+
+A file is the place that both a UI (it has the node it shows) and an agent (it has read the file, or used `find_symbol`) know for sure; a name alone is not unique across a workspace, and a position is easy for a UI and hard for an agent. The index has no stable symbol ids, so ids were not taken.
+
+**A name is never guessed.** Each name comes back, in order, as one of:
+- `mapped`, with its node;
+- `ambiguous`: several definitions match (two `refund`s in one file), with every candidate (its container, kind and lines), and none is mapped;
+- `unknown`: none matches, with the file's definitions of that name that the container, kind or line ruled out (often none);
+- `noFile`: the file is not one the index has (or an open buffer's). Only files in the index's listing are read, so a made-up path reads nothing;
+- `leftOut`: found, but past the limit of 40.
+
+**`symbols/namedMap`**, beside `symbols/changeMap`: `{ workspace, symbols: [SymbolName] }` (at most 100) → `{ map: ChangeMapResult, names: [NamedSymbol] }`. It reads open buffers as the change map does (`with_index`). Unlike `symbols/changeMap`, it takes **a session token for its own workspace** as well as the daemon token (`Access::workspace`, as `symbols/search` and `symbols/referencesAt` do), because the agent's tool calls it from the bridge; it reads nothing the session could not already read with those two.
+
+**The Editor MCP tool `map_symbols`.** It exists because the harness has no equivalent: the agent could rebuild callers and callees with Grep and Reads, but not *this* map, which is what the user will see and what the skeleton's drift check will compare against. Arguments: `symbols`, 1 to 40 of `{ path, name, kind?, line?, root? }`, where `name` may be qualified as the language writes it (`Cart.total`, `Cart::total`, `Cart#total`, `Cart->total`, `Shop\Cart\total`; the part before the last separator is the container). Paths are absolute or root-relative and lines 1-based, as in every Coqo tool. The text answer, per mapped symbol: its place and qualified name, then `called by:` and `calls:`, one line each with `certain` or `likely` and the site count; then `Not mapped:` with each ambiguous or unknown name and its candidates, and how to name it better; then `Left out:` (calls matching several definitions, time ran out, the index still building). The structured answer has the same per symbol (`status`, `callers`, `callees` with `confidence` and `sites`, `moreCallers`, `candidates`).
+
+**Tests.** `crates/symbols/tests/changemap.rs`: every per-language test (Rust, TypeScript, TSX, JavaScript, Java, Kotlin, Go, PHP) also names the diff map's changed symbols by path and name only and checks the same nodes and the same links, each as sure; plus an unknown name, an unknown or outside file, two `refund`s narrowed by container or by line, and the limit. `crates/coqod/src/mcp_tools/bridge_tests.rs` (`map_symbols_end_to_end`): the tool through the bridge on a real daemon.

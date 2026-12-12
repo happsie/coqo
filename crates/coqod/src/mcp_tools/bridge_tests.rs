@@ -284,6 +284,7 @@ async fn core_tools_end_to_end() {
             "lsp_references",
             "lsp_type_hierarchy",
             "lsp_workspace_symbols",
+            "map_symbols",
             "mod_check",
             "mod_log",
             "mod_restart",
@@ -458,6 +459,10 @@ async fn other_workspaces_are_forbidden() {
         ("editor_reveal", json!({ "path": "src/main.rs" })),
         ("find_symbol", json!({ "query": "area" })),
         ("find_references_approx", json!({ "symbol": "area" })),
+        (
+            "map_symbols",
+            json!({ "symbols": [{ "path": "src/main.rs", "name": "area" }] }),
+        ),
     ] {
         let error = agent.error(name, args).await;
         assert!(
@@ -1729,5 +1734,116 @@ async fn find_symbol_and_references_end_to_end() {
         )
         .await;
     assert!(error.contains("is not on line 3"), "{error}");
+    drop(dir);
+}
+
+/// A small Rust project: `Cart::total` calls `sum` and is called by
+/// `checkout`; two `refund`s share a file.
+async fn shop_project(ui: &Client) -> (TempDir, WorkspaceInfo) {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "src/cart.rs",
+        "pub struct Cart { items: Vec<u32> }\n\nimpl Cart {\n    pub fn total(&self) -> u32 {\n        sum(&self.items)\n    }\n}\n\nfn sum(items: &[u32]) -> u32 {\n    items.iter().sum()\n}\n",
+    );
+    write(
+        "src/checkout.rs",
+        "use crate::cart::Cart;\n\npub fn checkout(cart: &Cart) -> u32 {\n    cart.total()\n}\n",
+    );
+    write(
+        "src/pay.rs",
+        "pub struct Card;\npub struct Cash;\n\nimpl Card {\n    pub fn refund(&self) {}\n}\n\nimpl Cash {\n    pub fn refund(&self) {}\n}\n",
+    );
+    let info = ui
+        .request::<wsm::Open>(wsm::OpenParams {
+            path: Some(dir.path().to_str().unwrap().to_owned()),
+            ..wsm::OpenParams::default()
+        })
+        .await
+        .unwrap();
+    (dir, info)
+}
+
+#[tokio::test]
+async fn map_symbols_end_to_end() {
+    let h = Harness::start();
+    let ui = h.ui().await;
+    let (dir, ws) = shop_project(&ui).await;
+    let token = h
+        .ctx
+        .auth
+        .issue_ticket(ws.id.0.clone(), "s-1", crate::auth::TICKET_TTL)
+        .unwrap();
+    let mut agent = Agent::start(h.connect(token).await, &ws).await;
+    let root = std::path::Path::new(root(&ws));
+    let cart = root.join("src/cart.rs");
+    let checkout = root.join("src/checkout.rs");
+    let pay = root.join("src/pay.rs");
+    let args = json!({ "symbols": [
+        // Relative, qualified as Rust writes it.
+        { "path": "src/cart.rs", "name": "Cart::total" },
+        // Two in one file: ambiguous, then narrowed by a line.
+        { "path": pay.to_str().unwrap(), "name": "refund" },
+        { "path": "src/pay.rs", "name": "refund", "line": 9 },
+        { "path": "src/cart.rs", "name": "nope" },
+        { "path": "src/missing.rs", "name": "total" },
+    ]});
+
+    // The index builds in the background: wait until it says it is done.
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    let r = loop {
+        let r = agent.ok("map_symbols", args.clone()).await;
+        if r["structuredContent"]["indexing"] == false {
+            break r;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the index is built");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let t = text(&r);
+    let c = &r["structuredContent"]["symbols"];
+    // `total`: its caller and its callee, each with how sure it is.
+    assert_eq!(c[0]["status"], "mapped", "{r}");
+    assert_eq!(c[0]["qualifiedName"], "Cart::total");
+    assert_eq!(c[0]["path"], cart.to_str().unwrap());
+    assert_eq!(c[0]["line"], 4);
+    assert_eq!(c[0]["callers"][0]["qualifiedName"], "checkout", "{r}");
+    assert_eq!(c[0]["callers"][0]["path"], checkout.to_str().unwrap());
+    assert_eq!(c[0]["callees"][0]["qualifiedName"], "sum", "{r}");
+    assert_eq!(c[0]["callees"][0]["confidence"], "certain");
+    for line in [
+        format!("{}:4  method Cart::total", cart.display()),
+        format!("    {}:3  function checkout  likely", checkout.display()),
+        format!("    {}:9  function sum  certain", cart.display()),
+    ] {
+        assert!(t.contains(&line), "{line}\n{t}");
+    }
+    // Two `refund`s: reported with both, not guessed; a line picks one.
+    assert_eq!(c[1]["status"], "ambiguous", "{r}");
+    assert_eq!(c[1]["candidates"].as_array().unwrap().len(), 2);
+    assert!(t.contains("container (`Card::refund`)"), "{t}");
+    assert!(
+        t.contains(&format!("    {}:5  method Card::refund", pay.display())),
+        "{t}"
+    );
+    assert!(
+        t.contains(&format!("    {}:9  method Cash::refund", pay.display())),
+        "{t}"
+    );
+    assert_eq!(c[2]["status"], "mapped", "{r}");
+    assert_eq!(c[2]["qualifiedName"], "Cash::refund");
+    // Unknown names and files are reported as such.
+    assert_eq!(c[3]["status"], "unknown", "{r}");
+    assert!(t.contains("`nope` in"), "{t}");
+    assert!(t.contains("no such definition in that file"), "{t}");
+    assert_eq!(c[4]["status"], "noFile", "{r}");
+    assert!(t.contains("Map of 2 of 5 named symbols"), "{t}");
+
+    // The schema's limits hold.
+    let error = agent.error("map_symbols", json!({ "symbols": [] })).await;
+    assert!(error.contains("symbols"), "{error}");
     drop(dir);
 }
