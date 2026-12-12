@@ -25,15 +25,18 @@ use coqo_ui::{
         AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, FocusHandle,
         FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
         Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-        prelude::FluentBuilder as _, px,
+        prelude::FluentBuilder as _, px, relative,
     },
-    widgets::{ButtonKind, Icon, TestSupportExt as _, button_frame, icon, small_button},
+    widgets::{
+        ButtonKind, Icon, TestSupportExt as _, button_frame, chip, header_row, icon, icon_button,
+        list_row_lg, segment, segmented, small_button, status_dot, tooltip,
+    },
 };
 
 use super::{
     AgentTarget, Confirm, Detail, Group, KEY_CONTEXT, KIND, SelectNext, SelectPrev,
-    WAITING_FOR_SKELETON, badge, criteria_line, detail, group, meta, nest, ordered, questions_of,
-    target_of, title, walkthrough_line, workspace_name,
+    WAITING_FOR_SKELETON, badge, criteria_line, criteria_short, detail, group, meta, nest, ordered,
+    questions_of, state_word, target_of, title, walkthrough_line, workspace_name,
 };
 use crate::{
     activity::AgentActivity,
@@ -721,55 +724,35 @@ fn button(id: (&'static str, usize), label: &'static str, cx: &App) -> Stateful<
     small_button(id, label, ButtonKind::Raised, cx)
 }
 
-/// Board 6's **Answer**: a raised button tinted sand.
+/// Board 6's **Answer**: the small row button (22 px), tinted sand.
 fn sand_button(id: (&'static str, usize), label: &'static str, cx: &App) -> Stateful<Div> {
     let p = &cx.tokens().palette;
     let base = p.panel_raised;
-    div()
+    button_frame(ButtonKind::Quiet, true, cx)
         .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(cx.tokens().metrics.control_height_sm)
-        .px(px(8.))
-        .rounded(px(7.))
-        .cursor_pointer()
         .bg(coqo_ui::gpui::linear_gradient(
             180.,
             coqo_ui::gpui::linear_color_stop(base.mix(p.sand, 0.22).hsla(), 0.),
             coqo_ui::gpui::linear_color_stop(base.mix(p.sand, 0.15).hsla(), 1.),
         ))
-        .border_1()
         .border_color(base.mix(p.sand, 0.3).hsla())
         .text_color(p.sand.mix(p.text, 0.45).hsla())
         .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(12.))
-        .whitespace_nowrap()
         .child(label)
 }
 
-fn icon_button(
+/// A row's Stop or Close: the shared 22 px icon button, shown on hover or
+/// while the row is selected.
+fn row_icon_button(
     id: (&'static str, usize),
     glyph: Icon,
     selected: bool,
     group_name: SharedString,
     cx: &App,
 ) -> Stateful<Div> {
-    let p = &cx.tokens().palette;
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(cx.tokens().metrics.icon_button_sm)
-        .rounded(px(6.))
-        .cursor_pointer()
-        .when(!selected, |b| {
-            b.invisible().group_hover(group_name, |s| s.visible())
-        })
-        .hover(|s| s.bg(p.surface_selected.hsla()))
-        .child(icon(glyph, px(12.), p.text_subtle.hsla()))
+    icon_button(id, glyph, true, cx).when(!selected, |b| {
+        b.invisible().group_hover(group_name, |s| s.visible())
+    })
 }
 
 impl AgentsTab {
@@ -792,11 +775,13 @@ impl AgentsTab {
             .id(("agents-group", ix))
             .test_support()
             .flex()
+            .flex_none()
             .items_center()
             .gap(px(4.))
             .when(nested, |d| d.ml(px(26.)))
+            .h(m.control_height_sm)
             .px(px(6.))
-            .py(px(2.))
+            .whitespace_nowrap()
             .cursor_pointer()
             .text_size(m.text_label)
             .text_color(p.text_subtle.hsla())
@@ -816,42 +801,27 @@ impl AgentsTab {
             .into_any_element()
     }
 
-    /// The segmented filter of the header row.
-    fn render_filter(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens();
-        let (p, m) = (&t.palette, &t.metrics);
-        let mut bar = div()
-            .id("agents-filter")
-            .test_support()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(2.))
-            .p(px(2.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(p.border.hsla());
+    /// The segmented filter of the header row: the shared segmented
+    /// choice, Needs you and Working with their counts when they have any
+    /// (board 6).
+    fn render_filter(&self, rows: &[SessionInfo], cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.tokens().palette.clone();
+        let mut bar = segmented(p.ground, cx).id("agents-filter").test_support();
         for (ix, filter) in Filter::ALL.into_iter().enumerate() {
-            let on = self.filter == filter;
+            let count = match filter {
+                Filter::NeedsYou | Filter::Working => {
+                    rows.iter().filter(|s| filter.matches(s.state)).count()
+                }
+                Filter::All | Filter::Done => 0,
+            };
+            let label = if count > 0 {
+                format!("{} {count}", filter.label())
+            } else {
+                filter.label().to_owned()
+            };
             bar = bar.child(
-                div()
-                    .id(("agents-filter", ix))
+                segment(("agents-filter", ix), label, self.filter == filter, cx)
                     .test_support()
-                    .px(px(8.))
-                    .py(px(2.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .text_size(m.text_xs)
-                    .when(on, |d| {
-                        d.bg(p.surface_selected.hsla())
-                            .text_color(p.text.hsla())
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .when(!on, |d| {
-                        d.text_color(p.text_muted.hsla())
-                            .hover(|s| s.bg(p.surface.hsla()))
-                    })
-                    .child(filter.label())
                     .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, cx))),
             );
         }
@@ -912,7 +882,9 @@ impl AgentsTab {
             },
             None => detail(info, question.as_ref(), ask),
         };
-        let place = workspace_name(info, cx)
+        let workspace = workspace_name(info, cx);
+        let place = workspace
+            .as_ref()
             .map(|w| format!(" · {w}"))
             .unwrap_or_default();
         let questions = self.question_count(info, cx);
@@ -992,7 +964,7 @@ impl AgentsTab {
         if running {
             let stop = id.clone();
             actions = actions.child(
-                icon_button(
+                row_icon_button(
                     ("agents-stop", ix),
                     Icon::Square,
                     selected,
@@ -1015,7 +987,7 @@ impl AgentsTab {
         }
         let close = id.clone();
         actions = actions.child(
-            icon_button(
+            row_icon_button(
                 ("agents-close", ix),
                 Icon::X,
                 selected,
@@ -1050,6 +1022,11 @@ impl AgentsTab {
             }
             _ => meta(info, &self.provider(&info.provider), now),
         };
+        // The criteria's progress leads the meta: "2/3 · Claude · 4m".
+        let meta = match criteria_short(info) {
+            Some(c) => format!("{c} · {meta}"),
+            None => meta,
+        };
         // Everything the line has no room for.
         let mut tip = vec![
             format!("{} · {}{}", badge(info.state), title(info), place),
@@ -1063,15 +1040,14 @@ impl AgentsTab {
                 .collect::<Vec<_>>()
                 .join("\n"),
         );
-        div()
-            .id(("agents-row", ix))
+        // One tall row (board 6: 13 px, 10 px sideways) that never shrinks
+        // in the scrolling list: the dot, the title, the workspace, the state
+        // word when the agent needs the user or failed, what it is doing,
+        // the meta and the buttons.
+        list_row_lg(("agents-row", ix), cx)
             .test_support()
             .group(group_name)
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .h(m.row_height)
-            .px(m.row_pad_x)
+            .gap(px(9.))
             .rounded(px(8.))
             .when(tinted, |d| d.bg(fill.hsla()))
             .border_1()
@@ -1092,27 +1068,38 @@ impl AgentsTab {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open(&row, AgentTarget::Chat(row.id.clone()), window, cx);
             }))
-            .child(div().size(px(8.)).flex_none().rounded_full().bg(dot.hsla()))
+            .child(status_dot(dot, false))
             .child(
                 div()
-                    .flex()
+                    .id(("agents-title", ix))
+                    .test_support()
                     .flex_none()
-                    .max_w(px(300.))
+                    .max_w(relative(0.4))
                     .min_w_0()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(title(info)),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .truncate()
-                            .text_color(p.text_muted.hsla())
-                            .child(place),
-                    ),
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title(info)),
             )
+            .children(workspace.map(|w| {
+                div()
+                    .id(("agents-workspace", ix))
+                    .test_support()
+                    .flex_shrink(2.)
+                    .min_w_0()
+                    .max_w(relative(0.2))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_size(m.text_xs)
+                    .text_color(p.text_subtle.hsla())
+                    .child(w)
+            }))
+            .children(state_word(info.state).map(|word| {
+                chip(word, dot, cx)
+                    .id(("agents-state", ix))
+                    .aria_label(word)
+                    .test_support()
+            }))
             .child(
                 div()
                     .id(("agents-detail", ix))
@@ -1123,7 +1110,7 @@ impl AgentsTab {
                     .text_size(m.text_sm)
                     .text_color(p.text_muted.hsla())
                     .when(!text.is_empty() && skeleton.is_none(), |d| {
-                        d.child(div().truncate().child(text.clone()))
+                        d.child(div().min_w_0().truncate().child(text.clone()))
                     })
                     .when_some(skeleton.as_ref(), |d, s| {
                         let id = s.id.clone();
@@ -1149,6 +1136,7 @@ impl AgentsTab {
                     })
                     .children(code.map(|code| {
                         div()
+                            .min_w_0()
                             .truncate()
                             .font_family(m.font_mono.clone())
                             .text_size(m.text_xs)
@@ -1160,7 +1148,7 @@ impl AgentsTab {
                 div()
                     .flex_none()
                     .text_size(m.text_xs)
-                    .text_color(p.text_muted.hsla())
+                    .text_color(p.text_subtle.hsla())
                     .child(meta),
             )
             .child(actions)
@@ -1200,31 +1188,13 @@ fn group_label(n: usize) -> String {
     }
 }
 
-fn tooltip(text: &'static str, cx: &mut App) -> coqo_ui::gpui::AnyView {
-    cx.new(|_| Tip(text)).into()
-}
-
-struct Tip(&'static str);
-
-impl Render for Tip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = cx.tokens();
-        coqo_ui::widgets::popover(cx)
-            .px(px(10.))
-            .py(px(6.))
-            .text_size(t.metrics.text_sm)
-            .text_color(t.palette.text.hsla())
-            .font_family(t.metrics.font_ui.clone())
-            .child(self.0)
-    }
-}
-
 impl Render for AgentsTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = now_ms();
         let all = self.all_rows(cx);
         let rows: Vec<SessionInfo> = all.iter().map(|(s, _)| s.clone()).collect();
         let facts = self.facts(&rows, now);
+        let filter = self.render_filter(&rows, cx);
         let nested = self.nested_rows(cx);
         let guide = cx.tokens().palette.surface_strong;
         let mut cards: Vec<AnyElement> = Vec::new();
@@ -1239,6 +1209,7 @@ impl Render for AgentsTab {
                         .id(("agents-child", ix))
                         .test_support()
                         .flex()
+                        .flex_none()
                         .ml(px(16.))
                         .border_l_1()
                         .border_color(guide.hsla())
@@ -1286,36 +1257,33 @@ impl Render for AgentsTab {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .p(px(12.))
             .text_size(m.text_md)
             .text_color(p.text.hsla())
+            // Board 6's header row: the title, the facts, the filter.
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(36.))
-                    .gap(px(12.))
+                header_row(cx)
+                    .px(px(16.))
+                    .gap(px(10.))
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(15.))
+                            .text_size(m.text_title)
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Agents"),
                     )
-                    .child(self.render_filter(cx))
                     .child(
                         div()
                             .id("agents-facts")
                             .test_support()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .text_right()
-                            .text_size(px(12.))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_size(m.text_xs)
                             .text_color(p.text_subtle.hsla())
                             .child(facts),
-                    ),
+                    )
+                    .child(filter),
             )
             .child(
                 div()
@@ -1325,6 +1293,7 @@ impl Render for AgentsTab {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
+                    .p(px(8.))
                     .overflow_y_scroll()
                     .children(cards)
                     .children(empty),

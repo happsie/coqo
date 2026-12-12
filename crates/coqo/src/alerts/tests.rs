@@ -198,7 +198,11 @@ impl Ui {
     }
 
     fn shows(&mut self, id: &str) -> bool {
-        let id = name(id);
+        self.shows_id(name(id))
+    }
+
+    fn shows_id(&mut self, id: impl Into<ElementId>) -> bool {
+        let id = id.into();
         self.frame(|window, _| window.try_find(id).is_some())
     }
 
@@ -310,11 +314,16 @@ fn a_permission_request_rings_the_bell_and_opening_it_leads_to_the_chat() {
     // The bell opens the alert center; the alert opens the chat.
     ui.click(name("alerts"));
     ui.wait_for("the alert center", |ui| ui.shows("alerts-center"));
-    // Declutter: one line per alert, the summary in its tooltip.
+    // Two short lines per alert: the title, then which chat it is about
+    // (#1212); the whole text is in its tooltip.
     let height = ui.frame(|window, _| window.find(super::view::row_id(0)).bounds().size.height);
     assert!(
-        height <= coqo_ui::gpui::px(30.),
+        height <= coqo_ui::gpui::px(48.),
         "the row is {height:?} high"
+    );
+    assert!(
+        ui.shows_id(("alert-subject", 0usize)),
+        "the chat it is about"
     );
     ui.click(super::view::row_id(0));
     ui.wait_for("the chat tab", |ui| ui.chat_sessions() == [id.clone()]);
@@ -1022,4 +1031,115 @@ fn a_mod_alert_carries_the_mod_marker_in_the_center_and_the_toast() {
     cx.update(|cx| shell.update(cx, |s, _| s.show_toast_for_tests(mine)));
     assert!(shows(&mut cx, name("alerts-toast")));
     assert!(shows(&mut cx, name("alert-toast-mod-marker")));
+}
+
+#[test]
+fn a_long_alert_list_keeps_its_rows_and_says_which_chat_each_is_about() {
+    use coqo_protocol::methods::agents::{AgentState, SessionInfo};
+
+    use crate::activity::AgentActivity;
+    // Far more alerts than fit: the rows used to shrink towards their text
+    // once the list overflowed (#1212).
+    const MANY: usize = 40;
+    let mut cx = TestAppContext::single();
+    let (window, shell) = cx.update(|cx| {
+        coqo_ui::init(Appearance::Dark, cx);
+        workspace::init(None, cx);
+        crate::shell::init(cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Point::default(),
+                size: size(px(1440.), px(900.)),
+            })),
+            ..Default::default()
+        };
+        coqo_ui::open_window(options, cx, |window, cx| {
+            let store = Rc::new(MemoryLayoutStore::default());
+            cx.new(|cx| Shell::new(store, DEFAULT_WORKSPACE, window, cx))
+        })
+        .expect("open shell window")
+    });
+    let session = |i: usize| SessionInfo {
+        id: SessionId(format!("s-{i}")),
+        provider: "scripted".into(),
+        workspace: None,
+        cwd: "/".into(),
+        title: Some(format!("Chat number {i}")),
+        state: AgentState::NeedsPermission,
+        state_reason: None,
+        state_since: None,
+        status: None,
+        criteria: Vec::new(),
+        tool_use: Vec::new(),
+        worktrees: Vec::new(),
+        editor_tools: None,
+        editor_tools_reason: None,
+        terminal: None,
+        skeleton_mode: None,
+        walkthrough_mode: None,
+        mode: None,
+        closed: false,
+        created_at: 0,
+        updated_at: 0,
+        parent: None,
+    };
+    let alerts: Vec<Alert> = (0..MANY)
+        .map(|i| {
+            let mut a = alert_of(AlertKind::NeedsYou, Some("Which cache should it use?"));
+            a.id = coqo_protocol::methods::alerts::AlertId(i as u64 + 1);
+            a.session = Some(SessionId(format!("s-{i}")));
+            a.updated_at = i as i64;
+            a.created_at = i as i64;
+            a
+        })
+        .collect();
+    cx.update(|cx| {
+        let activity = AgentActivity::global(cx).unwrap();
+        activity.update(cx, |a, cx| {
+            a.set_for_tests((0..MANY).map(session).collect(), cx)
+        });
+        let center = AlertCenter::global(cx).unwrap();
+        center.update(cx, |c, cx| c.set_for_tests(alerts, cx));
+        shell.update(cx, |s, cx| {
+            s.rail().update(cx, |rail, cx| rail.toggle_alerts(cx));
+        });
+    });
+    let rows: Vec<(Bounds<coqo_ui::gpui::Pixels>, bool)> = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            (0..MANY)
+                .filter_map(|ix| {
+                    let row = window.try_find(super::view::row_id(ix))?.bounds();
+                    Some((row, window.try_find(("alert-subject", ix)).is_some()))
+                })
+                .collect()
+        })
+        .unwrap();
+    assert!(rows.len() > 8, "the list draws its rows: {}", rows.len());
+    let height = rows[0].0.size.height;
+    for (ix, (row, subject)) in rows.iter().enumerate() {
+        assert_eq!(
+            row.size.height, height,
+            "row {ix} keeps its height: {row:?}"
+        );
+        assert!(*subject, "row {ix} says which chat it is about");
+    }
+    for (ix, pair) in rows.windows(2).enumerate() {
+        assert!(
+            pair[1].0.top() >= pair[0].0.bottom(),
+            "row {} overlaps row {ix}",
+            ix + 1
+        );
+    }
+    // The subject names the chat, then the alert's own detail.
+    let subject = cx.update(|cx| {
+        let center = AlertCenter::global(cx).unwrap();
+        let alert = center.read(cx).alerts()[0].clone();
+        super::view::subject(&alert, cx)
+    });
+    let subject = subject.unwrap();
+    assert!(
+        subject.starts_with("Chat number ") && subject.ends_with(" · Which cache should it use?"),
+        "{subject}"
+    );
 }

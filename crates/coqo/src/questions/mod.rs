@@ -530,20 +530,20 @@ pub fn location(a: &QuestionAnchor) -> String {
     }
 }
 
-/// The badge text of a question's kind.
+/// The word for a question's kind, in sentence case.
 pub fn kind_label(q: &Question) -> &'static str {
     if q.author.is_user() {
-        return "YOU ASKED";
+        return "You asked";
     }
     match q.kind {
-        QuestionKind::Decision => "DECISION",
-        QuestionKind::Clarification => "CLARIFICATION",
-        QuestionKind::Confirmation => "CONFIRM",
-        QuestionKind::Info => "INFO",
-        QuestionKind::Annotation if q.origin.is_some() => "FINDING",
+        QuestionKind::Decision => "Decision",
+        QuestionKind::Clarification => "Clarification",
+        QuestionKind::Confirmation => "Confirm",
+        QuestionKind::Info => "Info",
+        QuestionKind::Annotation if q.origin.is_some() => "Finding",
         QuestionKind::Annotation => match q.severity.unwrap_or_default() {
-            Severity::Info => "NOTE",
-            Severity::Warning => "WARNING",
+            Severity::Info => "Note",
+            Severity::Warning => "Warning",
         },
     }
 }

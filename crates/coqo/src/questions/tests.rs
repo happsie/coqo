@@ -785,7 +785,7 @@ fn answering_the_last_chat_question_shows_the_sessions_question_in_code() {
 }
 
 /// The compact card (declutter): each option is one line, and the reply
-/// field, Later and Send share one row; the pane's rows are one line.
+/// field, Later and Send share one row; the pane's rows are at most two lines.
 #[test]
 fn the_card_and_the_pane_are_compact() {
     let fixture = Fixture::new();
@@ -825,13 +825,95 @@ fn the_card_and_the_pane_are_compact() {
     };
     assert!(overlaps(reply, later) && overlaps(later, send), "one row");
     assert!(reply.right() <= later.left() && later.right() <= send.left());
+    // Board 2 (#1212): options are tall rows, the reply field starts one
+    // line high and grows with its text, the kind is in sentence case.
+    let m = ui
+        .cx
+        .read(|cx| coqo_ui::ActiveTokens::tokens(cx).metrics.clone());
+    assert_eq!(a.size.height, m.row_height_lg, "an option is a tall row");
+    assert_eq!(
+        reply.size.height, m.field_height,
+        "the reply starts one line"
+    );
+    let kind = ui.frame(|window, _| window.find("question-kind").label().map(str::to_owned));
+    assert_eq!(kind.as_deref(), Some("Decision"));
+    let popover = ui.popover(&tab).unwrap();
+    let field = ui.cx.read(|cx| popover.read(cx).reply().cloned().unwrap());
+    ui.frame(|window, cx| field.update(cx, |f, cx| f.set_text("One\nTwo\nThree", window, cx)));
+    ui.wait_for("the field to grow", |ui| {
+        ui.frame(|window, _| window.find("question-reply").bounds().size.height)
+            > m.field_height + px(20.)
+    });
+    ui.frame(|window, cx| field.update(cx, |f, cx| f.set_text("", window, cx)));
 
     ui.press("escape");
     ui.click("sidebar-questions");
     let id = q.id.0 as usize;
     ui.wait_for("the row", |ui| ui.exists(("question-card", id)));
+    // At most two lines of the question (#1212 brought its text back to the
+    // row; in the 250 px sidebar a short one can take both).
     let row = ui.frame(|window, _| window.find(("question-card", id)).bounds());
-    assert!(row.size.height < px(36.), "one line: {:?}", row.size);
+    assert!(
+        row.size.height <= px(50.),
+        "two lines at most: {:?}",
+        row.size
+    );
+    // The pane's header is one row: Open / Answered and the filter.
+    ui.frame(|window, _| {
+        let open = window.find("questions-open").bounds();
+        let answered = window.find("questions-answered").bounds();
+        let filter = window.find("questions-filter").bounds();
+        assert!(
+            overlaps(open, answered) && overlaps(answered, filter),
+            "one row"
+        );
+        assert!(filter.bottom() <= row.top(), "above the rows");
+    });
+}
+
+/// A long question is the row's text, on up to two lines, never cut to a
+/// few words (#1212); the filter is a small dropdown in the header row.
+#[test]
+fn the_pane_shows_the_question_and_filters_from_its_header() {
+    let fixture = Fixture::new();
+    let mut ui = open_ui(&fixture);
+    let q = ask(
+        &fixture,
+        &mut ui,
+        QuestionKind::Decision,
+        "Should the 500 cap apply before or after the loyalty bonus, given that \
+         `total` caps the sum first today?",
+        &["Cap last", "Cap first"],
+        "src/cart.rs",
+        (6, 6),
+    );
+    ui.click("sidebar-questions");
+    let id = q.id.0 as usize;
+    ui.wait_for("the row", |ui| ui.exists(("question-card", id)));
+    let line = ui.cx.read(|cx| {
+        coqo_ui::theme::Metrics::line(coqo_ui::ActiveTokens::tokens(cx).metrics.text_sm)
+    });
+    let (row, body) = ui.frame(|window, _| {
+        (
+            window.find(("question-card", id)).bounds(),
+            window.find(("question-card-body", id)).bounds(),
+        )
+    });
+    assert!(
+        body.size.height > line && body.size.height <= line * 2. + px(1.),
+        "two lines of the question: {body:?}"
+    );
+    assert!(row.contains(&body.origin) && row.bottom() >= body.bottom());
+
+    // The filter: Yours hides the agent's question, All brings it back.
+    ui.click("questions-filter");
+    ui.wait_for("the menu", |ui| ui.exists("questions-filter-yours"));
+    ui.click("questions-filter-yours");
+    ui.wait_for("filtered", |ui| !ui.exists(("question-card", id)));
+    assert!(!ui.exists("questions-filter-menu"), "picking closes it");
+    ui.click("questions-filter");
+    ui.click("questions-filter-all");
+    ui.wait_for("all again", |ui| ui.exists(("question-card", id)));
 }
 
 #[test]
@@ -1988,7 +2070,7 @@ fn findings_in_a_message_become_notes_linked_to_it() {
         assert_eq!(q.session, r.session);
         assert_eq!(q.origin.map(|o| o.message), Some(seq));
         assert!(q.author.is_agent());
-        assert_eq!(kind_label(q), "FINDING");
+        assert_eq!(kind_label(q), "Finding");
     }
 
     // Coloured by severity words.

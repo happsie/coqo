@@ -163,6 +163,32 @@ pub fn badge(state: AgentState) -> &'static str {
     }
 }
 
+/// The word a row shows beside its dot when the agent needs the user or
+/// failed (sentence case); a working, done or idle agent has its dot only.
+pub fn state_word(state: AgentState) -> Option<&'static str> {
+    match state {
+        AgentState::NeedsInput => Some("Needs input"),
+        AgentState::NeedsPermission => Some("Permission"),
+        AgentState::Blocked => Some("Blocked"),
+        AgentState::Error => Some("Error"),
+        AgentState::Working | AgentState::Done | AgentState::Idle => None,
+    }
+}
+
+/// "2/3": the criteria met of all, if the session has acceptance criteria.
+pub fn criteria_short(info: &SessionInfo) -> Option<String> {
+    use coqo_protocol::methods::agents::CriterionStatus;
+    let total = info.criteria.len();
+    (total > 0).then(|| {
+        let met = info
+            .criteria
+            .iter()
+            .filter(|c| c.status == CriterionStatus::Met)
+            .count();
+        format!("{met}/{total}")
+    })
+}
+
 /// The first line of markdown, without its emphasis and code marks.
 pub fn plain_line(markdown: &str) -> String {
     let line = markdown

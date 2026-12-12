@@ -15,11 +15,15 @@ use coqo_ui::{
         SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
         prelude::FluentBuilder as _, px,
     },
-    widgets::{ButtonKind, Icon, TestSupportExt as _, button_frame, icon, popover},
+    theme::Metrics,
+    widgets::{
+        ButtonKind, Icon, TestSupportExt as _, badge, button_frame, icon, icon_button, popover,
+        small_button, status_dot,
+    },
 };
 
 use super::{AlertCenter, BellBadge, age, now_ms};
-use crate::workspace::KnownWorkspaces;
+use crate::{activity::AgentActivity, workspace::KnownWorkspaces};
 
 /// What the alert center's rows and buttons do.
 type OnAlert = Rc<dyn Fn(&Alert, &mut Window, &mut App)>;
@@ -59,42 +63,34 @@ fn workspace_name(id: Option<&WorkspaceId>, cx: &App) -> Option<String> {
 
 /// The bell's unread badge: a small count in the corner where board 1
 /// puts its dot, in the most pressing kind's colour.
-pub fn bell_badge(badge: BellBadge, cx: &App) -> AnyElement {
+pub fn bell_badge(bell: BellBadge, cx: &App) -> AnyElement {
     let t = cx.tokens();
     let p = &t.palette;
     let light = t.appearance == Appearance::Light;
     let text = if light { p.panel_raised } else { p.ground };
-    let id = match badge.kind {
+    let badge_kind = bell.kind;
+    let id = match bell.kind {
         AlertKind::NeedsYou => "alerts-badge-needs-you",
         AlertKind::Error => "alerts-badge-error",
         AlertKind::Done => "alerts-badge-done",
         AlertKind::Info => "alerts-badge-info",
     };
-    let label = if badge.unread > 9 {
+    let label = if bell.unread > 9 {
         "9+".to_owned()
     } else {
-        badge.unread.to_string()
+        bell.unread.to_string()
     };
-    div()
+    // The shared count badge (16 px, 10 px bold on a tight line), with a
+    // `ground` ring so it reads over the bell.
+    badge(label, kind_color(badge_kind, p), cx)
         .id(id)
         .test_support()
         .absolute()
-        .top(px(5.))
-        .right(px(4.))
-        .min_w(px(15.))
-        .h(px(15.))
-        .px(px(3.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(8.))
-        .bg(kind_color(badge.kind, p).hsla())
+        .top(px(4.))
+        .right(px(3.))
         .border_1()
         .border_color(p.ground.hsla())
         .text_color(text.hsla())
-        .text_size(px(9.5))
-        .font_weight(FontWeight::BOLD)
-        .child(label)
         .into_any_element()
 }
 
@@ -127,6 +123,27 @@ pub fn mod_chip(id: impl Into<coqo_ui::gpui::ElementId>, cx: &App) -> AnyElement
         .into_any_element()
 }
 
+/// What an alert is about, for its second line: the chat it concerns (by
+/// its session) and the alert's own detail, when that says something
+/// more. `None` when it has neither.
+pub fn subject(alert: &Alert, cx: &App) -> Option<String> {
+    let chat = alert.session.as_ref().and_then(|s| {
+        AgentActivity::global(cx)
+            .and_then(|a| a.read(cx).title_of(s).map(str::to_owned))
+            .filter(|t| !t.trim().is_empty())
+    });
+    let body = alert
+        .body
+        .as_deref()
+        .and_then(|b| b.lines().map(str::trim).find(|l| !l.is_empty()))
+        .map(str::to_owned);
+    match (chat, body) {
+        (Some(chat), Some(body)) if body != chat => Some(format!("{chat} · {body}")),
+        (Some(chat), _) => Some(chat),
+        (None, body) => body,
+    }
+}
+
 fn row(
     ix: usize,
     alert: &Alert,
@@ -147,73 +164,101 @@ fn row(
     let clicked = alert.clone();
     let id = alert.id;
     let group: SharedString = format!("alert-row-{ix}").into();
-    // One line; the whole alert, summary included, is in the tooltip.
+    let about = subject(alert, cx);
+    // The whole alert, its title and what it is about, in the tooltip.
     let mut full = alert.title.clone();
-    if let Some(body) = &alert.body {
-        full.push('\n');
-        full.push_str(body);
+    for line in about.iter().chain(alert.body.iter()) {
+        if !full.contains(line.as_str()) {
+            full.push('\n');
+            full.push_str(line);
+        }
     }
     let tip = SharedString::from(full);
     let meta = match from.as_ref() {
         Some(name) => format!("{name} · {meta}"),
         None => meta,
     };
+    // Two lines: the title with its age, then which chat it is about. The
+    // row never shrinks in the scrolling list.
     div()
         .id(("alert", ix))
         .test_support()
         .group(group.clone())
         .flex()
+        .flex_none()
         .items_center()
         .gap(px(8.))
-        .h(m.row_height)
         .px(m.row_pad_x)
+        .py(px(4.))
+        .min_h(m.row_height)
         .rounded(px(8.))
         .cursor_pointer()
         .when(unread, |r| r.bg(p.surface.hsla()))
         .hover(|r| r.bg(p.surface_selected.hsla()))
         .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
+        .child(status_dot(kind_color(alert.kind, p), false))
         .child(
             div()
-                .size(px(8.))
-                .flex_none()
-                .rounded_full()
-                .bg(kind_color(alert.kind, p).hsla()),
-        )
-        .child(
-            div()
+                .flex()
+                .flex_col()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_size(m.text_sm)
-                .text_color(if unread { p.text } else { p.text_muted }.hsla())
-                .when(unread, |d| d.font_weight(FontWeight::MEDIUM))
-                .child(alert.title.clone()),
-        )
-        // A mod's alert carries the mod marker and its name.
-        .children(
-            from.as_ref()
-                .map(|_| mod_chip(("alert-mod-marker", ix), cx)),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .whitespace_nowrap()
+                        .child(
+                            div()
+                                .id(("alert-title", ix))
+                                .test_support()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .text_size(m.text_sm)
+                                .text_color(if unread { p.text } else { p.text_muted }.hsla())
+                                .when(unread, |d| d.font_weight(FontWeight::MEDIUM))
+                                .child(alert.title.clone()),
+                        )
+                        // A mod's alert carries the mod marker and its name.
+                        .children(
+                            from.as_ref()
+                                .map(|_| mod_chip(("alert-mod-marker", ix), cx)),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink(0.5)
+                                .min_w_0()
+                                .max_w(px(120.))
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .text_size(m.text_xs)
+                                .text_color(p.text_subtle.hsla())
+                                .child(meta),
+                        ),
+                )
+                .children(about.map(|about| {
+                    div()
+                        .id(("alert-subject", ix))
+                        .test_support()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(m.text_xs)
+                        .line_height(Metrics::tight_line(m.text_xs))
+                        .text_color(p.text_subtle.hsla())
+                        .child(about)
+                })),
         )
         .child(
-            div()
-                .flex_none()
-                .max_w(px(120.))
-                .truncate()
-                .text_size(m.text_xs)
-                .text_color(p.text_subtle.hsla())
-                .child(meta),
-        )
-        .child(
-            div()
-                .id(("alert-dismiss", ix))
+            icon_button(("alert-dismiss", ix), Icon::X, true, cx)
                 .test_support()
-                .flex_none()
-                .p(px(2.))
-                .rounded(px(6.))
                 .invisible()
                 .group_hover(group, |s| s.visible())
-                .hover(|s| s.bg(p.border_strong.hsla()))
-                .child(icon(Icon::X, px(12.), p.text_subtle.hsla()))
+                .tooltip(|_, cx| coqo_ui::widgets::tooltip("Dismiss", cx))
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
                     dismiss(id, window, cx);
@@ -296,7 +341,7 @@ pub fn center(center: &AlertCenter, actions: &CenterActions, cx: &App) -> AnyEle
                 .child(
                     div()
                         .flex_1()
-                        .text_size(m.text_md)
+                        .text_size(m.text_title)
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Alerts"),
                 )
@@ -316,19 +361,8 @@ pub fn center(center: &AlertCenter, actions: &CenterActions, cx: &App) -> AnyEle
         .when(!alerts.is_empty(), |card| {
             card.child(
                 div().flex().justify_end().child(
-                    div()
-                        .id("alerts-dismiss-all")
+                    small_button("alerts-dismiss-all", "Dismiss all", ButtonKind::Ghost, cx)
                         .test_support()
-                        .flex()
-                        .items_center()
-                        .h(m.control_height_sm)
-                        .px(px(8.))
-                        .rounded(px(7.))
-                        .cursor_pointer()
-                        .text_size(m.text_xs)
-                        .text_color(p.text_subtle.hsla())
-                        .hover(|s| s.bg(p.surface_selected.hsla()).text_color(p.text.hsla()))
-                        .child("Dismiss all")
                         .on_click(move |_, window, cx| dismiss_all(window, cx)),
                 ),
             )

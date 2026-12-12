@@ -18,7 +18,10 @@ use coqo_ui::{
         StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div,
         prelude::FluentBuilder as _, px,
     },
-    widgets::{ButtonKind, Icon, TestSupportExt as _, button_frame, icon, section_label, tooltip},
+    widgets::{
+        ButtonKind, Icon, TestSupportExt as _, button_frame, icon, icon_button, section_label,
+        tooltip,
+    },
 };
 
 use super::{
@@ -395,17 +398,9 @@ pub fn render_section(dock: WeakEntity<Dock>, window: &Window, cx: &App) -> AnyE
         .justify_between()
         .child(section_label("Chats", cx))
         .child(
-            div()
-                .id("chat-new")
+            icon_button("chat-new", Icon::Plus, true, cx)
                 .test_support()
-                .size(px(20.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .hover(|s| s.bg(p.surface_selected.hsla()))
-                .child(icon(Icon::Plus, px(13.), p.text_muted.hsla()))
+                .tooltip(|_, cx| tooltip("New chat", cx))
                 .on_click(move |_, window, cx| new_chat(add_dock.clone(), window, cx)),
         );
     let mut section = div()
@@ -478,6 +473,7 @@ pub fn render_section(dock: WeakEntity<Dock>, window: &Window, cx: &App) -> AnyE
             div()
                 .id(ElementId::Name(format!("chat-row-{}", info.id).into()))
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap(px(8.))
                 .h(m.row_height)
@@ -514,19 +510,12 @@ pub fn render_section(dock: WeakEntity<Dock>, window: &Window, cx: &App) -> AnyE
                 // Close the chat, as the agents overview's × does (#883):
                 // shown on hover, and on the open chat's row.
                 .child(
-                    div()
-                        .id(("chat-row-close", ix))
+                    icon_button(("chat-row-close", ix), Icon::X, true, cx)
                         .test_support()
-                        .flex_none()
-                        .p(px(4.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
                         .when(!selected, |b| {
                             b.invisible().group_hover(group, |s| s.visible())
                         })
-                        .hover(|s| s.bg(p.surface_selected.hsla()))
                         .tooltip(|_, cx| tooltip("Close the chat", cx))
-                        .child(icon(Icon::X, px(12.), p.text_subtle.hsla()))
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             close_chat(close.clone(), cx);

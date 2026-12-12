@@ -1422,27 +1422,10 @@ impl ThreadsOverlay {
                 None => agent,
             }
         };
+        // The shared pill: one line, an ellipsis and the whole label in its
+        // tooltip when a chat's title is long (#1212).
         let pill = |id: ElementId, text: String, on: bool| {
-            let d = div()
-                .id(id)
-                .test_support()
-                .flex()
-                .items_center()
-                .h(px(24.))
-                .px(px(8.))
-                .rounded(px(999.))
-                .text_size(m.text_sm)
-                .cursor_pointer()
-                .border_1();
-            let d = if on {
-                d.bg(p.blue.alpha(0.16))
-                    .border_color(p.blue.hsla())
-                    .text_color(p.text.hsla())
-            } else {
-                d.border_color(p.border.hsla())
-                    .text_color(p.text_muted.hsla())
-            };
-            d.child(text)
+            coqo_ui::widgets::pill(id, text, on, cx).test_support()
         };
         let mut row = div()
             .flex()
@@ -1749,23 +1732,37 @@ impl DiffOverlay for ThreadsOverlay {
         let open = state.send.is_some();
         let (discard, toggle) = (self.state.downgrade(), self.state.downgrade());
         let chip = addressing.map(|(agent, count)| {
+            let text = format!(
+                "{agent} is addressing {count} {}",
+                if count == 1 { "comment" } else { "comments" }
+            );
+            // One line at the compact height: a long agent name ends in an
+            // ellipsis, whole in the tooltip (#1212).
+            let tip = text.clone();
             div()
                 .id("review-addressing")
                 .test_support()
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .h(px(24.))
+                .h(cx.tokens().metrics.control_height_compact)
+                .min_w_0()
+                .max_w(px(320.))
                 .px(px(10.))
                 .rounded(px(999.))
                 .bg(p.lavender.alpha(0.14))
                 .text_size(px(12.))
                 .text_color(p.lavender.hsla())
-                .child(div().size(px(7.)).rounded(px(99.)).bg(p.lavender.hsla()))
-                .child(format!(
-                    "{agent} is addressing {count} {}",
-                    if count == 1 { "comment" } else { "comments" }
-                ))
+                .whitespace_nowrap()
+                .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
+                .child(
+                    div()
+                        .size(px(7.))
+                        .flex_none()
+                        .rounded(px(99.))
+                        .bg(p.lavender.hsla()),
+                )
+                .child(div().min_w_0().truncate().child(text))
         });
         let controls = (n > 0).then(|| {
             div()

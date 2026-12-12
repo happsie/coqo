@@ -30,7 +30,7 @@ use coqo_ui::{
         ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
         StyledImage as _, Window, canvas, div, img, prelude::FluentBuilder as _, px,
     },
-    widgets::{Icon, TestSupportExt as _, icon, tooltip},
+    widgets::{Icon, TestSupportExt as _, icon, icon_button, tooltip},
 };
 use image::{DynamicImage, ImageFormat, imageops::FilterType};
 
@@ -567,8 +567,8 @@ impl ChatTab {
                 .items_center()
                 .gap(px(6.))
                 .pl(px(3.))
-                .pr(px(4.))
-                .py(px(3.))
+                .pr(px(1.))
+                .py(px(1.))
                 .rounded(px(10.))
                 .bg(p.raised_top.hsla())
                 .text_size(px(11.5))
@@ -587,18 +587,11 @@ impl ChatTab {
                 )
                 .child(div().max_w(px(140.)).truncate().child(image.name.clone()))
                 .child(
-                    div()
-                        .id(("chat-image-remove", id))
+                    // The shared 22 px icon button: nothing clickable is
+                    // smaller (the chip is 24 px high around it).
+                    icon_button(("chat-image-remove", id), Icon::X, true, cx)
                         .test_support()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(16.))
-                        .rounded(px(5.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(p.surface_strong.hsla()))
                         .tooltip(|_, cx| tooltip("Remove", cx))
-                        .child(icon(Icon::X, px(10.), p.text_subtle.hsla()))
                         .on_click(cx.listener(move |this, _, _, cx| this.remove_image(id, cx))),
                 )
         });
