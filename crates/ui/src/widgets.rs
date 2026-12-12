@@ -624,7 +624,8 @@ pub fn primary(div: Div, cx: &App) -> Div {
     ])
 }
 
-/// A tab in a tab strip. The selected tab is raised; the others are flat.
+/// A tab in a tab strip. The selected tab is flat: a `surface_selected` fill
+/// with a `border_strong` hairline, as on the boards; the others are plain.
 pub fn tab(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -649,9 +650,10 @@ pub fn tab_frame(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful
         .text_size(t.metrics.text_sm)
         .whitespace_nowrap();
     let base = if selected {
-        raised(base, cx)
+        base.border_1()
+            .border_color(p.border_strong.hsla())
+            .bg(p.surface_selected.hsla())
             .text_color(p.text.hsla())
-            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
     } else {
         base.border_1()
             .border_color(gpui_kit::transparent_black())

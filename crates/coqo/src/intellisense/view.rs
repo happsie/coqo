@@ -165,33 +165,18 @@ impl BoltItem {
         let label = button_label(list);
         let lit = list.is_some_and(|l| l.languages.iter().any(is_running));
         let open = self.bolt.read(cx).is_open_in(self.window);
-        let base = div()
+        // The board's plain 30 px icon button: the icon's colour carries the
+        // state (the bolt colour when a server runs, muted otherwise).
+        let hover = p.surface_strong.hsla();
+        let styled = div()
             .flex()
+            .flex_none()
             .items_center()
-            .gap(px(8.))
-            // A 26 px icon button in the slim top bar (#1164).
-            .size(px(26.))
             .justify_center()
-            .rounded(m.radius_field)
-            .text_size(m.text_sm)
-            .font_weight(FontWeight::SEMIBOLD);
-        // Lit (board 1): a warm bolt-tinted control with a soft glow; calm
-        // otherwise.
-        let styled = if lit {
-            base.bg(p.ground.mix(p.bolt, 0.16).hsla())
-                .border_1()
-                .border_color(p.ground.mix(p.bolt, 0.32).hsla())
-                .text_color(p.bolt.hsla())
-                .shadow(vec![BoxShadow {
-                    color: p.bolt.hsla().opacity(0.10),
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(3.),
-                    inset: false,
-                }])
-        } else {
-            raised(base, cx).text_color(p.text_muted.hsla())
-        };
+            .size(m.icon_button)
+            .rounded(m.radius_control)
+            .hover(move |d| d.bg(hover))
+            .when(open, |d| d.bg(p.surface.hsla()));
         let bolt = self.bolt.clone();
         let window = self.window;
         // The icon is the whole button; the words live in the tooltip.
@@ -215,7 +200,7 @@ impl BoltItem {
                 deferred(
                     div()
                         .absolute()
-                        .top(px(30.))
+                        .top(m.icon_button + px(4.))
                         .right(px(0.))
                         .child(self.render_popover(&ws, cx)),
                 )
@@ -410,9 +395,10 @@ impl BoltItem {
             .id(SharedString::from(format!("bolt-row-{}", lang.id)))
             .test_support()
             .flex()
+            .flex_none()
             .items_center()
             .gap(px(8.))
-            .min_h(px(32.))
+            .min_h(m.row_height_lg)
             .px(px(8.))
             .py(px(3.))
             .rounded(px(9.))
@@ -425,16 +411,16 @@ impl BoltItem {
             .hsla())
             .child(
                 div()
-                    .size(px(22.))
+                    .size(m.row_height)
                     .flex_none()
-                    .rounded(px(6.))
+                    .rounded(px(8.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .bg(p.surface.mix(accent, 0.18).hsla())
                     .text_color(accent.hsla())
                     .font_weight(FontWeight::BOLD)
-                    .text_size(if letter.len() > 2 { px(9.5) } else { px(11.) })
+                    .text_size(m.text_label)
                     .child(letter),
             )
             .child(

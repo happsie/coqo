@@ -12,8 +12,8 @@ use coqo_ui::{
     ActiveTokens as _,
     gpui::{
         AnyElement, AnyWindowHandle, App, AppContext as _, Context, Empty, Entity, Global,
-        InteractiveElement as _, IntoElement, ParentElement as _, Render,
-        StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+        InteractiveElement as _, IntoElement, Render, StatefulInteractiveElement as _, Styled as _,
+        Subscription, Window, px,
     },
     widgets::TestSupportExt as _,
 };
@@ -108,16 +108,18 @@ impl Render for QuestionsBadge {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.tokens().palette.clone();
         match self.count(cx) {
-            Some(n) => div()
+            // A pill at the tab's top right corner, as on the boards: it
+            // takes no room of its own, so the tab keeps its 30 px.
+            Some(n) => coqo_ui::widgets::badge(n.to_string(), p.sand, cx)
                 .id("sidebar-questions-badge")
                 .aria_label(match n {
                     1 => "1 open question".to_owned(),
                     n => format!("{n} open questions"),
                 })
                 .test_support()
-                .ml(px(4.))
-                .text_color(p.sand.hsla())
-                .child(n.to_string())
+                .absolute()
+                .top(px(1.))
+                .right(px(0.))
                 .into_any_element(),
             None => Empty.into_any_element(),
         }

@@ -281,7 +281,7 @@ impl Dock {
                             icon(glyph, px(14.), p.text.hsla()),
                             label.into(),
                             p.text,
-                            &p,
+                            cx,
                         )
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.close_tabs(tab, which, cx)),
@@ -301,7 +301,7 @@ impl Dock {
                         icon(Icon::Plus, px(14.), p.text.hsla()),
                         "Add to new group".into(),
                         p.text,
-                        &p,
+                        cx,
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(id) = this.group_tab(tab, ClusterTarget::New, cx) {
@@ -323,7 +323,7 @@ impl Dock {
                             icon(chevron, px(14.), p.text.hsla()),
                             "Add to group".into(),
                             p.text,
-                            &p,
+                            cx,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(menu) = this.menu.as_mut() {
@@ -341,7 +341,7 @@ impl Dock {
                                     swatch(p.cluster(c.color)),
                                     cluster_title(c),
                                     p.text,
-                                    &p,
+                                    cx,
                                 )
                                 .pl(px(26.))
                                 .on_click(cx.listener(
@@ -360,7 +360,7 @@ impl Dock {
                             icon(Icon::X, px(14.), p.text.hsla()),
                             "Remove from group".into(),
                             p.text,
-                            &p,
+                            cx,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| this.ungroup_tab(tab, cx))),
                     ));
@@ -375,7 +375,7 @@ impl Dock {
                             icon(Icon::FilePen, px(14.), p.text.hsla()),
                             "Rename…".into(),
                             p.text,
-                            &p,
+                            cx,
                         )
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
@@ -428,7 +428,7 @@ impl Dock {
                             icon(Icon::X, px(14.), p.text.hsla()),
                             "Ungroup".into(),
                             p.text,
-                            &p,
+                            cx,
                         )
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.ungroup_cluster(gid, id, cx)),
@@ -440,7 +440,7 @@ impl Dock {
                             icon(Icon::Trash, px(14.), p.rose.hsla()),
                             "Close group".into(),
                             p.rose,
-                            &p,
+                            cx,
                         )
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.close_cluster(gid, id, cx)),
@@ -468,20 +468,10 @@ fn menu_item(
     lead: impl IntoElement,
     label: SharedString,
     color: Rgb,
-    p: &Palette,
+    cx: &App,
 ) -> Stateful<gpui_kit::Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .h(px(26.))
-        .mx(px(4.))
-        .px(px(8.))
-        .rounded(px(6.))
-        .cursor_pointer()
+    crate::widgets::menu_item(id, cx)
         .text_color(color.hsla())
-        .hover(|s| s.bg(p.surface_selected.hsla()))
         .child(lead)
         .child(label)
 }

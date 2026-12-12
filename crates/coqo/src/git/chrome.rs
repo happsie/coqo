@@ -314,16 +314,8 @@ impl GitChrome {
                 };
                 let root = repo.as_ref().map(|r| r.root);
                 let model = self.model.clone();
-                div()
-                    .id(network::op_id("status-git", op))
+                coqo_ui::widgets::menu_item(network::op_id("status-git", op), cx)
                     .test_support()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(26.))
-                    .mx(px(4.))
-                    .px(px(8.))
-                    .rounded(px(6.))
                     .text_color(if enabled { p.text } else { p.text_subtle }.hsla())
                     .child(glyph(
                         "status-git-op-spinner",
@@ -352,13 +344,11 @@ impl GitChrome {
                             .child(detail),
                     )
                     .when(enabled, |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.bg(p.surface_selected.hsla()))
-                            .on_click(move |_, _, cx| {
-                                if let Some(root) = root {
-                                    model.update(cx, |m, cx| m.start_remote(root, op, None, cx));
-                                }
-                            })
+                        d.cursor_pointer().on_click(move |_, _, cx| {
+                            if let Some(root) = root {
+                                model.update(cx, |m, cx| m.start_remote(root, op, None, cx));
+                            }
+                        })
                     })
                     .into_any_element()
             })

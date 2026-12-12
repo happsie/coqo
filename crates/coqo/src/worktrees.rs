@@ -969,77 +969,77 @@ impl Render for WorktreeSwitcher {
         let show_name = self.name_fits(&label, detail.as_deref(), window, cx);
         // One row: the project's name, then the window's branch (and its
         // folder when that says something else), then the chevron.
-        let button = raised(
-            div()
-                .h(HEADER_ROW)
-                .w_full()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px(px(10.))
-                .rounded(m.radius_control)
-                .text_size(m.text_sm),
-            cx,
-        )
-        .id("worktree-switcher")
-        .test_support()
-        .cursor_pointer()
-        .tooltip(move |_, cx| tooltip(tip.clone(), cx))
-        .child(icon(Icon::GitBranch, px(13.), p.text_muted.hsla()))
-        .child(
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .gap_2()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                // The name gives way first and, where the branch would
-                // be cut, drops out; then the folder; the branch is cut
-                // last. The tooltip has them all.
-                .when(show_name, |d| {
-                    d.child(
+        // Flat, as on the boards: a hover fill, no raised look.
+        let hover = p.surface.hsla();
+        let button = div()
+            .h(HEADER_ROW)
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px(px(10.))
+            .rounded(m.radius_control)
+            .text_size(m.text_md)
+            .hover(move |d| d.bg(hover))
+            .id("worktree-switcher")
+            .test_support()
+            .cursor_pointer()
+            .tooltip(move |_, cx| tooltip(tip.clone(), cx))
+            .child(icon(Icon::GitBranch, px(13.), p.text_muted.hsla()))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    // The name gives way first and, where the branch would
+                    // be cut, drops out; then the folder; the branch is cut
+                    // last. The tooltip has them all.
+                    .when(show_name, |d| {
+                        d.child(
+                            div()
+                                .id("workspace-name")
+                                .test_support()
+                                .flex_shrink(100.)
+                                .min_w(px(24.))
+                                .text_ellipsis()
+                                .overflow_hidden()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text.hsla())
+                                .child(project.name.clone()),
+                        )
+                    })
+                    .child(
                         div()
-                            .id("workspace-name")
+                            .id("worktree-branch")
                             .test_support()
-                            .flex_shrink(100.)
+                            // Flex shrinks by weight × width: next to the
+                            // others' 100 and 10 this is nearly nothing until
+                            // they are at their least.
+                            .flex_shrink(0.001)
                             .min_w(px(24.))
                             .text_ellipsis()
                             .overflow_hidden()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text.hsla())
-                            .child(project.name.clone()),
+                            .text_color(if show_name { p.text_muted } else { p.text }.hsla())
+                            .child(label),
                     )
-                })
-                .child(
-                    div()
-                        .id("worktree-branch")
-                        .test_support()
-                        // Flex shrinks by weight × width: next to the
-                        // others' 100 and 10 this is nearly nothing until
-                        // they are at their least.
-                        .flex_shrink(0.001)
-                        .min_w(px(24.))
-                        .text_ellipsis()
-                        .overflow_hidden()
-                        .text_color(if show_name { p.text_muted } else { p.text }.hsla())
-                        .child(label),
-                )
-                .children(detail.map(|d| {
-                    div()
-                        .id("worktree-folder")
-                        .test_support()
-                        .flex_shrink(10.)
-                        .min_w_0()
-                        .max_w(px(120.))
-                        .text_ellipsis()
-                        .overflow_hidden()
-                        .text_color(p.text_subtle.hsla())
-                        .child(d)
-                })),
-        )
-        .child(icon(Icon::ChevronDown, px(12.), p.text_muted.hsla()))
-        .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)));
+                    .children(detail.map(|d| {
+                        div()
+                            .id("worktree-folder")
+                            .test_support()
+                            .flex_shrink(10.)
+                            .min_w_0()
+                            .max_w(px(120.))
+                            .text_ellipsis()
+                            .overflow_hidden()
+                            .text_color(p.text_subtle.hsla())
+                            .child(d)
+                    })),
+            )
+            .child(icon(Icon::ChevronDown, px(12.), p.text_muted.hsla()))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)));
         let mut slot = div().relative().w_full().child(button);
         if self.open {
             // What the card spends on rows: the window less the card's header,

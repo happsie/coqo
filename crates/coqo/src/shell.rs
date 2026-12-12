@@ -46,8 +46,8 @@ use coqo_ui::{
     resize::{Axis, edge},
     slots::{PaneBuilder, SidebarPanes, Slot, Slots},
     widgets::{
-        FluentBuilder as _, Icon, TestSupportExt as _, icon, kbd, panel, primary, primary_text,
-        tab_frame, tooltip,
+        FluentBuilder as _, Icon, TestSupportExt as _, icon, kbd, panel, primary_text, tab_frame,
+        tooltip,
     },
 };
 
@@ -107,6 +107,8 @@ fn chats_height(stored: f32) -> Pixels {
 /// How wide the default sidebar grows to fit its tabs: the editor beside it
 /// keeps its room (the in-code cards need it, #587). A drag goes further.
 const SIDEBAR_AUTO_MAX: Pixels = px(340.);
+/// The gap between the sidebar's pane tabs.
+const SIDEBAR_TAB_GAP: f32 = 2.;
 /// The sidebar tabs' side padding.
 const SIDEBAR_TAB_PAD: f32 = 8.;
 /// The size of a sidebar tab's icon.
@@ -1354,7 +1356,13 @@ impl Shell {
             - 2.
             // Text widths are fractions of a pixel: a strip that fits to the pixel fits.
             + 0.5;
-        let shown = pane_strip::split(&needs, active_ix, avail, 4., SIDEBAR_MORE_BUTTON);
+        let shown = pane_strip::split(
+            &needs,
+            active_ix,
+            avail,
+            SIDEBAR_TAB_GAP,
+            SIDEBAR_MORE_BUTTON,
+        );
         let overflow: Vec<_> = panes
             .iter()
             .zip(&shown)
@@ -1365,7 +1373,14 @@ impl Shell {
             self.more_panes_open = false;
         }
 
-        let mut strip = div().flex().items_center().gap_1().px(m.gap).py(px(6.));
+        let mut strip = div()
+            .flex()
+            .items_center()
+            .gap(px(SIDEBAR_TAB_GAP))
+            .px(m.gap)
+            .py(px(6.))
+            .border_b_1()
+            .border_color(p.border.hsla());
         for pane in panes
             .iter()
             .zip(&shown)
@@ -1383,9 +1398,16 @@ impl Shell {
                 )
                 // Tighter than the dock's tabs: five of them fit a sidebar.
                 .px(px(SIDEBAR_TAB_PAD))
-                // The badge brings its own spacing, so one with nothing to
-                // show takes no room.
+                // The selected pane tab is a plain fill, no hairline.
+                .when(selected, |t| {
+                    t.border_color(coqo_ui::gpui::transparent_black())
+                })
+                .relative()
                 .gap_0()
+                // An icon tab is a square icon button.
+                .when(pane.icon.is_some(), |t| {
+                    t.w(m.icon_button).px_0().justify_center()
+                })
                 // An icon, the title in the tooltip; a pane with no icon (a
                 // mod's) shows its title.
                 .map(|tab| match pane.icon {
@@ -1396,7 +1418,7 @@ impl Shell {
                     )),
                     None => tab.child(pane.title.clone()),
                 })
-                .child(div().flex_none().children(badge))
+                .children(badge)
                 .test_support()
                 .cursor_pointer()
                 .tooltip({
@@ -1481,7 +1503,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = cx.tokens();
-        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let p = t.palette.clone();
         let open = self.more_panes_open;
         let button = tab_frame("sidebar-more", open, cx)
             .px(px(SIDEBAR_TAB_PAD))
@@ -1500,29 +1522,25 @@ impl Shell {
             let rows = overflow.iter().map(|pane| {
                 let id = pane.id.clone();
                 let title = pane.title.clone();
-                div()
-                    .id(ElementId::Name(format!("sidebar-more-{id}").into()))
-                    .test_support()
-                    .px(px(8.))
-                    .py(px(4.))
-                    .rounded(m.radius_control)
-                    .text_size(m.text_sm)
-                    .text_color(p.text.hsla())
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(p.surface.hsla()))
-                    .tooltip({
-                        let title = title.clone();
-                        move |_, cx| tooltip(title.clone(), cx)
-                    })
-                    .child(title)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.more_panes_open = false;
-                        this.select_pane(id.clone(), cx);
-                        cx.notify();
-                    }))
+                coqo_ui::widgets::menu_item(
+                    ElementId::Name(format!("sidebar-more-{id}").into()),
+                    cx,
+                )
+                .test_support()
+                .mx_0()
+                .text_color(p.text.hsla())
+                .overflow_hidden()
+                .text_ellipsis()
+                .tooltip({
+                    let title = title.clone();
+                    move |_, cx| tooltip(title.clone(), cx)
+                })
+                .child(title)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.more_panes_open = false;
+                    this.select_pane(id.clone(), cx);
+                    cx.notify();
+                }))
             });
             let card = coqo_ui::popup::dropdown("sidebar-more-list", cx)
                 .test_support()
@@ -1579,9 +1597,10 @@ impl Shell {
 fn pane_need(pane: &coqo_ui::slots::SidebarPane, window: &Window, cx: &App) -> Pixels {
     use coqo_ui::gpui::{FontWeight, TextRun};
     let m = &cx.tokens().metrics;
-    let content = if pane.icon.is_some() {
-        px(SIDEBAR_TAB_ICON)
-    } else {
+    if pane.icon.is_some() {
+        return m.icon_button;
+    }
+    let content = {
         let mut run: TextRun = window.text_style().to_run(pane.title.len());
         run.font.weight = FontWeight::SEMIBOLD;
         window
@@ -1589,11 +1608,7 @@ fn pane_need(pane: &coqo_ui::slots::SidebarPane, window: &Window, cx: &App) -> P
             .shape_line(pane.title.clone(), m.text_sm, &[run], None)
             .width
     };
-    let mut need = content + px(2. * SIDEBAR_TAB_PAD + 2.);
-    if pane.badge.is_some() {
-        need += px(26.);
-    }
-    need
+    content + px(2. * SIDEBAR_TAB_PAD + 2.)
 }
 
 /// The width the sidebar's tab strip needs to show every tab whole (see
@@ -1609,7 +1624,7 @@ fn sidebar_fit(window: &Window, cx: &App) -> Pixels {
     }
     // The strip's own gaps (4 px) and its padding, the close button and the
     // panel's border.
-    need += px(4.)
+    need += px(SIDEBAR_TAB_GAP)
         * panes
             .iter()
             .filter(|p| !p.from_mod)
@@ -1698,27 +1713,30 @@ fn corner_items(width: Option<Pixels>, window: &mut Window, cx: &mut App) -> Any
             }
         })
         .tooltip(|_, cx| tooltip("Search files, commands, settings, agents", cx))
-        .h(px(26.))
+        // The board's button: 28 px high (the field height), its key cap
+        // (18 px) well inside it, never squeezed by the tabs beside it.
+        .h(m.field_height)
         .flex()
         .flex_none()
         .items_center()
+        .whitespace_nowrap()
         .rounded(m.radius_control)
         .bg(p.ground.hsla())
         .border_1()
         .border_color(p.border.hsla())
-        .text_size(m.text_xs)
-        .text_color(p.text_muted.hsla())
+        .text_size(m.text_sm)
+        .text_color(p.text_subtle.hsla())
         .hover(|s| s.border_color(p.border_strong.hsla()))
-        .child(icon(Icon::Search, px(13.), p.text_muted.hsla()))
+        .child(icon(Icon::Search, px(13.), p.text_subtle.hsla()))
         .map(|d| {
             if full_search {
                 d.gap(px(8.))
                     .pl(px(10.))
-                    .pr(px(6.))
+                    .pr(px(8.))
                     .child("Search")
                     .children(search_keys.map(|keys| kbd(keys, cx)))
             } else {
-                d.w(px(26.)).justify_center()
+                d.w(m.field_height).justify_center()
             }
         });
 
@@ -1726,8 +1744,9 @@ fn corner_items(width: Option<Pixels>, window: &mut Window, cx: &mut App) -> Any
         let button = div()
             .id("corner-more")
             .test_support()
-            .size(px(26.))
+            .size(m.icon_button)
             .flex()
+            .flex_none()
             .items_center()
             .justify_center()
             .gap(px(2.))
@@ -1803,10 +1822,13 @@ fn status_bar(window: &mut Window, cx: &mut App) -> AnyElement {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(18.))
-            .px(px(8.))
+            // As the boards: items start under the sidebar's content, 14 px
+            // apart, in `text_subtle`.
+            .gap(px(14.))
+            .pl(m.rail_width + m.gap)
+            .pr(px(8.))
             .text_size(m.text_xs)
-            .text_color(p.text_muted.hsla())
+            .text_color(p.text_subtle.hsla())
             .children(start)
             .child(div().flex_1())
             .children(end),
@@ -1866,7 +1888,7 @@ fn empty_state(window: &mut Window, cx: &mut App) -> AnyElement {
                     .id("empty-state-title")
                     .aria_label(title)
                     .test_support()
-                    .text_size(px(15.))
+                    .text_size(t.metrics.text_title)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
@@ -1880,18 +1902,10 @@ fn empty_state(window: &mut Window, cx: &mut App) -> AnyElement {
         )
         .when(has_folder, |el| {
             el.child(
-                primary(div(), cx)
+                coqo_ui::widgets::button_frame(coqo_ui::widgets::ButtonKind::Primary, false, cx)
                     .id("empty-state-new-chat")
                     .test_support()
                     .mt(px(4.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(14.))
-                    .py(px(7.))
-                    .rounded(px(10.))
-                    .cursor_pointer()
-                    .text_size(px(12.5))
                     .child(icon(Icon::Plus, px(13.), primary_text(cx)))
                     .child("New chat")
                     .on_click(|_, window, cx| {

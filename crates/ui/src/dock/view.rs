@@ -699,10 +699,12 @@ impl Dock {
             .test_support()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(4.))
             .px(px(8.))
             .py(px(6.))
             .min_h(m.tab_height + px(12.))
+            .border_b_1()
+            .border_color(p.border.hsla())
             .on_drop(cx.listener(move |this, drag: &DraggedTab, window, cx| {
                 this.drop_on_strip(drag.tab, gid, window, cx);
             }))
@@ -741,18 +743,8 @@ impl Dock {
                     )
             });
         let strip = strip.child(
-            div()
-                .id(("split", gid.0))
+            crate::widgets::icon_button(("split", gid.0), Icon::Columns, false, cx)
                 .test_support()
-                .size(m.icon_button)
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .rounded(px(7.))
-                .cursor_pointer()
-                .hover(|s| s.bg(p.surface.hsla()))
-                .child(icon(Icon::Columns, px(14.), p.text_muted.hsla()))
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     this.active_group = gid;
                     let edge = if e.modifiers().shift {
@@ -859,19 +851,10 @@ impl Dock {
                 .child(title.clone())
                 .into_any_element()
         });
-        let close = div()
-            .id(("tab-close", id.0))
+        let close = crate::widgets::icon_button(("tab-close", id.0), Icon::X, true, cx)
             .test_support()
-            .size(px(18.))
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.))
             .opacity(0.)
             .group_hover(hover_group.clone(), |s| s.opacity(1.))
-            .hover(|s| s.bg(p.surface_strong.hsla()))
-            .child(icon(Icon::X, px(12.), p.text_subtle.hsla()))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.close_tab(id, cx);
