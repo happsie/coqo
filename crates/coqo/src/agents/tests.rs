@@ -986,7 +986,12 @@ fn a_team_shows_in_the_parents_panel_and_nests_in_the_overview() {
     });
     ui.wait_for("the child's chat", |ui| ui.chat_sessions().contains(&in_b));
 
-    // The child says who started it, and the link opens the parent.
+    // The child says who started it, in its status strip's details
+    // (#1285), and the link opens the parent.
+    ui.wait_for("the status strip", |ui| {
+        ui.shows(ElementId::Name("chat-status-line".into()))
+    });
+    ui.click(ElementId::Name("chat-status-line".into()));
     ui.wait_for("Started by", |ui| {
         ui.shows(ElementId::Name("chat-started-by".into()))
     });

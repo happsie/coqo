@@ -4,14 +4,14 @@
 //! 0057, `docs/design/home.md`).
 //!
 //! A session that started others (their `SessionInfo::parent` is it) shows
-//! them in the **TEAM** card under its status card, grouped by project. A
-//! row has the child's state dot, title and how long it has been in its
+//! them in the **TEAM** card at the top of its session panel, grouped by
+//! project. A row has the child's state dot, title and how long it has been in its
 //! state; its branch and status line; its skeleton stage. A
 //! waiting row is tinted sand and says what it waits for. A click opens
 //! the child's chat in its own workspace ([`Shell::open_agent`]).
 //!
-//! The child's status card says "Started by <parent>" above its state
-//! pill, a link to the parent's chat. The parent's transcript shows each
+//! The child's status strip says "Started by <parent>" in its details, a
+//! link to the parent's chat. The parent's transcript shows each
 //! note the daemon sends it about a child as a system row that links to
 //! the child's chat.
 
@@ -449,7 +449,7 @@ impl ChatTab {
             .into_any_element()
     }
 
-    /// "Started by <parent>" for the status card, when a session started
+    /// "Started by <parent>" for the status strip's details, when a session started
     /// this one. The parent's title opens its chat while it is open.
     pub(super) fn render_started_by(&self, cx: &App) -> Option<AnyElement> {
         let parent = self.latest_info(cx)?.parent.clone()?;
