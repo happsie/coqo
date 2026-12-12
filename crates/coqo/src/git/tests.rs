@@ -1581,7 +1581,9 @@ fn expanding_a_folder_lists_its_files_and_the_ignore_button_works() {
         )
     });
     ui.frame(|window, _| assert!(window.try_find(("git-folder-hint", 0usize)).is_none()));
-    ui.click(("git-folder-row", 0usize));
+    // A click on its name, as the user does: the row's buttons take its
+    // right half in the test's narrow pane.
+    ui.click(("git-folder-name", 0usize));
     ui.wait_for("the files", |ui| {
         ui.cx.read(|cx| {
             pane.read(cx)
@@ -1728,7 +1730,9 @@ fn an_open_folder_follows_the_work_tree() {
                 .map(|l| l.files.len())
         })
     };
-    ui.click(("git-folder-row", 0usize));
+    // A click on its name, as the user does: the row's buttons take its
+    // right half in the test's narrow pane.
+    ui.click(("git-folder-name", 0usize));
     ui.wait_for("the files", |ui| listed(ui) == Some(3));
     // A build writes more files into it: the open list shows them.
     repo.write("out/more-1.o", "x\n");

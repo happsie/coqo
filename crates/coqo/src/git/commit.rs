@@ -24,7 +24,7 @@ use coqo_ui::{
         Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
     },
     serde_json::{Value, json},
-    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon},
+    widgets::{ButtonKind, FluentBuilder as _, Icon, TestSupportExt as _, button_frame, icon},
 };
 use futures::future::BoxFuture;
 
@@ -256,10 +256,11 @@ fn commit_card(
                 .child(chip(short(&d.oid).to_owned()))
                 .child(div().flex_1())
                 .child(
-                    div()
+                    // A link with a 22 px hit box.
+                    button_frame(ButtonKind::Ghost, true, cx)
                         .id("commit-copy")
                         .test_support()
-                        .cursor_pointer()
+                        .text_size(cx.tokens().metrics.text_sm)
                         .text_color(p.blue.hsla())
                         .child("Copy hash")
                         .on_click(move |_, _, cx| {

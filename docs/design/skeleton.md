@@ -37,7 +37,7 @@ The review is a workbench tab, "Skeleton · <title>", with the `list-tree` icon 
 
 One row (#1170), with a hairline under it; the diff view's own header is folded into it (the view draws none, `DiffView::set_own_header(false)`). What doesn't fit in a narrow tab wraps.
 
-- **Left:** "Skeleton review · <title>" at `text_md` semibold, then, on the same line at `text_xs` in `text_muted`, `r1 · proposed by Claude in "<chat>" · nothing is written until you approve` (cut with an ellipsis, the whole line in its tooltip).
+- **Left:** "Skeleton review · <title>" at `text_md` semibold, then, on the same line at `text_xs` in `text_muted`, "skeleton r1" and the state when it is not an open proposal ("sent back", "approved"). Who proposed it, where, and "nothing is written until you approve" are its tooltip (#1213, board 9).
 - **The diff's:** "3 files +14 −2" (`<head> vs <base>`, for example "r1 proposal vs working tree", in its tooltip), the file stepper ("1 of 3", previous, next) and the layout toggle ([diff.md](diff.md#layout)).
 - **Right:**
   - a `surface` chip, "Claude Code in plan mode · read-only", while the provider's read-only mode holds the session (spike S8);
@@ -54,7 +54,7 @@ Under the header, each a card at radius 14 with a 8 % fill and a 30 % hairline o
 
 ### Side panel
 
-A 280 px `panel_raised` card, radius 14, left of the code. It scrolls on its own, and its rows keep their height.
+A 280 px side pane left of the code, with no fill: a `border` hairline on its right (#1213); folded, a strip with the same hairline. The code runs flush beside it, under the header's hairline, with no card. It scrolls on its own, and its rows keep their height.
 
 - **It folds** (#769, #871): the `panel-left-close` button beside `INTENT` folds it to a slim strip with the `panel-left-open` button and "answered/total" decisions. It folds on its own in a tab narrower than 1200 px, so on a 1440×900 screen the code and its decision cards get the room; a choice the user makes holds until the tab's width crosses that again.
 
@@ -71,13 +71,13 @@ The code is board 4's review surface, the shared diff view (`crate::diff::DiffVi
 - **The file list is the outline.** A row per file in proposal order, with the change letter and counts of every diff. Its **viewed** tick is the seen mark: "n of m seen" heads the list. A row's badge says `◆2` (`sand`) for decisions still open on the file, `edited` (`blue`) when the user edited it, and `r2` (`text_subtle`) for a file the revision changed.
 - **Pseudo-code is set apart.** The `TODO(skeleton):` blocks of the proposed text (the marked line comment and the line comments right under it, in `//`, `#` or `--`) have a `blue` 8 % tint over the add tint, so the reader tells intent from real code at a glance.
 - **A decision** is a `◆` in the gutter of its line (`sand`, `✓` `sage` once answered); the line is its `at` line of the proposed text, or the file's first change. A click on it opens its card under the line, and a second click closes it. While the card is open the line has a 3 px `sand` bar and outline over a `sand` 8 % fill (#529). A decision on a removed file sits under the file's header.
-- **The decision card** is the board-2 card, kept compact so it fits a laptop screen's diff (#871): the `sand` DECISION badge, "Claude · skeleton r1 · <declaration>" (the element's role in its tooltip), "Needed to approve", a close button, the question, lettered option rows, "Or answer in your own words" with **Clear answer** once answered and **Open in chat** on the right, then the one-line field (it grows as the user writes) with **Done** beside it ("Your answer goes to Claude with the review" in its tooltip). A click on an option answers; typing answers in the user's words. **Done** closes it and opens the next decision still open. The first unanswered decision is open when a revision opens.
+- **The decision card** is the board-2 card, kept compact so it fits a laptop screen's diff (#871): a 7 px `sand` dot and "Decision" in `sand` semibold (sentence case, #1213), "Claude · skeleton r1 · <declaration>" (the element's role in its tooltip), "Needed to approve", a close button, the question, lettered option rows (each at least 30 px, padded 5 px, growing with its text so a long option wraps and never draws over the next, as in 0.5.1; #1213), "Or answer in your own words" with **Clear answer** once answered and **Open in chat** on the right, then the field (the shared multi-line field frame: it grows with its lines, never clamped) with **Done** beside it ("Your answer goes to Claude with the review" in its tooltip). A click on an option answers; typing answers in the user's words. **Done** closes it and opens the next decision still open. The first unanswered decision is open when a revision opens.
 - **Comments** go on any lines: the diff's `+` beside a line, or on a selection. A comment on lines of the proposed text sits under its last line, and the lines get a `sand` 8 % tint; old lines alone comment on the whole file, under its header. The card is the board-4 thread card: "You · lines 8–9", the `PENDING` pill, the text, "Goes to Claude when you send the review back", **Edit** and **Discard**.
 - **The file's header** has, on the right, "edited by you" (`blue`), a flat **Revert to proposal**, and a flat **Edit** (not on a removed file).
 
 ### Editing the code
 
-**Edit** puts the file's proposed text, whole, in the code editor in place of the diff: the file's glyph and path, "Your text replaces the proposal's. Nothing is written until you approve.", a flat **Cancel** and a primary **Save**, over the editor in a `blue` 60 % hairline box. **Save** is one `skeletons/edit`; the review goes back to the diff with the edit in it, and the file is seen and edited. Saving the proposal's own text drops the edit. **Revert to proposal** drops it from the diff. Edits never touch answers.
+**Edit** puts the file's proposed text, whole, in the code editor in place of the diff: one header row: the file's glyph and path ("Your text replaces the proposal's. Nothing is written until you approve." in its tooltip), a quiet **Cancel** and a primary **Save**, both compact, over the editor in a `blue` 60 % hairline box. **Save** is one `skeletons/edit`; the review goes back to the diff with the edit in it, and the file is seen and edited. Saving the proposal's own text drops the edit. **Revert to proposal** drops it from the diff. Edits never touch answers.
 
 ### Footer
 

@@ -43,7 +43,10 @@ use coqo_ui::{
     resize::{Axis, edge},
     serde_json::{Value, json},
     text::markdown,
-    widgets::{Icon, TestSupportExt as _, icon, raised, section_label},
+    widgets::{
+        ButtonKind, ButtonSize, Icon, TestSupportExt as _, button_frame, button_frame_sized,
+        header_row, icon, list_row, section_label, segment, segmented,
+    },
 };
 
 use super::{
@@ -1062,28 +1065,38 @@ impl WalkthroughPlayer {
         let title = div()
             .id("walkthrough-title")
             .test_support()
-            .flex_1()
+            .flex_shrink_1()
             .min_w(px(80.))
             .truncate()
-            .text_size(m.text_md)
+            .text_size(m.text_title)
             .font_weight(FontWeight::SEMIBOLD)
             .child(SharedString::from(format!("Walkthrough · {}", w.title)))
             .tooltip(move |_, cx| cx.new(|_| Tip(subtitle.clone())).into());
+        // What it covers stays on screen beside the title (board
+        // Next-Walkthrough): "working tree vs HEAD · 2 files". Who wrote it
+        // is in the title's tooltip.
+        let facts = SharedString::from(format!(
+            "{} · {}",
+            super::scope_label(w),
+            super::files_label(super::files(w).len()),
+        ));
+        let facts = div()
+            .id("walkthrough-facts")
+            .test_support()
+            .flex_1()
+            .min_w(px(40.))
+            .truncate()
+            .text_size(px(12.))
+            .text_color(p.text_subtle.hsla())
+            .child(facts);
         if folded {
-            return div()
+            return header_row(cx)
                 .id("walkthrough-header")
                 .test_support()
-                .flex()
-                .flex_none()
-                .items_center()
                 .gap(px(10.))
-                .min_h(m.header_height)
-                .px(px(12.))
-                .py(px(4.))
-                .rounded(px(12.))
-                .bg(p.panel_raised.hsla())
                 .child(icon(Icon::FileCode, px(14.), p.sage.hsla()))
                 .child(title)
+                .child(facts)
                 .children(coverage)
                 .child(progress)
                 .child(fold)
@@ -1141,25 +1154,30 @@ impl WalkthroughPlayer {
                     cx.notify();
                 }))
         });
+        // One header row on a hairline (board Next-Walkthrough), the
+        // summary unfolding under it.
         div()
             .id("walkthrough-header")
             .test_support()
             .flex()
+            .flex_none()
             .flex_col()
             .justify_center()
             .gap(px(6.))
             .min_h(m.header_height)
             .px(px(12.))
             .py(px(4.))
-            .rounded(px(12.))
-            .bg(p.panel_raised.hsla())
+            .border_b_1()
+            .border_color(p.border.hsla())
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(10.))
+                    .whitespace_nowrap()
                     .child(icon(Icon::FileCode, px(14.), p.sage.hsla()))
                     .child(title)
+                    .child(facts)
                     .children(summary_toggle)
                     .children(coverage)
                     .child(
@@ -1283,6 +1301,7 @@ impl WalkthroughPlayer {
             div()
                 .id("walkthrough-attach")
                 .test_support()
+                .m(px(8.))
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -1422,19 +1441,13 @@ impl WalkthroughPlayer {
                     cx.notify();
                 }),
             );
-        let ask = div()
+        // A compact button, its label centred (board: 24 px).
+        let ask = button_frame_sized(ButtonKind::Quiet, ButtonSize::Compact, cx)
             .id("walkthrough-coverage-ask")
             .test_support()
-            .flex_none()
-            .px(px(10.))
-            .h(m.control_height_sm)
-            .rounded(px(7.))
             .bg(p.rose.alpha(0.18))
-            .border_1()
             .border_color(p.rose.alpha(0.35))
-            .text_size(m.text_xs)
             .text_color(p.text.hsla())
-            .cursor_pointer()
             .child("Explain the rest")
             .tooltip({
                 let text = SharedString::from(format!("Ask {} to explain it", self.agent_name(cx)));
@@ -1563,8 +1576,8 @@ impl WalkthroughPlayer {
                 .items_center()
                 .gap(px(8.))
                 .p(px(6.))
-                .rounded(m.radius_panel)
-                .bg(p.panel_raised.hsla())
+                .border_r_1()
+                .border_color(p.border.hsla())
                 .child(collapse::toggle(
                     "walkthrough-nav-unfold",
                     Fold::Side,
@@ -1620,26 +1633,17 @@ impl WalkthroughPlayer {
                 }
                 SharedString::from(t)
             };
+            // A one-line row; the selected one is filled, as on the board.
             list = list.child(
-                div()
-                    .id(("walkthrough-step", ix))
+                list_row(("walkthrough-step", ix), cx)
                     .test_support()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(8.))
-                    .h(px(28.))
                     .rounded(px(8.))
                     .cursor_pointer()
-                    .border_1()
                     .map(|d| {
                         if selected {
                             d.bg(p.surface_selected.hsla())
-                                .border_color(p.sage.hsla().opacity(0.45))
                         } else {
-                            d.border_color(coqo_ui::gpui::transparent_black())
-                                .hover(|d| d.bg(p.surface.hsla()))
+                            d.hover(|d| d.bg(p.surface.hsla()))
                         }
                     })
                     .child(
@@ -1795,10 +1799,10 @@ impl WalkthroughPlayer {
                 .flex()
                 .flex_col()
                 .gap(px(6.))
-                .px(px(12.))
-                .py(px(10.))
-                .rounded(px(12.))
-                .bg(p.surface.hsla())
+                .px(px(8.))
+                .py(px(8.))
+                .border_t_1()
+                .border_color(p.border.hsla())
                 .text_size(m.text_sm)
                 .child(header)
                 .when(open, |d| d.child(list))
@@ -1820,8 +1824,8 @@ impl WalkthroughPlayer {
             .flex_col()
             .gap(px(6.))
             .p(px(8.))
-            .rounded(m.radius_panel)
-            .bg(p.panel_raised.hsla())
+            .border_r_1()
+            .border_color(p.border.hsla())
             .text_size(m.text_md)
             .child(
                 div()
@@ -1854,28 +1858,13 @@ impl WalkthroughPlayer {
                       on: bool,
                       mode: Mode,
                       cx: &mut Context<Self>| {
-            div()
-                .id(id)
+            segment(id, label, on, cx)
                 .test_support()
-                .flex()
-                .items_center()
-                .h(m.control_height_sm)
-                .px(px(10.))
-                .rounded(px(7.))
-                .cursor_pointer()
-                .text_size(px(12.))
-                .map(|d| {
-                    if on {
-                        d.bg(p.surface_selected.hsla()).text_color(p.text.hsla())
-                    } else {
-                        d.text_color(p.text_muted.hsla())
-                    }
-                })
-                .child(label)
                 .on_click(cx.listener(move |this, _, window, cx| this.set_mode(mode, window, cx)))
         };
         let bar = div()
             .flex()
+            .flex_none()
             .flex_wrap()
             .items_center()
             .gap(px(10.))
@@ -1886,6 +1875,8 @@ impl WalkthroughPlayer {
             .border_color(p.border.hsla())
             .child(
                 div()
+                    .flex_none()
+                    .whitespace_nowrap()
                     .text_size(m.text_sm)
                     .text_color(p.text_subtle.hsla())
                     .child(format!("Step {} of {}", self.current + 1, w.steps.len())),
@@ -1895,6 +1886,8 @@ impl WalkthroughPlayer {
                     div()
                         .id("walkthrough-place")
                         .test_support()
+                        .flex_none()
+                        .whitespace_nowrap()
                         .px(px(8.))
                         .py(px(2.))
                         .rounded(px(7.))
@@ -1905,22 +1898,17 @@ impl WalkthroughPlayer {
                 )
             })
             .child(
-                div()
+                button_frame(ButtonKind::Ghost, true, cx)
                     .id("walkthrough-open-file")
                     .test_support()
                     .text_size(m.text_sm)
                     .text_color(p.blue.hsla())
-                    .cursor_pointer()
                     .child("Open file")
                     .on_click(cx.listener(|this, _, window, cx| this.open_file(window, cx))),
             )
             .child(div().flex_1())
             .child(
-                raised(div(), cx)
-                    .flex()
-                    .p(px(2.))
-                    .gap(px(2.))
-                    .rounded(px(9.))
+                segmented(p.ground, cx)
                     .child(toggle(
                         "walkthrough-mode-editor",
                         "Editor",
@@ -1955,9 +1943,6 @@ impl WalkthroughPlayer {
             .min_h_0()
             .flex()
             .flex_col()
-            .rounded(m.radius_panel)
-            .border_1()
-            .border_color(p.border.hsla())
             .overflow_hidden()
             .child(bar)
             .child(div().flex_1().min_h_0().flex().flex_col().children(body))
@@ -2078,8 +2063,6 @@ impl Render for WalkthroughPlayer {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .p(px(8.))
             .font_family(m.font_ui.clone())
             .text_size(m.text_md)
             .text_color(p.text.hsla());

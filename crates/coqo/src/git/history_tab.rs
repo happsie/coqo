@@ -21,7 +21,7 @@ use coqo_ui::{
         Window, div, px, uniform_list,
     },
     serde_json::{Value, json},
-    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon},
+    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, header_row, icon},
 };
 
 use super::{
@@ -39,9 +39,6 @@ pub const KIND: &str = "git-history";
 pub const PAGE: u32 = 200;
 /// Ask for the next page when the list shows a row this close to the end.
 const AHEAD: usize = 40;
-/// A row's height.
-const ROW: f32 = 34.;
-
 /// The de-duplication key of a history tab.
 pub fn key(
     workspace: &WorkspaceId,
@@ -424,41 +421,31 @@ impl HistoryTab {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let (title, summary) = self.header_text();
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
+        // One header row on a hairline: the title, its summary beside it.
+        header_row(cx)
             .gap_3()
-            .mx(px(8.))
-            .mt(px(8.))
-            .mb(px(4.))
-            .px(px(12.))
-            .py(px(6.))
-            .rounded(m.radius_control)
-            .bg(p.panel_raised.hsla())
             .child(icon(Icon::History, px(14.), p.text_muted.hsla()))
             .child(
                 div()
+                    .id("history-title")
+                    .test_support()
+                    .flex_shrink_1()
+                    .min_w(px(80.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text.hsla())
+                    .truncate()
+                    .child(title),
+            )
+            .child(
+                div()
+                    .id("history-summary")
+                    .test_support()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .id("history-title")
-                            .test_support()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text.hsla())
-                            .truncate()
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .id("history-summary")
-                            .test_support()
-                            .text_size(px(12.))
-                            .text_color(p.text_muted.hsla())
-                            .truncate()
-                            .child(summary),
-                    ),
+                    .text_size(m.text_label)
+                    .text_color(p.text_subtle.hsla())
+                    .truncate()
+                    .child(summary),
             )
             .into_any_element()
     }
@@ -493,7 +480,9 @@ impl HistoryTab {
                     div()
                         .id(("history-row", ix))
                         .test_support()
-                        .h(px(ROW))
+                        .flex_none()
+                        .h(m.row_height)
+                        .whitespace_nowrap()
                         .w_full()
                         .px_3()
                         .rounded(px(8.))
@@ -520,15 +509,8 @@ impl HistoryTab {
                                 .text_color(p.text.hsla())
                                 .child(c.summary.clone()),
                         )
-                        .children(c.refs.iter().take(3).map(|r| {
-                            div()
-                                .flex_none()
-                                .px(px(6.))
-                                .rounded(px(6.))
-                                .bg(p.blue.alpha(0.14))
-                                .text_size(px(11.))
-                                .text_color(p.blue.hsla())
-                                .child(r.clone())
+                        .children(c.refs.iter().take(3).enumerate().map(|(k, r)| {
+                            super::log_tab::ref_chip(format!("history-ref-{ix}-{k}"), r, cx)
                         }))
                         .children(elsewhere)
                         .child(

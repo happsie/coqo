@@ -16,7 +16,7 @@ use coqo_ui::{
         StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
     },
     serde_json::{Value, json},
-    widgets::{ButtonKind, Icon, TestSupportExt as _, button_frame, icon},
+    widgets::{ButtonKind, Icon, TestSupportExt as _, compact_button, header_row, icon},
 };
 
 use super::{
@@ -172,50 +172,44 @@ impl BlameTab {
             oid: self.rev.clone(),
             path: Some(self.path.clone()),
         };
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
+        // One header row on a hairline: the file at its commit, what it is
+        // beside it, and Show commit.
+        header_row(cx)
             .gap_3()
-            .mx(px(8.))
-            .mt(px(8.))
-            .mb(px(4.))
-            .px(px(12.))
-            .py(px(6.))
-            .rounded(m.radius_control)
-            .bg(p.panel_raised.hsla())
             .child(icon(Icon::History, px(14.), p.text_muted.hsla()))
+            .child(
+                div()
+                    .flex_shrink_1()
+                    .min_w(px(80.))
+                    .font_weight(coqo_ui::gpui::FontWeight::SEMIBOLD)
+                    .text_color(p.text.hsla())
+                    .truncate()
+                    .child(format!("{} at {}", self.path, short(&self.rev))),
+            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .font_weight(coqo_ui::gpui::FontWeight::SEMIBOLD)
-                            .text_color(p.text.hsla())
-                            .truncate()
-                            .child(format!("{} at {}", self.path, short(&self.rev))),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(p.text_muted.hsla())
-                            .truncate()
-                            .child(if summary.is_empty() {
-                                "Read-only: the file as this commit left it".to_owned()
-                            } else {
-                                format!("Read-only · {summary}")
-                            }),
-                    ),
+                    .text_size(m.text_label)
+                    .text_color(p.text_subtle.hsla())
+                    .truncate()
+                    .child(if summary.is_empty() {
+                        "Read-only: the file as this commit left it".to_owned()
+                    } else {
+                        format!("Read-only · {summary}")
+                    }),
             )
             .child(
-                button_frame(ButtonKind::Raised, false, cx)
-                    .id("blame-tab-show-commit")
-                    .test_support()
-                    .child("Show commit")
-                    .on_click(move |_, window, cx| {
-                        window.dispatch_action(Box::new(action.clone()), cx)
-                    }),
+                compact_button(
+                    "blame-tab-show-commit",
+                    "Show commit",
+                    ButtonKind::Raised,
+                    cx,
+                )
+                .test_support()
+                .on_click(move |_, window, cx| {
+                    window.dispatch_action(Box::new(action.clone()), cx)
+                }),
             )
             .into_any_element()
     }

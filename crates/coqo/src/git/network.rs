@@ -17,7 +17,10 @@ use coqo_ui::{
         ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
         Window, div, px,
     },
-    widgets::{FluentBuilder as _, Glyph, Icon, TestSupportExt as _, glyph, icon, raised, spinner},
+    widgets::{
+        ButtonKind, FluentBuilder as _, Glyph, Icon, TestSupportExt as _, button_frame, glyph,
+        icon, spinner,
+    },
 };
 
 use super::model::{GitModel, RemoteOp, RootGit};
@@ -161,36 +164,35 @@ pub fn buttons(model: &Entity<GitModel>, repo: &RootGit, cx: &App) -> AnyElement
                 p.text_subtle
             };
             let model = model.clone();
-            raised(
-                div()
-                    .size(m.control_height)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(m.radius_control),
-                cx,
-            )
-            .id(op_id("git", op))
-            .test_support()
-            .child(glyph(
-                "git-op-spinner",
-                if this_runs {
-                    Glyph::Spinner
-                } else {
-                    op_icon(op).into()
-                },
-                px(13.),
-                color.hsla(),
-            ))
-            .when(!enabled, |b| b.opacity(0.7))
-            .when(enabled, |b| {
-                b.cursor_pointer()
-                    .hover(|s| s.bg(p.surface_strong.hsla()))
-                    .on_click(move |_, _, cx| {
-                        model.update(cx, |m, cx| m.start_remote(root, op, None, cx));
-                    })
-            })
-            .tooltip(move |_, cx| super::pane::tooltip(tip.clone(), cx))
+            // A flat icon button, as on the board: no frame until hovered.
+            div()
+                .size(m.icon_button)
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(m.radius_control)
+                .id(op_id("git", op))
+                .test_support()
+                .child(glyph(
+                    "git-op-spinner",
+                    if this_runs {
+                        Glyph::Spinner
+                    } else {
+                        op_icon(op).into()
+                    },
+                    px(13.),
+                    color.hsla(),
+                ))
+                .when(!enabled, |b| b.opacity(0.7))
+                .when(enabled, |b| {
+                    b.cursor_pointer()
+                        .hover(|s| s.bg(p.surface_strong.hsla()))
+                        .on_click(move |_, _, cx| {
+                            model.update(cx, |m, cx| m.start_remote(root, op, None, cx));
+                        })
+                })
+                .tooltip(move |_, cx| super::pane::tooltip(tip.clone(), cx))
         }))
         .into_any_element()
 }
@@ -237,26 +239,16 @@ pub fn notice(
     let tone = if notice.failed { p.rose } else { p.green };
     let offers = notice.offers.iter().enumerate().map(|(ix, offer)| {
         let (offer, model) = (*offer, model.clone());
-        raised(
-            div()
-                .flex()
-                .items_center()
-                .h(m.control_height_sm)
-                .px(px(8.))
-                .rounded(px(7.)),
-            cx,
-        )
-        .id(ElementId::NamedInteger(
-            format!("{prefix}-offer").into(),
-            ix as u64,
-        ))
-        .test_support()
-        .flex_none()
-        .cursor_pointer()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(p.text.hsla())
-        .child(offer.label())
-        .on_click(move |_, _, cx| model.update(cx, |m, cx| m.take_offer(offer, cx)))
+        button_frame(ButtonKind::Raised, true, cx)
+            .id(ElementId::NamedInteger(
+                format!("{prefix}-offer").into(),
+                ix as u64,
+            ))
+            .test_support()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(p.text.hsla())
+            .child(offer.label())
+            .on_click(move |_, _, cx| model.update(cx, |m, cx| m.take_offer(offer, cx)))
     });
     let close = {
         let model = model.clone();

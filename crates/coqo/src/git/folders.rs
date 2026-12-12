@@ -25,7 +25,7 @@ use coqo_ui::{
         AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
         SharedString, StatefulInteractiveElement as _, Styled as _, Task, div, px,
     },
-    widgets::{Icon, TestSupportExt as _, icon, raised},
+    widgets::{ButtonKind, Icon, TestSupportExt as _, button_frame, icon, icon_button, raised},
 };
 
 use super::pane::GitPane;
@@ -262,20 +262,12 @@ impl GitPane {
         let expanded = self.folders.is_expanded(root, &entry.path);
         let path = entry.path.clone();
         let name = path.trim_end_matches('/').to_owned();
-        let small = |id: &'static str, text: &'static str| {
-            div()
+        // The row's small buttons: 22 px, flat until hovered.
+        let small = |id: &'static str, text: &'static str, cx: &coqo_ui::gpui::App| {
+            button_frame(ButtonKind::Ghost, true, cx)
                 .id((id, ix))
                 .test_support()
-                .px(px(6.))
-                .h(px(20.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .rounded(px(6.))
                 .text_size(m.text_xs)
-                .text_color(p.text_muted.hsla())
-                .cursor_pointer()
-                .hover(|s| s.bg(p.surface_strong.hsla()).text_color(p.text.hsla()))
                 .child(text)
         };
         let (toggle_path, stage_path, ignore_path, delete_path) =
@@ -284,7 +276,9 @@ impl GitPane {
             .id(("git-folder-row", ix))
             .test_support()
             .w_full()
-            .h(px(26.))
+            .flex_none()
+            .h(super::pane::row_height(cx))
+            .whitespace_nowrap()
             .flex()
             .items_center()
             .gap(px(6.))
@@ -317,12 +311,21 @@ impl GitPane {
                     .whitespace_nowrap()
                     .child(
                         div()
-                            .flex_none()
+                            .id(("git-folder-name", ix))
+                            .test_support()
+                            .tooltip({
+                                let tip = SharedString::from(format!("{name}/"));
+                                move |_, cx| super::pane::tooltip(tip.clone(), cx)
+                            })
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
                             .text_color(p.text.hsla())
                             .child(SharedString::from(format!("{name}/"))),
                     )
                     .child(
                         div()
+                            .flex_none()
                             .text_size(m.text_xs)
                             .text_color(p.text_subtle.hsla())
                             .child(SharedString::from(format!(
@@ -331,23 +334,25 @@ impl GitPane {
                             ))),
                     ),
             )
-            .child(small("git-folder-ignore", "Ignore").on_click(cx.listener(
-                move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.ignore_folder(root, ignore_path.clone(), cx);
-                },
-            )))
             .child(
-                small("git-folder-trash", "")
-                    .child(icon(Icon::Trash, px(13.), p.text_muted.hsla()))
+                small("git-folder-ignore", "Ignore", cx).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.ignore_folder(root, ignore_path.clone(), cx);
+                    },
+                )),
+            )
+            .child(
+                icon_button(("git-folder-trash", ix), Icon::Trash, true, cx)
+                    .test_support()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.request_delete_folder(root, delete_path.clone(), files, cx);
                     })),
             )
             .child(
-                small("git-folder-stage", "+")
-                    .font_family(m.font_mono.clone())
+                icon_button(("git-folder-stage", ix), Icon::Plus, true, cx)
+                    .test_support()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         let paths = vec![stage_path.clone()];

@@ -1083,7 +1083,8 @@ fn a_refresh_during_an_add_still_switches_to_the_new_worktree() {
 
 /// #1164: in a narrow sidebar the branch gets the room: the project's name
 /// drops out and the folder gives way before the branch is cut. A wide one
-/// shows all three. The tooltip always has them whole.
+/// shows the name and the branch, and the folder unless it repeats the
+/// name. The tooltip always has them whole.
 #[test]
 fn a_narrow_sidebar_gives_the_switchers_room_to_the_branch() {
     let branch = "feature/loyalty";
@@ -1147,6 +1148,9 @@ fn a_narrow_sidebar_gives_the_switchers_room_to_the_branch() {
     ui.frame(|window, cx| window.drag(from, Point::new(from.x + px(200.), from.y), cx));
     ui.wait_for("the name", |ui| ui.shows("workspace-name"));
     assert!(width(&mut ui, "worktree-branch") >= branch_natural - px(1.));
-    assert!(width(&mut ui, "worktree-folder") >= natural(&mut ui, "shop") - px(1.));
     assert!(width(&mut ui, "workspace-name") >= natural(&mut ui, &project) - px(1.));
+    // The folder is named as the project: beside the name it would say
+    // "shop feature/loyalty shop", so it is in the tooltip only (#1213).
+    assert_eq!(project, "shop");
+    assert!(!ui.shows("worktree-folder"), "the name is not repeated");
 }

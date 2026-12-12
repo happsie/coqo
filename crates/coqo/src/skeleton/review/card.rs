@@ -8,23 +8,12 @@
 use super::*;
 
 impl SkeletonReview {
-    /// A small round button with an icon, for the card's head: closes the
-    /// decision, the words typed answering it.
+    /// A small icon button for the card's head: closes the decision, the
+    /// words typed answering it.
     fn card_close(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = cx.tokens().palette.clone();
-        div()
-            .id("skeleton-card-close")
+        icon_button_sized("skeleton-card-close", Icon::X, ButtonSize::Compact, cx)
             .test_support()
-            .flex_none()
-            .size(px(24.))
-            .rounded(px(8.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .hover(|d| d.bg(p.surface_strong.hsla()))
             .tooltip(|_, cx| coqo_ui::widgets::tooltip("Close", cx))
-            .child(icon(Icon::X, px(13.), p.text_muted.hsla()))
             .on_click(cx.listener(|this, _, window, cx| this.finish_decision(false, window, cx)))
             .into_any_element()
     }
@@ -65,7 +54,7 @@ impl SkeletonReview {
                 })
                 .when(edited && self.can_edit(), |d| {
                     d.child(
-                        flat_button(cx)
+                        button_frame(ButtonKind::Quiet, true, cx)
                             .id("skeleton-revert")
                             .test_support()
                             .child("Revert to proposal")
@@ -76,7 +65,7 @@ impl SkeletonReview {
                 })
                 .when(editable, |d| {
                     d.child(
-                        flat_button(cx)
+                        button_frame(ButtonKind::Quiet, true, cx)
                             .id("skeleton-edit")
                             .test_support()
                             .tooltip(|_, cx| {
@@ -94,7 +83,8 @@ impl SkeletonReview {
 
     /// A pending comment, with **Edit** and **Discard**.
     pub(super) fn render_comment(&self, id: u64, cx: &mut Context<Self>) -> AnyElement {
-        let p = cx.tokens().palette.clone();
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
         let Some(c) = self.comments.iter().find(|c| c.id == id) else {
             return div().into_any_element();
         };
@@ -134,6 +124,7 @@ impl SkeletonReview {
                                     .text_size(px(12.))
                                     .child(
                                         div()
+                                            .flex_none()
                                             .size(px(22.))
                                             .rounded(px(8.))
                                             .bg(p.sage.alpha(0.2))
@@ -141,24 +132,26 @@ impl SkeletonReview {
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .text_size(px(11.))
+                                            .text_size(m.text_label)
+                                            .line_height(Metrics::tight_line(m.text_label))
                                             .font_weight(FontWeight::BOLD)
                                             .child("Y"),
                                     )
-                                    .child(div().font_weight(FontWeight::SEMIBOLD).child("You"))
-                                    .child(div().text_color(p.text_subtle.hsla()).child(place))
-                                    .child(div().flex_1())
                                     .child(
                                         div()
-                                            .px(px(8.))
-                                            .py(px(2.))
-                                            .rounded(px(7.))
-                                            .bg(p.sand.hsla())
-                                            .text_color(p.panel.hsla())
-                                            .text_size(px(11.))
+                                            .flex_none()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child("PENDING"),
-                                    ),
+                                            .child("You"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(p.text_subtle.hsla())
+                                            .child(place),
+                                    )
+                                    .child(chip("Pending", p.sand, cx)),
                             )
                             .child(div().line_height(px(20.)).child(c.text.clone())),
                     )
@@ -180,35 +173,18 @@ impl SkeletonReview {
                                     )),
                             )
                             .child(
-                                raised(div(), cx)
+                                button_frame(ButtonKind::Raised, false, cx)
                                     .id(("skeleton-comment-edit", id as usize))
                                     .test_support()
-                                    .px(px(12.))
-                                    .flex()
-                                    .items_center()
-                                    .h(px(28.))
-                                    .rounded(px(9.))
-                                    .text_size(px(12.))
-                                    .cursor_pointer()
                                     .child("Edit")
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.open_composer(at.clone(), Some(id), window, cx)
                                     })),
                             )
                             .child(
-                                div()
+                                button_frame(ButtonKind::Quiet, false, cx)
                                     .id(("skeleton-comment-discard", id as usize))
                                     .test_support()
-                                    .px(px(12.))
-                                    .flex()
-                                    .items_center()
-                                    .h(px(28.))
-                                    .rounded(px(9.))
-                                    .border_1()
-                                    .border_color(p.border.hsla())
-                                    .text_size(px(12.))
-                                    .text_color(p.text_muted.hsla())
-                                    .cursor_pointer()
                                     .child("Discard")
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.discard_comment(id, cx)
@@ -238,18 +214,7 @@ impl SkeletonReview {
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .child(
-                        div()
-                            .min_h(px(26.))
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded(px(8.))
-                            .bg(p.ground.hsla())
-                            .border_1()
-                            .border_color(p.border.hsla())
-                            .text_size(px(12.5))
-                            .child(composer.input.clone()),
-                    )
+                    .child(field_frame_multiline(cx).child(composer.input.clone()))
                     .child(
                         div()
                             .flex()
@@ -257,35 +222,18 @@ impl SkeletonReview {
                             .gap(px(8.))
                             .child(div().flex_1())
                             .child(
-                                div()
+                                button_frame(ButtonKind::Quiet, false, cx)
                                     .id("skeleton-composer-cancel")
                                     .test_support()
-                                    .px(px(12.))
-                                    .flex()
-                                    .items_center()
-                                    .h(px(28.))
-                                    .rounded(px(9.))
-                                    .border_1()
-                                    .border_color(p.border.hsla())
-                                    .text_size(px(12.))
-                                    .text_color(p.text_muted.hsla())
-                                    .cursor_pointer()
                                     .child("Cancel")
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.close_composer(cx)),
                                     ),
                             )
                             .child(
-                                primary(div(), cx)
+                                button_frame(ButtonKind::Primary, false, cx)
                                     .id("skeleton-composer-save")
                                     .test_support()
-                                    .px(px(14.))
-                                    .flex()
-                                    .items_center()
-                                    .h(px(28.))
-                                    .rounded(px(9.))
-                                    .text_size(px(12.))
-                                    .cursor_pointer()
                                     .child(if composer.editing.is_some() {
                                         "Save"
                                     } else {
@@ -325,30 +273,36 @@ impl SkeletonReview {
             let chosen = selected.as_deref() == Some(option.as_str());
             let letter = char::from(b'A' + (k % 26) as u8).to_string();
             let value = option.clone();
+            // An option grows with its text (a decision the user must read
+            // whole): at least a control high, padded, never a fixed height
+            // that the next option would draw over.
             options = options.child(
                 raised(div(), cx)
                     .id(("skeleton-option", k))
                     .test_support()
                     .flex()
+                    .flex_none()
                     .items_start()
                     .gap(px(10.))
+                    .min_h(m.control_height)
                     .px(px(12.))
-                    .flex()
-                    .items_center()
-                    .h(px(28.))
-                    .rounded(px(9.))
+                    .py(px(5.))
+                    .rounded(m.radius_control)
                     .cursor_pointer()
                     .when(chosen, |d| {
                         d.bg(p.sand.alpha(0.08)).border_color(p.sand.hsla())
                     })
                     .child(
                         div()
+                            .flex_none()
                             .font_weight(FontWeight::BOLD)
                             .text_color(p.sand.hsla())
                             .child(letter),
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(option.clone()),
                     )
@@ -357,13 +311,13 @@ impl SkeletonReview {
                     })),
             );
         }
-        let link = |id: &'static str, label: &'static str| {
-            div()
+        // A link with a control's hit box (22 px), its words as before.
+        let link = |id: &'static str, label: &'static str, cx: &App| {
+            button_frame(ButtonKind::Ghost, true, cx)
                 .id(id)
                 .test_support()
-                .text_size(px(12.5))
+                .text_size(m.text_sm)
                 .text_color(p.blue.hsla())
-                .cursor_pointer()
                 .child(label)
         };
         let session = s.created_by.session.0.clone();
@@ -384,16 +338,20 @@ impl SkeletonReview {
                                 .gap(px(8.))
                                 .px(px(14.))
                                 .pt(px(12.))
+                                // A sand dot and "Decision", as on the board.
                                 .child(
                                     div()
-                                        .px(px(6.))
-                                        .py(px(1.))
-                                        .rounded(px(6.))
-                                        .bg(p.sand.hsla())
-                                        .text_color(p.panel.hsla())
-                                        .text_size(m.text_label)
-                                        .font_weight(FontWeight::BOLD)
-                                        .child("DECISION"),
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.sand.hsla())
+                                        .child(
+                                            div().size(px(7.)).rounded_full().bg(p.sand.hsla()),
+                                        )
+                                        .child("Decision"),
                                 )
                                 .child(
                                     // What the element is for, in the
@@ -401,6 +359,7 @@ impl SkeletonReview {
                                     div()
                                         .id("skeleton-decision-place")
                                         .test_support()
+                                        .flex_1()
                                         .min_w_0()
                                         .truncate()
                                         .text_size(px(12.))
@@ -415,11 +374,11 @@ impl SkeletonReview {
                                             })
                                         }),
                                 )
-                                .child(div().flex_1())
                                 .child(
                                     div()
                                         .id("skeleton-decision-needed")
                                         .test_support()
+                                        .flex_none()
                                         .text_size(px(12.))
                                         .text_color(p.text_subtle.hsla())
                                         .child("Needed to approve"),
@@ -464,11 +423,9 @@ impl SkeletonReview {
                                         .gap(px(12.))
                                         .when(d.answer.is_some(), |row| {
                                             row.child(
-                                                div()
+                                                button_frame(ButtonKind::Ghost, true, cx)
                                                     .id("skeleton-decision-clear")
                                                     .test_support()
-                                                    .hover(|d| d.text_color(p.text.hsla()))
-                                                    .cursor_pointer()
                                                     .child("Clear answer")
                                                     .on_click(cx.listener(
                                                         |this, _, window, cx| {
@@ -477,7 +434,7 @@ impl SkeletonReview {
                                                     )),
                                             )
                                         })
-                                        .child(link("skeleton-open-chat", "Open in chat").on_click(
+                                        .child(link("skeleton-open-chat", "Open in chat", cx).on_click(
                                             move |_, window, cx| {
                                                 window.dispatch_action(
                                                     Box::new(OpenSkeletonChat {
@@ -495,37 +452,24 @@ impl SkeletonReview {
                                         .flex()
                                         .items_end()
                                         .gap(px(8.))
+                                        // It grows with its lines, padded
+                                        // as in 0.5.1, never clamped.
                                         .children(self.own_words.clone().map(|input| {
-                                            div()
+                                            field_frame_multiline(cx)
                                                 .id("skeleton-own-words")
                                                 .test_support()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .px(px(8.))
-                                                .flex()
-                                                .items_center()
-                                                .h(px(26.))
-                                                .rounded(px(8.))
-                                                .bg(p.ground.hsla())
-                                                .border_1()
-                                                .border_color(p.border.hsla())
+                                                .justify_center()
                                                 .child(input)
                                         }))
                                         .when(self.own_words.is_none(), |row| {
                                             row.child(div().flex_1())
                                         })
                                         .child(
-                                            raised(div(), cx)
+                                            button_frame(ButtonKind::Raised, false, cx)
                                                 .id("skeleton-decision-done")
                                                 .test_support()
-                                                .flex_none()
-                                                .px(px(16.))
-                                                .flex()
-                                                .items_center()
-                                                .h(px(28.))
-                                                .rounded(px(9.))
-                                                .text_size(px(12.5))
-                                                .cursor_pointer()
                                                 .tooltip(move |_, cx| {
                                                     coqo_ui::widgets::tooltip(
                                                         format!("Your answer goes to {agent} with the review"),

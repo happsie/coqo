@@ -127,7 +127,7 @@ impl SkeletonReview {
                             .child(text)
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(px(11.5))
                                     .text_color(p.text_subtle.hsla())
                                     .truncate()
                                     .child(place),

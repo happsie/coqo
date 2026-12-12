@@ -39,9 +39,11 @@ use coqo_ui::{
         WeakEntity, Window, deferred, div, px,
     },
     input::{PromptInput, PromptInputEvent},
+    theme::Metrics,
     widgets::{
         ButtonKind, FluentBuilder as _, Icon, TestSupportExt as _, button_frame, field_frame,
-        field_frame_multiline, icon, menu_item, popover, primary, raised, section_label, spinner,
+        field_frame_multiline, icon, icon_button, menu_item, popover, raised, section_label,
+        spinner,
     },
 };
 
@@ -55,7 +57,14 @@ use super::{
     pr_form::{PrForm, PrFormEvent},
 };
 
-const ROW_HEIGHT: f32 = 26.;
+/// The pane's rows are 26 px, as on board Next-Git: the menu rows' height.
+pub(super) fn row_height(cx: &App) -> coqo_ui::gpui::Pixels {
+    cx.tokens().metrics.menu_row_height
+}
+
+/// How much faster a row's folder shrinks than its name, so the folder
+/// gives way first.
+pub(super) const FOLDER_GIVES_WAY: f32 = 1000.;
 
 /// Whether the stash list is open, in the workspace's state (#1170).
 const STASHES_OPEN_KEY: &str = "ui.git.stashes_open";
@@ -535,39 +544,37 @@ impl GitPane {
             "Switch to a branch first: HEAD is detached".into()
         };
         let root = repo.root;
-        raised(
-            div()
-                .size(m.control_height)
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .rounded(m.radius_control),
-            cx,
-        )
-        .id("git-pr-open")
-        .test_support()
-        .child(icon(
-            Icon::GitPullRequest,
-            px(13.),
-            if open {
-                p.sage.hsla()
-            } else if on_branch {
-                p.text_muted.hsla()
-            } else {
-                p.text_subtle.hsla()
-            },
-        ))
-        .when(!on_branch, |b| b.opacity(0.7))
-        .when(on_branch, |b| {
-            b.cursor_pointer()
-                .hover(|s| s.bg(p.surface_strong.hsla()))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.pr_form.update(cx, |f, cx| f.toggle(root, window, cx));
-                }))
-        })
-        .tooltip(move |_, cx| tooltip(tip.clone(), cx))
-        .into_any_element()
+        // A flat icon button beside Fetch, Pull and Push (board Next-Git).
+        div()
+            .size(m.icon_button)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(m.radius_control)
+            .id("git-pr-open")
+            .test_support()
+            .child(icon(
+                Icon::GitPullRequest,
+                px(13.),
+                if open {
+                    p.sage.hsla()
+                } else if on_branch {
+                    p.text_muted.hsla()
+                } else {
+                    p.text_subtle.hsla()
+                },
+            ))
+            .when(!on_branch, |b| b.opacity(0.7))
+            .when(on_branch, |b| {
+                b.cursor_pointer()
+                    .hover(|s| s.bg(p.surface_strong.hsla()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.pr_form.update(cx, |f, cx| f.toggle(root, window, cx));
+                    }))
+            })
+            .tooltip(move |_, cx| tooltip(tip.clone(), cx))
+            .into_any_element()
     }
 
     #[cfg(test)]
@@ -684,22 +691,31 @@ impl GitPane {
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let name = repo.head_label().unwrap_or_default();
         let track = repo.tracking_label();
+        let tip: SharedString = match &track {
+            Some(track) => format!("{name} · {track}").into(),
+            None => name.clone().into(),
+        };
+        // The branch takes the row's room; Fetch, Pull, Push and the PR
+        // button are flat icons beside it, 2 px apart (board Next-Git), so
+        // the name keeps its width. The full name is in the tooltip.
         let button = raised(
             div()
                 .flex()
                 .flex_1()
                 .min_w_0()
                 .items_center()
-                .gap_2()
+                .gap(px(6.))
                 .h(m.control_height)
-                .px(px(10.))
+                .px(px(8.))
                 .rounded(m.radius_control)
-                .text_size(m.text_sm),
+                .text_size(px(12.))
+                .whitespace_nowrap(),
             cx,
         )
         .id("git-branch")
         .test_support()
         .cursor_pointer()
+        .tooltip(move |_, cx| tooltip(tip.clone(), cx))
         .child(icon(Icon::GitBranch, px(13.), p.text_muted.hsla()))
         .child(
             div()
@@ -723,13 +739,12 @@ impl GitPane {
                     .child(track),
             )
         })
-        .child(icon(Icon::ChevronDown, px(12.), p.text_subtle.hsla()))
         .on_click(cx.listener(|this, _, _, cx| this.toggle_picker(cx)));
         let row = div()
             .relative()
             .flex()
             .items_center()
-            .gap(px(4.))
+            .gap(px(2.))
             .child(button)
             .child(network::buttons(&self.model, repo, cx))
             .child(self.render_pr_button(repo, cx))
@@ -898,18 +913,14 @@ impl GitPane {
             1 => "Commit 1 file".to_owned(),
             n => format!("Commit {n} files"),
         };
-        let button = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .h(m.control_height)
-            .rounded(m.radius_control)
-            .text_size(m.text_sm);
+        // The shared frame (never wraps); it takes the row's room and, in a
+        // very narrow sidebar, its label ends in an ellipsis instead.
         let button = if enabled {
-            primary(button, cx).cursor_pointer()
+            button_frame(ButtonKind::Primary, false, cx)
         } else {
-            raised(button, cx).text_color(p.text_subtle.hsla())
+            button_frame(ButtonKind::Raised, false, cx)
+                .cursor_default()
+                .text_color(p.text_subtle.hsla())
         };
         let draft = self.render_draft(repo, cx);
         let draft_error = match self.drafter.read(cx).state() {
@@ -934,9 +945,11 @@ impl GitPane {
             .gap_1()
             .px_2()
             .child(
+                // About two lines high to start (board: `rows=2`).
                 field_frame_multiline(cx)
                     .id("git-message")
                     .test_support()
+                    .min_h(Metrics::line(m.text_sm) * 2. + px(8.))
                     .child(self.message.clone()),
             )
             .child(
@@ -948,6 +961,8 @@ impl GitPane {
                             .id("git-commit")
                             .test_support()
                             .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
                             .child(icon(
                                 Icon::Check,
                                 px(13.),
@@ -957,7 +972,7 @@ impl GitPane {
                                     p.text_subtle.hsla()
                                 },
                             ))
-                            .child(label)
+                            .child(div().min_w_0().truncate().child(label))
                             .on_click(cx.listener(|this, _, _, cx| this.commit(cx))),
                     )
                     .child(draft),
@@ -969,26 +984,14 @@ impl GitPane {
     /// The "Draft" button beside Commit: asks an agent for a message
     /// (#224). While it drafts it reads "Drafting…" and a click stops it.
     fn render_draft(&self, repo: &RootGit, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens();
-        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let p = cx.tokens().palette.clone();
         let drafter = self.drafter.read(cx);
         let drafting = drafter.is_drafting();
         let unavailable = drafter.unavailable(repo.staged().count(), cx);
         let provider = drafter.provider().map(|p| p.name.clone());
-        let base = raised(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(6.))
-                .h(m.control_height)
-                .px(px(10.))
-                .rounded(m.radius_control)
-                .text_size(m.text_sm),
-            cx,
-        )
-        .id("git-draft")
-        .test_support();
+        let base = button_frame(ButtonKind::Raised, false, cx)
+            .id("git-draft")
+            .test_support();
         let (tip, button): (SharedString, _) = if drafting {
             (
                 "Stop drafting".into(),
@@ -1091,15 +1094,13 @@ impl GitPane {
             .filter(|e| group == Group::Unstaged && discardable(e))
             .cloned()
             .collect();
+        // Links with a 22 px hit box.
         let discard_all = (!discardable.is_empty()).then(|| {
-            div()
+            button_frame(ButtonKind::Ghost, true, cx)
                 .id("git-discard-all")
                 .test_support()
-                .px_2()
                 .text_size(m.text_xs)
                 .text_color(p.text_subtle.hsla())
-                .cursor_pointer()
-                .hover(|s| s.text_color(p.rose.hsla()))
                 .child("Discard all")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.request_discard(discardable.clone(), cx);
@@ -1110,14 +1111,11 @@ impl GitPane {
                 Group::Staged => ("git-unstage-all", "Unstage all", false),
                 _ => ("git-stage-all", "Stage all", true),
             };
-            div()
+            button_frame(ButtonKind::Ghost, true, cx)
                 .id(id)
                 .test_support()
-                .px_2()
                 .text_size(m.text_xs)
                 .text_color(p.text_subtle.hsla())
-                .cursor_pointer()
-                .hover(|s| s.text_color(p.text.hsla()))
                 .child(text)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let paths = paths.clone();
@@ -1132,7 +1130,9 @@ impl GitPane {
         });
         let header = div()
             .flex()
+            .flex_none()
             .items_center()
+            .pt(px(6.))
             .child(section_label(format!("{title} · {}", entries.len()), cx))
             .child(div().flex_1())
             .children(discard_all)
@@ -1228,9 +1228,9 @@ impl GitPane {
         };
         let staged = group == Group::Staged;
         let root = self.root(cx);
-        let (button_id, button_icon_text) = match group {
-            Group::Staged => ("git-unstage", "−"),
-            _ => ("git-stage", "+"),
+        let (button_id, button_icon) = match group {
+            Group::Staged => ("git-unstage", Icon::Minus),
+            _ => ("git-stage", Icon::Plus),
         };
         let paths = row_paths(&entry, change);
         let can_discard = group == Group::Unstaged && discardable(&entry);
@@ -1315,22 +1315,10 @@ impl GitPane {
                 }))
         });
         let stage_paths = paths.clone();
-        let action = div()
-            .id((button_id, ix))
+        // An icon, as on the board, not a text glyph.
+        let action = icon_button((button_id, ix), button_icon, true, cx)
             .test_support()
-            .size(m.icon_button_sm)
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.))
-            .font_family(m.font_mono.clone())
-            .text_size(m.text_sm)
-            .text_color(p.text_muted.hsla())
-            .cursor_pointer()
-            .hover(|s| s.bg(p.surface_strong.hsla()).text_color(p.text.hsla()))
             .tooltip(move |_, cx| tooltip(if staged { "Unstage" } else { "Stage" }.into(), cx))
-            .child(button_icon_text)
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.stage_paths(root, staged, stage_paths.clone(), cx);
@@ -1363,7 +1351,8 @@ impl GitPane {
             .group(group_name)
             .relative()
             .w_full()
-            .h(px(ROW_HEIGHT))
+            .flex_none()
+            .h(row_height(cx))
             .flex()
             .items_center()
             .gap(px(6.))
@@ -1371,20 +1360,25 @@ impl GitPane {
             .pr(px(4.))
             .rounded(px(9.))
             .text_size(m.text_sm)
+            .whitespace_nowrap()
             .cursor_pointer()
             .when(selected, |d| d.bg(p.surface_selected.hsla()))
             .when(!selected, |d| d.hover(|s| s.bg(p.surface.hsla())))
             .tooltip(move |_, cx| tooltip(full.clone(), cx))
             .child(
                 div()
-                    .w(px(14.))
+                    .w(px(10.))
                     .flex_none()
                     .font_family(m.font_mono.clone())
+                    .text_size(m.text_xs)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color.hsla())
                     .child(letter.to_string()),
             )
             .child(
+                // The name, then its folder: the folder gives way first, then
+                // a long name ends in an ellipsis (the path is in the row's
+                // tooltip).
                 div()
                     .flex_1()
                     .min_w_0()
@@ -1393,10 +1387,18 @@ impl GitPane {
                     .gap(px(6.))
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .child(div().flex_none().text_color(p.text.hsla()).child(name))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_color(p.text.hsla())
+                            .child(name),
+                    )
                     .children(dir.map(|d| {
                         div()
                             .min_w_0()
+                            .flex_shrink(FOLDER_GIVES_WAY)
                             .overflow_hidden()
                             .text_ellipsis()
                             .text_size(m.text_xs)
@@ -1630,7 +1632,7 @@ impl GitPane {
             }
         }
         deferred(
-            div().absolute().top(px(ROW_HEIGHT)).right(px(4.)).child(
+            div().absolute().top(row_height(cx)).right(px(4.)).child(
                 popover(cx)
                     .id("git-row-menu")
                     .occlude()
@@ -1653,14 +1655,11 @@ impl GitPane {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let root = repo.root;
-        let push = div()
+        let push = button_frame(ButtonKind::Ghost, true, cx)
             .id("git-stash-push")
             .test_support()
-            .px_2()
             .text_size(m.text_xs)
             .text_color(p.text_subtle.hsla())
-            .cursor_pointer()
-            .hover(|s| s.text_color(p.text.hsla()))
             .child("Stash changes")
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.model.update(cx, |m, cx| m.stash_push(root, cx));
@@ -1698,7 +1697,9 @@ impl GitPane {
                 div()
                     .id(("git-stash", ix))
                     .test_support()
-                    .h(px(ROW_HEIGHT))
+                    .flex_none()
+                    .h(row_height(cx))
+                    .whitespace_nowrap()
                     .flex()
                     .items_center()
                     .gap_1()
@@ -1795,8 +1796,9 @@ impl GitPane {
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
-                    .h(px(ROW_HEIGHT))
+                    .h(row_height(cx))
                     .child(head)
                     .child(push),
             )
@@ -1850,17 +1852,20 @@ impl GitPane {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let file = self.active_file(repo.root, cx);
+        let height = row_height(cx);
         let row = |id: &'static str, icon_name: Icon, text: String, detail: String| {
             div()
                 .id(id)
                 .test_support()
-                .h(px(ROW_HEIGHT))
+                .flex_none()
+                .h(height)
                 .mx_1()
                 .px_2()
                 .rounded(px(8.))
                 .flex()
                 .items_center()
                 .gap_2()
+                .whitespace_nowrap()
                 .text_size(m.text_sm)
                 .text_color(p.text_muted.hsla())
                 .cursor_pointer()
@@ -1917,12 +1922,23 @@ impl GitPane {
                     )
                     .into_any_element()
             }
-            None => div()
-                .px_3()
-                .text_size(m.text_xs)
-                .text_color(p.text_subtle.hsla())
-                .child("Open a file of this repository for its blame and history")
-                .into_any_element(),
+            // No file open: the two rows, dimmed, say why in their tooltip
+            // instead of a sentence on screen (rule 3).
+            None => {
+                let why = "Open a file of this repository for its blame and history";
+                let off = |id: &'static str, text: &'static str| {
+                    row(id, Icon::History, text.into(), String::new())
+                        .opacity(0.5)
+                        .cursor_default()
+                        .tooltip(move |_, cx| tooltip(why.into(), cx))
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(off("git-history-blame-off", "Show blame"))
+                    .child(off("git-history-file-off", "File history"))
+                    .into_any_element()
+            }
         };
         // The whole repository's log (#439).
         let log = self.model.read(cx).workspace().map(|w| {

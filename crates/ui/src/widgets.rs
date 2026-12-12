@@ -20,6 +20,8 @@ pub enum Icon {
     Bell,
     Settings,
     Plus,
+    /// A minus: unstage a file.
+    Minus,
     MessageCircle,
     Columns,
     GitBranch,
@@ -192,12 +194,13 @@ impl Icon {
     ];
 
     /// Every variant, for tests that check the bundle.
-    pub const ALL: [Icon; 87] = [
+    pub const ALL: [Icon; 88] = [
         Icon::Search,
         Icon::Zap,
         Icon::Bell,
         Icon::Settings,
         Icon::Plus,
+        Icon::Minus,
         Icon::MessageCircle,
         Icon::Columns,
         Icon::GitBranch,
@@ -289,6 +292,7 @@ impl Icon {
             Icon::Bell => "icons/bell.svg",
             Icon::Settings => "icons/settings.svg",
             Icon::Plus => "icons/plus.svg",
+            Icon::Minus => "icons/minus.svg",
             Icon::MessageCircle => "icons/message-circle.svg",
             Icon::Columns => "icons/columns-2.svg",
             Icon::GitBranch => "icons/git-branch.svg",

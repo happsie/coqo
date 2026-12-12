@@ -55,7 +55,12 @@ use coqo_ui::{
     input::{PromptInput, PromptInputEvent},
     resize::{Axis, edge},
     serde_json::{Value, json},
-    widgets::{Icon, TestSupportExt as _, icon, popover, primary, raised, section_label},
+    theme::Metrics,
+    widgets::{
+        ButtonKind, ButtonSize, Icon, TestSupportExt as _, button, button_frame,
+        button_frame_enabled, chip, compact_button, field_frame_multiline, header_row, icon,
+        icon_button_sized, popover, raised, section_label,
+    },
 };
 
 use super::{
@@ -510,6 +515,27 @@ impl SkeletonReview {
             SkeletonState::Abandoned => "abandoned",
         };
         format!("r{} · {who} · {state}", s.revision)
+    }
+
+    /// The header's facts on screen (board 9): "skeleton r2", and the state
+    /// when it is not an open proposal. Who proposed it, where, and that
+    /// nothing is written until approval are in its tooltip, the
+    /// [`Self::subtitle`].
+    fn short_facts(&self) -> String {
+        let Some(s) = &self.skeleton else {
+            return String::new();
+        };
+        let state = match s.state {
+            SkeletonState::Proposed => None,
+            SkeletonState::Approved => Some("approved"),
+            SkeletonState::ChangesRequested => Some("sent back"),
+            SkeletonState::Superseded => Some("superseded by a newer revision"),
+            SkeletonState::Abandoned => Some("abandoned"),
+        };
+        match state {
+            Some(state) => format!("skeleton r{} · {state}", s.revision),
+            None => format!("skeleton r{}", s.revision),
+        }
     }
 
     /// The counts of the overview: "3 files · +40 −3 · 2 decisions" (and an
@@ -1936,23 +1962,6 @@ fn short(text: &str, max: usize) -> String {
     }
 }
 
-/// A small flat button: a hairline, `text_muted`.
-fn flat_button(cx: &App) -> coqo_ui::gpui::Div {
-    let t = cx.tokens();
-    let p = &t.palette;
-    div()
-        .flex()
-        .items_center()
-        .h(t.metrics.control_height_sm)
-        .px(px(8.))
-        .rounded(px(7.))
-        .border_1()
-        .border_color(p.border.hsla())
-        .text_size(px(12.))
-        .text_color(p.text_muted.hsla())
-        .cursor_pointer()
-}
-
 /// A decision mark: `◆` sand while unanswered, `✓` sage once answered.
 fn decision_mark(answered: bool, cx: &App) -> impl IntoElement {
     let p = &cx.tokens().palette;
@@ -1971,30 +1980,17 @@ fn decision_mark(answered: bool, cx: &App) -> impl IntoElement {
 impl SkeletonReview {
     fn render_header(&self, s: &Skeleton, cx: &mut Context<Self>) -> AnyElement {
         let agent = super::agent_name(s);
-        let facts = self.subtitle(cx);
+        let full_facts: SharedString = self.subtitle(cx).into();
+        let facts = self.short_facts();
         let questions = self.render_questions_count(cx);
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let segment = |id: &'static str, label: String, which: Compare, cx: &mut Context<Self>| {
-            let base = div()
-                .flex()
-                .items_center()
-                .h(m.control_height_sm)
-                .px(px(10.))
-                .rounded(px(7.))
-                .text_size(px(12.))
-                .whitespace_nowrap()
-                .cursor_pointer();
-            let base = if self.compare == which {
-                raised(base, cx).text_color(p.text.hsla())
-            } else {
-                base.border_1()
-                    .border_color(coqo_ui::gpui::transparent_black())
-                    .text_color(p.text_muted.hsla())
-            };
-            base.id(id).test_support().child(label).on_click(
-                cx.listener(move |this, _, window, cx| this.set_compare(which, window, cx)),
-            )
+            coqo_ui::widgets::segment(id, label, self.compare == which, cx)
+                .test_support()
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.set_compare(which, window, cx)),
+                )
         };
         let plan = (s.session_mode.as_deref() == Some("plan") && s.state.is_open()).then(|| {
             let who = if agent == "Claude" {
@@ -2015,14 +2011,9 @@ impl SkeletonReview {
         });
         let compare = (s.revision > 1 && self.previous.is_some()).then(|| {
             let r = s.revision;
-            div()
+            coqo_ui::widgets::segmented(p.ground, cx)
                 .id("skeleton-compare")
                 .test_support()
-                .flex()
-                .p(px(2.))
-                .gap(px(2.))
-                .rounded(px(9.))
-                .bg(p.ground.hsla())
                 .child(segment(
                     "skeleton-compare-previous",
                     format!("r{r} vs r{}", r - 1),
@@ -2051,7 +2042,6 @@ impl SkeletonReview {
         };
         let stepper = crate::diff::stepper(&self.view, cx);
         let toggle = crate::diff::mode_toggle(&self.view, cx);
-        let full_facts: SharedString = facts.clone().into();
         div()
             .id("skeleton-header")
             .test_support()
@@ -2062,7 +2052,6 @@ impl SkeletonReview {
             .min_h(m.header_height)
             .px(px(12.))
             .py(px(4.))
-            .mb(px(8.))
             .border_b_1()
             .border_color(p.border.hsla())
             .child(
@@ -2183,17 +2172,8 @@ impl SkeletonReview {
                             )),
                     )
                     .child(
-                        raised(div(), cx)
-                            .id("skeleton-suggest-split")
+                        button("skeleton-suggest-split", "Suggest a split", ButtonKind::Raised, cx)
                             .test_support()
-                            .flex()
-                            .items_center()
-                            .h(cx.tokens().metrics.control_height)
-                            .px(px(12.))
-                            .rounded(px(9.))
-                            .text_size(px(12.))
-                            .cursor_pointer()
-                            .child("Suggest a split")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.start_send_back(super::SPLIT_NOTE, window, cx)
                             })),
@@ -2256,8 +2236,8 @@ impl SkeletonReview {
             .items_center()
             .gap(px(8.))
             .p(px(6.))
-            .rounded(px(14.))
-            .bg(p.panel_raised.hsla())
+            .border_r_1()
+            .border_color(p.border.hsla())
             .child(collapse::toggle(
                 "skeleton-side-unfold",
                 Fold::Side,
@@ -2359,8 +2339,8 @@ impl SkeletonReview {
             .w(self.side_width.get())
             .h_full()
             .p(px(8.))
-            .rounded(px(14.))
-            .bg(p.panel_raised.hsla())
+            .border_r_1()
+            .border_color(p.border.hsla())
             .flex()
             .flex_col()
             .child(list)
@@ -2390,11 +2370,13 @@ impl SkeletonReview {
             .id(("skeleton-decision-card", k))
             .test_support()
             .flex()
+            .flex_none()
             .gap(px(8.))
             .items_center()
-            .h(px(28.))
+            .h(cx.tokens().metrics.row_height)
             .px(px(8.))
             .rounded(px(7.))
+            .whitespace_nowrap()
             .cursor_pointer()
             .text_size(px(12.5));
         let card = if open {
@@ -2422,9 +2404,13 @@ impl SkeletonReview {
                     .truncate()
                     .child(short(&d.question, 80)),
             )
+            // The answer's letter is short; an own-words answer is cut so
+            // the question keeps its room.
             .child(match answer_label(d) {
                 Some(a) => div()
                     .flex_none()
+                    .max_w(px(96.))
+                    .truncate()
                     .text_size(px(11.5))
                     .text_color(p.sage.hsla())
                     .child(a.split(" · ").next().unwrap_or("").to_owned()),
@@ -2508,55 +2494,37 @@ impl SkeletonReview {
             .h_full()
             .flex()
             .flex_col()
-            .rounded(px(14.))
             .overflow_hidden()
             .bg(p.panel.hsla())
             .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(10.))
-                    .min_h(px(38.))
-                    .px(px(12.))
-                    .py(px(4.))
-                    .bg(p.panel_raised.hsla())
+                // One header row on a hairline; what the edit does is in the
+                // path's tooltip (rule 3).
+                header_row(cx)
                     .child(glyph::render(&name, cx))
                     .child(
                         div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(edit.path.clone()),
-                    )
-                    .child(
-                        div()
+                            .id("skeleton-stub-path")
+                            .test_support()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.))
-                            .text_color(p.text_subtle.hsla())
-                            .child("Your text replaces the proposal's. Nothing is written until you approve."),
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .tooltip(|_, cx| {
+                                coqo_ui::widgets::tooltip(
+                                    "Your text replaces the proposal's. Nothing is written until you approve.",
+                                    cx,
+                                )
+                            })
+                            .child(edit.path.clone()),
                     )
                     .child(
-                        flat_button(cx)
-                            .id("skeleton-stub-cancel")
+                        compact_button("skeleton-stub-cancel", "Cancel", ButtonKind::Quiet, cx)
                             .test_support()
-                            .child("Cancel")
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_stub_edit(cx))),
                     )
                     .child(
-                        primary(div(), cx)
-                            .id("skeleton-stub-save")
+                        compact_button("skeleton-stub-save", "Save", ButtonKind::Primary, cx)
                             .test_support()
-                            .flex()
-                            .items_center()
-                            .h(px(22.))
-                            .px(px(10.))
-                            .rounded(px(7.))
-                            .text_size(px(12.))
-                            .cursor_pointer()
-                            .child("Save")
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.save_stub_edit(window, cx)),
                             ),
@@ -2630,17 +2598,7 @@ impl SkeletonReview {
         let sending = self.busy == Some(Busy::SendingBack);
         let note = self.note.clone().filter(|_| open);
         let button = |id: &'static str, label: &'static str, cx: &mut Context<Self>| {
-            raised(div(), cx)
-                .id(id)
-                .test_support()
-                .flex()
-                .items_center()
-                .h(px(28.))
-                .px(px(12.))
-                .rounded(px(9.))
-                .text_size(px(12.5))
-                .cursor_pointer()
-                .child(label)
+            button(id, label, ButtonKind::Raised, cx).test_support()
         };
         // One action bar (#1170): what blocks approval, and the actions.
         // What sending back or approving does is in their tooltips; a
@@ -2648,7 +2606,6 @@ impl SkeletonReview {
         let mut footer = div()
             .id("skeleton-footer")
             .test_support()
-            .mt(px(8.))
             .px(px(12.))
             .py(px(6.))
             .border_t_1()
@@ -2674,37 +2631,16 @@ impl SkeletonReview {
                                 self.sent_back_text()
                             )),
                     )
-                    .child(
-                        div()
-                            .min_h(px(26.))
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded(px(8.))
-                            .bg(p.ground.hsla())
-                            .border_1()
-                            .border_color(p.border.hsla())
-                            .text_size(px(12.5))
-                            .child(note),
-                    )
+                    .child(field_frame_multiline(cx).child(note))
                     .child(
                         div()
                             .flex()
                             .gap(px(8.))
                             .child(div().flex_1())
                             .child(
-                                div()
+                                button_frame(ButtonKind::Quiet, false, cx)
                                     .id("skeleton-send-back-cancel")
                                     .test_support()
-                                    .flex()
-                                    .items_center()
-                                    .h(px(28.))
-                                    .px(px(12.))
-                                    .rounded(px(9.))
-                                    .border_1()
-                                    .border_color(p.border.hsla())
-                                    .text_size(px(12.5))
-                                    .text_color(p.text_muted.hsla())
-                                    .cursor_pointer()
                                     .child("Cancel")
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.cancel_send_back(cx)),
@@ -2775,21 +2711,12 @@ impl SkeletonReview {
                     })
                     .when(open, |d| {
                         d.child(
-                            primary(div(), cx)
+                            button_frame_enabled(ButtonKind::Primary, false, !disabled, cx)
                                 .id("skeleton-approve")
                                 .test_support()
                                 .tooltip(move |_, cx| {
                                     coqo_ui::widgets::tooltip(approve_tip.clone(), cx)
                                 })
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .h(px(28.))
-                                .px(px(14.))
-                                .rounded(px(9.))
-                                .text_size(px(12.5))
-                                .when(disabled, |d| d.opacity(0.45))
-                                .when(!disabled, |d| d.cursor_pointer())
                                 .child(if self.busy == Some(Busy::Approving) {
                                     "Approving…"
                                 } else {
@@ -2866,7 +2793,7 @@ impl Render for SkeletonReview {
         root.child(header)
             .children(banners)
             .child(
-                div().flex_1().min_h_0().px(px(12.)).child(
+                div().flex_1().min_h_0().child(
                     div()
                         .size_full()
                         .flex()

@@ -967,6 +967,10 @@ impl Render for WorktreeSwitcher {
         }
         .into();
         let show_name = self.name_fits(&label, detail.as_deref(), window, cx);
+        // A folder named as the project says nothing the name beside it
+        // doesn't ("shop main shop"): with the name shown, it stays in the
+        // tooltip only (board 1: "shop" then "main").
+        let detail = detail.filter(|d| !(show_name && *d == project.name));
         // One row: the project's name, then the window's branch (and its
         // folder when that says something else), then the chevron.
         // Flat, as on the boards: a hover fill, no raised look.
@@ -1404,6 +1408,7 @@ impl WorktreeSwitcher {
                     .bg(p.sand.hsla())
                     .text_color(text.hsla())
                     .text_size(px(11.))
+                    .line_height(coqo_ui::theme::Metrics::tight_line(px(11.)))
                     .font_weight(FontWeight::BOLD)
                     .child(n.to_string())
             }))
@@ -1414,7 +1419,10 @@ impl WorktreeSwitcher {
                     .id(("worktree-pin", ix))
                     .test_support()
                     .flex_none()
-                    .p(px(3.))
+                    .size(m.icon_button_sm)
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|s| s.bg(p.surface.hsla()))
@@ -1442,14 +1450,8 @@ impl WorktreeSwitcher {
                     .tooltip(move |_, cx| tooltip(tip.clone(), cx))
             }))
             .children(removable.then(|| {
-                div()
-                    .id(("worktree-remove", ix))
+                coqo_ui::widgets::icon_button(("worktree-remove", ix), Icon::Trash, true, cx)
                     .test_support()
-                    .p(px(3.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(p.surface.hsla()))
-                    .child(icon(Icon::Trash, px(13.), p.text_muted.hsla()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.ask_remove(&row_wt, cx);
