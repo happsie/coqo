@@ -4836,6 +4836,8 @@ export type ProviderCapabilities = {
   resume?: boolean;
   /** A session can move to the agent's own CLI in a daemon terminal and back (`sessions/openInTerminal`, `sessions/backToChat`). */
   terminal?: boolean;
+  /** With `terminal`: a session with no turn yet can move there too, the CLI starting a new conversation that the chat continues once it is back (#1233). Without it, a session moves only once it has a turn. */
+  terminalStart?: boolean;
 };
 
 /** An agent provider, for the chat's provider picker. */

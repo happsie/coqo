@@ -96,6 +96,15 @@ impl Import {
         }
     }
 
+    /// All of the history: Coqo has none of it (the agent's CLI started
+    /// the session).
+    pub(crate) fn all() -> Self {
+        Self {
+            after: String::new(),
+            seen: Seen::Past,
+        }
+    }
+
     /// Whether `update` comes after the message: forward it.
     fn forward(&mut self, update: &acp::SessionUpdate) -> bool {
         let id = message_id(update);

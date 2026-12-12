@@ -93,20 +93,35 @@ pub fn adapter_command(
     command.env("CLAUDE_CODE_EXECUTABLE", &claude.real)
 }
 
-/// The arguments of the user's `claude` continuing session `session` in a
-/// terminal (`sessions/openInTerminal`, #1081): `--resume <session>`, with
-/// what Coqo gives its ACP sessions: its MCP servers (`--mcp-config`, as
-/// JSON; the adapter passes them on the CLI's argv the same way, and the
-/// `coqo-editor` ticket in them is single-use), its plugin
-/// (`--plugin-dir`) and its guide (`--append-system-prompt`). Only Claude
-/// Code's own documented flags: the binary is the user's, unmodified.
+/// Which conversation the user's `claude` runs in a terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CliSession<'a> {
+    /// `--resume <id>`: the chat's session, which has a turn (#1081).
+    Resume(&'a str),
+    /// `--session-id <uuid>`: a new conversation under an id Coqo chose,
+    /// for a chat with no turn yet (#1233). The adapter loads it by that id
+    /// (`session/load`) once the CLI is done.
+    New(&'a str),
+}
+
+/// The arguments of the user's `claude` running `session` in a terminal
+/// (`sessions/openInTerminal`, #1081), with what Coqo gives its ACP
+/// sessions: its MCP servers (`--mcp-config`, as JSON; the adapter passes
+/// them on the CLI's argv the same way, and the `coqo-editor` ticket in
+/// them is single-use), its plugin (`--plugin-dir`) and its guide
+/// (`--append-system-prompt`). Only Claude Code's own documented flags: the
+/// binary is the user's, unmodified.
 pub fn cli_args(
-    session: &str,
+    session: CliSession<'_>,
     mcp_servers: &[McpServer],
     plugin_dir: Option<&Path>,
     guide: Option<&str>,
 ) -> Vec<String> {
-    let mut args = vec!["--resume".to_owned(), session.to_owned()];
+    let (flag, id) = match session {
+        CliSession::Resume(id) => ("--resume", id),
+        CliSession::New(id) => ("--session-id", id),
+    };
+    let mut args = vec![flag.to_owned(), id.to_owned()];
     if !mcp_servers.is_empty() {
         let servers: Map<String, Value> = mcp_servers
             .iter()
@@ -162,7 +177,7 @@ mod tests {
             env: vec![("COQO_MCP_TICKET".into(), "t-1".into())],
         }];
         let args = cli_args(
-            "s-1",
+            CliSession::Resume("s-1"),
             &servers,
             Some(Path::new("/data/claude-plugins/coqo")),
             Some("Be careful."),
@@ -188,7 +203,23 @@ mod tests {
             ]
         );
         // Nothing else: a bare resume.
-        assert_eq!(cli_args("s-1", &[], None, None), ["--resume", "s-1"]);
+        assert_eq!(
+            cli_args(CliSession::Resume("s-1"), &[], None, None),
+            ["--resume", "s-1"]
+        );
+        // A new conversation, under the id Coqo chose (#1233), with the
+        // same servers, plugin and guide.
+        let new = cli_args(
+            CliSession::New("0c6f2a52-5d0a-4a8e-9f57-0f1c2d3e4b5a"),
+            &servers,
+            Some(Path::new("/data/claude-plugins/coqo")),
+            Some("Be careful."),
+        );
+        assert_eq!(
+            new[..2],
+            ["--session-id", "0c6f2a52-5d0a-4a8e-9f57-0f1c2d3e4b5a"]
+        );
+        assert_eq!(new[2..], args[2..]);
     }
 
     fn vars(keys: &[&str]) -> Vec<(OsString, OsString)> {

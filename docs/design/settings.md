@@ -53,6 +53,8 @@ The theme row (`appearance.theme`) is the exception: a raised `button_frame` wit
 
 Every change applies at once (the theme switches live) and is written to the file through the daemon. The file keeps its comments and order.
 
+The Chat section ("Where new chats open, and how the transcript reads.") has **New chats start in** first, a segmented `Chat` | `Terminal` (`chat.start_in`, `chat` by default), with its description in the row: with Terminal, a chat the user starts opens in its agent's own CLI when that CLI can start a conversation, and agents a chat starts and the chats Coqo starts itself stay in the chat ([chat.md](chat.md), "Continue in the terminal"; [ADR 0059](../adr/0059-cli-handoff.md)). **Hide tool calls** follows.
+
 ## Pages of their own
 
 `settings::page::register_page(cx, CustomPage::new(id, title, order, build))` adds a page to the section list. `build` makes its view once per tab, and the same id replaces a page. The page fills the main column; there is no scope bar on it. The keyboard shortcuts page (`KEYBOARD_PAGE`) is registered this way by `settings/keybindings.rs`.
@@ -130,7 +132,7 @@ A good Check closes it and opens the consent dialog for that commit: the title i
 
 ## Screenshots
 
-Offscreen, from `settings::tests::settings_screenshots` (`#[ignore]`, needs a GPU), in dark and light, for Appearance and Claude Code: [`settings-dark.png`](screenshots/settings-dark.png), [`settings-light.png`](screenshots/settings-light.png), [`settings-claude-dark.png`](screenshots/settings-claude-dark.png), [`settings-claude-light.png`](screenshots/settings-claude-light.png); and an Intellisense-like section (a three-value choice, a number, a long title) at the tab's size in a 1440 × 900 window (1098 × 758: [`settings-intellisense-dark.png`](screenshots/settings-intellisense-dark.png), [`settings-intellisense-light.png`](screenshots/settings-intellisense-light.png)) and in a 900 × 600 one (818 × 458: [`settings-small-dark.png`](screenshots/settings-small-dark.png), [`settings-small-light.png`](screenshots/settings-small-light.png)). The first four are at 1098 × 758 too.
+Offscreen, from `settings::tests::settings_screenshots` (`#[ignore]`, needs a GPU), in dark and light, for Appearance and Claude Code: [`settings-dark.png`](screenshots/settings-dark.png), [`settings-light.png`](screenshots/settings-light.png), [`settings-claude-dark.png`](screenshots/settings-claude-dark.png), [`settings-claude-light.png`](screenshots/settings-claude-light.png); for Chat (#1233): [`settings-chat-dark.png`](screenshots/settings-chat-dark.png), [`settings-chat-light.png`](screenshots/settings-chat-light.png); and an Intellisense-like section (a three-value choice, a number, a long title) at the tab's size in a 1440 × 900 window (1098 × 758: [`settings-intellisense-dark.png`](screenshots/settings-intellisense-dark.png), [`settings-intellisense-light.png`](screenshots/settings-intellisense-light.png)) and in a 900 × 600 one (818 × 458: [`settings-small-dark.png`](screenshots/settings-small-dark.png), [`settings-small-light.png`](screenshots/settings-small-light.png)). The first six are at 1098 × 758 too.
 
 The Language servers page, from `settings::language_servers::tests::language_servers_screenshots` (`#[ignore]`): [`language-servers-dark.png`](screenshots/language-servers-dark.png), [`language-servers-light.png`](screenshots/language-servers-light.png).
 

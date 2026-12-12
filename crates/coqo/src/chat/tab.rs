@@ -356,6 +356,7 @@ impl ChatTab {
                 images: true,
                 embedded_context: true,
                 terminal: true,
+                terminal_start: true,
             }),
             status: None,
             roles: Default::default(),

@@ -8,11 +8,16 @@
 //! and until the CLI is done the session refuses prompts and resumes
 //! ([`AgentError::InTerminal`]). It only happens between turns.
 //!
+//! A session with no history yet (#1233) has nothing to resume: the CLI
+//! starts a new conversation under an id its provider chooses
+//! ([`CliCommand::session`]), which becomes the session's provider session.
+//!
 //! When the CLI exits, or on `sessions/backToChat`, the session is the chat's
 //! again. Its agent session is loaded in the background with
-//! [`ResumeRequest::import_after`](crate::ResumeRequest::import_after): the
-//! history after the last message Coqo had is replayed into the transcript,
-//! and then a [`Handoff::Chat`] says it is back.
+//! [`ResumeRequest::import`](crate::ResumeRequest::import): the history after
+//! the last message Coqo had (all of it, for a conversation the CLI started)
+//! is replayed into the transcript, and then a [`Handoff::Chat`] says it is
+//! back.
 //! That position is persisted (`import_after`), so a daemon restart meanwhile
 //! loses nothing: the next resume imports.
 
@@ -36,6 +41,13 @@ const EXIT_WAIT: Duration = Duration::from_secs(5);
 /// `import_after` when Coqo doesn't know where its transcript ends in the
 /// agent's history (its messages had no ids): nothing can be imported.
 pub(super) const UNKNOWN_CURSOR: &str = "";
+
+/// `import_after` when the CLI started the session's conversation: all of
+/// its history is new to Coqo ([`HistoryImport::All`]). Never an ACP
+/// `messageId`.
+///
+/// [`HistoryImport::All`]: crate::HistoryImport::All
+pub(super) const FROM_START: &str = "*";
 
 /// Where agents' CLIs run: the daemon's terminals. `coqod` implements it.
 pub trait CliTerminals: Send + Sync + 'static {
@@ -119,21 +131,35 @@ impl SessionManager {
             if st.turn.is_some() || !st.fold.pending.is_empty() {
                 return Err(AgentError::Busy(id.clone()));
             }
-            let provider_session = st.stored.provider_session.clone().ok_or_else(|| {
-                ProviderError::Unsupported(
-                    "the agent hasn't started this chat's session yet; send a message first".into(),
-                )
-            })?;
+            // Nothing to resume yet: the CLI starts the conversation.
+            let provider_session = if st.has_history() {
+                Some(st.stored.provider_session.clone().ok_or_else(|| {
+                    ProviderError::Unsupported(
+                        "the agent hasn't started this chat's session yet; send a message first"
+                            .into(),
+                    )
+                })?)
+            } else {
+                None
+            };
             (st.info().clone(), provider_session)
         };
         let provider = inner
             .providers
             .provider(&info.provider)
             .ok_or_else(|| AgentError::UnknownProvider(info.provider.clone()))?;
-        if !provider.capabilities().terminal {
+        let caps = provider.capabilities();
+        if !caps.terminal {
             return Err(
                 ProviderError::Unsupported("this agent has no CLI to continue in".into()).into(),
             );
+        }
+        let fresh = provider_session.is_none();
+        if fresh && !caps.terminal_start {
+            return Err(ProviderError::Unsupported(
+                "this agent's CLI can't start the conversation; send a message first".into(),
+            )
+            .into());
         }
         let cwd = PathBuf::from(&info.cwd);
         let mut command = provider.cli_command(CliRequest {
@@ -145,6 +171,17 @@ impl SessionManager {
             },
             provider_session,
         })?;
+        // The conversation the CLI starts is the session's from now on.
+        let started = match (fresh, command.session.take()) {
+            (false, _) => None,
+            (true, Some(session)) => Some(session),
+            (true, None) => {
+                return Err(ProviderError::Failed(
+                    "the agent's CLI didn't say which conversation it starts".into(),
+                )
+                .into());
+            }
+        };
         if let Some(title) = &info.title {
             command.title = format!("{}: {title}", command.title);
         }
@@ -191,9 +228,13 @@ impl SessionManager {
             watcher.inner.returned(&session, terminal);
             let _ = done_tx.send(true);
         });
-        // A second trip before the first was imported keeps the first
-        // position: Coqo's transcript still ends there.
-        if st.stored.import_after.is_none() {
+        if let Some(session) = started {
+            // All of the CLI's conversation is new to the transcript.
+            st.stored.provider_session = Some(session);
+            st.stored.import_after = Some(FROM_START.to_owned());
+        } else if st.stored.import_after.is_none() {
+            // A second trip before the first was imported keeps the first
+            // position: Coqo's transcript still ends there.
             st.stored.import_after = Some(cursor.unwrap_or_else(|| UNKNOWN_CURSOR.to_owned()));
         }
         inner.record(

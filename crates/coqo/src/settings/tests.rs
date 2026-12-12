@@ -573,6 +573,33 @@ fn settings_screenshots() {
                     &[],
                 )],
             ),
+            section(
+                "chat",
+                "Chat",
+                "Where new chats open, and how the transcript reads.",
+                26,
+                vec![
+                    field(
+                        crate::settings::START_IN,
+                        "New chats start in",
+                        "Terminal: a chat you start opens in its agent's own CLI, when the \
+                         agent's CLI can start a conversation, and comes back to the chat with \
+                         what was said there. Agents a chat starts, and the chats Coqo starts \
+                         itself, stay in the chat.",
+                        FieldKind::Enum,
+                        json!("chat"),
+                        &["chat", "terminal"],
+                    ),
+                    field(
+                        crate::settings::HIDE_TOOL_CALLS,
+                        "Hide tool calls",
+                        "Leave tool calls out of the chat's transcript.",
+                        FieldKind::Boolean,
+                        json!(false),
+                        &[],
+                    ),
+                ],
+            ),
             SectionInfo {
                 notice: Some(
                     "These are read when Coqo's daemon starts, so a change applies once it \
@@ -665,6 +692,8 @@ fn settings_screenshots() {
         ("dark", Appearance::Dark, "appearance", 1098., 758.),
         ("light", Appearance::Light, "appearance", 1098., 758.),
         ("claude-dark", Appearance::Dark, "claude", 1098., 758.),
+        ("chat-dark", Appearance::Dark, "chat", 1098., 758.),
+        ("chat-light", Appearance::Light, "chat", 1098., 758.),
         ("claude-light", Appearance::Light, "claude", 1098., 758.),
         (
             "intellisense-dark",

@@ -130,6 +130,11 @@ pub struct ProviderCapabilities {
     /// back (`sessions/openInTerminal`, `sessions/backToChat`).
     #[serde(default)]
     pub terminal: bool,
+    /// With `terminal`: a session with no turn yet can move there too, the
+    /// CLI starting a new conversation that the chat continues once it is
+    /// back (#1233). Without it, a session moves only once it has a turn.
+    #[serde(default)]
+    pub terminal_start: bool,
 }
 
 /// Which of a provider's modes and models play a part Coqo needs (#640).

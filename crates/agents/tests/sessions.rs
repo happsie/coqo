@@ -3837,6 +3837,129 @@ async fn an_agent_without_a_cli_stays_in_the_chat() {
     prompt(&client, &id, "still here").await.unwrap();
 }
 
+/// #1233: a chat with no turn moves to a CLI that can start a conversation.
+/// The CLI starts one under an id it chose; coming back brings all of it
+/// into the transcript, and the chat goes on in that conversation: the next
+/// message and the next trip to the CLI are on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_with_no_turn_starts_its_conversation_in_the_cli() {
+    let provider = ScriptedProvider::new()
+        .cli_start("/usr/bin/fake-cli")
+        .turn([chunk("in the chat"), Step::Stop(StopReason::EndTurn)]);
+    provider.set_cursor(Some("m1"));
+    provider.on_import_all([
+        AgentUpdate::UserMessageChunk(text("typed in the cli")),
+        AgentUpdate::AgentMessageChunk(text("answered in the cli")),
+    ]);
+    provider.on_import("m1", []);
+    let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+    let terminals = with_terminals(&d);
+    let client = d.connect().await;
+    let caps = client.request::<Providers>(()).await.unwrap()[0]
+        .capabilities
+        .unwrap();
+    assert!(caps.terminal && caps.terminal_start);
+
+    let id = create(&client).await.id;
+    let mut sub = subscribe(&client, &id, Some(0)).await;
+    let terminal = open_in_terminal(&client, &id).await.unwrap();
+    let launched = terminals.launched();
+    assert_eq!(launched[0].1.args, ["--session-id", "cli-1"]);
+    assert!(provider.calls().contains(&Call::Cli(None)));
+    assert!(provider.calls().contains(&Call::Close));
+    assert_eq!(snapshot(&client, &id).await.info.terminal, Some(terminal));
+
+    terminals.exit(terminal);
+    let events = until(&mut sub, |u| *u == SessionUpdate::Handoff(Handoff::Chat)).await;
+    let kinds: Vec<_> = events.iter().map(|e| e.event.clone()).collect();
+    let n = kinds.len();
+    assert_eq!(
+        kinds[n - 3..],
+        [
+            SessionUpdate::UserMessageChunk {
+                content: text("typed in the cli"),
+            },
+            SessionUpdate::AgentMessageChunk {
+                content: text("answered in the cli"),
+            },
+            SessionUpdate::Handoff(Handoff::Chat),
+        ]
+    );
+    // The CLI's conversation is loaded, all of it.
+    assert!(provider.calls().contains(&Call::Import("*".into())));
+    wait_for(&client, &id, |s| s.info.terminal.is_none()).await;
+
+    // The next message goes on in it, without loading it again.
+    prompt(&client, &id, "and now?").await.unwrap();
+    until(&mut sub, turn_ended).await;
+    let loads = provider
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, Call::Import(_) | Call::Resume(_) | Call::Start { .. }))
+        .count();
+    assert_eq!(loads, 2, "the chat's first session, then the CLI's");
+
+    // A later trip resumes that conversation, as after any turn.
+    let terminal = open_in_terminal(&client, &id).await.unwrap();
+    assert_eq!(terminals.launched()[1].1.args, ["--resume", "cli-1"]);
+    terminals.exit(terminal);
+    until(&mut sub, |u| *u == SessionUpdate::Handoff(Handoff::Chat)).await;
+    assert!(provider.calls().contains(&Call::Import("m1".into())));
+}
+
+/// #1233: a CLI left before anything was said there started no
+/// conversation. The chat is back with nothing to import, and its next
+/// message starts a new session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cli_that_started_no_conversation_leaves_the_chat_as_it_was() {
+    let provider = ScriptedProvider::new().cli_start("/usr/bin/fake-cli");
+    let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+    let terminals = with_terminals(&d);
+    let client = d.connect().await;
+    let id = create(&client).await.id;
+    let mut sub = subscribe(&client, &id, Some(0)).await;
+    let terminal = open_in_terminal(&client, &id).await.unwrap();
+
+    terminals.exit(terminal);
+    let events = until(&mut sub, |u| *u == SessionUpdate::Handoff(Handoff::Chat)).await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e.event, SessionUpdate::Handoff(Handoff::NotImported { .. }))),
+        "{events:?}"
+    );
+    prompt(&client, &id, "hi").await.unwrap();
+    until(&mut sub, turn_ended).await;
+    let starts = provider
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, Call::Start { .. }))
+        .count();
+    assert_eq!(starts, 2);
+    // Its first turn was in the chat: a trip now resumes that session.
+    let _ = open_in_terminal(&client, &id).await.unwrap();
+    assert_eq!(terminals.launched()[1].1.args, ["--resume", "fake-2"]);
+}
+
+/// A CLI that can only resume keeps a chat with no turn in the chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cli_that_only_resumes_waits_for_the_first_turn() {
+    let provider = ScriptedProvider::new().cli("/usr/bin/fake-cli");
+    let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+    let terminals = with_terminals(&d);
+    let client = d.connect().await;
+    let caps = client.request::<Providers>(()).await.unwrap()[0]
+        .capabilities
+        .unwrap();
+    assert!(caps.terminal && !caps.terminal_start);
+    let id = create(&client).await.id;
+
+    let refused = open_in_terminal(&client, &id).await.unwrap_err();
+    assert_eq!(app_error(refused), app_codes::UNSUPPORTED);
+    assert!(terminals.launched().is_empty());
+    prompt(&client, &id, "still here").await.unwrap();
+}
+
 // ---- a command's changes become diffs (ADR 0061, #1106) -----------------------
 
 /// A shell command's tool call, as an agent that runs it itself reports it.
