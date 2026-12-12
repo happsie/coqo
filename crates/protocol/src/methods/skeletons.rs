@@ -69,8 +69,29 @@
 //! `SessionUpdate::Skeleton` in the session's transcript.
 //!
 //! **Access:** a session token may [`Create`] and [`Watch`] skeletons of
-//! its own workspace and agent session only; everything else takes the
-//! daemon token.
+//! its own workspace and agent session only, and read its latest approved
+//! one ([`Approved`]); everything else takes the daemon token.
+//!
+//! # The map form (ADR 0064)
+//!
+//! Behind the dev setting `skeleton.form = "map"` (off by default until
+//! #1278), a skeleton is a **map with steps** on Coqo's code graph, with no
+//! proposed code. The agent sends a [`MapDraft`] (`skeleton-map.schema.json`,
+//! [`MAP_SCHEMA_JSON`]): the existing symbols it changes (`touches`), the
+//! new ones (`new`, with a signature), planned and removed links, the logic
+//! of each box as numbered steps (or parts of at most seven steps), and the
+//! decisions at the step where they arise. Coqo computes the callers and
+//! callees of the touched symbols itself ([`ComputedGraph`], kept as
+//! `proposedGraph`) and checks every reference against the index. The
+//! stored revision has `form: map`, its [`MapBox`]es and [`PlannedLink`]s.
+//!
+//! The user reviews it with [`Answer`] (decisions) and [`Feedback`]
+//! (comment / edit / remove on a box, part, step, planned link or a
+//! decision's comment), then [`SendBack`] (the items go to the agent, whose
+//! next revision answers each in `responses`) or [`Approve`] (gated on
+//! open decisions only; pending items go with it as notes and edits).
+//! Approving writes nothing; the outcome carries the [`ApprovedSkeleton`].
+//! There is no seen state in the map form.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -78,6 +99,8 @@ use serde_json::Value;
 use super::agents::SessionId;
 use super::editor::LineRange;
 use super::questions::{AnchorResolution, CodeAnchor};
+use super::symbols::{EdgeConfidence, LanguageSource, LinkSource};
+use super::syntax::SymbolKind;
 use super::workspace::{RootId, WorkspaceId};
 use crate::method::{Method, Topic};
 
@@ -87,6 +110,33 @@ use crate::method::{Method, Topic};
 pub const SCHEMA_JSON: &str = include_str!("../../../../protocol/schema/skeleton.schema.json");
 /// Where agents read [`SCHEMA_JSON`] (an MCP resource of `coqo-editor`).
 pub const SCHEMA_URI: &str = "coqo://schemas/skeleton.json";
+/// The JSON Schema of a [`MapDraft`] (ADR 0064), the map form behind
+/// `skeleton.form = "map"`. Generated like [`SCHEMA_JSON`].
+pub const MAP_SCHEMA_JSON: &str =
+    include_str!("../../../../protocol/schema/skeleton-map.schema.json");
+/// Where agents read [`MAP_SCHEMA_JSON`] (an MCP resource of `coqo-editor`).
+pub const MAP_SCHEMA_URI: &str = "coqo://schemas/skeleton-map.json";
+/// The MCP resource with the session's latest approved skeleton as the
+/// agent's instructions ([`Approved`]), so they survive a compaction.
+pub const APPROVED_URI: &str = "coqo://skeletons/approved";
+
+/// Most boxes in one map (ADR 0064).
+pub const MAX_BOXES: usize = 40;
+/// Most planned and removed links in one map.
+pub const MAX_LINKS: usize = 120;
+/// Most steps in one box, all levels together.
+pub const MAX_BOX_STEPS: usize = 60;
+/// Most steps at one level (a box without parts, a part, a step's
+/// branches), and most parts in a box: a hard seven.
+pub const MAX_LEVEL_STEPS: usize = 7;
+/// How deep branches nest: a step, its branch, the branch's branch.
+pub const MAX_DEPTH: usize = 3;
+/// Most members of a new type.
+pub const MAX_MEMBERS: usize = 40;
+/// Most failures of a box.
+pub const MAX_FAILURES: usize = 20;
+/// Longest signature, in bytes.
+pub const MAX_SIGNATURE: usize = 2 * 1024;
 
 /// Most elements in one skeleton. A larger one is a reason to split the
 /// task, not to skim it.
@@ -329,6 +379,1088 @@ pub struct DecisionDraft {
     /// element's first change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
+}
+
+// ---- the map draft (ADR 0064): what agents propose with `skeleton.form = "map"` ---
+
+/// A skeleton as a **map with steps** (ADR 0064): the existing symbols the
+/// change touches, the new ones it adds, how they call each other, and the
+/// logic of each as numbered steps in plain words. No code except
+/// signatures (and a new type's members). Coqo computes who calls the
+/// touched symbols and what they call from its code graph; give only what
+/// the graph cannot know. Ids (`[a-z0-9][a-z0-9-]{0,31}`) are unique across
+/// the whole skeleton, whatever they name, and the same thing keeps its id
+/// in the next revision. Nothing is written when the user approves it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(title = "Coqo skeleton map"))]
+#[serde(deny_unknown_fields)]
+pub struct MapDraft {
+    /// The change, in a few words ("Partial refunds"); at most 200
+    /// characters.
+    #[cfg_attr(test, schemars(length(min = 1, max = 200)))]
+    pub title: String,
+    /// The intent: the change and its approach in a few sentences
+    /// (markdown, at most 16 KiB).
+    #[cfg_attr(test, schemars(length(min = 1)))]
+    pub summary: String,
+    /// The change: 1 to 40 boxes, each an existing symbol it touches or a
+    /// new one it adds.
+    #[cfg_attr(test, schemars(length(min = 1, max = 40)))]
+    pub boxes: Vec<BoxDraft>,
+    /// Calls the change adds (`planned`) or takes away (`removed`); at
+    /// most 120. Calls that exist and stay are Coqo's to compute: leave
+    /// them out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, schemars(length(max = 120)))]
+    pub links: Vec<LinkDraft>,
+    /// The choices that are the user's, each at the box (and step) where
+    /// it arises; at most 20. The user answers every one before approving.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, schemars(length(max = 20)))]
+    pub decisions: Vec<MapDecisionDraft>,
+    /// From revision 2 on: one answer to every feedback item the user sent
+    /// back with the revision before, by its id (`f1`, …).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub responses: Vec<ResponseDraft>,
+}
+
+/// One box of the map: give exactly one of `touches` (an existing symbol)
+/// and `new` (one the change adds).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct BoxDraft {
+    /// Unique across the skeleton: `b1`, `refund-partial`.
+    #[cfg_attr(test, schemars(regex(pattern = r"^[a-z0-9][a-z0-9-]{0,31}$")))]
+    pub id: String,
+    /// An existing symbol the change touches. Find it with the graph tool
+    /// (`map_symbols`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub touches: Option<SymbolRefDraft>,
+    /// With `touches`: `modify` (the default) or `remove`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<TouchChange>,
+    /// A symbol the change adds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new: Option<NewBoxDraft>,
+    /// One line: what changes in it, or what it is for.
+    #[cfg_attr(test, schemars(length(min = 1, max = 300)))]
+    pub note: String,
+    /// Its declaration without a body, as code (at most 2 KiB). Required
+    /// for a new function, method or field; on a touched box only when
+    /// the signature changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    /// A new type's fields or variants, each a name and one line; at most
+    /// 40. Only for a new type.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, schemars(length(max = 40)))]
+    pub members: Vec<Member>,
+    /// What it will do, as numbered steps in plain words: at most 7 at one
+    /// level, branches at most 3 deep, 60 in all. Either `steps` or
+    /// `parts`, not both.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<StepDraft>,
+    /// More than seven steps: group them into named parts of at most 7
+    /// steps each (at most 7 parts).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<PartDraft>,
+    /// What can go wrong, each at the step where it happens; at most 20.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, schemars(length(max = 20)))]
+    pub failures: Vec<FailureDraft>,
+    /// The data it reads and writes, as names (not checked).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<DataDraft>,
+}
+
+/// An existing symbol, by its file and name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SymbolRefDraft {
+    /// The file it is defined in, relative to the root or absolute inside
+    /// the workspace.
+    pub path: String,
+    /// Root id from `editor_context`. Default: the first root, or the root
+    /// an absolute path is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<RootId>,
+    /// Its name with its containers, dotted: `RefundService.refund`.
+    #[cfg_attr(test, schemars(length(min = 1)))]
+    pub name: String,
+    /// The 1-based first line of its declaration: picks one among
+    /// overloads or same-named definitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(range(min = 1)))]
+    pub line: Option<u32>,
+}
+
+/// What happens to a touched symbol.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum TouchChange {
+    /// It changes (the default).
+    #[default]
+    Modify,
+    /// It goes away.
+    Remove,
+}
+
+/// What a new box is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum NewKind {
+    /// A free function.
+    Function,
+    /// A function of a type.
+    Method,
+    /// A class, struct, enum, interface, trait or type alias.
+    Type,
+    /// A field or property.
+    Field,
+    /// A constant or static.
+    Constant,
+    /// A module, namespace or package.
+    Module,
+}
+
+impl NewKind {
+    /// Its name on the wire, and in refusals.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Function => "function",
+            Self::Method => "method",
+            Self::Type => "type",
+            Self::Field => "field",
+            Self::Constant => "constant",
+            Self::Module => "module",
+        }
+    }
+
+    /// Whether a new box of this kind needs its `signature`.
+    pub fn needs_signature(self) -> bool {
+        matches!(self, Self::Function | Self::Method | Self::Field)
+    }
+}
+
+/// A symbol the change adds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct NewBoxDraft {
+    /// The file it goes in (it may not exist yet), relative to the root or
+    /// absolute inside the workspace.
+    pub path: String,
+    /// Root id from `editor_context`. Default: the first root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<RootId>,
+    /// The type or module it goes in, dotted (`RefundService`); absent
+    /// for a top-level symbol.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+    /// Its own name: `refundPartial`.
+    #[cfg_attr(test, schemars(length(min = 1)))]
+    pub name: String,
+    /// What it is.
+    pub kind: NewKind,
+}
+
+/// A member of a new type: a field or a variant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Member {
+    /// Its name: `Rejected`.
+    pub name: String,
+    /// One line: what it is ("the policy's reason").
+    pub text: String,
+}
+
+/// A named group of at most seven steps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PartDraft {
+    /// Unique across the skeleton.
+    #[cfg_attr(test, schemars(regex(pattern = r"^[a-z0-9][a-z0-9-]{0,31}$")))]
+    pub id: String,
+    /// Its name: "Check the request".
+    pub title: String,
+    /// One line: what it does.
+    pub summary: String,
+    /// Its steps: 1 to 7.
+    #[cfg_attr(test, schemars(length(min = 1, max = 7)))]
+    pub steps: Vec<StepDraft>,
+}
+
+/// One step in plain words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct StepDraft {
+    /// Unique across the skeleton. A step reworded keeps its id.
+    #[cfg_attr(test, schemars(regex(pattern = r"^[a-z0-9][a-z0-9-]{0,31}$")))]
+    pub id: String,
+    /// One line, at most 300 characters.
+    #[cfg_attr(test, schemars(length(min = 1, max = 300)))]
+    pub text: String,
+    /// This step is that call: a link id of the draft (`"l4"`), or
+    /// `{ "symbol": … }` for a call its touched box already makes today.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<CallRefDraft>,
+    /// Its branches ("If the payment has line items:" holds 6.1, 6.2): at
+    /// most 7, nested at most 3 levels deep.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, schemars(length(max = 7)))]
+    pub steps: Vec<StepDraft>,
+}
+
+/// What a step calls.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(untagged)]
+pub enum CallRefDraft {
+    /// A planned link of the draft, by id.
+    Link(String),
+    /// A symbol its (touched) box calls today, on Coqo's graph.
+    Symbol {
+        /// The symbol.
+        symbol: SymbolRefDraft,
+    },
+}
+
+/// Something that can go wrong.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct FailureDraft {
+    /// Unique across the skeleton.
+    #[cfg_attr(test, schemars(regex(pattern = r"^[a-z0-9][a-z0-9-]{0,31}$")))]
+    pub id: String,
+    /// When: "the PSP times out".
+    pub when: String,
+    /// Then: "the payment is unchanged and the result is Pending".
+    pub then: String,
+    /// The step of this box where it happens (id).
+    pub step: String,
+}
+
+/// The data a box reads and writes, as words.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct DataDraft {
+    /// What it reads: `capturedAmount`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<String>,
+    /// What it writes: `refundedAmount`, `status`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writes: Vec<String>,
+}
+
+/// A call the change adds or takes away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum LinkKind {
+    /// A call the change adds.
+    Planned,
+    /// A call the change removes.
+    Removed,
+}
+
+impl LinkKind {
+    /// Its name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Planned => "planned",
+            Self::Removed => "removed",
+        }
+    }
+}
+
+/// A planned or removed call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LinkDraft {
+    /// Unique across the skeleton: `l1`.
+    #[cfg_attr(test, schemars(regex(pattern = r"^[a-z0-9][a-z0-9-]{0,31}$")))]
+    pub id: String,
+    /// `planned` (the change adds it) or `removed` (it goes away).
+    pub kind: LinkKind,
+    /// The caller: a box of the change (a removed link's always is).
+    pub from: EndDraft,
+    /// The callee: a box, or an existing symbol.
+    pub to: EndDraft,
+}
+
+/// An end of a link: a box of the change, or an existing symbol.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(untagged)]
+pub enum EndDraft {
+    /// A box (id).
+    Box {
+        /// The box id.
+        #[serde(rename = "box")]
+        id: String,
+    },
+    /// An existing symbol.
+    Symbol {
+        /// The symbol.
+        symbol: SymbolRefDraft,
+    },
+}
+
+/// A choice that is the user's, at the box (and step) where it arises.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct MapDecisionDraft {
+    /// Unique across the skeleton: `d1`.
+    #[cfg_attr(test, schemars(regex(pattern = r"^[a-z0-9][a-z0-9-]{0,31}$")))]
+    pub id: String,
+    /// The question, in markdown.
+    #[cfg_attr(test, schemars(length(min = 1)))]
+    pub question: String,
+    /// The choices, one line each: none (a free-text answer) or 2 to 6.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, schemars(length(max = 6)))]
+    pub options: Vec<String>,
+    /// The box it is about (id).
+    #[serde(rename = "box")]
+    pub box_id: String,
+    /// The step of that box where it arises (id); absent when it belongs
+    /// to no step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+}
+
+/// How a feedback item was answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ResponseOutcome {
+    /// Done as asked.
+    Done,
+    /// Done, in another way (the note says how).
+    DoneDifferently,
+    /// Not done (the note says why).
+    Declined,
+}
+
+impl ResponseOutcome {
+    /// Its name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::DoneDifferently => "done_differently",
+            Self::Declined => "declined",
+        }
+    }
+}
+
+/// The agent's answer to one feedback item the user sent back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ResponseDraft {
+    /// The feedback item's id (`f3`).
+    pub feedback: String,
+    /// `done`, `done_differently` or `declined`.
+    pub outcome: ResponseOutcome,
+    /// One line: what was done, or why not.
+    #[cfg_attr(test, schemars(length(min = 1, max = 300)))]
+    pub note: String,
+}
+
+// ---- the map as stored and served (camelCase) -------------------------------------
+
+/// Which form a stored revision is in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SkeletonForm {
+    /// Code, one element per file (ADR 0054). Stored revisions without a
+    /// `form` are code or text.
+    #[default]
+    Code,
+    /// Text steps anchored in existing code (ADR 0051): read-only.
+    Text,
+    /// A map with steps on Coqo's code graph (ADR 0064).
+    Map,
+}
+
+impl SkeletonForm {
+    /// Its name on the wire and in `settings.toml` (`skeleton.form`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Code => "code",
+            Self::Text => "text",
+            Self::Map => "map",
+        }
+    }
+}
+
+/// An existing symbol, as Coqo's index has it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct GraphSymbol {
+    /// The root `path` is relative to.
+    pub root: RootId,
+    /// `/`-separated path relative to the root.
+    pub path: String,
+    /// Its own name.
+    pub name: String,
+    /// Its containers, outermost first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub container: Vec<String>,
+    /// What it is; absent for a symbol in a file the index does not map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<SymbolKind>,
+    /// The file's language id (`kotlin`); empty when unknown.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
+    /// Its first and last line, 0-based, inclusive.
+    pub start_line: u32,
+    /// Its last line, 0-based, inclusive.
+    pub end_line: u32,
+    /// Its declaration without the body, whitespace normalised, as it is
+    /// today; absent for languages without signature rules (Python, data
+    /// files), which compare names only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+}
+
+impl GraphSymbol {
+    /// `Container.name`.
+    pub fn qualified(&self) -> String {
+        if self.container.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{}.{}", self.container.join("."), self.name)
+        }
+    }
+
+    /// Its node key: `<root>:<path>:<Container.name>:<startLine>`.
+    pub fn key(&self) -> String {
+        format!(
+            "{}:{}:{}:{}",
+            self.root.0,
+            self.path,
+            self.qualified(),
+            self.start_line
+        )
+    }
+}
+
+/// Where a box comes from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum BoxOrigin {
+    /// An existing symbol the change touches.
+    Existing {
+        /// The symbol as it is today.
+        symbol: GraphSymbol,
+    },
+    /// A symbol the change adds.
+    #[serde(rename_all = "camelCase")]
+    New {
+        /// The root.
+        root: RootId,
+        /// The file, relative to the root.
+        path: String,
+        /// Its containers, outermost first (empty: top level).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        container: Vec<String>,
+        /// Its name.
+        name: String,
+        /// What it is.
+        kind: NewKind,
+        /// The file does not exist yet.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        new_file: bool,
+    },
+}
+
+/// What the change does to a box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum BoxChange {
+    /// A new symbol.
+    Add,
+    /// An existing symbol changes.
+    Modify,
+    /// An existing symbol goes away.
+    Remove,
+}
+
+/// One step, as stored. Its number (5, 6.1) is computed from the order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct Step {
+    /// Unique across the skeleton.
+    pub id: String,
+    /// One line.
+    pub text: String,
+    /// The call this step makes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<StepCall>,
+    /// Its branches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
+}
+
+/// The call a step makes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum StepCall {
+    /// A planned link (id).
+    Link(String),
+    /// A computed edge of its box: the callee's node key in the graph.
+    Computed(String),
+}
+
+/// A named group of steps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct Part {
+    /// Unique across the skeleton.
+    pub id: String,
+    /// Its name.
+    pub title: String,
+    /// One line.
+    pub summary: String,
+    /// Its steps.
+    pub steps: Vec<Step>,
+}
+
+/// What a box will do: steps, or parts of steps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum Body {
+    /// Steps (none: a box with a note only).
+    Steps(Vec<Step>),
+    /// Named parts.
+    Parts(Vec<Part>),
+}
+
+impl Default for Body {
+    fn default() -> Self {
+        Self::Steps(Vec::new())
+    }
+}
+
+/// Every step of `steps` and their branches, depth first, with the id of
+/// the step each is a branch of.
+fn walk_steps<'a>(steps: &'a [Step], parent: Option<&'a str>, out: &mut Vec<StepAt<'a>>) {
+    for s in steps {
+        out.push(StepAt { step: s, parent });
+        walk_steps(&s.steps, Some(&s.id), out);
+    }
+}
+
+/// A step and where it sits in its box.
+#[derive(Clone, Copy, Debug)]
+pub struct StepAt<'a> {
+    /// The step.
+    pub step: &'a Step,
+    /// The step it is a branch of.
+    pub parent: Option<&'a str>,
+}
+
+impl Body {
+    /// Every step, depth first, with the part it is in and the step it is
+    /// a branch of.
+    pub fn all_steps(&self) -> Vec<(Option<&Part>, StepAt<'_>)> {
+        match self {
+            Self::Steps(steps) => {
+                let mut out = Vec::new();
+                walk_steps(steps, None, &mut out);
+                out.into_iter().map(|s| (None, s)).collect()
+            }
+            Self::Parts(parts) => parts
+                .iter()
+                .flat_map(|p| {
+                    let mut out = Vec::new();
+                    walk_steps(&p.steps, None, &mut out);
+                    out.into_iter().map(move |s| (Some(p), s))
+                })
+                .collect(),
+        }
+    }
+
+    /// The parts, if it has them.
+    pub fn parts(&self) -> &[Part] {
+        match self {
+            Self::Parts(p) => p,
+            Self::Steps(_) => &[],
+        }
+    }
+
+    /// Whether it has no steps.
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Steps(s) => s.is_empty(),
+            Self::Parts(p) => p.is_empty(),
+        }
+    }
+}
+
+/// Something that can go wrong in a box.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct Failure {
+    /// Unique across the skeleton.
+    pub id: String,
+    /// When.
+    pub when: String,
+    /// Then.
+    pub then: String,
+    /// The step (id) where it happens.
+    pub step: String,
+}
+
+/// One box of a stored map.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct MapBox {
+    /// Unique across the skeleton.
+    pub id: String,
+    /// An existing symbol, or a new one.
+    pub origin: BoxOrigin,
+    /// `add` (new), `modify` or `remove`.
+    pub change: BoxChange,
+    /// One line: what changes in it, or what it is for.
+    pub note: String,
+    /// The signature the change gives it: a new box's, or a touched box's
+    /// new one; absent when a touched box keeps today's
+    /// (`origin.existing.symbol.signature`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    /// A new type's members.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<Member>,
+    /// Its steps or parts.
+    #[serde(default)]
+    pub body: Body,
+    /// What can go wrong.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<Failure>,
+    /// What it reads and writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<DataDraft>,
+    /// Why the index could not check it (its file's language is not
+    /// mapped): no computed links. Absent when checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unchecked: Option<String>,
+}
+
+impl MapBox {
+    /// Its name with its containers: `RefundService.refund`.
+    pub fn qualified(&self) -> String {
+        match &self.origin {
+            BoxOrigin::Existing { symbol } => symbol.qualified(),
+            BoxOrigin::New {
+                container, name, ..
+            } => {
+                if container.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{}.{name}", container.join("."))
+                }
+            }
+        }
+    }
+
+    /// Its file.
+    pub fn file(&self) -> (RootId, &str) {
+        match &self.origin {
+            BoxOrigin::Existing { symbol } => (symbol.root, &symbol.path),
+            BoxOrigin::New { root, path, .. } => (*root, path),
+        }
+    }
+
+    /// How many steps, every level.
+    pub fn step_count(&self) -> usize {
+        self.body.all_steps().len()
+    }
+}
+
+/// An end of a computed edge or a planned link.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum GraphEnd {
+    /// A box of the change (id).
+    Box(String),
+    /// A node of the graph (its key).
+    Node(String),
+}
+
+/// What a node is to the change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum GraphRole {
+    /// It calls a touched box.
+    Caller,
+    /// A touched box calls it.
+    Callee,
+    /// Only a planned or removed link ends at it.
+    Target,
+}
+
+/// An existing symbol on the map that is not a box.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct GraphNode {
+    /// `<root>:<path>:<Container.name>:<startLine>`.
+    pub key: String,
+    /// The symbol.
+    pub symbol: GraphSymbol,
+    /// Caller, callee, or a link's target.
+    pub role: GraphRole,
+    /// It is a test.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test: bool,
+    /// Callers left off the map.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more_callers: u32,
+}
+
+/// A computed call or use.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct GraphEdge {
+    /// The caller.
+    pub from: GraphEnd,
+    /// The callee.
+    pub to: GraphEnd,
+    /// A fact, or likely (matched by name).
+    pub confidence: EdgeConfidence,
+    /// Call or use sites.
+    pub sites: u32,
+    /// The index, a language server, or both.
+    #[serde(default)]
+    pub source: LinkSource,
+    /// The index says certain and a language server didn't list it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disputed: bool,
+}
+
+/// Coqo's graph around the touched boxes: computed, never the agent's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ComputedGraph {
+    /// Callers and callees of the touched boxes, and every existing symbol
+    /// a planned or removed link ends at.
+    #[serde(default)]
+    pub nodes: Vec<GraphNode>,
+    /// The computed calls between boxes and nodes.
+    #[serde(default)]
+    pub edges: Vec<GraphEdge>,
+    /// Calls that only matched several definitions by name: left out.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ambiguous_calls: u32,
+    /// The time budget ran out: callers may be missing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    /// How long it took.
+    #[serde(default)]
+    pub elapsed_ms: u64,
+    /// Per language, where the links came from (#1264).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<LanguageSource>,
+    /// When, Unix milliseconds.
+    #[serde(default)]
+    pub computed_at: i64,
+}
+
+impl ComputedGraph {
+    /// The node with `key`.
+    pub fn node(&self, key: &str) -> Option<&GraphNode> {
+        self.nodes.iter().find(|n| n.key == key)
+    }
+}
+
+/// A planned or removed link, as stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct PlannedLink {
+    /// Unique across the skeleton.
+    pub id: String,
+    /// Planned or removed.
+    pub kind: LinkKind,
+    /// The caller.
+    pub from: GraphEnd,
+    /// The callee.
+    pub to: GraphEnd,
+    /// A removed link: how the graph knows the call today; absent when it
+    /// doesn't ("not on the graph"). Always absent for a planned link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_graph: Option<EdgeConfidence>,
+}
+
+/// What a feedback item, a delta entry or a drift item is about. Exactly
+/// one shape: `{ box, field? }`, `{ box, step }`, `{ box, part }`,
+/// `{ link }` or `{ decision }`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct Target {
+    /// The box (id).
+    #[serde(rename = "box", default, skip_serializing_if = "Option::is_none")]
+    pub box_id: Option<String>,
+    /// With `box` only: its `note` (the default) or its `signature`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<BoxField>,
+    /// A step of the box (id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    /// A part of the box (id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    /// A planned or removed link (id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    /// A decision (id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+}
+
+impl Target {
+    /// A box.
+    pub fn of_box(id: &str) -> Self {
+        Self {
+            box_id: Some(id.to_owned()),
+            ..Self::default()
+        }
+    }
+
+    /// A step of a box.
+    pub fn of_step(box_id: &str, step: &str) -> Self {
+        Self {
+            box_id: Some(box_id.to_owned()),
+            step: Some(step.to_owned()),
+            ..Self::default()
+        }
+    }
+
+    /// A part of a box.
+    pub fn of_part(box_id: &str, part: &str) -> Self {
+        Self {
+            box_id: Some(box_id.to_owned()),
+            part: Some(part.to_owned()),
+            ..Self::default()
+        }
+    }
+
+    /// A link.
+    pub fn of_link(id: &str) -> Self {
+        Self {
+            link: Some(id.to_owned()),
+            ..Self::default()
+        }
+    }
+
+    /// A decision.
+    pub fn of_decision(id: &str) -> Self {
+        Self {
+            decision: Some(id.to_owned()),
+            ..Self::default()
+        }
+    }
+
+    /// The id it names last: the step, part, link or decision, else the
+    /// box.
+    pub fn id(&self) -> &str {
+        self.step
+            .as_deref()
+            .or(self.part.as_deref())
+            .or(self.link.as_deref())
+            .or(self.decision.as_deref())
+            .or(self.box_id.as_deref())
+            .unwrap_or("")
+    }
+
+    /// In words: "step `s9`", "box `b2`'s signature".
+    pub fn describe(&self) -> String {
+        if let Some(s) = &self.step {
+            format!("step `{s}`")
+        } else if let Some(p) = &self.part {
+            format!("part `{p}`")
+        } else if let Some(l) = &self.link {
+            format!("link `{l}`")
+        } else if let Some(d) = &self.decision {
+            format!("decision `{d}`")
+        } else if let Some(b) = &self.box_id {
+            match self.field {
+                Some(BoxField::Signature) => format!("box `{b}`'s signature"),
+                _ => format!("box `{b}`"),
+            }
+        } else {
+            "the skeleton".to_owned()
+        }
+    }
+}
+
+/// Which words of a box a feedback item is about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum BoxField {
+    /// Its note (the default).
+    #[default]
+    Note,
+    /// Its signature.
+    Signature,
+}
+
+/// What a feedback item asks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FeedbackAction {
+    /// A comment on the target (markdown).
+    Comment {
+        /// What the user says.
+        text: String,
+    },
+    /// The user's words in place of the target's: a step's text, a part's
+    /// `title\nsummary`, a box's note or signature, or a planned link's
+    /// new end (a box id, or `path:Name`).
+    Edit {
+        /// The new words.
+        text: String,
+    },
+    /// The target goes: a step with its branches, a part with its steps,
+    /// a box with its links and decisions, a link.
+    Remove,
+}
+
+impl FeedbackAction {
+    /// `comment`, `edit` or `remove`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Comment { .. } => "comment",
+            Self::Edit { .. } => "edit",
+            Self::Remove => "remove",
+        }
+    }
+
+    /// Its words, if any.
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Self::Comment { text } | Self::Edit { text } => Some(text),
+            Self::Remove => None,
+        }
+    }
+}
+
+/// Where a feedback item is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum FeedbackState {
+    /// Written, not sent yet: the user may change or discard it.
+    Pending,
+    /// Sent back to the agent; its next revision answers it.
+    Sent,
+    /// Carried into an approval (an edit or removal applied, a comment as
+    /// a note).
+    Applied,
+}
+
+/// One thing the user said about a revision of a map (ADR 0064 §5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct FeedbackItem {
+    /// Coqo's: `f1`, `f2`, … unique in the skeleton across revisions.
+    pub id: String,
+    /// What it is about.
+    pub target: Target,
+    /// Comment, edit or remove.
+    pub action: FeedbackAction,
+    /// Pending, sent or applied.
+    pub state: FeedbackState,
+    /// The revision it was written on.
+    pub revision: u32,
+    /// Written, Unix milliseconds.
+    pub created_at: i64,
+}
+
+/// The agent's answer to a feedback item, as stored on the next revision.
+pub type Response = ResponseDraft;
+
+/// What changed between a revision and the one before, by id.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionDelta {
+    /// The revision before.
+    pub against: u32,
+    /// Boxes, parts, steps, links and decisions new in this revision.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<Target>,
+    /// Those of the revision before that are gone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<Target>,
+    /// Those whose words, call, signature, members, place (box, part,
+    /// parent step), or a decision's question or options, changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<Target>,
+}
+
+impl RevisionDelta {
+    /// Whether nothing changed.
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.removed.is_empty() && self.changed.is_empty()
+    }
+}
+
+/// What an approval of a map records: the contract the drift check
+/// compares the build with (ADR 0064 §6).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovedSkeleton {
+    /// The revision approved.
+    pub revision: u32,
+    /// The boxes, with the user's edits applied and removals dropped.
+    pub boxes: Vec<MapBox>,
+    /// The planned and removed links, the same.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<PlannedLink>,
+    /// Every decision, answered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<Decision>,
+    /// The comments approved with: the agent follows or answers them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<FeedbackItem>,
+    /// What the user rewrote, so the agent knows whose words they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edited: Vec<Target>,
+    /// The graph as the user reviewed it.
+    pub graph: ComputedGraph,
 }
 
 // ---- the skeleton as stored and served --------------------------------------------

@@ -366,6 +366,7 @@ pub enum ChangeRole {
 }
 
 /// Whether an edge of a change map is a fact or a likely match.
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EdgeConfidence {
@@ -431,6 +432,7 @@ pub struct ChangeMapEdge {
 }
 
 /// Where a link of a change map comes from (#1264).
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LinkSource {
@@ -444,6 +446,7 @@ pub enum LinkSource {
 }
 
 /// How far a language's server was when a map was made (#1264).
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ServerReadiness {
@@ -461,6 +464,7 @@ pub enum ServerReadiness {
 }
 
 /// What a map's links of one language came from.
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LinksFrom {
@@ -472,6 +476,7 @@ pub enum LinksFrom {
 
 /// Per language at the map's centre: its server, and where its links came
 /// from.
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LanguageSource {
