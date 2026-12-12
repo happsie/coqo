@@ -180,6 +180,11 @@ impl PrForm {
         self.open.is_some()
     }
 
+    /// Whether it draws anything: the open form, or the last create's note.
+    pub fn shows_anything(&self) -> bool {
+        self.open.is_some() || self.note.is_some()
+    }
+
     /// The root it is open for.
     pub fn root(&self) -> Option<RootId> {
         self.open.as_ref().map(|o| o.root)

@@ -1418,6 +1418,14 @@ fn discard_files_and_untracked_ones_from_the_git_pane() {
     assert_eq!(op.describe(), "delete of “notes.txt”");
     assert!(op.cannot_undo().is_none());
     assert!(ui.shows("git-discard-undo"));
+    // The notice's controls have a hit box of at least 22 px (#1225).
+    for control in ["git-discard-undo", "git-discard-notice-close"] {
+        let size = ui.frame(|w, _| w.find(control).bounds().size);
+        assert!(
+            size.height >= px(22.) && size.width >= px(22.),
+            "{control} is {size:?}"
+        );
+    }
     ui.click("git-discard-undo");
     ui.wait_for("notes.txt back", |ui| ui.rows(Group::Unstaged).len() == 1);
     assert_eq!(repo.read("notes.txt"), "todo\n");

@@ -29,8 +29,8 @@ use coqo_ui::{
 };
 
 use super::{
-    FileEditor, MARKERS_PER_QUESTION, PendingQuestion, STEP_BAND, STEP_OUTLINE, StepMark,
-    StepOverlay, layer, overlay_anchor, steps::FileStepPopover, threads,
+    FileEditor, MARKERS_PER_QUESTION, PendingQuestion, STEP_BAND, StepMark, StepOverlay, layer,
+    overlay_anchor, steps::FileStepPopover, threads,
 };
 use crate::questions::{
     self,
@@ -352,7 +352,6 @@ impl FileEditor {
                     priority: layer::STEP,
                     // Only the active step's lines are marked (#529).
                     band: Some(if mark.active { STEP_BAND } else { 0. }),
-                    outline: mark.active.then(|| mark.color.opacity(STEP_OUTLINE)),
                     ..CodeMarker::default()
                 });
             }

@@ -253,9 +253,9 @@ const MARKERS_PER_QUESTION: u64 = 16;
 /// are questions'.
 pub const STEP_MARKER_BASE: u64 = 1 << 62;
 
-/// The fill of the active step's lines and the strength of its outline (#529).
-const STEP_BAND: f32 = 0.08;
-const STEP_OUTLINE: f32 = 0.6;
+/// The tint of the active step's lines (#529); the marker's gutter bar is
+/// its only edge (#1225).
+const STEP_BAND: f32 = 0.12;
 
 /// A walkthrough step's marker (#100): a numbered badge on its lines.
 #[derive(Clone, Debug, PartialEq)]

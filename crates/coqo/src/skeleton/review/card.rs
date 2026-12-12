@@ -268,7 +268,7 @@ impl SkeletonReview {
         let context = element.map(|e| e.role.clone());
         let agent = super::super::agent_name(s);
         let selected = d.answer.as_ref().and_then(|a| a.option.clone());
-        let mut options = div().px(px(14.)).pt(px(8.)).flex().flex_col().gap(px(5.));
+        let mut options = div().px(px(14.)).pt(px(8.)).flex().flex_col().gap(px(8.));
         for (k, option) in d.options.iter().enumerate() {
             let chosen = selected.as_deref() == Some(option.as_str());
             let letter = char::from(b'A' + (k % 26) as u8).to_string();
@@ -277,9 +277,13 @@ impl SkeletonReview {
             // whole): at least a control high, padded, never a fixed height
             // that the next option would draw over.
             options = options.child(
-                raised(div(), cx)
+                // A flat fill on a hairline, as on the board (#1225).
+                div()
                     .id(("skeleton-option", k))
                     .test_support()
+                    .bg(p.surface_selected.hsla())
+                    .border_1()
+                    .border_color(p.border_strong.hsla())
                     .flex()
                     .flex_none()
                     .items_start()
@@ -403,48 +407,10 @@ impl SkeletonReview {
                         .child(
                             div()
                                 .px(px(14.))
-                                .pt(px(10.))
+                                .pt(px(8.))
                                 .pb(px(12.))
                                 .flex()
                                 .flex_col()
-                                .gap(px(8.))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .text_size(px(12.))
-                                        .text_color(p.text_muted.hsla())
-                                        .child(if d.options.is_empty() {
-                                            "Your answer"
-                                        } else {
-                                            "Or answer in your own words"
-                                        })
-                                        .child(div().flex_1())
-                                        .gap(px(12.))
-                                        .when(d.answer.is_some(), |row| {
-                                            row.child(
-                                                button_frame(ButtonKind::Ghost, true, cx)
-                                                    .id("skeleton-decision-clear")
-                                                    .test_support()
-                                                    .child("Clear answer")
-                                                    .on_click(cx.listener(
-                                                        |this, _, window, cx| {
-                                                            this.clear_answer(window, cx)
-                                                        },
-                                                    )),
-                                            )
-                                        })
-                                        .child(link("skeleton-open-chat", "Open in chat", cx).on_click(
-                                            move |_, window, cx| {
-                                                window.dispatch_action(
-                                                    Box::new(OpenSkeletonChat {
-                                                        session: session.clone(),
-                                                    }),
-                                                    cx,
-                                                )
-                                            },
-                                        )),
-                                )
                                 // The field and Done on one row: the field
                                 // grows as the user writes (#871).
                                 .child(
@@ -466,6 +432,34 @@ impl SkeletonReview {
                                         .when(self.own_words.is_none(), |row| {
                                             row.child(div().flex_1())
                                         })
+                                        // Clear answer and Open in chat on
+                                        // the field's row (#1225).
+                                        .when(d.answer.is_some(), |row| {
+                                            row.child(
+                                                button_frame(ButtonKind::Ghost, true, cx)
+                                                    .id("skeleton-decision-clear")
+                                                    .test_support()
+                                                    .mb(px(4.))
+                                                    .child("Clear answer")
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            this.clear_answer(window, cx)
+                                                        },
+                                                    )),
+                                            )
+                                        })
+                                        .child(
+                                            link("skeleton-open-chat", "Open in chat", cx)
+                                                .mb(px(4.))
+                                                .on_click(move |_, window, cx| {
+                                                    window.dispatch_action(
+                                                        Box::new(OpenSkeletonChat {
+                                                            session: session.clone(),
+                                                        }),
+                                                        cx,
+                                                    )
+                                                }),
+                                        )
                                         .child(
                                             button_frame(ButtonKind::Raised, false, cx)
                                                 .id("skeleton-decision-done")

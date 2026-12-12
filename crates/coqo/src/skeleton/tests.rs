@@ -904,6 +904,13 @@ fn a_decision_card_fits_the_diff_on_a_small_screen() {
             body.contains(&done.origin) && body.contains(&done.bottom_right()),
             "Done {done:?} is out of the diff body {body:?}"
         );
+        // Open in chat sits on the field's row, beside Done: no caption
+        // row above the field (#1225).
+        let chat = window.find("skeleton-open-chat").bounds();
+        assert!(
+            chat.origin.y >= done.origin.y && chat.bottom_right().y <= done.bottom_right().y,
+            "Open in chat {chat:?} is on Done's row {done:?}"
+        );
     });
 
     // It unfolds by hand, and stays so while the window keeps its size.

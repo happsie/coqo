@@ -59,7 +59,7 @@ use coqo_ui::{
     widgets::{
         ButtonKind, ButtonSize, Icon, TestSupportExt as _, button, button_frame,
         button_frame_enabled, chip, compact_button, field_frame_multiline, header_row, icon,
-        icon_button_sized, popover, raised, section_label,
+        icon_button_sized, popover, section_label,
     },
 };
 
@@ -1304,14 +1304,15 @@ impl SkeletonReview {
             .as_ref()
             .and_then(|a| a.option.is_none().then(|| a.text.clone()).flatten())
             .unwrap_or_default();
+        // The field says what it is for (board Next-Skeleton, #1225): no
+        // caption row above it.
+        let placeholder = if d.options.is_empty() {
+            "Your answer"
+        } else {
+            "Or answer in your own words, e.g. B, and log a warning"
+        };
         let input = cx.new(|cx| {
-            let mut input = PromptInput::new(
-                "e.g. B, and log a warning when it happens",
-                1,
-                6,
-                window,
-                cx,
-            );
+            let mut input = PromptInput::new(placeholder, 1, 6, window, cx);
             input.set_text(text, window, cx);
             input
         });
@@ -2071,7 +2072,13 @@ impl SkeletonReview {
                             .truncate()
                             .text_size(m.text_md)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("Skeleton review · {}", s.title)),
+                            // The title alone, as on the board (#1225); the
+                            // tab and the tooltip say it is a skeleton review.
+                            .tooltip({
+                                let tip = format!("Skeleton review · {}", s.title);
+                                move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx)
+                            })
+                            .child(s.title.clone()),
                     )
                     .child(
                         div()

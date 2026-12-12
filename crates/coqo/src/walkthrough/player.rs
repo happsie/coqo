@@ -800,6 +800,9 @@ impl WalkthroughPlayer {
         let view = cx.new(|cx| {
             let mut view = DiffView::new(Rc::new(source), select, window, cx);
             view.add_overlay(overlay.clone(), cx);
+            // The step bar has the diff's header (#1225): one header row;
+            // the file list stays.
+            view.set_own_header(false, cx);
             // Unified, so the step popover has the width beside the step
             // list (`m` switches, as anywhere).
             view.viewer().set_mode(coqo_ui::diff::DiffMode::Unified, cx);
@@ -1132,7 +1135,7 @@ impl WalkthroughPlayer {
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .h(m.control_height_sm)
+                .h(m.control_height_compact)
                 .px(px(6.))
                 .rounded(px(7.))
                 .cursor_pointer()
@@ -1181,11 +1184,13 @@ impl WalkthroughPlayer {
                     .children(summary_toggle)
                     .children(coverage)
                     .child(
+                        // As high as the coverage chip and its button
+                        // (#1225): one height across the row.
                         div()
                             .flex_none()
-                            .px(px(6.))
-                            .py(px(1.))
-                            .rounded(px(6.))
+                            .h(m.control_height_compact)
+                            .px(px(8.))
+                            .rounded(px(7.))
                             .bg(p.surface.hsla())
                             .text_size(m.text_xs)
                             .text_color(p.text_muted.hsla())
@@ -1380,7 +1385,7 @@ impl WalkthroughPlayer {
                     .items_center()
                     .gap(px(6.))
                     .px(px(8.))
-                    .h(m.control_height_sm)
+                    .h(m.control_height_compact)
                     .rounded(px(7.))
                     .bg(p.surface.hsla())
                     .text_size(m.text_xs)
@@ -1407,7 +1412,7 @@ impl WalkthroughPlayer {
             .items_center()
             .gap(px(6.))
             .px(px(8.))
-            .h(m.control_height_sm)
+            .h(m.control_height_compact)
             .rounded(px(7.))
             .bg(p.rose.alpha(if open { 0.22 } else { 0.14 }))
             .border_1()
@@ -1441,13 +1446,11 @@ impl WalkthroughPlayer {
                     cx.notify();
                 }),
             );
-        // A compact button, its label centred (board: 24 px).
-        let ask = button_frame_sized(ButtonKind::Quiet, ButtonSize::Compact, cx)
+        // A neutral compact button, its label centred (board: 24 px);
+        // only the coverage itself is rose (#1225).
+        let ask = button_frame_sized(ButtonKind::Raised, ButtonSize::Compact, cx)
             .id("walkthrough-coverage-ask")
             .test_support()
-            .bg(p.rose.alpha(0.18))
-            .border_color(p.rose.alpha(0.35))
-            .text_color(p.text.hsla())
             .child("Explain the rest")
             .tooltip({
                 let text = SharedString::from(format!("Ask {} to explain it", self.agent_name(cx)));
@@ -1651,17 +1654,21 @@ impl WalkthroughPlayer {
                             .flex_none()
                             .w(px(18.))
                             .text_size(m.text_xs)
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(p.text_muted.hsla())
+                            .text_color(p.text_subtle.hsla())
                             .child((ix + 1).to_string()),
                     )
+                    // Regular weight, muted until selected (#1225).
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_size(m.text_sm)
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if selected {
+                                p.text.hsla()
+                            } else {
+                                p.text_muted.hsla()
+                            })
                             .child(SharedString::from(step.title.clone())),
                     )
                     .when_some(worst.filter(|s| *s > wtm::RiskSeverity::Low), |d, s| {
@@ -1907,6 +1914,35 @@ impl WalkthroughPlayer {
                     .on_click(cx.listener(|this, _, window, cx| this.open_file(window, cx))),
             )
             .child(div().flex_1())
+            // In Diff mode the diff's header is folded into this row
+            // (#1225): its file stepper and layout; its versions and counts
+            // in the stepper's tooltip, so the row fits on one line.
+            .when_some(
+                self.diff.as_ref().filter(|_| self.mode == Mode::Diff),
+                |d, (view, _)| {
+                    let facts: SharedString = {
+                        let v = view.read(cx);
+                        let (n, adds, dels) = v.totals();
+                        let source = v.source();
+                        let files = if n == 1 { "file" } else { "files" };
+                        format!(
+                            "{} vs {} · {n} {files} · +{adds} −{dels}",
+                            source.head_label(),
+                            source.base_label()
+                        )
+                        .into()
+                    };
+                    d.child(
+                        div()
+                            .id("walkthrough-diff-facts")
+                            .test_support()
+                            .flex_none()
+                            .tooltip(move |_, cx| coqo_ui::widgets::tooltip(facts.clone(), cx))
+                            .child(crate::diff::stepper(view, cx)),
+                    )
+                    .child(crate::diff::mode_toggle(view, cx))
+                },
+            )
             .child(
                 segmented(p.ground, cx)
                     .child(toggle(

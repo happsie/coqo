@@ -22,7 +22,7 @@ Light: [pane](screenshots/git-light.png), [discard](screenshots/git-discard-ligh
 
 ## The pane
 
-From top to bottom:
+From top to bottom, 6 px under the pane strip and 6 px between the parts (board Next-Git, #1225); the pull request form takes room only while it is open or says what the last create did:
 
 - **Root chips:** shown only when the workspace has more than one root that is a repository. The chip for the root being shown is raised.
 - **Branch row:** the branch button, then Fetch, Pull and Push (#398, ADR 0034), then Pull request (#756).
@@ -81,9 +81,9 @@ From top to bottom:
   - **Unsaved edits:** open tabs with unsaved edits to these files are named, with a `sand` alert icon.
   - **Buttons:** Cancel is raised. **Discard** (or **Move to Trash**) is `rose` at 18% with a 45% `rose` border.
 - **Discard note:** after a discard, a `surface` band at the top of the pane shows a `green` check and says what happened, for example "Discarded the changes to “a.rs”" or "Moved “new.txt” to the trash".
-  - While the trashed files are still the newest entries in the window's file history, a `sage` **Undo** link restores them. The file tree's undo does the same.
-  - An `x` closes the band.
-- **Stashes:** one line: a chevron and `STASHES · n` (no number when there are none), and a "Stash changes" link with a 22 px hit box (untracked files included) on the right. "Discard all", "Stage all" and "Unstage all" are such links too. A click on the line opens the list in place: one row per stash with Apply, Pop and Drop links. It starts folded; opening or folding it is saved in the workspace's state (`ui.git.stashes_open`, #1170).
+  - While the trashed files are still the newest entries in the window's file history, a `sage` **Undo** link (a 22 px ghost button) restores them. The file tree's undo does the same.
+  - An `x` (a 22 px icon button) closes the band.
+- **Stashes:** one line: a chevron in the captions' column and "Stashes · n" after it (#1225) (no number when there are none), and a "Stash changes" link with a 22 px hit box (untracked files included) on the right. "Discard all", "Stage all" and "Unstage all" are such links too. A click on the line opens the list in place: one row per stash with Apply, Pop and Drop links. It starts folded; opening or folding it is saved in the workspace's state (`ui.git.stashes_open`, #1170).
 - **Errors:** a failed write shows git's message on a `rose` 12% band above everything else. Clicking the band dismisses it.
 
 The pane keeps itself current from `git/changes`, which covers edits, `git` runs in a terminal and other tools. A window's `GitModel` holds the state, and `GitModel::letter(root, path)` gives the same letters to the file tree (#163).
