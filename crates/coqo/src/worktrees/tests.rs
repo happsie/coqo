@@ -1081,10 +1081,11 @@ fn a_refresh_during_an_add_still_switches_to_the_new_worktree() {
     });
 }
 
-/// #1164: in a narrow sidebar the branch gets the room: the project's name
-/// drops out and the folder gives way before the branch is cut. A wide one
-/// shows the name and the branch, and the folder unless it repeats the
-/// name. The tooltip always has them whole.
+/// #1164, #1223: the switcher shows the project's name and the branch, as
+/// the boards; the folder gives way first, then the branch ends in an
+/// ellipsis inside the button (it never runs past it). In a sidebar too
+/// narrow for both the name drops out and the branch keeps the room. The
+/// tooltip always has them whole.
 #[test]
 fn a_narrow_sidebar_gives_the_switchers_room_to_the_branch() {
     let branch = "feature/loyalty";
@@ -1104,7 +1105,7 @@ fn a_narrow_sidebar_gives_the_switchers_room_to_the_branch() {
     let natural = |ui: &mut Ui, text: &str| {
         let text = text.to_owned();
         ui.frame(|window, cx| {
-            let size = cx.tokens().metrics.text_sm;
+            let size = cx.tokens().metrics.text_md;
             let run = window.text_style().to_run(text.len());
             window
                 .text_system()
@@ -1112,26 +1113,27 @@ fn a_narrow_sidebar_gives_the_switchers_room_to_the_branch() {
                 .width
         })
     };
-    let branch_natural = natural(&mut ui, branch);
+    // The branch never runs past the button's text (its chevron follows).
+    let inside = |ui: &mut Ui| {
+        ui.frame(|window, _| {
+            let button = window.find("worktree-switcher").bounds();
+            let branch = window.find("worktree-branch").bounds();
+            assert!(
+                branch.right() <= button.right() - px(12.),
+                "{branch:?} {button:?}"
+            );
+        });
+    };
 
-    // The default sidebar, 250 px.
+    // The default sidebar, 250 px: the name and the branch, whole. The
+    // folder is named as the project: beside the name it would say
+    // "shop feature/loyalty shop", so it is in the tooltip only (#1213).
     assert_eq!(width(&mut ui, "sidebar"), px(250.));
-    assert!(!ui.shows("workspace-name"), "the name gives way first");
-    assert!(ui.shows("worktree-folder"));
-    let (b, f) = (
-        width(&mut ui, "worktree-branch"),
-        width(&mut ui, "worktree-folder"),
-    );
-    assert!(
-        b >= branch_natural - px(1.),
-        "the branch is whole: {b:?} {branch_natural:?} {f:?}"
-    );
-    assert!(f < natural(&mut ui, "shop"), "the folder is cut: {f:?}");
-    ui.frame(|window, _| {
-        let button = window.find("worktree-switcher").bounds();
-        let branch = window.find("worktree-branch").bounds();
-        assert!(branch.right() <= button.right(), "{branch:?} {button:?}");
-    });
+    assert_eq!(project, "shop");
+    assert!(ui.shows("workspace-name"), "the name, as on the boards");
+    assert!(width(&mut ui, "workspace-name") >= natural(&mut ui, &project) - px(1.));
+    assert!(!ui.shows("worktree-folder"), "the name is not repeated");
+    inside(&mut ui);
 
     // The tooltip has project, branch and folder in full.
     ui.frame(|window, cx| window.hover("worktree-switcher", cx));
@@ -1143,14 +1145,23 @@ fn a_narrow_sidebar_gives_the_switchers_room_to_the_branch() {
         Some(format!("{project} · {branch} · shop\nSwitch worktree").as_str())
     );
 
-    // A wide sidebar shows them all, whole.
+    // The narrowest sidebar: the name drops out, the folder gives way
+    // first, and the branch is cut inside the button, not past it.
     let from = ui.frame(|window, _| window.find("sidebar-handle").bounds().center());
-    ui.frame(|window, cx| window.drag(from, Point::new(from.x + px(200.), from.y), cx));
-    ui.wait_for("the name", |ui| ui.shows("workspace-name"));
-    assert!(width(&mut ui, "worktree-branch") >= branch_natural - px(1.));
-    assert!(width(&mut ui, "workspace-name") >= natural(&mut ui, &project) - px(1.));
-    // The folder is named as the project: beside the name it would say
-    // "shop feature/loyalty shop", so it is in the tooltip only (#1213).
-    assert_eq!(project, "shop");
-    assert!(!ui.shows("worktree-folder"), "the name is not repeated");
+    ui.frame(|window, cx| window.drag(from, Point::new(from.x - px(200.), from.y), cx));
+    ui.wait_for("the name drops out", |ui| !ui.shows("workspace-name"));
+    assert_eq!(width(&mut ui, "sidebar"), px(180.));
+    let (b, f) = (
+        width(&mut ui, "worktree-branch"),
+        width(&mut ui, "worktree-folder"),
+    );
+    assert!(
+        f < natural(&mut ui, "shop"),
+        "the folder is cut first: {f:?}"
+    );
+    assert!(
+        b < natural(&mut ui, branch),
+        "the branch is cut, with its ellipsis: {b:?}"
+    );
+    inside(&mut ui);
 }

@@ -16,6 +16,7 @@ pub mod collapse;
 /// The colour picker (gpui-component's), for views to use through here.
 pub mod color_picker {
     pub use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
+    pub use gpui_kit::component::{Sizable, Size};
 }
 #[cfg(test)]
 mod copy_on_select_tests;

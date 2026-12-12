@@ -430,6 +430,13 @@ fn the_git_tab_counts_changes_and_the_status_bar_shows_the_branch() {
     repo.write("README.md", "# Demo\n\nEdited.\n");
     ui.wait_for("one change", |ui| ui.badge() == Some(1));
     assert!(ui.frame(|window, _| window.find("sidebar-git-badge").visible()));
+    // A pill over the tab's corner: the tab stays a 30 px square (#1223).
+    ui.frame(|window, _| {
+        let tab = window.find("sidebar-git").bounds();
+        let badge = window.find("sidebar-git-badge").bounds();
+        assert_eq!(tab.size.width, px(30.), "{tab:?}");
+        assert!(tab.contains(&badge.center()), "{badge:?} outside {tab:?}");
+    });
     repo.write("notes.txt", "new\n");
     ui.wait_for("two changes", |ui| ui.badge() == Some(2));
     // Staged files count too, once each.

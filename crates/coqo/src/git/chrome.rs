@@ -228,12 +228,15 @@ impl Render for GitChrome {
         let p = cx.tokens().palette.clone();
         match self.part {
             ChromePart::Badge => match self.changed_files(cx) {
-                Some(n) => div()
+                // A pill at the tab's top right corner, as the Questions
+                // tab's: it takes no room of its own, so the tab keeps its
+                // 30 px square (#1223).
+                Some(n) => coqo_ui::widgets::badge(n.to_string(), p.sand, cx)
                     .id("sidebar-git-badge")
                     .test_support()
-                    .ml(px(4.))
-                    .text_color(p.sand.hsla())
-                    .child(n.to_string())
+                    .absolute()
+                    .top(px(1.))
+                    .right(px(0.))
                     .into_any_element(),
                 None => Empty.into_any_element(),
             },

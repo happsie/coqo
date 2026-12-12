@@ -29,8 +29,8 @@ use coqo_ui::{
     },
     serde_json::Value,
     widgets::{
-        ButtonKind, Icon, TestSupportExt as _, compact_button, header_row, icon, icon_button,
-        tooltip,
+        ButtonKind, ButtonSize, Icon, TestSupportExt as _, compact_button, header_row, icon,
+        icon_button_sized, tooltip,
     },
 };
 
@@ -624,20 +624,26 @@ impl ChatTab {
         } else {
             "Show session".into()
         };
-        let toggle = icon_button("chat-panel-toggle", Icon::PanelRight, false, cx)
-            .test_support()
-            .border_1()
-            .border_color(coqo_ui::gpui::transparent_black())
-            .when(open, |d| {
-                d.bg(p.surface_selected.hsla())
-                    .border_color(p.border_strong.hsla())
-                    .text_color(p.text.hsla())
-            })
-            .tooltip(move |_, cx| tooltip(toggle_tip.clone(), cx))
-            .on_click(cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.toggle_panel(cx)
-            }));
+        // Compact, as the header row's other controls.
+        let toggle = icon_button_sized(
+            "chat-panel-toggle",
+            Icon::PanelRight,
+            ButtonSize::Compact,
+            cx,
+        )
+        .test_support()
+        .border_1()
+        .border_color(coqo_ui::gpui::transparent_black())
+        .when(open, |d| {
+            d.bg(p.surface_selected.hsla())
+                .border_color(p.border_strong.hsla())
+                .text_color(p.text.hsla())
+        })
+        .tooltip(move |_, cx| tooltip(toggle_tip.clone(), cx))
+        .on_click(cx.listener(|this, _, _, cx| {
+            cx.stop_propagation();
+            this.toggle_panel(cx)
+        }));
         row.child(
             div()
                 .id("chat-summary-right")

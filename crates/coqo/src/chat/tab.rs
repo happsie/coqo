@@ -1392,18 +1392,26 @@ impl ChatTab {
     }
 
     /// A diff as a band across a card (the permission card, board 2): on
-    /// `panel`, edge to edge, no corners of its own.
-    fn render_diff_band(&self, diff: &DiffPreview, cx: &App) -> AnyElement {
-        self.diff_block(diff, cx.tokens().palette.panel.hsla(), false, cx)
+    /// `panel`, edge to edge, no corners of its own. Without `header` it
+    /// goes straight to the lines: the card's header names the file.
+    fn render_diff_band(&self, diff: &DiffPreview, header: bool, cx: &App) -> AnyElement {
+        self.diff_block(diff, cx.tokens().palette.panel.hsla(), false, header, cx)
     }
 
     /// A diff on `bg` (a tool call's row sits on the tab's own `panel`, so
     /// its diff takes `surface`), in a block with rounded corners.
     fn render_diff_on(&self, diff: &DiffPreview, bg: Hsla, cx: &App) -> AnyElement {
-        self.diff_block(diff, bg, true, cx)
+        self.diff_block(diff, bg, true, true, cx)
     }
 
-    fn diff_block(&self, diff: &DiffPreview, bg: Hsla, rounded: bool, cx: &App) -> AnyElement {
+    fn diff_block(
+        &self,
+        diff: &DiffPreview,
+        bg: Hsla,
+        rounded: bool,
+        show_header: bool,
+        cx: &App,
+    ) -> AnyElement {
         let t = cx.tokens();
         let p = &t.palette;
         let header = format!(
@@ -1445,13 +1453,15 @@ impl ChatTab {
             .bg(bg)
             .overflow_hidden()
             .py(px(4.))
-            .child(
-                div()
-                    .px(pad)
-                    .pb(px(4.))
-                    .text_color(p.text_subtle.hsla())
-                    .child(header),
-            )
+            .when(show_header, |d| {
+                d.child(
+                    div()
+                        .px(pad)
+                        .pb(px(4.))
+                        .text_color(p.text_subtle.hsla())
+                        .child(header),
+                )
+            })
             .children(diff.lines.iter().map(line))
             .when(diff.truncated > 0, |d| {
                 d.child(
@@ -2387,7 +2397,8 @@ impl Render for ChatTab {
                                         .child(composer),
                                 )
                                 .pt(px(12.))
-                                .pb(px(18.)),
+                                // 14 px under the composer, as the boards.
+                                .pb(px(14.)),
                             ),
                     )
                     .children(panel),

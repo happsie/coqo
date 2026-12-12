@@ -43,11 +43,13 @@ use coqo_ui::{
         AnyElement, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
         FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
         StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-        prelude::FluentBuilder as _, px,
+        prelude::FluentBuilder as _, px, relative,
     },
     input::{PromptInput, PromptInputEvent, PromptKey},
-    text::{markdown, markdown_label},
-    widgets::{ButtonKind, Icon, TestSupportExt as _, button_frame, icon, raised},
+    text::markdown,
+    widgets::{
+        ButtonKind, Icon, TestSupportExt as _, button_frame, chip, icon, list_row_lg, tooltip,
+    },
 };
 
 use super::ChatTab;
@@ -343,7 +345,10 @@ impl ChatTab {
                 let placeholder = match q.kind {
                     AgentQuestionKind::Text => "Your answer",
                     AgentQuestionKind::Number => "A number",
-                    _ => "Or type your own answer",
+                    // What the field is for, in its placeholder: the card
+                    // has no label over it (#1223).
+                    AgentQuestionKind::Multi => "Or add your own",
+                    _ => "Or answer in your own words",
                 };
                 let input = cx.new(|cx| {
                     let mut input = PromptInput::new(placeholder, 1, 4, window, cx);
@@ -884,15 +889,8 @@ impl ChatTab {
             .items_center()
             .gap(px(10.))
             .child(
-                div()
-                    .px(px(7.))
-                    .py(px(1.))
-                    .rounded(px(7.))
-                    .bg(p.sand.hsla())
-                    .text_color(p.ground.hsla())
-                    .text_size(m.text_label)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(if single { "Question" } else { "Questions" }),
+                chip(if single { "Question" } else { "Questions" }, p.sand, cx)
+                    .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
                 div()
@@ -979,6 +977,9 @@ impl ChatTab {
         }
         let sent = form.is_some_and(|f| f.sent);
         let cursor = form.map(|f| f.cursor);
+        // The shown question's own-words field: it sits in the footer, on
+        // one row with the buttons (#1223). One question shows at a time.
+        let mut own_words = None;
         for (qi, q) in request.questions.iter().enumerate() {
             if !single && qi != step {
                 continue;
@@ -1030,7 +1031,6 @@ impl ChatTab {
                 let mark = if q.kind == AgentQuestionKind::Multi {
                     div()
                         .size(px(16.))
-                        .mt(px(2.))
                         .flex()
                         .flex_none()
                         .items_center()
@@ -1062,58 +1062,74 @@ impl ChatTab {
                         .into_any_element()
                 };
                 let (rid, value_id) = (request.id, option.value.clone());
-                let button = raised(div(), cx)
-                    .id(ElementId::Name(
-                        format!("chat-agent-question-{ix}-{}-{value_id}", q.id).into(),
-                    ))
-                    .test_support()
-                    .flex()
-                    .items_start()
-                    .gap(px(10.))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(9.))
-                    .when(!sent, |d| d.cursor_pointer())
-                    .when(picked, |d| {
-                        d.border_color(p.sage.hsla()).bg(p.sage.alpha(0.10))
-                    })
-                    .when(under && !picked, |d| d.border_color(p.blue.hsla()))
-                    .child(mark)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(markdown_label(
-                                        ElementId::Name(
-                                            format!("chat-agent-question-{ix}-{}-{oi}-label", q.id)
-                                                .into(),
-                                        ),
-                                        option.label.clone(),
-                                    )),
-                            )
-                            .children(option.description.clone().map(|d| {
-                                div()
-                                    .text_size(m.text_sm)
-                                    .text_color(p.text_muted.hsla())
-                                    .child(markdown_label(
-                                        ElementId::Name(
-                                            format!("chat-agent-question-{ix}-{}-{oi}-desc", q.id)
-                                                .into(),
-                                        ),
-                                        d,
-                                    ))
-                            })),
-                    )
-                    .when(picked && q.kind != AgentQuestionKind::Multi, |d| {
-                        d.child(icon(Icon::Check, px(14.), p.sage.hsla()))
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_answer(rid, qi, oi, cx)));
+                let label = coqo_protocol::text::plain(&option.label);
+                let description = option
+                    .description
+                    .as_deref()
+                    .map(coqo_protocol::text::plain)
+                    .filter(|d| !d.trim().is_empty());
+                let has_desc = description.is_some();
+                // Everything the row cuts short, whole.
+                let full: SharedString = match &description {
+                    Some(d) => format!("{label}: {d}").into(),
+                    None => label.clone().into(),
+                };
+                // One line, as the in-code card's options (#1223): a tall
+                // row, the label then the description, which ends in an
+                // ellipsis; both whole in the tooltip.
+                let button = list_row_lg(
+                    ElementId::Name(format!("chat-agent-question-{ix}-{}-{value_id}", q.id).into()),
+                    cx,
+                )
+                .test_support()
+                .gap(px(10.))
+                .px(px(12.))
+                .rounded(px(9.))
+                .bg(p.surface_selected.hsla())
+                .border_1()
+                .border_color(p.border_strong.hsla())
+                .when(!sent, |d| {
+                    d.cursor_pointer().hover(|d| d.bg(p.surface_strong.hsla()))
+                })
+                .when(picked, |d| {
+                    d.border_color(p.sage.hsla()).bg(p.sage.alpha(0.10))
+                })
+                .when(under && !picked, |d| d.border_color(p.blue.hsla()))
+                .tooltip(move |_, cx| tooltip(full.clone(), cx))
+                .child(mark)
+                .child(
+                    div()
+                        .id(ElementId::Name(
+                            format!("chat-agent-question-{ix}-{}-{oi}-label", q.id).into(),
+                        ))
+                        .test_support()
+                        .flex_none()
+                        .max_w(relative(0.6))
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(label),
+                )
+                .children(description.map(|d| {
+                    div()
+                        .id(ElementId::Name(
+                            format!("chat-agent-question-{ix}-{}-{oi}-desc", q.id).into(),
+                        ))
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .text_size(px(12.))
+                        .text_color(p.text_subtle.hsla())
+                        .child(d.lines().next().unwrap_or("").to_owned())
+                }))
+                .when(!has_desc, |d| d.child(div().flex_1()))
+                .when(picked && q.kind != AgentQuestionKind::Multi, |d| {
+                    d.child(icon(Icon::Check, px(14.), p.sage.hsla()))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_answer(rid, qi, oi, cx)));
                 section = section.child(button);
             }
             if let Some(preview) = preview {
@@ -1140,39 +1156,31 @@ impl ChatTab {
             }
             if let Some(input) = form.and_then(|f| f.inputs.get(&q.id)).cloned() {
                 let under = focused && cursor == Some((qi, q.options.len()));
-                section = section
-                    .when(!q.options.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_size(m.text_sm)
-                                .text_color(p.text_muted.hsla())
-                                .child(if q.kind == AgentQuestionKind::Multi {
-                                    "Or add your own"
-                                } else {
-                                    "Or answer in your own words"
-                                }),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id(ElementId::Name(
-                                format!("chat-agent-question-{ix}-{}-other", q.id).into(),
-                            ))
-                            .test_support()
-                            .min_h(m.field_height)
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded(m.radius_field)
-                            .bg(p.ground.hsla())
-                            .text_size(m.text_sm)
-                            .border_1()
-                            .border_color(if under {
-                                p.blue.hsla()
-                            } else {
-                                p.border.hsla()
-                            })
-                            .child(input),
-                    );
+                own_words = Some(
+                    div()
+                        .id(ElementId::Name(
+                            format!("chat-agent-question-{ix}-{}-other", q.id).into(),
+                        ))
+                        .test_support()
+                        .flex_1()
+                        .min_w(px(160.))
+                        .min_h(m.field_height)
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(m.radius_field)
+                        .bg(p.ground.hsla())
+                        .text_size(m.text_sm)
+                        .border_1()
+                        .border_color(if under {
+                            p.blue.hsla()
+                        } else {
+                            p.border.hsla()
+                        })
+                        .child(input),
+                );
             }
             card = card.child(section);
         }
@@ -1187,19 +1195,28 @@ impl ChatTab {
             );
         }
         let rid = request.id;
-        let hint: SharedString = if !waiting {
-            format!("{agent} no longer waits; your answers go as a new message.").into()
-        } else {
-            "".into()
-        };
-        let mut footer = div().flex().flex_wrap().items_center().gap(px(10.)).child(
+        // A warning, so it stays on the card, on its own line.
+        if !waiting {
+            card = card.child(
+                div()
+                    .text_size(m.text_xs)
+                    .text_color(p.text_subtle.hsla())
+                    .child(format!(
+                        "{agent} no longer waits; your answers go as a new message."
+                    )),
+            );
+        }
+        // One row: the field (or room), the step, then the buttons.
+        let mut footer =
             div()
-                .flex_1()
-                .min_w_0()
-                .text_size(m.text_xs)
-                .text_color(p.text_subtle.hsla())
-                .child(hint),
-        );
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .child(match own_words {
+                    Some(field) => field.into_any_element(),
+                    None => div().flex_1().into_any_element(),
+                });
         if !single {
             footer = footer.child(
                 div()

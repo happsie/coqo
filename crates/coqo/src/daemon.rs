@@ -1000,19 +1000,20 @@ pub(crate) fn register_status_slot(cx: &mut App) {
         let mut pill = div()
             .id("daemon-status")
             .test_support()
-            .h(px(26.))
+            // The height of the buttons beside it in the top bar.
+            .h(m.icon_button)
             .flex()
             .items_center()
             .justify_center()
             .gap(px(7.))
             .rounded(m.radius_field)
-            .text_size(px(12.))
+            .text_size(m.text_sm)
             .text_color(p.text_muted.hsla())
             .child(dot);
         if connected {
             let daemon = daemon.clone();
             pill = pill
-                .w(px(26.))
+                .w(m.icon_button)
                 .cursor_pointer()
                 .hover(|s| s.bg(p.panel_raised.hsla()))
                 .tooltip(move |_, cx| tooltip(label, cx))

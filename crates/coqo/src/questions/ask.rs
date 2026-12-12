@@ -460,12 +460,6 @@ impl Render for AskPopover {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(
-                        div()
-                            .text_size(m.text_sm)
-                            .text_color(p.text_subtle.hsla())
-                            .child("The code goes along."),
-                    )
                     .child(div().flex_1())
                     .child(
                         button_frame(ButtonKind::Raised, false, cx)
@@ -483,6 +477,8 @@ impl Render for AskPopover {
                         )
                         .id("ask-send")
                         .test_support()
+                        // An explanation, so in the tooltip (declutter rule 3).
+                        .tooltip(|_, cx| coqo_ui::widgets::tooltip("The code goes along.", cx))
                         .child(if self.sending { "Asking…" } else { "Ask" })
                         .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                     ),

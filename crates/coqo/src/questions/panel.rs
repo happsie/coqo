@@ -265,6 +265,7 @@ impl QuestionsPane {
                             .min_w_0()
                             .text_color(if unread { p.text } else { p.text_muted }.hsla())
                             .line_clamp(2)
+                            .text_ellipsis()
                             .child(question),
                     )
                     .child(
@@ -450,7 +451,7 @@ impl Render for QuestionsPane {
             .child(
                 segment(
                     "questions-open",
-                    format!("Open {}", open.len()),
+                    counted("Open", open.len()),
                     showing == Showing::Open,
                     cx,
                 )
@@ -460,7 +461,7 @@ impl Render for QuestionsPane {
             .child(
                 segment(
                     "questions-answered",
-                    format!("Answered {}", closed.len()),
+                    counted("Answered", closed.len()),
                     showing == Showing::Answered,
                     cx,
                 )
@@ -587,5 +588,14 @@ impl Render for QuestionsPane {
                     .child(filters),
             )
             .child(list)
+    }
+}
+
+/// A segment's label with its count: "Open 2", and "Answered" at zero
+/// (declutter rule 5: a zero count shows without the number).
+pub(crate) fn counted(label: &str, n: usize) -> String {
+    match n {
+        0 => label.to_owned(),
+        n => format!("{label} {n}"),
     }
 }

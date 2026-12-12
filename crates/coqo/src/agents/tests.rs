@@ -1405,4 +1405,13 @@ fn a_long_agents_list_keeps_its_row_heights() {
             ix + 1
         );
     }
+    // Rows without buttons end their meta in one column, running or not:
+    // a running row's Stop slot is kept on the others too (#1223).
+    let ends: Vec<_> = ui.frame(|window, _| {
+        [1usize, 2, 3]
+            .into_iter()
+            .map(|ix| window.find(("agents-meta", ix)).bounds().right())
+            .collect()
+    });
+    assert!(ends.windows(2).all(|e| e[0] == e[1]), "{ends:?}");
 }

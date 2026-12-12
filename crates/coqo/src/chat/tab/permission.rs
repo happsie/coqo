@@ -41,8 +41,8 @@ use coqo_ui::{
     serde_json::Value,
     text::markdown,
     widgets::{
-        ButtonKind, Icon, TestSupportExt as _, button_frame, icon, icon_button, section_label,
-        tooltip,
+        ButtonKind, Icon, TestSupportExt as _, button_frame, chip, icon, icon_button,
+        section_label, tooltip,
     },
 };
 
@@ -496,10 +496,8 @@ impl ChatTab {
             .when(pending, |d| {
                 d.tooltip(move |_, cx| tooltip(asks.clone(), cx))
             });
-        let (fill, ring) = (
-            p.panel_raised.mix(p.sand, 0.06),
-            p.panel_raised.mix(p.sand, 0.22),
-        );
+        // Warm, as the boards: sand over the ground (#2A2620, ring #4A4232).
+        let (fill, ring) = (p.ground.mix(p.sand, 0.09), p.ground.mix(p.sand, 0.25));
         let mut card = div()
             .id(("chat-permission", ix))
             .test_support()
@@ -541,15 +539,13 @@ impl ChatTab {
             }
         }
         if let Some(command) = &ask.command {
+            // A band of the card on `panel`, edge to edge, as the diff's.
             card = card.child(
                 div()
                     .id(("chat-permission-command", ix))
                     .test_support()
-                    .mx(px(12.))
-                    .mb(px(8.))
-                    .px(px(8.))
+                    .px(px(12.))
                     .py(px(6.))
-                    .rounded(px(7.))
                     .bg(p.panel.hsla())
                     .font_family(m.font_mono.clone())
                     .text_size(px(12.))
@@ -566,6 +562,11 @@ impl ChatTab {
                 Some(self.transcript.tool(&tc.id)?.diffs.clone())
             })
             .unwrap_or_default();
+        // One file the card's header already names: straight to the lines.
+        let named = diffs.len() == 1
+            && diffs
+                .first()
+                .is_some_and(|d| ask.subject.as_deref() == Some(self.relative(&d.path)));
         for diff in &diffs {
             // Edge to edge on `panel`, as board 2 draws it: a band of the
             // card, not a card inside it.
@@ -575,7 +576,7 @@ impl ChatTab {
                     .test_support()
                     .font_family(m.font_mono.clone())
                     .text_size(px(12.))
-                    .child(self.render_diff_band(diff, cx)),
+                    .child(self.render_diff_band(diff, !named, cx)),
             );
         }
         if let Some(plan) = plan {
@@ -583,13 +584,12 @@ impl ChatTab {
                 div()
                     .id(("chat-permission-plan", ix))
                     .test_support()
-                    .mx(px(12.))
-                    .mb(px(8.))
+                    // A band of the card, edge to edge, as the diff's: not a
+                    // card inside the card (#1223).
                     .max_h(px(PLAN_MAX_HEIGHT))
                     .overflow_y_scroll()
-                    .px(px(10.))
+                    .px(px(12.))
                     .py(px(8.))
-                    .rounded(px(7.))
                     .bg(p.panel.hsla())
                     .child(markdown(("chat-permission-plan-md", ix), plan)),
             );
@@ -675,15 +675,9 @@ impl ChatTab {
                     .child("Remember for this workspace:")
                     .child(rule_scope(spec))
                     .child(
-                        div()
-                            .px(px(6.))
-                            .py(px(1.))
-                            .rounded(px(6.))
-                            .bg(p.surface_strong.hsla())
+                        chip(spec.pattern.clone(), p.text_muted, cx)
                             .text_color(p.text.hsla())
-                            .font_family(m.font_mono.clone())
-                            .text_size(px(12.))
-                            .child(spec.pattern.clone()),
+                            .font_family(m.font_mono.clone()),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_remember(request_id, cx);

@@ -112,12 +112,17 @@ pub fn mod_chip(id: impl Into<coqo_ui::gpui::ElementId>, cx: &App) -> AnyElement
     div()
         .id(id)
         .test_support()
+        .flex()
         .flex_none()
+        .items_center()
+        // The chip height and a tight line, so it fits any row it sits in.
+        .h(m.chip_height)
         .px(px(5.))
         .rounded(px(4.))
         .border_1()
         .border_color(p.border_strong.hsla())
         .text_size(m.text_xs)
+        .line_height(Metrics::tight_line(m.text_xs))
         .text_color(p.text_muted.hsla())
         .child("Mod")
         .into_any_element()
@@ -179,11 +184,14 @@ fn row(
         None => meta,
     };
     // Two lines: the title with its age, then which chat it is about. The
-    // row never shrinks in the scrolling list.
+    // row never shrinks in the scrolling list. Unread is its text (brighter,
+    // medium weight), not a card inside the popover.
+    let hover = p.surface_selected.hsla();
     div()
         .id(("alert", ix))
         .test_support()
         .group(group.clone())
+        .relative()
         .flex()
         .flex_none()
         .items_center()
@@ -193,8 +201,7 @@ fn row(
         .min_h(m.row_height)
         .rounded(px(8.))
         .cursor_pointer()
-        .when(unread, |r| r.bg(p.surface.hsla()))
-        .hover(|r| r.bg(p.surface_selected.hsla()))
+        .hover(move |r| r.bg(hover))
         .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
         .child(status_dot(kind_color(alert.kind, p), false))
         .child(
@@ -253,9 +260,14 @@ fn row(
                         .child(about)
                 })),
         )
+        // Over the row's end on hover, so the title keeps the room.
         .child(
             icon_button(("alert-dismiss", ix), Icon::X, true, cx)
                 .test_support()
+                .absolute()
+                .top(px(4.))
+                .right(px(4.))
+                .bg(hover)
                 .invisible()
                 .group_hover(group, |s| s.visible())
                 .tooltip(|_, cx| coqo_ui::widgets::tooltip("Dismiss", cx))
@@ -326,8 +338,7 @@ pub fn center(center: &AlertCenter, actions: &CenterActions, cx: &App) -> AnyEle
     popup("alerts-center", cx)
         .when_some(coqo_ui::popup::room(48., cx), |d, h| d.max_h(h))
         .test_support()
-        // Board 6's column: `panel_raised`, unread rows on `surface`.
-        .bg(p.panel_raised.hsla())
+        // The shared popover surface, as every popover.
         .w(px(340.))
         .p(px(12.))
         .gap(px(8.))

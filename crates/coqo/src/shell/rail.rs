@@ -151,7 +151,7 @@ const REOPEN_GUARD: Duration = Duration::from_millis(250);
 
 /// The space between rail buttons.
 const RAIL_GAP: Pixels = px(8.);
-const RAIL_PAD: Pixels = px(6.);
+const RAIL_PAD: Pixels = px(4.);
 
 /// The rail's icon buttons (sidebar, pull requests, agents, bell, settings):
 /// smaller than a project's tile (`Metrics::rail_button`).
@@ -1000,7 +1000,10 @@ impl Rail {
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let light = t.appearance == Appearance::Light;
         let ids = vec![home.id];
+        // A core button's size (30 px), as the boards draw Home, so the
+        // first project starts where theirs does.
         let button = rail_tile("rail-home", cx)
+            .size(m.icon_button)
             .cursor_pointer()
             .hover(|s| s.bg(p.surface.hsla()))
             .on_click(cx.listener(|this, _, _, cx| this.show_home(cx)))
@@ -1030,7 +1033,7 @@ impl Rail {
         // Badges sit beside the button, not in it (see `render_workspace`).
         let slot = div()
             .relative()
-            .size(m.rail_button)
+            .size(m.icon_button)
             .flex_none()
             .child(button.test_support())
             .children(

@@ -89,7 +89,7 @@ These are the sizes of every surface ([declutter.md](declutter.md), "The thin sc
 | `control_height_compact` | 24 px | Segments, and the small controls of a header row and the composer |
 | `control_height_sm` | 22 px | Small buttons inside a row |
 | `icon_button` / `icon_button_sm` | 30 / 22 px | Icon buttons, and icon buttons inside a row (24 px compact) |
-| `field_height` | 28 px | Single-line text and number fields |
+| `field_height` | 30 px | Single-line text and number fields; the same height as the buttons beside them |
 | `status_bar_height` | 20 px | Status bar |
 | `kbd_height` / `chip_height` / `badge_height` | 18 / 18 / 16 px | Key caps, chips, count badges |
 
@@ -106,7 +106,7 @@ The shared controls in [`crates/ui/src/widgets.rs`](../../crates/ui/src/widgets.
 | `small_button` / `button_frame(kind, true)` | 22 px high, 8 px sideways, radius 7, 12 px text |
 | `icon_button(id, icon, small)` / `icon_button_sized(id, icon, size)` | 30 px square, 14 px icon; 24 px compact and 22 px inside a row, 13 px icon |
 | `tab` / `tab_frame` | 30 px high, 11 px sideways, radius 9 |
-| `field_frame` | 28 px high, 8 px sideways, radius 8, 12.5 px text, `ground` fill and a `border` hairline. Width at the call site: about 56 px for a number, 160 to 220 px for text |
+| `field_frame` | 30 px high, 8 px sideways, radius 8, 12.5 px text, `ground` fill and a `border` hairline. Width at the call site: about 56 px for a number, 160 to 220 px for text |
 | `switch` | 30 × 18 track, 14 px knob, in a 22 px high hit box |
 | `segmented` / `segment` | 2 px track padding, 24 px segments with 12 px text, on one line |
 | `chip` | 18 px high, 11.5 px text on a tight line, 6 px sideways |

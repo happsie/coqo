@@ -14,7 +14,7 @@ use gpui_kit::{
     Styled as _, Subscription, Window, deferred, div, px,
 };
 
-use crate::{theme::ActiveTokens as _, widgets::popover};
+use crate::widgets::popover;
 
 /// The gap a popup keeps from the window's edges.
 pub const EDGE: f32 = 8.;
@@ -73,25 +73,14 @@ pub fn popup(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
     }
 }
 
-/// A dropdown's card (a form's base picker): a small raised card for a
-/// filter and a list, hung under its button with [`below`]. Like [`popup`],
-/// it swallows the mouse, so the wheel over it scrolls its own list and
-/// never the pane it sits in, even with the list at an end (#795). The list
-/// inside scrolls on its own (`.max_h(…)`, `.overflow_y_scroll()`).
+/// A dropdown's card (a form's base picker): a [`popover`] (the popover
+/// surface, radius 12, its shadow) for a filter and a list, hung under its
+/// button with [`below`]; its rows sit edge to edge. Like [`popup`], it
+/// swallows the mouse, so the wheel over it scrolls its own list and never
+/// the pane it sits in, even with the list at an end (#795). The list inside
+/// scrolls on its own (`.max_h(…)`, `.overflow_y_scroll()`).
 pub fn dropdown(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
-    let t = cx.tokens();
-    let (p, m) = (&t.palette, &t.metrics);
-    div()
-        .id(id)
-        .occlude()
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .p(px(4.))
-        .rounded(m.radius_control)
-        .bg(p.panel_raised.hsla())
-        .border_1()
-        .border_color(p.border_strong.hsla())
+    popover(cx).id(id).occlude().p(px(4.))
 }
 
 /// Hang `card` under its button: over what follows, never moving it, and

@@ -849,19 +849,17 @@ impl AgentsTab {
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let selected = self.selected.as_ref() == Some(&info.id);
         let g = group(info.state);
-        // Only a row that needs the user (or failed) is tinted; the rest
-        // sit on the panel with a hover.
-        let tinted = matches!(g, Group::NeedsYou | Group::Error);
-        let (fill, ring) = match g {
-            Group::NeedsYou => (
+        // Only a row that needs the user is tinted, as on board 6 (a failed
+        // one says so with its rose dot and state word); the rest sit on the
+        // panel with a hover.
+        let tinted = g == Group::NeedsYou;
+        let (fill, ring) = if tinted {
+            (
                 p.panel_raised.mix(p.sand, 0.06),
                 p.panel_raised.mix(p.sand, 0.22),
-            ),
-            Group::Error => (
-                p.panel_raised.mix(p.rose, 0.08),
-                p.panel_raised.mix(p.rose, 0.23),
-            ),
-            _ => (p.surface, p.surface),
+            )
+        } else {
+            (p.surface, p.surface)
         };
         let dot = dot_color(info.state, cx);
         let question = info.workspace.clone().and_then(|w| {
@@ -961,6 +959,11 @@ impl AgentsTab {
             info.state,
             AgentState::Working | AgentState::NeedsInput | AgentState::NeedsPermission
         );
+        // The Stop slot is kept on every row, so the columns before it line
+        // up whether the row runs or not (#1223).
+        if !running {
+            actions = actions.child(div().flex_none().size(m.icon_button_sm));
+        }
         if running {
             let stop = id.clone();
             actions = actions.child(
@@ -1146,6 +1149,8 @@ impl AgentsTab {
             )
             .child(
                 div()
+                    .id(("agents-meta", ix))
+                    .test_support()
                     .flex_none()
                     .text_size(m.text_xs)
                     .text_color(p.text_subtle.hsla())
@@ -1196,14 +1201,15 @@ impl Render for AgentsTab {
         let facts = self.facts(&rows, now);
         let filter = self.render_filter(&rows, cx);
         let nested = self.nested_rows(cx);
-        let guide = cx.tokens().palette.surface_strong;
+        let guide = cx.tokens().palette.border_strong;
         let mut cards: Vec<AnyElement> = Vec::new();
         for (ix, (info, nested)) in nested.iter().enumerate() {
             let row = self.render_row(ix, info, *nested, now, cx);
             if !*nested {
                 cards.push(row);
             } else {
-                // Indented 16 px, with a hairline guide down its left.
+                // Indented 16 px, with a hairline guide down its left that
+                // runs on over the list's 2 px gap to the next row.
                 cards.push(
                     div()
                         .id(("agents-child", ix))
@@ -1214,6 +1220,8 @@ impl Render for AgentsTab {
                         .border_l_1()
                         .border_color(guide.hsla())
                         .pl(px(10.))
+                        .pb(px(2.))
+                        .mb(px(-2.))
                         .child(div().flex_1().min_w_0().child(row))
                         .into_any_element(),
                 );
