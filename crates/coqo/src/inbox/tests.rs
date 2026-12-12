@@ -564,6 +564,12 @@ fn three_hundred_rows_render_virtualised() {
     let drawn = listed.iter().filter(|id| ui.shows(row_id(id))).count();
     assert!(drawn > 3 && drawn < 40, "{drawn} rows drawn");
     assert!(!ui.shows(row_id(&last)));
+    // However long the list, a row keeps the large row height: it never
+    // shrinks to fit.
+    ui.frame(|window, _| {
+        let row = window.find(row_id(&first)).bounds();
+        assert_eq!(row.size.height, px(32.), "{row:?}");
+    });
     // Revealing the last one scrolls to it.
     ui.cx
         .update(|cx| tab.update(cx, |t, cx| t.reveal(&last, cx)));
@@ -717,12 +723,17 @@ fn each_account_state_shows() {
     assert!(ui.shows(name("inbox-rate-limited-2")));
     assert!(ui.shows(name("inbox-error-3")));
     // Several accounts: a switcher, and each account's rows on their own.
+    assert!(ui.shows(name("inbox-account-menu")));
+    assert!(!ui.shows(name("inbox-account-all")));
+    ui.click(name("inbox-account-menu"));
     assert!(ui.shows(name("inbox-account-all")));
     ui.click(("inbox-account", 2usize));
+    assert!(!ui.shows(name("inbox-account-all")), "the menu closes");
     assert_eq!(ui.rows(&tab), vec![ghe.id.clone()]);
     // The other accounts' notes step aside.
     assert!(!ui.shows(name("inbox-error-3")));
     assert!(ui.shows(name("inbox-rate-limited-2")));
+    ui.click(name("inbox-account-menu"));
     ui.click(name("inbox-account-all"));
     assert_eq!(ui.rows(&tab).len(), 8);
 

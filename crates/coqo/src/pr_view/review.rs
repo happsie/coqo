@@ -23,7 +23,10 @@ use coqo_ui::{
         AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement,
         ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
     },
-    widgets::{FluentBuilder as _, TestSupportExt as _, raised, spinner, tooltip},
+    widgets::{
+        self, FluentBuilder as _, TestSupportExt as _, field_frame_multiline, segmented, spinner,
+        tooltip,
+    },
 };
 
 use super::threads::{Place, PrThreadsState, flat, go_button};
@@ -73,43 +76,26 @@ pub fn render_review(state: &Entity<PrThreadsState>, cx: &App) -> Option<AnyElem
     let provider = s.provider().to_owned();
     let segment = |v: PrVerdict| {
         let selected = s.verdict() == v;
-        let base = div()
-            .flex()
-            .items_center()
-            .h(m.control_height_sm)
-            .px(px(10.))
-            .rounded(px(7.))
-            .text_size(px(12.))
-            .whitespace_nowrap()
-            .cursor_pointer();
+        let base = widgets::segment(verdict_element(v), verdict_label(v), selected, cx);
+        // Approve and Request changes tint their chosen segment.
         let base = match (selected, v) {
-            (false, _) => base
-                .border_1()
-                .border_color(coqo_ui::gpui::transparent_black())
-                .text_color(p.text_muted.hsla()),
             (true, PrVerdict::RequestChanges) => base
                 .bg(p.sand.alpha(0.22))
-                .border_1()
                 .border_color(p.sand.alpha(0.45))
                 .text_color(p.sand.hsla())
                 .font_weight(FontWeight::SEMIBOLD),
             (true, PrVerdict::Approve) => base
                 .bg(p.sage.alpha(0.2))
-                .border_1()
                 .border_color(p.sage.alpha(0.45))
                 .text_color(p.sage.hsla())
                 .font_weight(FontWeight::SEMIBOLD),
-            (true, PrVerdict::Comment) => raised(base, cx)
-                .text_color(p.text.hsla())
-                .font_weight(FontWeight::SEMIBOLD),
+            (true, PrVerdict::Comment) => base.font_weight(FontWeight::SEMIBOLD),
+            (false, _) => base,
         };
         let weak = state.downgrade();
-        base.id(verdict_element(v))
-            .test_support()
-            .child(verdict_label(v))
-            .on_click(move |_, _, cx| {
-                weak.update(cx, |s, cx| s.set_verdict(v, cx)).ok();
-            })
+        base.test_support().on_click(move |_, _, cx| {
+            weak.update(cx, |s, cx| s.set_verdict(v, cx)).ok();
+        })
     };
     let verdicts = s.verdicts();
     let (submit, ask, keep, discard) = (
@@ -184,18 +170,24 @@ pub fn render_review(state: &Entity<PrThreadsState>, cx: &App) -> Option<AnyElem
             .id("pr-review")
             .test_support()
             .flex_none()
-            .mx(px(8.))
-            .mb(px(8.))
             .px(px(12.))
             .py(px(6.))
-            .rounded(px(12.))
-            .bg(p.panel_raised.hsla())
+            .border_t_1()
+            .border_color(p.border.hsla())
             .font_family(m.font_ui.clone())
             .flex()
             .flex_wrap()
             .items_center()
             .gap_x(px(10.))
             .gap_y(px(6.))
+            .child(
+                field_frame_multiline(cx).flex_1().min_w(px(160.)).child(
+                    div()
+                        .id("pr-review-body")
+                        .test_support()
+                        .child(s.summary().clone()),
+                ),
+            )
             .child(
                 div()
                     .flex()
@@ -206,9 +198,8 @@ pub fn render_review(state: &Entity<PrThreadsState>, cx: &App) -> Option<AnyElem
                         div()
                             .id("pr-review-summary")
                             .test_support()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text.hsla())
+                            .text_size(px(12.))
+                            .text_color(p.text_subtle.hsla())
                             .child(count)
                             .tooltip(move |_, cx| tooltip(full_summary.clone(), cx)),
                     )
@@ -221,35 +212,11 @@ pub fn render_review(state: &Entity<PrThreadsState>, cx: &App) -> Option<AnyElem
                             .child(done.to_owned())
                     })),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(160.))
-                    .min_h(m.field_height)
-                    .px(px(8.))
-                    .py(px(2.))
-                    .rounded(m.radius_field)
-                    .border_1()
-                    .border_color(p.border.hsla())
-                    .bg(p.ground.hsla())
-                    .text_size(m.text_sm)
-                    .child(
-                        div()
-                            .id("pr-review-body")
-                            .test_support()
-                            .child(s.summary().clone()),
-                    ),
-            )
             .when(verdicts.len() > 1, |d| {
                 d.child(
-                    div()
+                    segmented(p.ground, cx)
                         .id("pr-verdict")
                         .test_support()
-                        .flex()
-                        .p(px(2.))
-                        .gap(px(2.))
-                        .rounded(px(9.))
-                        .bg(p.ground.hsla())
                         .children(verdicts.iter().map(|v| segment(*v))),
                 )
             })
@@ -273,7 +240,6 @@ pub fn render_review(state: &Entity<PrThreadsState>, cx: &App) -> Option<AnyElem
                     s.can_submit(cx),
                     cx,
                 )
-                .py(px(3.))
                 .px(px(14.))
                 .test_support()
                 .when(s.is_submitting(), |d| {

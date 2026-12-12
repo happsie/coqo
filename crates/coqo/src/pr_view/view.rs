@@ -26,7 +26,7 @@ use coqo_ui::{
     },
     serde_json::{self, Value, json},
     text::markdown,
-    widgets::{Icon, TestSupportExt as _, icon, raised, tooltip},
+    widgets::{Icon, TestSupportExt as _, chip, icon, status_dot, tab_frame, tooltip},
 };
 
 use super::{
@@ -615,16 +615,14 @@ impl<T> Load<T> {
 
 // ---- rendering ------------------------------------------------------------------
 
-/// A small mono chip: a branch name.
+/// A branch name: mono text, no box.
 fn branch(name: &str, cx: &App) -> Div {
     let t = cx.tokens();
     div()
-        .px(px(6.))
-        .py(px(1.))
-        .rounded(px(6.))
-        .bg(t.palette.surface.hsla())
+        .min_w_0()
+        .truncate()
         .font_family(t.metrics.font_mono.clone())
-        .text_size(px(11.5))
+        .text_size(t.metrics.text_label)
         .text_color(t.palette.text_muted.hsla())
         .child(name.to_owned())
 }
@@ -653,17 +651,10 @@ impl PrView {
                 _ => return None,
             };
             Some(
-                div()
+                chip(label, color, cx)
                     .id("pr-state")
                     .test_support()
-                    .px(px(6.))
-                    .py(px(1.))
-                    .rounded(px(6.))
-                    .bg(color.alpha(0.16))
-                    .text_color(color.hsla())
-                    .text_size(m.text_label)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(label),
+                    .font_weight(FontWeight::SEMIBOLD),
             )
         });
         let tabs = PrTab::ALL.map(|tab| self.render_tab(tab, cx));
@@ -691,8 +682,8 @@ impl PrView {
                 .min_h(m.header_height)
                 .px(px(12.))
                 .py(px(4.))
-                .rounded(px(12.))
-                .bg(p.panel_raised.hsla())
+                .border_b_1()
+                .border_color(p.border.hsla())
                 .child(
                     div()
                         .id("pr-title")
@@ -747,27 +738,15 @@ impl PrView {
                 .text_size(px(12.))
                 .text_color(p.text_muted.hsla())
                 .child(branch(&d.head_ref, cx))
-                .child(icon(Icon::ChevronRight, px(12.), p.text_subtle.hsla()))
+                .child(div().text_color(p.text_subtle.hsla()).child("→"))
                 .child(branch(&d.base_ref, cx))
                 .children(checks)
                 .tooltip(move |_, cx| tooltip(who.clone(), cx))
         });
         let status = |dot: Rgb, label: String| {
-            div()
+            chip(label, dot, cx)
                 .id("pr-local")
                 .test_support()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(6.))
-                .h(m.control_height_sm)
-                .px(px(8.))
-                .rounded(px(7.))
-                .bg(p.surface.hsla())
-                .text_size(m.text_xs)
-                .text_color(p.text_muted.hsla())
-                .child(div().size(px(7.)).rounded_full().bg(dot.hsla()))
-                .child(label)
                 .into_any_element()
         };
         // Quiet when fine: a worktree that is ready is a dot, the words are
@@ -780,11 +759,7 @@ impl PrView {
                 .flex()
                 .flex_none()
                 .items_center()
-                .h(m.control_height_sm)
-                .px(px(8.))
-                .rounded(px(7.))
-                .bg(p.surface.hsla())
-                .child(div().size(px(7.)).rounded_full().bg(p.sage.hsla()))
+                .child(status_dot(p.sage, false))
                 .tooltip(move |_, cx| tooltip(tip.clone(), cx))
                 .into_any_element()
         };
@@ -805,19 +780,9 @@ impl PrView {
         let chip = match (self.local_chip(cx), &self.checkout) {
             (LocalChip::Unknown, _) => None,
             (LocalChip::NotCloned, _) => Some(
-                div()
+                chip("Not cloned", p.text_subtle, cx)
                     .id("pr-local")
                     .test_support()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(m.control_height_sm)
-                    .px(px(8.))
-                    .rounded(px(7.))
-                    .bg(p.surface.hsla())
-                    .text_size(m.text_xs)
-                    .text_color(p.text_subtle.hsla())
-                    .child("Not cloned")
                     .into_any_element(),
             ),
             (_, Checkout::Running(message)) => Some(status(p.blue, message.clone())),
@@ -865,8 +830,8 @@ impl PrView {
             .min_h(m.header_height)
             .px(px(12.))
             .py(px(4.))
-            .rounded(px(12.))
-            .bg(p.panel_raised.hsla())
+            .border_b_1()
+            .border_color(p.border.hsla())
             .child(
                 div()
                     .id("pr-repo")
@@ -914,7 +879,7 @@ impl PrView {
     }
 
     fn render_tab(&self, tab: PrTab, cx: &mut Context<Self>) -> AnyElement {
-        let (p, m) = (cx.tokens().palette.clone(), cx.tokens().metrics.clone());
+        let p = cx.tokens().palette.clone();
         let count = match tab {
             PrTab::Conversation => self.conversation.ready().map(conversation_count),
             PrTab::Files => self.files.ready().map(|f| f.files.len()).or_else(|| {
@@ -930,26 +895,8 @@ impl PrView {
             PrTab::Walkthrough => "Walkthrough",
         };
         let selected = self.tab == tab;
-        let base = div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .h(px(24.))
-            .px(px(9.))
-            .rounded(px(7.))
-            .text_size(m.text_sm)
-            .cursor_pointer();
-        let base = if selected {
-            raised(base, cx)
-                .text_color(p.text.hsla())
-                .font_weight(FontWeight::SEMIBOLD)
-        } else {
-            base.border_1()
-                .border_color(coqo_ui::gpui::transparent_black())
-                .text_color(p.text_muted.hsla())
-        };
-        base.id(tab.element())
-            .test_support()
+        let base = tab_frame(tab.element(), selected, cx);
+        base.test_support()
             .child(label)
             .children(count.map(|n| {
                 div()
@@ -1369,9 +1316,7 @@ impl Render for PrView {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .p(px(8.))
-            .bg(p.ground.hsla())
+            .bg(p.panel.hsla())
             .child(header)
             .child(
                 div()
@@ -1379,8 +1324,6 @@ impl Render for PrView {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .rounded(px(14.))
-                    .bg(p.panel.hsla())
                     .overflow_hidden()
                     .child(body),
             )

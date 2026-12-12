@@ -1135,7 +1135,7 @@ fn hunk_tail(hunk: &str) -> String {
 /// the user's pending review.
 impl CardBackend for PrThreadsState {
     const LOOK: CardLook = CardLook {
-        radius: 14.,
+        radius: 12.,
         max_width: Some(760.),
         ui_font: true,
         gap: 8.,

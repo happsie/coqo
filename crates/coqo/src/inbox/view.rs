@@ -3,7 +3,7 @@
 //! The inbox tab: board 5's left column. See the module docs of
 //! [`crate::inbox`] and `docs/design/pr-inbox.md`.
 
-use coqo_ui::popup::popup;
+use coqo_ui::popup::{below, popup};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -12,15 +12,17 @@ use coqo_ui::{
     ActiveTokens as _, Rgb,
     dock::{AnyTab, TabItem},
     gpui::{
-        AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, ElementId, Entity,
-        FocusHandle, FontWeight, InteractiveElement as _, IntoElement, ListAlignment, ListOffset,
-        ListState, MouseButton, MouseDownEvent, ParentElement as _, PathPromptOptions, Render,
-        SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-        WeakEntity, Window, base::ObservedElement, deferred, div, list,
-        prelude::FluentBuilder as _, px,
+        AnyElement, AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, FocusHandle,
+        FontWeight, InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState,
+        MouseButton, MouseDownEvent, ParentElement as _, PathPromptOptions, Render, SharedString,
+        StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div,
+        list, prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
-    widgets::{Glyph, Icon, TestSupportExt as _, glyph, icon, popover, raised, tooltip},
+    widgets::{
+        ButtonSize, Glyph, Icon, TestSupportExt as _, field_frame, glyph, glyph_button_sized,
+        header_row, icon, list_row_lg, menu_item, pill, popover, status_dot, tooltip,
+    },
 };
 
 use coqo_protocol::methods::inbox::{
@@ -79,6 +81,8 @@ pub struct InboxTab {
     filter: Entity<PromptInput>,
     filters: Filters,
     repo_menu: bool,
+    /// The accounts dropdown is open.
+    account_menu: bool,
     /// The row whose context menu is open.
     row_menu: Option<ChangeRef>,
     selected: Option<ChangeRef>,
@@ -101,8 +105,9 @@ impl std::fmt::Debug for InboxTab {
 impl InboxTab {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         coqo_ui::dismiss::on_window_deactivated(cx, |this, cx| {
-            if this.repo_menu || this.row_menu.is_some() {
+            if this.repo_menu || this.account_menu || this.row_menu.is_some() {
                 this.repo_menu = false;
+                this.account_menu = false;
                 this.row_menu = None;
                 cx.notify();
             }
@@ -136,6 +141,7 @@ impl InboxTab {
             filter,
             filters: Filters::default(),
             repo_menu: false,
+            account_menu: false,
             row_menu: None,
             selected: None,
             items: Vec::new(),
@@ -195,6 +201,7 @@ impl InboxTab {
     fn update_filters(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Filters)) {
         f(&mut self.filters);
         self.repo_menu = false;
+        self.account_menu = false;
         self.rebuild(false, cx);
     }
 
@@ -447,41 +454,6 @@ fn teams(row: &InboxRow) -> Vec<String> {
         .collect()
 }
 
-/// A filter toggle: raised while on, a hairline while off.
-fn chip(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    on: bool,
-    cx: &App,
-) -> ObservedElement<Stateful<Div>> {
-    let t = cx.tokens();
-    let (p, m) = (&t.palette, &t.metrics);
-    let base = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(5.))
-        .h(m.control_height_sm)
-        .px(px(9.))
-        .rounded(px(7.))
-        .text_size(m.text_xs)
-        .cursor_pointer()
-        .child(label.into());
-    let base = if on {
-        raised(base, cx)
-            .text_color(p.text.hsla())
-            .font_weight(FontWeight::SEMIBOLD)
-    } else {
-        base.border_1()
-            .border_color(p.border.hsla())
-            .text_color(p.text_muted.hsla())
-    };
-    let hover = p.surface.hsla();
-    base.id(id.into())
-        .test_support()
-        .when(!on, |d| d.hover(move |s| s.bg(hover)))
-}
-
 impl InboxTab {
     fn render_item(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match self.items.get(ix).cloned() {
@@ -502,9 +474,10 @@ impl InboxTab {
         div()
             .id(("inbox-section", key as usize))
             .test_support()
-            .pt(px(8.))
-            .pb(px(2.))
-            .px(m.row_pad_x)
+            .flex_none()
+            .pt(px(12.))
+            .pb(px(4.))
+            .px(px(10.))
             .text_size(m.text_label)
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.text_subtle.hsla())
@@ -540,90 +513,101 @@ impl InboxTab {
         }
         tip.extend(review.as_ref().map(|(text, _)| (*text).to_owned()));
         let facts_tip: SharedString = tip.join(" · ").into();
+        // The checks, the counts, the review and the age sit in fixed slots,
+        // right-aligned, so they line up from row to row.
         let mut facts = div()
             .id(ElementId::Name(format!("inbox-facts-{}", row.id).into()))
             .test_support()
             .flex()
-            .min_w_0()
-            .overflow_hidden()
+            .flex_none()
             .items_center()
             .gap(px(10.))
             .text_size(m.text_xs)
-            .text_color(p.text_muted.hsla())
-            .children(who.map(|w| div().min_w_0().max_w(px(140.)).truncate().child(w)));
-        if let Some((kind, _, color)) = checks {
-            // Quiet when fine: passing and running checks are an icon;
-            // failing ones say how many.
-            let short = (row.checks.state == ChecksState::Failing
-                && row.checks.total > 0
-                && row.checks.failing > 0)
-                .then(|| format!("{}/{}", row.checks.failing, row.checks.total));
-            facts = facts.child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(3.))
-                    .text_color(color.hsla())
-                    .child(glyph("inbox-checks-spinner", kind, px(11.), color.hsla()))
-                    .children(short),
-            );
-        }
-        if row.additions > 0 || row.deletions > 0 {
-            facts = facts.child(
-                div()
-                    .flex_none()
-                    .child(format!("+{} −{}", row.additions, row.deletions)),
-            );
-        }
+            .text_color(p.text_muted.hsla());
         // "Waiting for review" is the quiet default: it is in the tooltip.
         if let Some((text, color)) = review
             && row.review_decision != Some(ReviewDecision::ReviewRequired)
         {
             facts = facts.child(div().flex_none().text_color(color.hsla()).child(text));
         }
-        let facts = facts.tooltip(move |_, cx| tooltip(facts_tip.clone(), cx));
+        // Quiet when fine: passing and running checks are an icon; failing
+        // ones say how many.
+        let short = (row.checks.state == ChecksState::Failing
+            && row.checks.total > 0
+            && row.checks.failing > 0)
+            .then(|| format!("{}/{}", row.checks.failing, row.checks.total));
+        let checks_slot = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_end()
+            .gap(px(3.))
+            .min_w(px(14.))
+            .children(checks.map(|(kind, _, color)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .text_color(color.hsla())
+                    .child(glyph("inbox-checks-spinner", kind, px(12.), color.hsla()))
+                    .children(short)
+            }));
+        let counts_slot = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_end()
+            .gap(px(5.))
+            .w(px(72.))
+            .font_family(m.font_mono.clone())
+            .text_size(m.text_label)
+            .when(row.additions > 0 || row.deletions > 0, |d| {
+                d.child(
+                    div()
+                        .text_color(p.green.hsla())
+                        .child(format!("+{}", row.additions)),
+                )
+                .child(
+                    div()
+                        .text_color(p.rose.hsla())
+                        .child(format!("−{}", row.deletions)),
+                )
+            });
+        let facts = facts
+            .child(checks_slot)
+            .child(counts_slot)
+            .tooltip(move |_, cx| tooltip(facts_tip.clone(), cx));
         let action = self.render_local(row, cx);
         let full_title: SharedString = row.title.clone().into();
-        let full_repo: SharedString = format!("{} #{}", row.repo, row.number).into();
+        let full_repo: SharedString = match &who {
+            Some(who) => format!("{} #{} · {who}", row.repo, row.number),
+            None => format!("{} #{}", row.repo, row.number),
+        }
+        .into();
         let open = row.clone();
         let menu_id = row.id.clone();
-        let ring = p.surface_selected.mix(p.sage, 0.35);
         let menu = (self.row_menu.as_ref() == Some(&row.id)).then(|| self.render_row_menu(row, cx));
         div()
             .id(row_id(&row.id))
             .test_support()
             .relative()
+            .flex_none()
             .children(menu)
             .child(
-                div()
-                    .id(("inbox-card", 0usize))
+                list_row_lg(("inbox-card", 0usize), cx)
                     .test_support()
-                    .flex()
-                    .items_center()
                     .gap(px(10.))
-                    .h(m.row_height)
-                    .px(m.row_pad_x)
-                    .rounded(px(7.))
-                    .overflow_hidden()
-                    .text_size(m.text_sm)
+                    .rounded(px(8.))
                     .cursor_pointer()
-                    .when(selected, |d| {
-                        d.bg(p.surface_selected.hsla())
-                            .border_1()
-                            .border_color(ring.hsla())
-                    })
-                    .when(!selected, |d| {
-                        d.border_1()
-                            .border_color(coqo_ui::gpui::transparent_black())
-                            .hover(|s| s.bg(p.surface.hsla()))
-                    })
+                    .when(selected, |d| d.bg(p.surface_selected.hsla()))
+                    .when(!selected, |d| d.hover(|s| s.bg(p.surface.hsla())))
                     .on_click(cx.listener(move |this, _, window, cx| this.open(&open, window, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                             this.row_menu = Some(menu_id.clone());
                             this.repo_menu = false;
+                            this.account_menu = false;
                             cx.notify();
                         }),
                     )
@@ -641,58 +625,42 @@ impl InboxTab {
                     })
                     .child(
                         div()
-                            .flex()
-                            .flex_1()
+                            .id(ElementId::Name(format!("inbox-title-{}", row.id).into()))
+                            .test_support()
                             .min_w(px(80.))
-                            .items_center()
-                            .gap(px(8.))
+                            .max_w(px(520.))
+                            .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text.hsla())
-                            .child(
-                                div()
-                                    .id(ElementId::Name(format!("inbox-title-{}", row.id).into()))
-                                    .test_support()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(row.title.clone())
-                                    .tooltip(move |_, cx| tooltip(full_title.clone(), cx)),
-                            )
-                            .when(row.draft, |d| {
-                                d.child(
-                                    div()
-                                        .flex_none()
-                                        .px(px(6.))
-                                        .py(px(1.))
-                                        .rounded(px(6.))
-                                        .bg(p.surface_strong.hsla())
-                                        .text_size(m.text_label)
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(p.text_muted.hsla())
-                                        .child("DRAFT"),
-                                )
-                            }),
+                            .child(row.title.clone())
+                            .tooltip(move |_, cx| tooltip(full_title.clone(), cx)),
                     )
+                    .when(row.draft, |d| {
+                        d.child(coqo_ui::widgets::chip("DRAFT", p.text_muted, cx))
+                    })
                     .child(
                         div()
                             .id(ElementId::Name(format!("inbox-repo-{}", row.id).into()))
                             .test_support()
-                            .min_w_0()
-                            .max_w(px(220.))
+                            .flex_1()
+                            .min_w(px(90.))
                             .truncate()
                             .text_size(m.text_xs)
-                            .text_color(p.text_muted.hsla())
+                            .text_color(p.text_subtle.hsla())
                             .child(full_repo.clone())
                             .tooltip(move |_, cx| tooltip(full_repo.clone(), cx)),
                     )
+                    .child(action)
                     .child(facts)
                     .child(
                         div()
                             .flex_none()
+                            .w(px(28.))
+                            .text_right()
                             .text_size(m.text_xs)
                             .text_color(p.text_muted.hsla())
                             .child(age(row.updated_at, now)),
-                    )
-                    .child(action),
+                    ),
             )
             .into_any_element()
     }
@@ -702,30 +670,21 @@ impl InboxTab {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let url = row.url.clone();
-        let item = div()
-            .id(ElementId::Name(
-                format!("inbox-open-on-host-{}", row.id).into(),
-            ))
-            .test_support()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .h(px(26.))
-            .mx(px(4.))
-            .px(px(8.))
-            .rounded(px(6.))
-            .cursor_pointer()
-            .text_color(p.text.hsla())
-            .hover(|s| s.bg(p.surface_selected.hsla()))
-            .child(icon(Icon::Globe, px(14.), p.text_muted.hsla()))
-            .child(open_on_label(&row.id.repo.provider))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.open_url(&url);
-                this.row_menu = None;
-                cx.notify();
-            }));
-        deferred(
-            div().absolute().top(px(30.)).right(px(14.)).child(
+        let item = menu_item(
+            ElementId::Name(format!("inbox-open-on-host-{}", row.id).into()),
+            cx,
+        )
+        .test_support()
+        .text_color(p.text.hsla())
+        .child(icon(Icon::Globe, px(14.), p.text_muted.hsla()))
+        .child(open_on_label(&row.id.repo.provider))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.open_url(&url);
+            this.row_menu = None;
+            cx.notify();
+        }));
+        below(
+            div().flex().justify_end().pr(px(14.)).child(
                 popover(cx)
                     .id("inbox-row-menu")
                     .occlude()
@@ -739,7 +698,6 @@ impl InboxTab {
                     .child(item),
             ),
         )
-        .with_priority(3)
         .into_any_element()
     }
 
@@ -812,7 +770,9 @@ impl InboxTab {
         }
     }
 
-    /// The header's right side: the account, or a switcher between several.
+    /// The header's account: its name when there is one, or a dropdown
+    /// ("All accounts") between several. The dropdown carries a dot when an
+    /// account isn't polled normally.
     fn render_accounts(
         &self,
         accounts: &[InboxAccount],
@@ -824,42 +784,98 @@ impl InboxTab {
             Some(user) => format!("@{user} · {}", a.host),
             None => a.host.clone(),
         };
+        let problem = |a: &InboxAccount| match a.state {
+            AccountState::Ok => None,
+            AccountState::RateLimited { .. } => Some(p.sand),
+            AccountState::SignedOut | AccountState::Error { .. } => Some(p.rose),
+        };
         match accounts {
             [] => None,
             [one] => Some(
                 div()
                     .id("inbox-account")
                     .test_support()
+                    .flex_none()
                     .text_size(m.text_xs)
                     .text_color(p.text_subtle.hsla())
                     .child(name(one))
                     .into_any_element(),
             ),
             several => {
-                let all = self.filters.account.is_none();
-                let mut row = div().flex().flex_wrap().gap(px(6.)).child(
-                    chip("inbox-account-all", "All accounts", all, cx).on_click(
-                        cx.listener(|this, _, _, cx| this.update_filters(cx, |f| f.account = None)),
-                    ),
-                );
-                for (ix, account) in several.iter().enumerate() {
-                    let key = AccountKey::of(account);
-                    let on = self.filters.account.as_ref() == Some(&key);
-                    let dot = match account.state {
-                        AccountState::Ok => None,
-                        AccountState::RateLimited { .. } => Some(p.sand),
-                        AccountState::SignedOut | AccountState::Error { .. } => Some(p.rose),
+                let chosen = self
+                    .filters
+                    .account
+                    .as_ref()
+                    .and_then(|k| several.iter().find(|a| &AccountKey::of(a) == k));
+                let label = chosen.map_or_else(|| "All accounts".to_owned(), name);
+                // The button wears the dot of the chosen account, or of the
+                // worst one while all are shown.
+                let dot = match chosen {
+                    Some(a) => problem(a),
+                    None => several
+                        .iter()
+                        .filter_map(problem)
+                        .find(|c| *c == p.rose)
+                        .or_else(|| several.iter().find_map(problem)),
+                };
+                let button = pill("inbox-account-menu", label, chosen.is_some(), cx)
+                    .test_support()
+                    .children(dot.map(|c| status_dot(c, false)))
+                    .child(icon(Icon::ChevronDown, px(11.), p.text_muted.hsla()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.account_menu = !this.account_menu;
+                        this.repo_menu = false;
+                        cx.notify();
+                    }));
+                let mut slot = div().relative().flex().flex_none().child(button);
+                if self.account_menu {
+                    let item = |id: ElementId, label: String, dot: Option<Rgb>, on: bool| {
+                        menu_item(id, cx)
+                            .test_support()
+                            .text_color(if on { p.text } else { p.text_muted }.hsla())
+                            .child(div().flex_1().min_w_0().truncate().child(label))
+                            .children(dot.map(|c| status_dot(c, false)))
                     };
-                    row = row.child(
-                        chip(("inbox-account", ix), name(account), on, cx)
-                            .children(dot.map(|c| div().size(px(6.)).rounded_full().bg(c.hsla())))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let key = key.clone();
-                                this.update_filters(cx, |f| f.account = Some(key));
+                    let mut menu = popup("inbox-account-options", cx)
+                        .test_support()
+                        .w(px(320.))
+                        .py(px(4.))
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            this.account_menu = false;
+                            cx.notify();
+                        }))
+                        .child(
+                            item(
+                                "inbox-account-all".into(),
+                                "All accounts".into(),
+                                None,
+                                self.filters.account.is_none(),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.update_filters(cx, |f| f.account = None)
                             })),
-                    );
+                        );
+                    for (ix, account) in several.iter().enumerate() {
+                        let key = AccountKey::of(account);
+                        let on = self.filters.account.as_ref() == Some(&key);
+                        menu = menu.child(
+                            item(
+                                ("inbox-account", ix).into(),
+                                name(account),
+                                problem(account),
+                                on,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    let key = key.clone();
+                                    this.update_filters(cx, |f| f.account = Some(key));
+                                },
+                            )),
+                        );
+                    }
+                    slot = slot.child(below(menu));
                 }
-                Some(row.into_any_element())
+                Some(slot.into_any_element())
             }
         }
     }
@@ -876,11 +892,10 @@ impl InboxTab {
                 .test_support()
                 .flex()
                 .items_center()
+                .flex_none()
                 .gap(px(8.))
-                .px(px(10.))
-                .py(px(4.))
-                .rounded(px(8.))
-                .bg(p.surface.hsla())
+                .px(px(14.))
+                .min_h(px(24.))
                 .text_size(m.text_xs)
                 .text_color(p.text_muted.hsla())
                 .child(icon(glyph, px(13.), color.hsla()))
@@ -978,31 +993,24 @@ impl InboxTab {
             Some(repo) => repo.to_string(),
             None => "All repositories".into(),
         };
-        let mut repo_slot = div().relative().flex_none().child(
-            chip("inbox-filter-repo", repo_label, f.repo.is_some(), cx)
+        let mut repo_slot = div().relative().flex().flex_none().min_w_0().child(
+            pill("inbox-filter-repo", repo_label, f.repo.is_some(), cx)
+                .test_support()
+                .max_w(px(220.))
                 .child(icon(Icon::ChevronDown, px(11.), p.text_muted.hsla()))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.repo_menu = !this.repo_menu;
+                    this.account_menu = false;
                     cx.notify();
                 })),
         );
         if self.repo_menu {
             let choices = snapshot.as_ref().map(repos).unwrap_or_default();
             let item = |id: ElementId, label: String, count: Option<usize>, on: bool| {
-                div()
-                    .id(id)
+                menu_item(id, cx)
                     .test_support()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(26.))
-                    .mx(px(4.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
                     .text_color(if on { p.text } else { p.text_muted }.hsla())
-                    .hover(|s| s.bg(p.surface_selected.hsla()))
-                    .child(div().flex_1().truncate().child(label))
+                    .child(div().flex_1().min_w_0().truncate().child(label))
                     .children(count.map(|n| {
                         div()
                             .flex_none()
@@ -1053,25 +1061,24 @@ impl InboxTab {
                 );
             }
             menu = menu.child(options);
-            repo_slot = repo_slot.child(
-                deferred(div().absolute().top(px(30.)).left_0().child(menu)).with_priority(3),
-            );
+            repo_slot = repo_slot.child(below(menu));
         }
         let readiness = f.readiness;
         div()
             .flex()
-            .flex_none()
+            .min_w_0()
             .items_center()
             .gap(px(6.))
             .child(repo_slot)
             .when(drafts, |d| {
                 d.child(
-                    chip(
+                    pill(
                         "inbox-filter-ready",
                         "Ready",
                         readiness == Readiness::Ready,
                         cx,
                     )
+                    .test_support()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.update_filters(cx, |f| {
                             f.readiness = if f.readiness == Readiness::Ready {
@@ -1083,12 +1090,13 @@ impl InboxTab {
                     })),
                 )
                 .child(
-                    chip(
+                    pill(
                         "inbox-filter-drafts",
                         "Drafts",
                         readiness == Readiness::Drafts,
                         cx,
                     )
+                    .test_support()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.update_filters(cx, |f| {
                             f.readiness = if f.readiness == Readiness::Drafts {
@@ -1102,17 +1110,19 @@ impl InboxTab {
             })
             .when(checks, |d| {
                 d.child(
-                    chip("inbox-filter-ci", "CI failing", f.ci_failing, cx).on_click(cx.listener(
-                        |this, _, _, cx| this.update_filters(cx, |f| f.ci_failing = !f.ci_failing),
-                    )),
+                    pill("inbox-filter-ci", "CI failing", f.ci_failing, cx)
+                        .test_support()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.update_filters(cx, |f| f.ci_failing = !f.ci_failing)
+                        })),
                 )
             })
             .child(
-                chip("inbox-filter-waiting", "Waiting on me", f.waiting_on_me, cx).on_click(
-                    cx.listener(|this, _, _, cx| {
+                pill("inbox-filter-waiting", "Waiting on me", f.waiting_on_me, cx)
+                    .test_support()
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.update_filters(cx, |f| f.waiting_on_me = !f.waiting_on_me)
-                    }),
-                ),
+                    })),
             )
             .into_any_element()
     }
@@ -1211,44 +1221,26 @@ impl Render for InboxTab {
         let notices = self.render_notices(&accounts, cx);
         let filters = self.render_filters(cx);
         let empty = self.render_empty(cx);
-        let field = div()
+        let field = field_frame(cx)
             .id("inbox-filter")
             .test_support()
             .flex_1()
             .min_w(px(160.))
-            .flex()
-            .items_center()
-            .h(m.field_height)
-            .px(px(8.))
-            .rounded(m.radius_field)
-            .bg(p.ground.hsla())
-            .border_1()
-            .border_color(p.border.hsla())
-            .text_size(m.text_sm)
+            .max_w(px(320.))
             .child(self.filter.clone());
-        let refresh = div()
-            .id("inbox-refresh")
-            .test_support()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(m.icon_button)
-            .rounded(px(7.))
-            .cursor_pointer()
-            .hover(|s| s.bg(p.surface.hsla()))
-            .child(glyph(
-                "inbox-refresh-spinner",
-                if refreshing {
-                    Glyph::Spinner
-                } else {
-                    Icon::RefreshCw.into()
-                },
-                px(14.),
-                p.text_muted.hsla(),
-            ))
-            .tooltip(|_, cx| tooltip("Refresh", cx))
-            .on_click(cx.listener(|this, _, _, cx| this.refresh(None, cx)));
+        let refresh = glyph_button_sized(
+            "inbox-refresh",
+            if refreshing {
+                Glyph::Spinner
+            } else {
+                Icon::RefreshCw.into()
+            },
+            ButtonSize::Normal,
+            cx,
+        )
+        .test_support()
+        .tooltip(|_, cx| tooltip("Refresh", cx))
+        .on_click(cx.listener(|this, _, _, cx| this.refresh(None, cx)));
         let rows = list(
             self.list.clone(),
             cx.processor(|this, ix: usize, window, cx| this.render_item(ix, window, cx)),
@@ -1257,15 +1249,14 @@ impl Render for InboxTab {
         .min_h_0();
         // The one header row: the filter, the scopes, the account, refresh.
         // It wraps only when the tab is too narrow for it.
-        let header = div()
+        let header = header_row(cx)
             .id("inbox-header")
             .test_support()
-            .flex()
-            .flex_none()
+            .h_auto()
+            .min_h(m.header_height)
             .flex_wrap()
-            .items_center()
-            .gap_x(px(8.))
-            .gap_y(px(6.))
+            .py(px(4.))
+            .gap_y(px(4.))
             .child(
                 div()
                     .id("inbox-title")
@@ -1276,6 +1267,7 @@ impl Render for InboxTab {
             )
             .child(field)
             .child(filters)
+            .child(div().flex_1())
             .children(switcher)
             .child(refresh);
         div()
@@ -1284,20 +1276,20 @@ impl Render for InboxTab {
             .track_focus(&self.focus)
             .size_full()
             .flex()
-            .p(px(8.))
+            .flex_col()
             .text_size(m.text_md)
             .text_color(p.text.hsla())
+            .child(header)
+            .children(notices)
+            .children(empty)
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
+                    .min_h_0()
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
-                    .child(header)
-                    .children(notices)
-                    .children(empty)
+                    .px(px(8.))
+                    .pb(px(8.))
                     .child(rows),
             )
     }

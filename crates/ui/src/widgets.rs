@@ -882,6 +882,18 @@ pub fn icon_button_sized(
     size: ButtonSize,
     cx: &App,
 ) -> Stateful<Div> {
+    glyph_button_sized(id, glyph.into(), size, cx)
+}
+
+/// An icon button whose glyph can be a [`spinner`] while something runs
+/// (refresh): see [`icon_button_sized`]. The spinner animates under
+/// `"{id}-spinner"`.
+pub fn glyph_button_sized(
+    id: impl Into<ElementId>,
+    which: Glyph,
+    size: ButtonSize,
+    cx: &App,
+) -> Stateful<Div> {
     let t = cx.tokens();
     let (m, p) = (&t.metrics, &t.palette);
     let hover = p.surface_strong.hsla();
@@ -890,6 +902,8 @@ pub fn icon_button_sized(
         ButtonSize::Compact => (m.control_height_compact, px(7.), px(13.)),
         ButtonSize::Small => (m.icon_button_sm, px(6.), px(13.)),
     };
+    let id: ElementId = id.into();
+    let spinner_id = ElementId::Name(format!("{id}-spinner").into());
     div()
         .id(id)
         .flex()
@@ -900,7 +914,7 @@ pub fn icon_button_sized(
         .rounded(radius)
         .cursor_pointer()
         .hover(move |d| d.bg(hover))
-        .child(icon(glyph, glyph_size, p.text_muted.hsla()))
+        .child(glyph(spinner_id, which, glyph_size, p.text_muted.hsla()))
 }
 
 /// A switch: a 30 × 18 track, the knob right and sage when on. The clickable
