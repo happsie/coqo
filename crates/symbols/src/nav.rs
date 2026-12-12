@@ -773,6 +773,15 @@ fn definition_with(
     for i in imported_file {
         candidates[i].0 += 15;
     }
+    // A call with no receiver is only ever a function where the language
+    // says so (PHP): never a method of the same name.
+    if ident.qualifier.is_none()
+        && ident.call
+        && !ident.type_position
+        && crate::lang::adapter(language).is_some_and(|a| !a.calls_see_members())
+    {
+        candidates.retain(|(_, d)| d.kind == Some(SymbolKind::Function));
+    }
     // A class and its constructors share a name: the class stands for them.
     let types: Vec<(FileKey, String)> = candidates
         .iter()

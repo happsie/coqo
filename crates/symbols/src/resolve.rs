@@ -436,6 +436,18 @@ impl<'r, 'w, 'a> Resolver<'r, 'w, 'a> {
         if parts.is_empty() {
             return Found::Unknown;
         }
+        // A name in no package (PHP's `use Foo;`, `\Foo`): the global scope.
+        if parts.len() == 1 && self.adapter.global_package_spans_folders() {
+            let mut level: Vec<Sym> = Vec::new();
+            for f in self.view.in_package("") {
+                level.extend(self.view.in_container(f, &[], parts[0]));
+            }
+            level.retain(|s| last(self.view.sym(*s)));
+            return match level.is_empty() {
+                true => Found::External,
+                false => Found::some(level, Confidence::Imported),
+            };
+        }
         for k in (1..parts.len()).rev() {
             let pkg = parts[..k].join(".");
             if !self.view.package_exists(&pkg) {
@@ -533,7 +545,11 @@ impl<'r, 'w, 'a> Resolver<'r, 'w, 'a> {
         let pkg = file.package();
         let mut level = Vec::new();
         for g in self.view.in_package(pkg) {
-            if g == f || (pkg.is_empty() && !self.same_folder(f, g)) {
+            if g == f
+                || (pkg.is_empty()
+                    && !self.adapter.global_package_spans_folders()
+                    && !self.same_folder(f, g))
+            {
                 continue;
             }
             level.extend(
@@ -595,7 +611,7 @@ impl<'r, 'w, 'a> Resolver<'r, 'w, 'a> {
         let types = |s: SymbolRef<'_>| is_type_kind(s.kind());
         if let Some((first, rest)) = name.split_once('.') {
             // A package-qualified name, or `Outer.Inner`.
-            if first.starts_with(|c: char| c.is_lowercase()) {
+            if first.starts_with(|c: char| c.is_lowercase()) || !self.adapter.nested_types() {
                 return self.qualified(name, &types);
             }
             return match self.resolve_type(f, scope, first) {
@@ -636,7 +652,11 @@ impl<'r, 'w, 'a> Resolver<'r, 'w, 'a> {
         let mut seen = HashSet::new();
         let mut queue = VecDeque::from([(ty, true)]);
         let mut incomplete = false;
-        let names = jvm_names(name, want);
+        let names = if family(self.doc.language().id()) == "jvm" {
+            jvm_names(name, want)
+        } else {
+            vec![(name.to_owned(), want, false)]
+        };
         // Kotlin reads a Java property through its getter: `order.status`
         // is `getStatus()` (the field behind it is private, as a rule).
         let getters_first: Vec<(String, Want, bool)> = names[1..]
@@ -865,6 +885,11 @@ impl<'r, 'w, 'a> Resolver<'r, 'w, 'a> {
         let text = self.text();
         let name = text_of(n, text);
         let at = n.start_byte();
+        if let Want::Call(_) = want
+            && !self.adapter.calls_see_members()
+        {
+            return self.free_function(name, at);
+        }
         let mut external = false;
         for t in self.enclosing_types(at) {
             match self.members(t, name, want) {
@@ -889,6 +914,38 @@ impl<'r, 'w, 'a> Resolver<'r, 'w, 'a> {
             Found::External => Found::External,
             Found::Unknown if external => Found::External,
             Found::Unknown => Found::Unknown,
+        }
+    }
+
+    /// A call with no receiver in a language where it is only ever a
+    /// function (PHP): a function of the file, an imported one, one of the
+    /// file's namespace, then one of the global namespace. A name the
+    /// workspace defines no function for is the language's or a library's.
+    /// Several definitions of one name (declared conditionally) are not
+    /// certain.
+    fn free_function(&self, name: &str, at: usize) -> Found {
+        let keep = |s: SymbolRef<'_>| s.kind() == SymbolKind::Function;
+        let found = match self.top(CUR, &self.scope_at(at), name, &keep) {
+            Found::Unknown if !self.view.cur.package().is_empty() => {
+                let mut global = Vec::new();
+                for f in self.view.in_package("") {
+                    global.extend(
+                        self.view
+                            .in_container(f, &[], name)
+                            .into_iter()
+                            .filter(|s| keep(self.view.sym(*s))),
+                    );
+                }
+                Found::some(global, Confidence::SamePackage)
+            }
+            other => other,
+        };
+        match found {
+            Found::Some(v, how, c) => {
+                let certain = c && v.len() == 1;
+                Found::Some(v, how, certain)
+            }
+            Found::External | Found::Unknown => Found::External,
         }
     }
 
@@ -952,6 +1009,9 @@ impl<'r, 'w, 'a> Resolver<'r, 'w, 'a> {
                     }
                     found => found,
                 },
+                // A member a workspace class may get by magic (PHP's
+                // facades and `__callStatic`) is not known, not external.
+                Found::External if self.adapter.magic_members(receiver) => Found::Unknown,
                 Found::External => match self.extension(at, name) {
                     Found::Unknown => Found::External,
                     found => found,
@@ -1011,6 +1071,7 @@ impl<'r, 'w, 'a> Resolver<'r, 'w, 'a> {
                 };
                 self.member_of(receiver, name, want, node.start_byte())
             }
+            Site::Variable => Found::External,
             Site::Bare { args } => {
                 let want = match args {
                     Some(n) => Want::Call(Some(n)),

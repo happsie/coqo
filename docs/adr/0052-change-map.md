@@ -96,3 +96,33 @@ The engine runs in a release build (`cargo test --release -p coqo-symbols --test
   - **An external code-graph MCP server as a sidecar.** It would parse the repository a second time, keep a second index fresh, and push UI data through an agent-tool shape. The index already has the definitions, the ranking and the watcher.
   - **stack-graphs.** It's more precise by design, but archived. Read it as a design, not a dependency.
   - **A force-directed layout.** It moves on every refresh and turns into a hairball. The map is one hop around a known centre, which a layered layout shows directly.
+
+## Amendment 2026-12-12: PHP links (#1261)
+
+A hand-judged measurement (BookStack, YOURLS, kanboard) found that every wrong **certain** PHP link had one cause: a bare builtin or framework helper (`time()`, `date()`, `redirect()`, `trans()`) bound to a method of the same name in the same file. It also found that calls through inherited methods and top-level code were missed. PHP now has a resolver adapter (`lang/php.rs`), like Java and Kotlin:
+
+- **A call with no receiver is a function.** It never matches a method, not even one in the same class. Lookup order: the file, a `use function` import, the file's namespace, then the global namespace. A name the workspace defines no function for is PHP's or a library's (external). There is no list of builtins. Several definitions of one function (declared conditionally) are not certain.
+- **`use` imports resolve by namespace.** The namespace is the file's package and imports are full paths (`\` written as `.`). `use Illuminate\Http\Request` is not `BookStack\Http\Request`. A qualified name (`\A\B`, `A\B`, `namespace\B`) resolves to its full path.
+- **Inheritance.** A class's supertypes are its traits (`use LogsActivity;`), then what it `extends`, then what it `implements`: the order PHP looks a method up in. `$this->m()`, `self::m()` and `static::m()` walk them. `parent::m()` starts at the class it extends. When the chain reaches a class outside the workspace (a framework base class) and the method isn't found, the call is external.
+- **A variable is never a caller.** `$update` holds a value, not the method `update`. Only a static property (`self::$count`) is a member.
+- **The file is the caller of top-level code.** A call outside every definition (a script's or a template's top level) gets the file as its caller: a `Module` node named after the file. This rule is not PHP-specific, and other languages (#1262, JS/TS) reuse it.
+- **Vendored code** (any `vendor/` folder) is never a callee, in any language.
+
+**What PHP's graph can't see** (not knowable without running code):
+- **facades** (`Theme::dispatch()` reaches `ThemeService::dispatch` through `__callStatic`). A static call on a workspace class that doesn't declare the member is *unknown*, not external, so the name ranking can still link it as **likely** when the name is unique;
+- **container lookups by string** (`app('x')`, `$container['x']`);
+- **`__get` and `__call` magic** (kanboard's `$this->taskFinderModel`);
+- **hooks and other string callables** (`yourls_add_filter('x', 'fn')`, `call_user_func`, route tables).
+
+**Typed receivers are left to the language server.** The adapter reads no declared property, parameter or return types: `$this->pageQueries->findVisibleByIdOrFail()` (constructor-promoted property) and `$x->m()` stay with the name ranking, as **likely** at best. #1264 asks a ready language server for incoming and outgoing calls, with the index as the base.
+
+**Measured again** with the same symbols (neighbours of 39 symbols across the three repos, every caller counted including those past the 8-caller limit). The commit maps were not re-run.
+
+| | before: certain / likely | after: certain / likely |
+|---|---|---|
+| Callees | 20 / 39 | 54 / 0 |
+| Callers | 29 / 1111 | 992 / 33 |
+
+- The links that went away were read at their sites (every distinct case; a sample of the 129 `time()` sites): bare builtins or Laravel helpers (`time()` ×129 sites in kanboard, `trans()`, `redirect()`, `config()`, `dispatch()`, `empty()`, `reset()` into `vendor/`), `$update` variables, and `Illuminate\Http\Request` matched to `BookStack\Http\Request`.
+- New certain links: inherited `$this->checkOwnablePermission()` (BookStack, 88 callers, likely before) and `$this->getProject()` (kanboard, 0 → 134 callers), plus `parent::getProject()`. Unique global functions (`yourls_*`, BookStack's `user()`) are now certain. Five top-level `yourls_redirect(…)` call sites now have their files as callers.
+- Still missing: `findVisibleByIdOrFail` (0 of 14 callers) and `getUrl`, both called through injected properties (#1264), and kanboard's calls through `__get`.

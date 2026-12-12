@@ -14,11 +14,12 @@
 //!   (a bare name, `receiver.name`, a type, an import path), the shape of a
 //!   receiver expression, and the declared type of a local.
 //!
-//! Java and Kotlin have adapters; the other languages keep the name-based
+//! Java, Kotlin and PHP have adapters; the other languages keep the name-based
 //! heuristics of [`crate::nav`] until theirs land.
 
 mod java;
 mod kotlin;
+mod php;
 
 use coqo_syntax::SymbolKind;
 use coqo_syntax::tree_sitter::Node;
@@ -27,7 +28,7 @@ use crate::file::Arity;
 
 /// Bumped whenever what an adapter stores changes, so saved indexes are
 /// rebuilt ([`crate::persist::queries_hash`]).
-pub(crate) const ADAPTERS_VERSION: u32 = 1;
+pub(crate) const ADAPTERS_VERSION: u32 = 2;
 
 /// A file's package and imports.
 #[derive(Debug, Default)]
@@ -71,6 +72,8 @@ pub(crate) enum Site<'t> {
     /// A name on its own: a local, a member of an enclosing type, an
     /// imported or package-level name, a type. `args` when it is called.
     Bare { args: Option<usize> },
+    /// A variable (PHP's `$name`): never the name of a definition.
+    Variable,
 }
 
 /// The shape of an expression, as far as its type goes.
@@ -128,6 +131,31 @@ pub(crate) trait Adapter: Sync {
     /// (`String`, `List`, `println`): never the workspace's, unless the
     /// file's scope says so first.
     fn implicit(&self, name: &str) -> bool;
+    /// Whether a call with no receiver may be a member of the enclosing
+    /// types (Java, Kotlin). In PHP it never is: `time()` inside a class
+    /// with a method `time` calls the function, and a function the
+    /// workspace doesn't define is the language's or a library's.
+    fn calls_see_members(&self) -> bool {
+        true
+    }
+    /// Whether the package-less (global) scope is one across every folder
+    /// (PHP's global namespace), not one per folder (Java's default
+    /// package).
+    fn global_package_spans_folders(&self) -> bool {
+        false
+    }
+    /// Whether a dotted type name may be `Outer.Inner` (Java, Kotlin). In
+    /// PHP it is always a namespace path.
+    fn nested_types(&self) -> bool {
+        true
+    }
+    /// Whether a member that `receiver`'s workspace type and its known
+    /// supertypes don't declare may still be there by magic, so it is
+    /// unknown rather than a library's: PHP's `Foo::m()` (a facade,
+    /// `__callStatic`).
+    fn magic_members(&self, _receiver: Node<'_>) -> bool {
+        false
+    }
 }
 
 /// The adapter of language `id`, if it has one.
@@ -135,6 +163,7 @@ pub(crate) fn adapter(id: &str) -> Option<&'static dyn Adapter> {
     match id {
         "java" => Some(&java::Java),
         "kotlin" => Some(&kotlin::Kotlin),
+        "php" => Some(&php::Php),
         _ => None,
     }
 }
