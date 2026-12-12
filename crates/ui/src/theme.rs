@@ -563,6 +563,9 @@ pub struct Metrics {
     pub strip_item: Pixels,
     /// The room between the worktree strip and the panels under it.
     pub strip_gap: Pixels,
+    /// The widest a worktree strip's pill gets; a longer branch ends in an
+    /// ellipsis.
+    pub strip_pill_max: Pixels,
 }
 
 impl Metrics {
@@ -622,6 +625,7 @@ impl Default for Metrics {
             strip_height: px(34.),
             strip_item: px(28.),
             strip_gap: px(6.),
+            strip_pill_max: px(220.),
         }
     }
 }

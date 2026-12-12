@@ -60,9 +60,9 @@ use coqo_ui::{
     ActiveTokens as _,
     gpui::{
         AnyElement, App, AppContext as _, Context, ElementId, Entity, FontWeight, Global,
-        InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
-        StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, deferred, div,
-        prelude::FluentBuilder as _, px,
+        InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollHandle,
+        SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+        anchored, div, prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
     widgets::{
@@ -227,6 +227,10 @@ pub struct WorktreeSwitcher {
     _subscriptions: Vec<Subscription>,
     /// A fetch of the list alone, for the strip while the list is closed.
     _strip_request: Option<Task<()>>,
+    /// The strip's pills, which scroll when they don't fit.
+    pills: ScrollHandle,
+    /// The worktree the pills were last scrolled to (the lit one).
+    scrolled_to: Option<String>,
     /// The list was set by [`Self::set_for_tests`]: the daemon's doesn't
     /// replace it.
     #[cfg(test)]
@@ -388,6 +392,8 @@ impl WorktreeSwitcher {
             _mutation: None,
             _subscriptions: subscriptions,
             _strip_request: None,
+            pills: ScrollHandle::new(),
+            scrolled_to: None,
             #[cfg(test)]
             fixed_for_tests: false,
         };
@@ -1014,9 +1020,84 @@ impl Render for WorktreeSwitcher {
 /// ellipsis, whole in its tooltip.
 const NAME_MAX: Pixels = px(200.);
 
-/// The least a strip item shrinks to (its branch cut) before the items
-/// scroll.
-pub const ITEM_MIN: Pixels = px(96.);
+/// The soft fade at a cut edge of the strip's scrolled items, as the
+/// rail's project list has.
+const FADE: Pixels = px(18.);
+
+/// The text "main worktree" says on the main worktree's pill.
+const MAIN_LABEL: &str = "main worktree";
+
+/// The room the strip has for its pills, with `name` the project's name:
+/// the window less its padding, the rail, the strip's padding, the name and
+/// its chevron, and the all-worktrees chevron, the plus and the divider.
+fn pill_room(name: &str, window: &Window, cx: &App) -> Pixels {
+    let m = &cx.tokens().metrics;
+    let name = text_width(name, true, m.text_md, window).min(NAME_MAX) + px(4.);
+    let gaps = px(2.) * 5.;
+    window.viewport_size().width
+        - m.gap * 3.
+        - m.rail_width
+        - px(12.)
+        - name
+        - px(13.)
+        - px(4.)
+        - m.strip_item * 2.
+        - px(9.)
+        - gaps
+}
+
+/// The width of `text` at `size`, semibold when `bold`.
+fn text_width(text: &str, bold: bool, size: Pixels, window: &Window) -> Pixels {
+    let mut run = window.text_style().to_run(text.len());
+    if bold {
+        run.font.weight = FontWeight::SEMIBOLD;
+    }
+    window
+        .text_system()
+        .shape_line(text.to_owned().into(), size, &[run], None)
+        .width
+}
+
+/// A strip pill's natural width, at most `strip_pill_max`: its padding,
+/// branch icon, branch, "main worktree" when `label`, and its state.
+pub fn pill_width(item: &StripItem, label: bool, window: &Window, cx: &App) -> Pixels {
+    use coqo_ui::widgets::{STRIP_PILL_GAP, STRIP_PILL_PAD};
+    let m = &cx.tokens().metrics;
+    let gap = px(STRIP_PILL_GAP);
+    let mut width = px(STRIP_PILL_PAD * 2.)
+        + px(14.)
+        + gap
+        + text_width(&item.branch, item.shown, m.text_md, window);
+    if item.main && label {
+        width += gap + text_width(MAIN_LABEL, false, m.text_md, window);
+    }
+    let (badge, dot) = state_of(&item.path, cx);
+    match (badge, dot) {
+        (Some(Badge::Waiting(n)), _) => {
+            let count = if n > 9 {
+                "9+".to_owned()
+            } else {
+                n.to_string()
+            };
+            let text = text_width(&count, true, m.text_badge, window) + px(8.);
+            width += gap + text.max(m.badge_height);
+        }
+        (Some(Badge::Error), _) | (None, Some(_)) => width += gap + px(7.),
+        (None, None) => {}
+    }
+    width.min(m.strip_pill_max)
+}
+
+/// Whether the pills show "main worktree": while they all fit in `room`
+/// with it. It is the first thing to go; then the pills scroll.
+pub fn main_label_fits(items: &[StripItem], room: Pixels, window: &Window, cx: &App) -> bool {
+    let need: Pixels = items
+        .iter()
+        .map(|i| pill_width(i, true, window, cx))
+        .fold(px(0.), |a, b| a + b)
+        + px(2.) * items.len().saturating_sub(1) as f32;
+    need <= room
+}
 
 /// The project's (or a folder's) name at the strip's start: semibold
 /// `text`, whole in its tooltip.
@@ -1181,9 +1262,11 @@ impl WorktreeSwitcher {
     }
 
     /// The strip of a window on a worktree: the project's name, a chevron,
-    /// one item per worktree with a workspace, the button that opens the
+    /// one pill per worktree with a workspace, the button that opens the
     /// whole list, the plus for a new worktree, then a divider and the room
-    /// after it.
+    /// after it. The pills keep their width; when they don't fit, "main
+    /// worktree" goes first, then they scroll between the name and the
+    /// chevron, which stay.
     fn render_strip(
         &mut self,
         row: coqo_ui::gpui::Stateful<coqo_ui::gpui::Div>,
@@ -1193,12 +1276,22 @@ impl WorktreeSwitcher {
     ) -> coqo_ui::gpui::Stateful<coqo_ui::gpui::Div> {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let name: SharedString = self.project_name(current, cx).into();
-        let items: Vec<AnyElement> = self
-            .strip_items(cx)
+        let name = self.project_name(current, cx);
+        let items = self.strip_items(cx);
+        let label = main_label_fits(&items, pill_room(&name, window, cx), window, cx);
+        // The lit pill comes into view when the window switches.
+        let shown = items.iter().position(|i| i.shown);
+        let shown_path = shown.map(|ix| items[ix].path.clone());
+        if shown_path != self.scrolled_to {
+            if let Some(ix) = shown {
+                self.pills.scroll_to_item(ix);
+            }
+            self.scrolled_to = shown_path;
+        }
+        let pills: Vec<AnyElement> = items
             .into_iter()
             .enumerate()
-            .map(|(ix, item)| self.render_item(ix, item, cx))
+            .map(|(ix, item)| self.render_item(ix, item, label, cx))
             .collect();
         let root = root_of(current);
         let list = self.open.then(|| {
@@ -1207,28 +1300,74 @@ impl WorktreeSwitcher {
             let rows = (window.viewport_size().height - px(260.)).clamp(px(96.), px(360.));
             self.render_list(&root, rows, cx)
         });
-        row.child(render_name(name, cx))
-            .child(icon(Icon::ChevronRight, px(13.), p.text_subtle.hsla()))
+        // A soft fade over each edge the pills are cut at.
+        let view = self.pills.bounds().size.width;
+        let at = self.pills.offset().x;
+        let max = self.pills.max_offset().x;
+        let cut_left = view > px(0.) && at < px(-0.5);
+        let cut_right = view > px(0.) && max > px(0.5) && at > -max + px(0.5);
+        let fade = |id: &'static str, left: bool| {
+            let mut clear = p.ground.hsla();
+            clear.a = 0.;
+            let (from, to) = if left {
+                (p.ground.hsla(), clear)
+            } else {
+                (clear, p.ground.hsla())
+            };
+            div()
+                .id(id)
+                .test_support()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(FADE)
+                .when(left, |d| d.left_0())
+                .when(!left, |d| d.right_0())
+                .bg(coqo_ui::gpui::linear_gradient(
+                    90.,
+                    coqo_ui::gpui::linear_color_stop(from, 0.),
+                    coqo_ui::gpui::linear_color_stop(to, 1.),
+                ))
+        };
+        row.child(render_name(name.into(), cx))
+            .child(icon(Icon::ChevronRight, px(13.), p.text_subtle.hsla()).flex_none())
             .child(
-                // The items shrink (their branches cut), then scroll here;
-                // what follows them never leaves the window.
                 div()
-                    .id("worktree-items")
-                    .test_support()
+                    .id("worktree-items-area")
+                    .relative()
                     .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .pl(px(4.))
                     .min_w_0()
+                    .ml(px(4.))
                     .h(m.strip_height)
-                    .overflow_x_scroll()
-                    .children(items),
+                    .child(
+                        div()
+                            .id("worktree-items")
+                            .test_support()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .min_w_0()
+                            .h(m.strip_height)
+                            .overflow_x_scroll()
+                            .track_scroll(&self.pills)
+                            .children(pills),
+                    )
+                    .when(cut_left, |a| a.child(fade("worktree-fade-left", true)))
+                    .when(cut_right, |a| a.child(fade("worktree-fade-right", false))),
             )
             .child(
-                strip_icon_button("worktree-switcher", Icon::ChevronDown, cx)
-                    .test_support()
-                    .tooltip(|_, cx| tooltip("All worktrees", cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
+                // The list hangs under the chevron that opens it, kept in
+                // the window.
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(
+                        strip_icon_button("worktree-switcher", Icon::ChevronDown, cx)
+                            .test_support()
+                            .tooltip(|_, cx| tooltip("All worktrees", cx))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
+                    )
+                    .children(list),
             )
             .child(
                 strip_icon_button("worktree-add", Icon::Plus, cx)
@@ -1239,13 +1378,18 @@ impl WorktreeSwitcher {
             // The room after the divider is for what the strip holds next.
             .child(strip_divider(cx))
             .child(div().flex_1())
-            .children(list)
     }
 
-    /// One item of the strip: the branch icon, the branch (and "main
-    /// worktree" on the main one), and what its agents do; the list row's
-    /// facts in its tooltip.
-    fn render_item(&self, ix: usize, item: StripItem, cx: &mut Context<Self>) -> AnyElement {
+    /// One pill of the strip: the branch icon, the branch (and "main
+    /// worktree" on the main one, while `label`), and what its agents do;
+    /// the list row's facts in its tooltip.
+    fn render_item(
+        &self,
+        ix: usize,
+        item: StripItem,
+        label: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = cx.tokens();
         let p = t.palette.clone();
         let light = t.appearance == coqo_ui::Appearance::Light;
@@ -1259,34 +1403,33 @@ impl WorktreeSwitcher {
         let path = item.path.clone();
         strip_pill(("worktree-item", ix), item.shown, cx)
             .test_support()
-            .flex_shrink(1.)
-            .min_w(ITEM_MIN)
-            .child(icon(
-                Icon::GitBranch,
-                px(14.),
-                if item.shown { p.sage } else { p.text_subtle }.hsla(),
-            ))
             .child(
+                icon(
+                    Icon::GitBranch,
+                    px(14.),
+                    if item.shown { p.sage } else { p.text_subtle }.hsla(),
+                )
+                .flex_none(),
+            )
+            .child(
+                // Cut only past the pill's cap.
                 div()
                     .id(("worktree-item-branch", ix))
                     .test_support()
                     .min_w_0()
-                    .flex_shrink(1.)
                     .overflow_hidden()
                     .text_ellipsis()
                     .child(item.branch),
             )
-            .when(item.main, |d| {
+            .when(item.main && label, |d| {
                 d.child(
-                    // Cut before the branch.
                     div()
-                        .min_w_0()
-                        .flex_shrink(10_000.)
-                        .overflow_hidden()
-                        .text_ellipsis()
+                        .id(("worktree-item-main", ix))
+                        .test_support()
+                        .flex_none()
                         .font_weight(FontWeight::NORMAL)
                         .text_color(p.text_subtle.hsla())
-                        .child("main worktree"),
+                        .child(MAIN_LABEL),
                 )
             })
             .children(waiting.map(|n| {
@@ -1438,16 +1581,9 @@ impl WorktreeSwitcher {
                     .on_click(cx.listener(|this, _, window, cx| this.start_new(window, cx))),
             ),
         };
-        // Hung under the strip's start, over the panels below it.
-        deferred(
-            div()
-                .absolute()
-                .left(px(0.))
-                .top(m.strip_height)
-                .child(card),
-        )
-        .with_priority(3)
-        .into_any_element()
+        // Hung under the chevron that opens it, over the panels below, and
+        // moved in from the window's edge when it would leave it.
+        below(anchored().snap_to_window_with_margin(m.gap).child(card)).into_any_element()
     }
 
     fn render_row(

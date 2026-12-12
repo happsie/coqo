@@ -92,7 +92,7 @@ These are the sizes of every surface ([declutter.md](declutter.md), "The thin sc
 | `field_height` | 30 px | Single-line text and number fields; the same height as the buttons beside them |
 | `status_bar_height` | 20 px | Status bar |
 | `kbd_height` / `chip_height` / `badge_height` | 18 / 18 / 16 px | Key caps, chips, count badges |
-| `strip_height` / `strip_item` / `strip_gap` | 34 / 28 / 6 px | The worktree strip's row, its pills and icon buttons, and the room under it |
+| `strip_height` / `strip_item` / `strip_gap` / `strip_pill_max` | 34 / 28 / 6 / 220 px | The worktree strip's row, its pills and icon buttons, the room under it, and the widest a pill gets |
 
 GPUI sets text at 1.618 × its size, so a 12.5 px label is about 20 px tall: a control gets its height from the token (`.h(...)`), not from vertical padding. A small text box (key cap, chip, badge, caption) sets a tight line, `Metrics::tight_line(size)` (1.3 ×), so it fits inside any control; size a one-line clipped box from `Metrics::line(size)`, never from a literal. No clickable control is under 22 px.
 
@@ -120,7 +120,7 @@ The shared controls in [`crates/ui/src/widgets.rs`](../../crates/ui/src/widgets.
 | `header_row` | 38 px high, 12 px sideways, a hairline under it |
 | `menu_item` | 26 px high, 8 px sideways, inset 4 px in the menu |
 | `section_label` | 11.5 px on a tight line, `text_subtle`, sentence case (never upper-cased) |
-| `strip_row` / `strip_pill(id, shown)` / `strip_icon_button` / `strip_divider` | The worktree strip: a 34 px row, 6 px sideways, 2 px gaps, 13 px text; 28 px pills, 10 px sideways, fully rounded, the shown one in `lit_sage` (the rail's lit tile: `ground` 28 % → 20 % towards `sage`) with semibold `text`; 28 px icon buttons in `text_subtle`; a 1 × 18 px `border` divider |
+| `strip_row` / `strip_pill(id, shown)` / `strip_icon_button` / `strip_divider` | The worktree strip: a 34 px row, 6 px sideways, 2 px gaps, 13 px text; 28 px pills, 10 px sideways, fully rounded, at their natural width up to 220 px and never squashed, the shown one in `lit_sage` (the rail's lit tile: `ground` 28 % → 20 % towards `sage`) with semibold `text`; 28 px icon buttons in `text_subtle`; a 1 × 18 px `border` divider |
 
 Every fixed-height control here is `flex_none` and `whitespace_nowrap`: in a scrolling list that overflows, a row keeps its height instead of shrinking to its text, and a long label never wraps over the next row. A row built by hand in a surface must do the same, or better, use these.
 | `popover` | radius 12; tooltips pad 8 × 5 px |

@@ -11,7 +11,7 @@ use coqo_protocol::methods::{
     workspace::{ProjectInfo, RootId, WorkspaceId, WorkspaceInfo, WorkspaceRoot},
 };
 use coqo_ui::{
-    Appearance,
+    ActiveTokens as _, Appearance,
     dock::store::MemoryLayoutStore,
     gpui::{
         AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, Pixels, Point, Window,
@@ -20,7 +20,7 @@ use coqo_ui::{
     test::{TestAppContext, TestWindowExt as _},
 };
 
-use super::{ITEM_MIN, strip_order};
+use super::strip_order;
 use crate::{
     git::model::{GitModel, RootGit},
     shell::{DEFAULT_WORKSPACE, Shell},
@@ -263,6 +263,9 @@ fn the_strip_stays_with_the_sidebar_closed() {
     for ix in 0..3usize {
         assert!(ui.shows(("worktree-item", ix)));
     }
+    // Three fit: "main worktree" shows, and nothing is cut.
+    assert!(ui.shows(("worktree-item-main", 0usize)));
+    assert!(!ui.shows("worktree-fade-right") && !ui.shows("worktree-fade-left"));
     assert!(ui.shows("worktree-switcher"));
     assert_over_the_panels(&mut ui);
     let items = ui.cx.read(|cx| {
@@ -312,21 +315,22 @@ fn the_strip_order_is_main_pinned_then_first_opened() {
     assert_eq!(order(list, "/c"), ["checkout-service", "c", "a", "b"]);
 }
 
-/// Six worktrees in a 900 × 600 window: the items shrink, then scroll in
-/// the strip; the chevron and the plus stay whole in the window, nothing
-/// overlaps.
+/// Six worktrees: the pills keep their natural width (a long branch is cut
+/// at the cap only); at 900 × 600 "main worktree" goes first and the pills
+/// scroll between the name and the chevron, which stay in the window, with
+/// a fade at the cut edge. The lit pill is scrolled into view on a switch.
 #[test]
-fn six_worktrees_fit_a_small_window() {
+fn six_worktrees_keep_their_width_and_scroll_in_a_small_window() {
     let branches = [
         "feature/volume-discount",
-        "fix-flaky-integration-tests",
+        "fix-flaky-it",
         "chore/bump-the-http-client",
         "feature/loyalty-points-for-returning-customers",
         "spike/new-checkout-flow",
     ];
     for (w, h) in [(1440., 900.), (900., 600.)] {
         let mut ui = open(w, h);
-        ui.show_project(&branches, 3);
+        ui.show_project(&branches, 1);
         // Below 1100 px the sidebar folds on its own; open it by hand too.
         for sidebar in [false, true] {
             if sidebar && !ui.shows("sidebar") {
@@ -335,6 +339,7 @@ fn six_worktrees_fit_a_small_window() {
             let view = ui.frame(|window, _| window.viewport_size());
             let strip = ui.bounds("worktree-strip");
             let items = ui.bounds("worktree-items");
+            let name = ui.bounds("workspace-name");
             let (chevron, plus) = (ui.bounds("worktree-switcher"), ui.bounds("worktree-add"));
             for (id, b) in [("strip", strip), ("chevron", chevron), ("plus", plus)] {
                 assert!(
@@ -342,23 +347,57 @@ fn six_worktrees_fit_a_small_window() {
                     "{w}x{h}: {id} {b:?} leaves the window"
                 );
             }
+            assert!(name.right() <= items.left());
             assert!(items.right() <= chevron.left(), "{items:?} {chevron:?}");
             assert!(chevron.right() <= plus.left());
             assert!(strip.contains(&chevron.center()) && strip.contains(&plus.center()));
-            // The items are apart, each at least its least width, and the
-            // ones in view are inside the strip's item area.
-            let mut right = items.left();
+            // Each pill at its natural width, capped; apart; 28 px high.
+            let switcher = ui.cx.read(|cx| ui.shell.read(cx).switcher().clone());
+            let label = ui.shows(("worktree-item-main", 0usize));
+            let mut right = px(f32::MIN);
             for ix in 0..6usize {
                 let b = ui.bounds(("worktree-item", ix));
-                assert!(b.left() >= right - px(0.5), "{w}x{h}: item {ix} overlaps");
+                let natural = ui.frame(|window, cx| {
+                    let item = switcher.read(cx).strip_items(cx).remove(ix);
+                    super::pill_width(&item, label, window, cx)
+                });
                 assert!(
-                    b.size.width >= ITEM_MIN - px(0.5),
-                    "{w}x{h}: item {ix} {b:?}"
+                    (b.size.width - natural).abs() < px(1.),
+                    "{w}x{h}: pill {ix} is {:?}, not {natural:?}",
+                    b.size.width
                 );
+                assert!(b.size.width <= px(220.));
+                assert!(b.left() >= right - px(0.5), "{w}x{h}: pill {ix} overlaps");
                 assert_eq!(b.size.height, px(28.));
                 right = b.right();
             }
+            // "main" and "fix-flaky-it" are whole.
+            for (ix, text) in [(0usize, "main"), (2, "fix-flaky-it")] {
+                let (b, need) = ui.frame(|window, cx| {
+                    let b = window.find(("worktree-item-branch", ix)).bounds();
+                    (
+                        b.size.width,
+                        super::text_width(text, false, cx.tokens().metrics.text_md, window),
+                    )
+                });
+                assert!(b >= need - px(0.5), "{w}x{h}: {text} is cut: {b:?}");
+            }
+            if w < 1000. {
+                assert!(!label, "\"main worktree\" goes first");
+                assert!(ui.shows("worktree-fade-right"), "a fade marks the cut");
+            }
             assert_over_the_panels(&mut ui);
         }
+        // The last worktree, lit: scrolled into view.
+        ui.show_project(&branches, 5);
+        ui.frame(|_, _| ());
+        let (items, last) = (
+            ui.bounds("worktree-items"),
+            ui.bounds(("worktree-item", 5usize)),
+        );
+        assert!(
+            last.left() >= items.left() - px(0.5) && last.right() <= items.right() + px(0.5),
+            "{w}x{h}: {last:?} is out of {items:?}"
+        );
     }
 }
