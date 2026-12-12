@@ -13,7 +13,9 @@
 //!   [`DaemonLayoutStore::fetched`].
 //! - **save** sends `workspace/setState` when connected (and drops the
 //!   fallback file, now stale), else writes the fallback file, which the next
-//!   save after reattaching moves into the daemon.
+//!   save after reattaching moves into the daemon. A workspace's writes go
+//!   one after another, each once the one before it was answered, so the
+//!   daemon ends with the newest layout (#388).
 //! - The window's no-workspace layout (`local_key`, `"default"`) stays in the
 //!   fallback store. The shell moves it into the first workspace that has no
 //!   layout of its own, which is also how a layout file from before #140 is
@@ -53,7 +55,8 @@ pub struct DaemonLayoutStore {
     executor: ForegroundExecutor,
     /// The daemon's copies, by workspace id: `None` when it has none.
     remote: RefCell<HashMap<String, Option<WorkbenchLayout>>>,
-    /// The latest save per workspace still in flight, for [`flush`].
+    /// The latest save per workspace (done or in flight): the next save
+    /// waits for it, and [`flush`] for all of them.
     ///
     /// [`flush`]: LayoutStore::flush
     writes: RefCell<HashMap<String, Shared<LocalBoxFuture<'static, ()>>>>,
@@ -147,20 +150,28 @@ impl LayoutStore for DaemonLayoutStore {
         let Some(daemon) = self.connected() else {
             return self.fallback.save(workspace, layout);
         };
-        let value = serde_json::to_value(layout).map_err(io::Error::other)?;
-        let write = daemon.request::<SetState>(SetStateParams {
+        let params = SetStateParams {
             id: WorkspaceId(workspace.to_owned()),
             key: LAYOUT_KEY.to_owned(),
-            value,
-        });
+            value: serde_json::to_value(layout).map_err(io::Error::other)?,
+        };
         self.remote
             .borrow_mut()
             .insert(workspace.to_owned(), Some(layout.clone()));
+        // Requests are sent from their own tasks and the daemon handles them
+        // concurrently, so two writes in flight can land in either order. A
+        // write waits for the one before it, so an older layout never lands
+        // last (#388).
+        let previous = self.writes.borrow().get(workspace).cloned();
+        let daemon = daemon.clone();
         // If the write fails, put the layout in the fallback store, so the
         // next save after reattaching retries it.
         let (fallback, key, layout) = (self.fallback.clone(), workspace.to_owned(), layout.clone());
         let write = async move {
-            if let Err(err) = write.await {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            if let Err(err) = daemon.request::<SetState>(params).await {
                 eprintln!("coqo: couldn't save the layout in coqod: {err}");
                 if let Err(err) = fallback.save(&key, &layout) {
                     eprintln!("coqo: couldn't save the layout: {err}");
@@ -179,7 +190,11 @@ impl LayoutStore for DaemonLayoutStore {
     }
 
     fn flush(&self) -> Flush {
-        let writes: Vec<_> = self.writes.borrow_mut().drain().map(|(_, w)| w).collect();
+        // Kept, not drained: a save made meanwhile still waits for them.
+        let writes: Vec<_> = self.writes.borrow().values().cloned().collect();
         Box::pin(futures_util::future::join_all(writes).map(|_| ()))
     }
 }
+
+#[cfg(test)]
+mod tests;
