@@ -1052,6 +1052,57 @@ fn a_long_list_scrolls_inside_a_small_window_and_the_pin_moves_a_row_up() {
     });
 }
 
+/// A strip listing still on its way doesn't replace a list set for tests
+/// (#1241): it landed after `set_for_tests` and left only the main
+/// worktree, so a row the test clicked wasn't there.
+#[test]
+fn a_strip_listing_on_its_way_leaves_a_list_set_for_tests() {
+    let mut ui = open(&ScriptedProvider::new());
+    let main = ui.current_folder().unwrap();
+    let list = coqo_protocol::methods::git::WorktreesResult {
+        worktrees: std::iter::once(wt(main.to_str().unwrap(), true))
+            .chain((0..3).map(|i| wt(&format!("/elsewhere/feature-{i:02}"), false)))
+            .collect(),
+        worktrees_dir: "/elsewhere".into(),
+    };
+    let switcher = ui.switcher();
+    let repo = ui.cx.update(|cx| {
+        switcher.update(cx, |s, cx| {
+            s.fetch_for_strip(cx);
+            s.set_for_tests(list, true, cx);
+            s.repo(cx).unwrap()
+        })
+    });
+    // A listing asked after the strip's: by its answer the strip's is in.
+    let answered = {
+        let call = ui.cx.update(|cx| {
+            crate::daemon::Daemon::global(cx)
+                .unwrap()
+                .read(cx)
+                .request::<coqo_protocol::methods::git::Worktrees>(
+                coqo_protocol::methods::git::WorktreesParams {
+                    changes: false,
+                    ..repo.into()
+                },
+            )
+        });
+        let done = Rc::new(std::cell::Cell::new(false));
+        let flag = done.clone();
+        ui.cx
+            .update(|cx| {
+                cx.spawn(async move |_| {
+                    call.await.unwrap();
+                    flag.set(true);
+                })
+            })
+            .detach();
+        done
+    };
+    ui.wait_for("the later listing", |_| answered.get());
+    ui.cx.run_until_parked();
+    assert_eq!(ui.cx.read(|cx| switcher.read(cx).worktrees().len()), 4);
+}
+
 /// Review 2026-12-04: Enter takes the exact branch, else the typed ref, not
 /// a branch that merely contains the text.
 #[test]
