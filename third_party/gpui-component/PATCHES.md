@@ -37,13 +37,15 @@ viewport and the folds, the patch and this directory go away.
 A walkthrough step's lines must read as a range over the diff's add and remove tints, which a
 background alone cannot do. Two additive changes, marked "Coqo patch (#529)":
 
-- `src/diff/decoration.rs`: `DiffAccent { color, top, bottom }`, `DiffDecoration::with_accent` and
+- `src/diff/decoration.rs`: `DiffAccent { color }`, `DiffDecoration::with_accent` and
   `accent()`. Not set, a decoration is drawn as before.
-- `src/diff/mod.rs`: `DiffAccent` is exported, and the decoration overlay of a row draws a 3px bar
-  at the row's left edge and a 1px outline (right edge always, top edge on `top`, bottom edge on
-  `bottom`) above the decoration's background. The overlay is `absolute inset_0` over the row, so a
-  soft-wrapped row is covered whole. The caller draws one decoration per row and says which rows
-  open and close the box.
+- `src/diff/mod.rs`: `DiffAccent` is exported, and the decoration overlay of a row draws a 2px bar
+  at the row's left edge above the decoration's background. The overlay is `absolute inset_0` over
+  the row, so a soft-wrapped row is covered whole. The caller draws one decoration per row.
+
+#1225 narrowed this to the bar: the first version also drew a 1px outline box (`DiffAccent`'s
+`top` and `bottom` said which rows closed it) and a 3px bar; the boards mark a range with a tint
+and a 2px bar only.
 
 ## The third patch (#851)
 
@@ -72,3 +74,14 @@ at `Medium`) on top of that frame, so every field was about 18 px taller and 20 
 its frame asked for. One additive builder, `editor_padding(Edges<Pixels>)`, on `Input`
 (`src/input/input.rs`) and `Textarea` (`src/input/textarea.rs`), marked "Coqo patch (#1163)": when
 set, a multi-line editor is padded by it instead of by its size. Nothing changes when it isn't set.
+
+## The fifth patch (#1225)
+
+Coqo draws the diff body flush in its own panel, under a hairline of its own (the thin scale,
+`docs/design/declutter.md`). Two changes in `src/diff/mod.rs`, marked "Coqo patch (#1225)":
+
+- The `Diff` root no longer draws `border_1()` in the theme's border colour. Nothing else used the
+  box; a caller that wants one sets it through `Styled` (the root still refines the caller's
+  style last).
+- The rows between hunks (`DiffHunkSeparator::LineInfo`, "n lines hidden") and the fold rows are
+  22px high instead of 24px (`h_6`), the scale's fold row.

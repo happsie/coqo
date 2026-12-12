@@ -198,9 +198,12 @@ impl DiffOverlay for SkeletonOverlay {
             })
             .ok()
             .flatten();
+        // The diff's annotation row pads 12 px; the card sits 6 px under
+        // its line and 8 px over the next (board Next-Skeleton, #1225).
         div()
             .px(px(16.))
-            .py(px(8.))
+            .mt(px(-6.))
+            .mb(px(-4.))
             .max_w(px(760.))
             .children(content)
             .into_any_element()
@@ -226,11 +229,9 @@ impl DiffOverlay for SkeletonOverlay {
         {
             out.push(LineTint {
                 range: LineRange::lines(path.to_owned(), Side::New, n, n),
-                color: p.sand.alpha(0.08),
+                color: p.sand.alpha(0.12),
                 accent: Some(LineAccent {
                     color: p.sand.hsla(),
-                    top: true,
-                    bottom: true,
                 }),
             });
         }

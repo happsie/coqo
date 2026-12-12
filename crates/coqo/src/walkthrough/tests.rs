@@ -1182,6 +1182,19 @@ fn diff_mode_shows_the_walkthroughs_change_with_step_markers() {
         ["src/discount.rs", "src/tests.rs"],
         "untracked files too"
     );
+    // One header row (#1225): the diff's own header is folded into the
+    // step bar, with its file stepper and layout toggle; its file list
+    // stays.
+    assert!(!ui.exists("diff-header"), "no second header");
+    for id in [
+        "walkthrough-diff-facts",
+        "diff-stepper",
+        "diff-mode-split",
+        "diff-mode-unified",
+    ] {
+        assert!(ui.exists(id), "{id} is in the step bar");
+    }
+    assert!(ui.exists(("diff-file", 0usize)), "the file list stays");
     assert_eq!(
         ui.cx
             .read(|cx| view.read(cx).selected_file().map(str::to_owned)),
@@ -1198,8 +1211,8 @@ fn diff_mode_shows_the_walkthroughs_change_with_step_markers() {
             && ui.exists("step-popover")
     });
     // The step's lines are marked as a range over the diff (#529): a bar
-    // and a box on each row of lines 1-4, nothing on the other file.
-    let ranged = |ui: &mut Ui, path: &str| -> Vec<(u32, bool, bool)> {
+    // on each row of lines 1-4, nothing on the other file.
+    let ranged = |ui: &mut Ui, path: &str| -> Vec<u32> {
         use crate::diff::DiffOverlay as _;
         ui.cx.read(|cx| {
             let diff = view.read(cx).file_diff(path).unwrap().clone();
@@ -1207,8 +1220,8 @@ fn diff_mode_shows_the_walkthroughs_change_with_step_markers() {
                 .tints(path, &diff, cx)
                 .iter()
                 .map(|t| {
-                    let a = t.accent.expect("an accent");
-                    (t.range.start.1, a.top, a.bottom)
+                    assert!(t.accent.is_some(), "a bar on every marked row");
+                    t.range.start.1
                 })
                 .collect()
         })
@@ -1216,11 +1229,8 @@ fn diff_mode_shows_the_walkthroughs_change_with_step_markers() {
     assert_eq!(
         ranged(&mut ui, "src/discount.rs"),
         [
-            (1, true, false),
-            (2, false, false), // the removed row (old line 2)
-            (2, false, false),
-            (3, false, false),
-            (4, false, true)
+            1, 2, // the removed row (old line 2)
+            2, 3, 4
         ]
     );
     assert!(ranged(&mut ui, "src/tests.rs").is_empty());
@@ -1285,7 +1295,7 @@ impl Ui {
     }
 
     /// The ids of the markers drawn as a range (outlined, #529).
-    fn file_outlined(&mut self, tab: &Entity<FileEditor>) -> Vec<u64> {
+    fn file_ranged(&mut self, tab: &Entity<FileEditor>) -> Vec<u64> {
         self.cx.read(|cx| {
             tab.read(cx)
                 .editor()
@@ -1293,7 +1303,8 @@ impl Ui {
                     code.read(cx)
                         .markers()
                         .iter()
-                        .filter(|m| m.outline.is_some())
+                        // The open step's lines carry a tint (#529, #1225).
+                        .filter(|m| m.band.is_some_and(|b| b > 0.))
                         .map(|m| m.id)
                         .collect()
                 })
@@ -1360,7 +1371,7 @@ fn a_file_tab_shows_the_steps_and_opens_the_popover_in_place() {
     });
     assert_eq!(ui.file_step(&tab), Some((0, "Volume discount".to_owned())));
     // Only the open step's lines are marked as a range (#529).
-    ui.wait_for("step 1's range", |ui| ui.file_outlined(&tab) == vec![first]);
+    ui.wait_for("step 1's range", |ui| ui.file_ranged(&tab) == vec![first]);
     for id in ["step-popover", "step-what", "step-why", "step-open-player"] {
         assert!(ui.exists(id), "{id} is drawn");
     }
@@ -1387,14 +1398,14 @@ fn a_file_tab_shows_the_steps_and_opens_the_popover_in_place() {
     ui.press("escape");
     ui.wait_for("the popover closed", |ui| ui.file_overlay(&tab).is_none());
     assert_eq!(ui.file_steps(&tab).len(), 2);
-    ui.wait_for("no range marked", |ui| ui.file_outlined(&tab).is_empty());
+    ui.wait_for("no range marked", |ui| ui.file_ranged(&tab).is_empty());
 
     // A mark made elsewhere shows live in the popover.
     mark(&daemon, &id, "rule", StepState::Understood);
     ui.click(ElementId::NamedInteger("code-marker".into(), second));
     ui.wait_for("step 2's popover, understood", |ui| {
         ui.file_step(&tab).is_some_and(|(ix, _)| ix == 1)
-            && ui.file_outlined(&tab) == vec![second]
+            && ui.file_ranged(&tab) == vec![second]
             && ui.cx.read(|cx| {
                 popover
                     .read(cx)

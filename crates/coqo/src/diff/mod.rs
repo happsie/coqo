@@ -1489,8 +1489,8 @@ impl DiffView {
                     .gap(px(4.))
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_size(px(12.))
-                    .text_color(p.text_muted.hsla())
+                    .text_size(m.text_xs)
+                    .text_color(p.text_subtle.hsla())
                     .when_some(tip, |d, tip| {
                         d.tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
                     })
@@ -1498,12 +1498,14 @@ impl DiffView {
                     .child(
                         div()
                             .flex_none()
+                            .font_family(m.font_mono.clone())
                             .text_color(p.green.hsla())
                             .child(format!("+{adds}")),
                     )
                     .child(
                         div()
                             .flex_none()
+                            .font_family(m.font_mono.clone())
                             .text_color(p.rose.hsla())
                             .child(format!("−{dels}")),
                     )
@@ -1574,23 +1576,46 @@ impl DiffView {
             None => f.path.clone(),
         };
         let tip = full.clone();
+        // The name in semibold, its folder before it in the regular weight
+        // and subtle colour (#1225); the folder gives way first. A rename
+        // shows both paths whole.
+        let (folder, shown) = match (&f.orig_path, f.path.rsplit_once('/')) {
+            (None, Some((dir, file))) => (Some(format!("{dir}/")), file.to_owned()),
+            _ => (None, full),
+        };
         let path = div()
             .id("diff-path")
             .test_support()
+            .flex()
             .flex_shrink_1()
             .min_w(px(60.))
             .overflow_hidden()
-            .text_ellipsis()
             .whitespace_nowrap()
             .text_size(if self.file_list {
                 m.text_md
             } else {
                 m.text_title
             })
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(p.text.hsla())
             .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
-            .child(full)
+            .children(folder.map(|d| {
+                div()
+                    .flex_shrink_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_color(p.text_subtle.hsla())
+                    .child(d)
+            }))
+            .child(
+                div()
+                    .flex_shrink_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text.hsla())
+                    .child(shown),
+            )
             .into_any_element();
         let mut trail: Vec<AnyElement> = Vec::new();
         let badges = if self.file_list {
@@ -1684,31 +1709,22 @@ impl DiffView {
         };
         // One line (#1170): the change letter, the name, the overlays'
         // badges, the counts and the viewed mark; the path in the tooltip.
-        div()
-            .id(("diff-file", i))
+        // The selected row is a plain fill (#1225); the viewed mark leads,
+        // as on the board.
+        coqo_ui::widgets::list_row(("diff-file", i), cx)
             .test_support()
             .w_full()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.))
-            .h(px(28.))
-            .px(px(8.))
             .rounded(px(8.))
-            .text_size(m.text_sm)
             .cursor_pointer()
             .map(|d| {
                 if selected {
                     d.bg(p.surface_selected.hsla())
-                        .border_1()
-                        .border_color(p.sage.alpha(0.4))
                 } else {
-                    d.border_1()
-                        .border_color(coqo_ui::gpui::transparent_black())
-                        .hover(|d| d.bg(p.surface.hsla()))
+                    d.hover(|d| d.bg(p.surface.hsla()))
                 }
             })
             .tooltip(move |_, cx| coqo_ui::widgets::tooltip(full.clone(), cx))
+            .child(checkbox)
             .child(
                 div()
                     .w(px(10.))
@@ -1742,7 +1758,6 @@ impl DiffView {
                     .children(badges)
                     .child(file_stats(f, cx)),
             )
-            .child(checkbox)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select_file(&path, cx);
                 window.focus(&this.viewer.focus_handle(cx), cx);

@@ -724,7 +724,6 @@ impl GitPane {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.text.hsla())
                 .child(name),
         )
@@ -768,7 +767,10 @@ impl GitPane {
             .px_2()
             .child(row)
             .children(network::notice(&self.model, "git-remote", true, cx))
-            .child(self.pr_form.clone())
+            // Only while it shows something: an empty child would add a gap.
+            .when(self.pr_form.read(cx).shows_anything(), |d| {
+                d.child(self.pr_form.clone())
+            })
             .into_any_element()
     }
 
@@ -1132,7 +1134,8 @@ impl GitPane {
             .flex()
             .flex_none()
             .items_center()
-            .pt(px(6.))
+            // The pane's 6 px gap is the space above (#1225).
+            .pt(px(2.))
             .child(section_label(format!("{title} · {}", entries.len()), cx))
             .child(div().flex_1())
             .children(discard_all)
@@ -1371,7 +1374,6 @@ impl GitPane {
                     .flex_none()
                     .font_family(m.font_mono.clone())
                     .text_size(m.text_xs)
-                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color.hsla())
                     .child(letter.to_string()),
             )
@@ -1764,7 +1766,10 @@ impl GitPane {
             .items_center()
             .gap(px(2.))
             .when(n > 0, |d| {
-                d.cursor_pointer()
+                // The chevron in the captions' column, the title after it
+                // (board Next-Git, #1225).
+                d.pl_2()
+                    .cursor_pointer()
                     .child(icon(
                         if open {
                             Icon::ChevronDown
@@ -1789,7 +1794,7 @@ impl GitPane {
                         )
                     })
             })
-            .child(section_label(title, cx));
+            .child(section_label(title, cx).when(n > 0, |d| d.pl(px(4.))));
         div()
             .flex()
             .flex_col()
@@ -2184,7 +2189,7 @@ impl GitPane {
                 .gap(px(8.))
                 .mx_2()
                 .px(px(10.))
-                .py(px(6.))
+                .py(px(4.))
                 .rounded(m.radius_field)
                 .bg(p.surface.hsla())
                 .text_size(m.text_xs)
@@ -2192,14 +2197,13 @@ impl GitPane {
                 .child(icon(Icon::Check, px(13.), p.green.hsla()))
                 .child(div().flex_1().min_w_0().child(notice.text))
                 .when(undo, |d| {
+                    // Controls of at least 22 px (#1225).
                     d.child(
-                        div()
+                        button_frame(ButtonKind::Ghost, true, cx)
                             .id("git-discard-undo")
                             .test_support()
-                            .px_1()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.sage.hsla())
-                            .cursor_pointer()
                             .child("Undo")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.model.update(cx, |m, cx| m.undo_discard(cx));
@@ -2207,11 +2211,8 @@ impl GitPane {
                     )
                 })
                 .child(
-                    div()
-                        .id("git-discard-notice-close")
+                    icon_button("git-discard-notice-close", Icon::X, true, cx)
                         .test_support()
-                        .cursor_pointer()
-                        .child(icon(Icon::X, px(12.), p.text_subtle.hsla()))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.model.update(cx, |m, cx| m.dismiss_notice(cx));
                         })),
@@ -2279,7 +2280,10 @@ impl Render for GitPane {
             .size_full()
             .flex()
             .flex_col()
-            .gap_3()
+            // 6 px under the pane strip and between groups (board
+            // Next-Git, #1225).
+            .pt(px(6.))
+            .gap(px(6.))
             .overflow_y_scroll();
         let body: Vec<AnyElement> = match (&repo, has_workspace) {
             (_, false) => vec![Self::note("No folder open", cx)],

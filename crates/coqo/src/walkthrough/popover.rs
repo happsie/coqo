@@ -346,11 +346,22 @@ impl StepPopover {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let anchors = d.step.anchors.len();
+        // One line (board Next-Walkthrough, #1225): the title, then its
+        // kind and place in the walkthrough.
         let mut row = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(10.))
+            .child(
+                div()
+                    .id("step-title")
+                    .test_support()
+                    .min_w(px(120.))
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(SharedString::from(d.step.title.clone())),
+            )
             .child(
                 div()
                     .id("step-kind")
@@ -394,7 +405,7 @@ impl StepPopover {
             );
         }
         if anchors > 1 && !self.in_file_tab {
-            let arrow = |id: &'static str, glyph: &'static str| {
+            let arrow = |id: &'static str, glyph: Icon| {
                 div()
                     .id(id)
                     .test_support()
@@ -404,13 +415,12 @@ impl StepPopover {
                     .size(m.icon_button_sm)
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .text_color(p.text_muted.hsla())
                     .hover(|d| d.bg(p.surface_strong.hsla()))
-                    .child(glyph)
+                    .child(icon(glyph, px(14.), p.text_muted.hsla()))
             };
             place = place
                 .child(
-                    arrow("step-anchor-previous", "‹")
+                    arrow("step-anchor-previous", Icon::ChevronLeft)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(StepEvent::Anchor(false)))),
                 )
                 .child(
@@ -422,7 +432,7 @@ impl StepPopover {
                         .child(format!("anchor {} of {anchors}", d.anchor + 1)),
                 )
                 .child(
-                    arrow("step-anchor-next", "›")
+                    arrow("step-anchor-next", Icon::ChevronRight)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(StepEvent::Anchor(true)))),
                 );
         }
@@ -851,9 +861,12 @@ impl StepPopover {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(StepEvent::Previous))),
             )
             .child(
+                // A sand-tinted fill (board Next-Walkthrough, #1225).
                 button("step-ask", cx)
-                    .border_color(p.sand.hsla().opacity(0.45))
+                    .bg(p.sand.alpha(0.18))
+                    .border_color(p.sand.alpha(0.3))
                     .text_color(p.sand.hsla())
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child("Ask")
                     .tooltip(move |_, cx| tooltip(format!("Ask {agent} about this step"), cx))
                     .on_click(cx.listener(|this, _, window, cx| this.ask(window, cx))),
@@ -916,12 +929,6 @@ impl Render for StepPopover {
                 .child("Loading the walkthrough…");
         };
         let header = self.render_header(&d, cx);
-        let title = div()
-            .id("step-title")
-            .test_support()
-            .text_size(px(14.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(SharedString::from(d.step.title.clone()));
         let ix = d.ix;
         let columns = div()
             .flex()
@@ -973,7 +980,6 @@ impl Render for StepPopover {
         // The question field goes first: it is what the user is doing.
         root.when_some(room, |d, room| d.max_h(room).overflow_y_scroll())
             .child(fixed(header))
-            .child(fixed(title.into_any_element()))
             .children(question.map(fixed))
             .child(body)
             .child(fixed(footer))

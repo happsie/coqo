@@ -891,8 +891,8 @@ fn render_diff(
         .bg(cx.theme().background)
         .text_color(cx.theme().foreground)
         .text_sm()
-        .border_1()
-        .border_color(cx.theme().border)
+        // Coqo patch (#1225): no box; the body sits flush in the caller's
+        // panel. A caller that wants one sets it through `Styled`.
         .child(body)
         .refine_style(&props.style)
         .into_any_element()
@@ -1139,7 +1139,8 @@ fn render_hunk_separator(
             if hidden == 0 {
                 return div().into_any_element();
             }
-            row.h_6()
+            // Coqo patch (#1225): a fold row is 22px.
+            row.h(px(22.))
                 .child(t!("Diff.HiddenLines", count = hidden).to_string())
                 .into_any_element()
         }
@@ -1179,7 +1180,8 @@ fn render_fold(
     };
     h_flex()
         .w_full()
-        .h_6()
+        // Coqo patch (#1225): a fold row is 22px.
+        .h(px(22.))
         .px_2()
         .gap_1()
         .bg(cx.theme().muted.opacity(0.35))
@@ -2046,26 +2048,22 @@ fn code_line(
         })
         // An overlay, so the change background shows through a translucent fill.
         .when_some(decoration, |this, (background, accent)| {
-            // Coqo patch (#529): the accent bar and outline box.
+            // Coqo patch (#529, #1225): the accent bar over the background.
             this.child(
                 div()
                     .absolute()
                     .inset_0()
                     .bg(background)
                     .when_some(accent, |this, accent| {
-                        this.border_color(accent.color.opacity(0.6))
-                            .border_r_1()
-                            .when(accent.top, |this| this.border_t_1().rounded_tr(px(6.)))
-                            .when(accent.bottom, |this| this.border_b_1().rounded_br(px(6.)))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .top_0()
-                                    .bottom_0()
-                                    .w(px(3.))
-                                    .bg(accent.color),
-                            )
+                        this.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(px(2.))
+                                .bg(accent.color),
+                        )
                     }),
             )
         })

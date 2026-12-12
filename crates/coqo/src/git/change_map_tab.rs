@@ -1274,7 +1274,8 @@ impl Render for ChangeMapTab {
             .size_full()
             .flex()
             .flex_col()
-            .bg(p.ground.hsla())
+            // A view is one panel (#1225).
+            .bg(p.panel.hsla())
             .child(header)
             .when_some(message, |el, text| {
                 el.child(

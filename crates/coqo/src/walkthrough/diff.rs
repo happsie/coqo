@@ -375,17 +375,16 @@ impl DiffOverlay for StepOverlay {
             path,
             diff,
             &self.state.borrow().marks,
-            sand.alpha(0.08),
+            sand.alpha(0.12),
             sand.hsla(),
         )
     }
 }
 
-/// The rows of the current step's anchors in `diff` as range markers (#529): a sand bar and
-/// outline over a very light sand fill, drawn above the add and remove
-/// tints, which stay visible. One tint per row, so that a removed row
-/// between the range's lines is inside the box too; the box opens on the
-/// first row of each run in a hunk and closes on its last.
+/// The rows of the current step's anchors in `diff` as range markers (#529,
+/// #1225): a 2 px sand bar over a light sand tint, drawn above the add and
+/// remove tints, which stay visible. One tint per row, so that a removed row
+/// between the range's lines is marked too.
 fn step_tints(
     path: &str,
     diff: &FileDiff,
@@ -405,7 +404,7 @@ fn step_tints(
             let (Some(first), Some(last)) = (first, last) else {
                 continue;
             };
-            for (ix, line) in hunk.lines.iter().enumerate().take(last + 1).skip(first) {
+            for line in hunk.lines.iter().take(last + 1).skip(first) {
                 let (side, n) = match (line.kind, line.old_line, line.new_line) {
                     (gm::LineKind::Removed, Some(old), _) => (Side::Old, old),
                     (_, _, Some(new)) => (Side::New, new),
@@ -414,11 +413,7 @@ fn step_tints(
                 out.push(LineTint {
                     range: LineRange::lines(path.to_owned(), side, n, n),
                     color: fill,
-                    accent: Some(LineAccent {
-                        color: accent,
-                        top: ix == first,
-                        bottom: ix == last,
-                    }),
+                    accent: Some(LineAccent { color: accent }),
                 });
             }
         }
@@ -492,12 +487,12 @@ mod tests {
         )
     }
 
-    /// (side, line, top, bottom) of each tint.
-    fn rows(t: &[LineTint]) -> Vec<(Side, u32, bool, bool)> {
+    /// (side, line) of each tint; every one carries the bar.
+    fn rows(t: &[LineTint]) -> Vec<(Side, u32)> {
         t.iter()
             .map(|t| {
-                let a = t.accent.expect("an accent");
-                (t.range.start.0, t.range.start.1, a.top, a.bottom)
+                assert!(t.accent.is_some(), "a bar on every marked row");
+                (t.range.start.0, t.range.start.1)
             })
             .collect()
     }
@@ -510,21 +505,18 @@ mod tests {
         assert_eq!(
             rows(&t),
             [
-                (Side::New, 2, true, false),
-                (Side::Old, 3, false, false),
-                (Side::New, 3, false, false),
-                (Side::New, 4, false, true),
+                (Side::New, 2),
+                (Side::Old, 3),
+                (Side::New, 3),
+                (Side::New, 4),
             ]
         );
     }
 
     #[test]
-    fn a_range_of_additions_alone_is_one_closed_box() {
+    fn a_range_of_additions_alone_is_marked_row_by_row() {
         let t = tints(&[mark(0, 3, 4, true)]);
-        assert_eq!(
-            rows(&t),
-            [(Side::New, 3, true, false), (Side::New, 4, false, true)]
-        );
+        assert_eq!(rows(&t), [(Side::New, 3), (Side::New, 4)]);
     }
 
     #[test]
@@ -534,13 +526,10 @@ mod tests {
         // Two ranges (anchors) of the step: the current one only, as the
         // player flags it; the other shows its badge only.
         let t = tints(&[mark(0, 1, 1, false), mark(0, 5, 5, true)]);
-        assert_eq!(rows(&t), [(Side::New, 5, true, true)]);
+        assert_eq!(rows(&t), [(Side::New, 5)]);
         // Both flagged: both boxes.
         let t = tints(&[mark(0, 1, 1, true), mark(0, 5, 5, true)]);
-        assert_eq!(
-            rows(&t),
-            [(Side::New, 1, true, true), (Side::New, 5, true, true)]
-        );
+        assert_eq!(rows(&t), [(Side::New, 1), (Side::New, 5)]);
     }
 
     #[test]
@@ -552,13 +541,7 @@ mod tests {
     fn switching_the_step_moves_the_marker() {
         let first = rows(&tints(&[mark(0, 1, 2, true), mark(1, 3, 4, false)]));
         let second = rows(&tints(&[mark(0, 1, 2, false), mark(1, 3, 4, true)]));
-        assert_eq!(
-            first,
-            [(Side::New, 1, true, false), (Side::New, 2, false, true)]
-        );
-        assert_eq!(
-            second,
-            [(Side::New, 3, true, false), (Side::New, 4, false, true)]
-        );
+        assert_eq!(first, [(Side::New, 1), (Side::New, 2)]);
+        assert_eq!(second, [(Side::New, 3), (Side::New, 4)]);
     }
 }
