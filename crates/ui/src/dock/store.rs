@@ -33,6 +33,21 @@ pub struct WorkbenchLayout {
     pub sidebar: SidebarLayout,
     /// The main tab area.
     pub dock: PaneNode,
+    /// A place's layout only (#1231): whether the place was on its window's
+    /// worktree strip, and shown. `None` for a workspace's layout, and for
+    /// a place that was closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<PlaceState>,
+}
+
+/// Where a place stood in its window when its layout was saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlaceState {
+    /// On the strip, behind the workspace.
+    Open,
+    /// On the strip and what the window showed.
+    Shown,
 }
 
 /// The sidebar panel's width, shown pane and fold.
@@ -207,6 +222,7 @@ mod tests {
                 chats_height: None,
             },
             dock: tree.root().clone(),
+            place: None,
         }
     }
 

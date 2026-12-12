@@ -2,12 +2,14 @@
 
 //! The Pull requests place (#1231, ADR 0063): the inbox and the PR views
 //! open in a dock of their own on the worktree strip, never in a
-//! workspace's dock, and the place keeps its tabs over a worktree switch,
-//! a UI restart and an old layout that held them.
+//! workspace's dock; the place keeps its tabs over a worktree switch, a UI
+//! restart and an old layout that held them, comes back after a restart as
+//! it stood, and only the user takes the window out of it.
 
+use coqo_protocol::methods::editor::RevealEvent;
 use coqo_ui::dock::{
     Dock, NodeId, PaneNode, PaneTree, TabGroup, TabId, TabState,
-    store::{LAYOUT_VERSION, LayoutStore as _, SidebarLayout, WorkbenchLayout},
+    store::{LAYOUT_VERSION, LayoutStore as _, PlaceState, SidebarLayout, WorkbenchLayout},
 };
 use coqo_ui::gpui::Focusable as _;
 use coqo_ui::serde_json::json;
@@ -15,6 +17,10 @@ use coqo_ui::serde_json::json;
 use super::*;
 use crate::{
     commands::{self, palette::PaletteScope},
+    files::{
+        context::{RevealHub, RevealRequest},
+        editor as file_editor,
+    },
     layout::PULL_REQUESTS_KEY,
     workspace::PullRequests,
 };
@@ -38,6 +44,12 @@ impl Ui {
         let shell = self.shell.clone();
         self.cx
             .read(|cx| shell.read(cx).workspaces().read(cx).pull_requests())
+    }
+
+    /// Whether the keyboard is in the Pull requests place's dock.
+    fn place_has_focus(&mut self) -> bool {
+        let dock = self.place_dock().expect("the place");
+        self.frame(|window, cx| dock.read(cx).focus_handle(cx).contains_focused(window, cx))
     }
 
     /// No inbox or PR tab in the workspace's dock.
@@ -117,6 +129,7 @@ fn layout_of(tabs: &[(&str, coqo_ui::serde_json::Value)]) -> WorkbenchLayout {
             active: 0,
             clusters: Vec::new(),
         }),
+        place: None,
     }
 }
 
@@ -147,12 +160,15 @@ fn the_rail_button_shows_the_place_and_no_workspace_tab_opens() {
     // The status bar's workspace items go quiet.
     assert!(!ui.shows("status-problems"));
 
-    // A row opens its PR view beside the inbox, in the place.
+    // A row opens its PR view as a tab beside the inbox's, in the place:
+    // one tab group, the board's.
     let id = id_of(&rows, 482);
     ui.wait_for("the row", |ui| ui.shows(row_id(&id)));
     ui.click(row_id(&id));
     ui.wait_for("the PR view", |ui| ui.pr_view().is_some());
     ui.assert_workspace_clean();
+    let place = ui.place_dock().unwrap();
+    assert_eq!(ui.cx.read(|cx| place.read(cx).tree().groups().len()), 1);
 
     // The project's worktree on the strip (here a folder's header, a click
     // on the rail's project) or the cross go back to the workspace.
@@ -200,7 +216,7 @@ fn an_alert_and_the_palette_show_the_place_too() {
     });
     ui.wait_for("the place", |ui| ui.shows_pull_requests());
     ui.assert_workspace_clean();
-    // The inbox is in front; the PR view stays open beside it.
+    // The inbox is in front; the PR view stays open in a tab beside it.
     ui.wait_for("the inbox", |ui| ui.shows("inbox"));
     assert!(ui.pr_view().is_some());
 }
@@ -280,7 +296,7 @@ fn switching_worktree_and_back_keeps_the_place_and_its_tabs() {
 }
 
 #[test]
-fn the_place_comes_back_after_a_restart() {
+fn the_place_comes_back_after_a_restart_as_it_stood() {
     let rows = board();
     let fixture = Fixture::new(snapshot(
         vec![account("github.com", AccountState::Ok)],
@@ -288,6 +304,8 @@ fn the_place_comes_back_after_a_restart() {
     ));
     let store = MemoryLayoutStore::default();
     let id = id_of(&rows, 470);
+    let saved_place =
+        |store: &MemoryLayoutStore| store.load(PULL_REQUESTS_KEY).unwrap().expect("saved").place;
     {
         let mut ui = open_ui_with(&fixture, store.clone());
         ui.show_inbox();
@@ -297,17 +315,110 @@ fn the_place_comes_back_after_a_restart() {
         ui.wait_for("the PR view", |ui| ui.pr_view().is_some());
         ui.cx.update(|cx| shell.update(cx, |s, cx| s.save_now(cx)));
     }
-    // Saved as the user's, not under a workspace.
+    // Saved as the user's, not under a workspace, with where it stood.
     let saved = store.load(PULL_REQUESTS_KEY).unwrap().expect("saved");
     assert_eq!(saved_kinds(&saved), vec!["inbox", "pull-request"]);
+    assert_eq!(saved.place, Some(PlaceState::Shown));
 
+    // Shown at quit: shown again, with its tabs, and the workspace that
+    // opens behind it doesn't take the window.
+    {
+        let mut ui = open_ui_with(&fixture, store.clone());
+        assert!(ui.shows_pull_requests());
+        assert!(ui.shows(name("pull-requests-item")));
+        assert!(!ui.shows("sidebar"));
+        ui.assert_workspace_clean();
+        let view = ui.pr_view().expect("the PR view");
+        assert_eq!(ui.cx.read(|cx| view.read(cx).id().clone()), id);
+        assert!(ui.tab().is_some());
+        assert!(ui.place_has_focus());
+        // Behind the workspace: saved so at once.
+        let shell = ui.shell.clone();
+        ui.cx
+            .update(|cx| shell.update(cx, |s, cx| s.show_workspace(cx)));
+        assert_eq!(saved_place(&store), Some(PlaceState::Open));
+    }
+
+    // On the strip at quit: on the strip again, the workspace shown.
+    {
+        let mut ui = open_ui_with(&fixture, store.clone());
+        assert_eq!(ui.place(), PullRequests::Open);
+        assert!(ui.shows(name("pull-requests-item")));
+        assert!(ui.shows("sidebar"));
+        ui.click(name("pull-requests-close"));
+        assert_eq!(saved_place(&store), None);
+    }
+
+    // Closed at quit: not on the strip; the first click brings it back
+    // with its tabs.
     let mut ui = open_ui_with(&fixture, store);
-    ui.assert_workspace_clean();
+    assert_eq!(ui.place(), PullRequests::Closed);
+    assert!(!ui.shows(name("pull-requests-item")));
     ui.click(name("rail-inbox"));
     ui.wait_for("the PR view", |ui| ui.pr_view().is_some());
-    let view = ui.pr_view().unwrap();
-    assert_eq!(ui.cx.read(|cx| view.read(cx).id().clone()), id);
     assert!(ui.tab().is_some());
+}
+
+#[test]
+fn an_agents_reveal_waits_in_the_workspace_and_the_place_stays() {
+    let fixture = Fixture::new(snapshot(
+        vec![account("github.com", AccountState::Ok)],
+        &board(),
+    ));
+    let mut ui = open_ui(&fixture);
+    ui.show_inbox();
+    assert!(ui.shows_pull_requests());
+    assert!(ui.place_has_focus());
+    let workspace = ui.workspace().unwrap();
+    let root = workspace.roots[0].id;
+
+    // An agent's `editor/reveal`, as the hub routes it to this window: the
+    // file opens in the workspace's dock, and the window and the keyboard
+    // stay with the PR the user reads.
+    let window = ui.window;
+    ui.cx.update(|cx| {
+        let hub = RevealHub::global(cx).expect("the reveal hub");
+        hub.update(cx, |_, cx| {
+            cx.emit(RevealRequest {
+                window,
+                event: RevealEvent {
+                    workspace: workspace.id.clone(),
+                    root,
+                    path: "README.md".into(),
+                    range: None,
+                    session: Some("agent-1".into()),
+                },
+            })
+        });
+    });
+    ui.cx.run_until_parked();
+    assert!(ui.shows_pull_requests());
+    assert_eq!(ui.place(), PullRequests::Shown);
+    assert!(ui.shows("inbox"));
+    assert!(ui.place_has_focus());
+    assert_eq!(ui.workspace_kinds(), vec![file_editor::KIND.to_owned()]);
+
+    // The user opens it (a tool row's path in a chat, say): the window goes
+    // to the workspace, where the agent's tab is, not a second one.
+    let readme = fixture
+        .project
+        .join("README.md")
+        .to_string_lossy()
+        .into_owned();
+    ui.frame(|window, cx| {
+        window.dispatch_action(
+            Box::new(crate::chat::OpenLocation {
+                path: readme,
+                line: None,
+                end: None,
+            }),
+            cx,
+        )
+    });
+    ui.wait_for("the workspace", |ui| !ui.shows_pull_requests());
+    assert_eq!(ui.place(), PullRequests::Open);
+    assert!(ui.shows(name("pull-requests-item")));
+    assert_eq!(ui.workspace_kinds(), vec![file_editor::KIND.to_owned()]);
 }
 
 #[test]
@@ -469,14 +580,11 @@ fn pull_requests_screenshots() {
                         .clone()
                         .update(cx, |s, cx| s.set_for_tests(list, false, cx));
                     shell.show_inbox(window, cx);
-                    // The board's arrangement: the PR views beside the
-                    // inbox in its tab strip, the inbox in front.
+                    // The PR views open beside the inbox in its tab strip;
+                    // then the inbox in front, as on the board.
                     let dock = shell.place_dock().unwrap().clone();
                     for id in opened {
-                        let tab = cx.new(|cx| crate::pr_view::view::PrView::new(id, window, cx));
-                        dock.update(cx, |d, cx| {
-                            d.open_tab(coqo_ui::dock::AnyTab::new(tab), window, cx)
-                        });
+                        crate::pr_view::open(&dock, id, window, cx);
                     }
                     dock.update(cx, |d, cx| {
                         let inbox = d

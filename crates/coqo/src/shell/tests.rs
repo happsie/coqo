@@ -550,6 +550,7 @@ fn unknown_tab_kinds_survive_a_round_trip() {
             chats_height: None,
         },
         dock,
+        place: None,
     };
     store.save(DEFAULT_WORKSPACE, &layout).unwrap();
     let mut h = open_with(store, Appearance::Dark);

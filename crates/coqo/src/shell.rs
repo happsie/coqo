@@ -23,10 +23,12 @@
 //! ([`PULL_REQUESTS_KEY`]). While the window shows it
 //! ([`Workspaces::shows_pull_requests`]) that dock fills the row and the
 //! sidebar is not drawn; the workspace stays current, its dock kept as it
-//! was. A tab shown in the workspace's dock (a chat, a file, a walkthrough)
-//! shows the workspace again, so nothing of a worktree opens inside the
-//! place, and an inbox or PR tab never opens in a workspace's dock: ones an
-//! old layout holds move into the place.
+//! was. A tab the user shows in the workspace's dock (a chat, a file, a
+//! walkthrough) shows the workspace again, so nothing of a worktree opens
+//! inside the place; one shown in the background (an agent's reveal) waits
+//! there. An inbox or PR tab never opens in a workspace's dock: ones an old
+//! layout holds move into the place. The place's layout says where it
+//! stood, and a window that starts puts it back so.
 
 use std::{
     collections::HashMap,
@@ -45,7 +47,7 @@ use coqo_ui::{
     collapse::Collapse,
     dock::{
         AnyTab, Dock, DockEvent, PaneTree, TabState,
-        store::{LAYOUT_VERSION, LayoutStore, SidebarLayout, WorkbenchLayout},
+        store::{LAYOUT_VERSION, LayoutStore, PlaceState, SidebarLayout, WorkbenchLayout},
     },
     gpui::{
         AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, Context, Div, DragMoveEvent,
@@ -526,11 +528,11 @@ impl Shell {
             _subscriptions: subscriptions,
         };
         this.follow_questions(window, cx);
-        if !moved.is_empty() {
-            this.adopt_place_tabs(moved, window, cx);
-            let focus = this.dock.read(cx).focus_handle(cx);
-            window.focus(&focus, cx);
-        }
+        this.restore_place(window, cx);
+        this.adopt_place_tabs(moved, window, cx);
+        // The keyboard starts in the dock the window draws.
+        let focus = this.shown_dock(cx).read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
         ContextPublisher::schedule(&mut this, cx);
         this
     }
@@ -550,12 +552,19 @@ impl Shell {
     }
 
     /// Open the file of an agent's `editor/reveal` (or show its tab) and
-    /// select the range.
+    /// select the range. The agent asked, not the user: while the window
+    /// shows Pull requests the file opens in the workspace's dock, where
+    /// the user finds it on going back, and the place keeps the window and
+    /// the keyboard (ADR 0063).
     fn reveal(&mut self, request: &RevealRequest, window: &mut Window, cx: &mut Context<Self>) {
         let event = &request.event;
         if self.workspaces.read(cx).current().map(|w| &w.id) != Some(&event.workspace) {
             return;
         }
+        let hidden = self.shows_pull_requests(cx);
+        let focused = window.focused(cx);
+        let dock = self.dock.clone();
+        dock.update(cx, |d, _| d.set_background(true));
         self.open_file_at(
             event.workspace.clone(),
             event.root,
@@ -564,6 +573,10 @@ impl Shell {
             window,
             cx,
         );
+        dock.update(cx, |d, _| d.set_background(false));
+        if hidden && let Some(focused) = focused {
+            window.focus(&focused, cx);
+        }
     }
 
     /// Open a file of the window's workspace (or show its tab) and select
@@ -784,7 +797,8 @@ impl Shell {
     /// Follow [`Workspaces::pull_requests`]: make the place's dock when it
     /// comes onto the strip (from its saved layout), save and drop it when
     /// it leaves, and move the focus into the dock that is drawn when the
-    /// one that had it is no longer drawn.
+    /// one that had it is no longer drawn. Where the place stands is saved
+    /// with its layout, for the next start.
     fn sync_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let place = self.workspaces.read(cx).pull_requests();
         let closing = place == PullRequests::Closed;
@@ -799,10 +813,12 @@ impl Shell {
             self.place = None;
         } else if !closing && self.place.is_none() {
             self.place = Some(self.load_place(window, cx));
+            self.save_place(cx);
         }
         let shown = place == PullRequests::Shown;
         if shown != self.place_was_shown {
             self.place_was_shown = shown;
+            self.save_place(cx);
             // A tab opened in the dock now drawn took the focus already.
             if had_focus || window.focused(cx).is_none() {
                 let focus = self.shown_dock(cx).read(cx).focus_handle(cx);
@@ -840,7 +856,30 @@ impl Shell {
                 chats_height: None,
             },
             dock: dock.read(cx).snapshot(cx),
+            // Where it stands, restored as a workspace is (ADR 0063).
+            place: match self.workspaces.read(cx).pull_requests() {
+                PullRequests::Closed => None,
+                PullRequests::Open => Some(PlaceState::Open),
+                PullRequests::Shown => Some(PlaceState::Shown),
+            },
         })
+    }
+
+    /// Put the Pull requests place back as it stood at the last quit: on
+    /// the strip, and shown if it was. Not when another window has it.
+    fn restore_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if Workspaces::window_with_pull_requests(cx).is_some() {
+            return;
+        }
+        let saved = self.store.load(PULL_REQUESTS_KEY).ok().flatten();
+        let place = match saved.and_then(|l| l.place) {
+            Some(PlaceState::Open) => PullRequests::Open,
+            Some(PlaceState::Shown) => PullRequests::Shown,
+            None => return,
+        };
+        self.workspaces
+            .update(cx, |w, cx| w.set_pull_requests(place, cx));
+        self.sync_place(window, cx);
     }
 
     /// Save the place's layout, if it is on the strip.
@@ -1054,6 +1093,7 @@ impl Shell {
                 chats_height: self.chats_height.map(|h| h.as_f32()),
             },
             dock: self.dock.read(cx).snapshot(cx),
+            place: None,
         }
     }
 
@@ -1213,12 +1253,17 @@ impl Shell {
 }
 
 /// The workspace's dock changed: save the layout and publish the editor
-/// context. A tab shown there while the window shows Pull requests (a chat
-/// a PR started, a file from the palette) shows the workspace again: the
-/// place never holds a worktree's chats or files.
+/// context. A tab the user shows there while the window shows Pull
+/// requests (a chat a PR started, a file from the palette) shows the
+/// workspace again: the place never holds a worktree's chats or files. One
+/// shown in the background (an agent's reveal) waits there, and the
+/// window stays where the user is.
 fn dock_events(dock: &Entity<Dock>, cx: &mut Context<Shell>) -> Subscription {
     cx.subscribe(dock, |this, _, event: &DockEvent, cx| {
-        if let DockEvent::TabShown(_) = event {
+        if let DockEvent::TabShown {
+            background: false, ..
+        } = event
+        {
             this.show_workspace(cx);
         }
         this.schedule_save(cx);

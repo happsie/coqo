@@ -43,7 +43,7 @@ mod walkthrough_tests;
 use coqo_protocol::methods::prs::ChangeRef;
 use coqo_ui::{
     ActiveTokens as _,
-    dock::{AnyTab, Dock, Edge, TabTarget, register_tab_kind},
+    dock::{AnyTab, Dock, TabTarget, register_tab_kind},
     gpui::{
         Action, App, AppContext as _, Div, Entity, FontWeight, InteractiveElement as _,
         ParentElement as _, SharedString, Stateful, Styled as _, Window, base::ObservedElement,
@@ -87,8 +87,10 @@ pub fn init(cx: &mut App) {
 /// Open (or show) `id`'s PR view in `dock`.
 ///
 /// A new one goes beside the PR views already open (in their group), else
-/// to the right of the PR inbox when the inbox is open, which is board 5's
-/// list and view side by side, else into the active group.
+/// into the PR inbox's group as a tab beside it, as the Pull requests
+/// place's board draws them (ADR 0063, which replaces board 5's list and
+/// view side by side), else into the active group. A split is the user's,
+/// by dragging a tab, as in any dock.
 pub fn open(
     dock: &Entity<Dock>,
     id: ChangeRef,
@@ -110,17 +112,10 @@ pub fn open(
             .find(|t| t.kind == kind)
             .and_then(|t| tree.group_of(t.id))
     };
-    let target = match (group_of_kind(KIND), group_of_kind(crate::inbox::KIND)) {
-        (Some(group), _) => TabTarget::Group { group, index: None },
-        (None, Some(group)) => TabTarget::Split {
-            group,
-            edge: Edge::Right,
-        },
-        (None, None) => TabTarget::Group {
-            group: d.active_group(),
-            index: None,
-        },
-    };
+    let group = group_of_kind(KIND)
+        .or_else(|| group_of_kind(crate::inbox::KIND))
+        .unwrap_or_else(|| d.active_group());
+    let target = TabTarget::Group { group, index: None };
     let tab = cx.new(|cx| view::PrView::new(id, window, cx));
     dock.update(cx, |dock, cx| {
         dock.open_tab_at(AnyTab::new(tab.clone()), target, window, cx)

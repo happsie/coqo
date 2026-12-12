@@ -480,6 +480,11 @@ pub struct Workspaces {
     /// The Pull requests place in this window. The workspace stays current
     /// while it is shown: its tabs wait for the window to come back.
     pull_requests: PullRequests,
+    /// The user asked for the workspace being opened ([`Workspaces::open_path`],
+    /// [`Workspaces::switch_to`]): the window shows it once it opens, not
+    /// Pull requests. A restore at start or a reopen after a reconnect keeps
+    /// what the window showed.
+    leave_place: bool,
     /// The current workspace's state document (`workspace/getState`), kept
     /// current through `workspace/events`.
     state: BTreeMap<String, Value>,
@@ -560,6 +565,7 @@ impl Workspaces {
             window: Some(handle),
             current: None,
             pull_requests: PullRequests::Closed,
+            leave_place: false,
             state: BTreeMap::new(),
             restore_last: first == Some(FirstWindow::RestoreLast),
             pending: match first {
@@ -728,6 +734,7 @@ impl Workspaces {
 
     /// Open `path` as the current workspace (now, or once connected).
     pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.leave_place = true;
         self.open(OpenRequest::Path(path), cx);
     }
 
@@ -735,6 +742,7 @@ impl Workspaces {
     /// while it shows Pull requests shows it again.
     pub fn switch_to(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
         if self.current.as_ref().map(|w| &w.id) != Some(&id) {
+            self.leave_place = true;
             self.open(OpenRequest::Id(id), cx);
         } else {
             self.show_workspace(cx);
@@ -912,6 +920,7 @@ impl Workspaces {
             && self.current.as_ref().map(|w| &w.id) != Some(id)
             && self.focus_other_window(id, cx)
         {
+            self.leave_place = false;
             return;
         }
         let Some(daemon) = Self::daemon(cx) else {
@@ -947,6 +956,7 @@ impl Workspaces {
                     && this.focus_other_window(&info.id, cx);
                 if elsewhere {
                     this.opening = false;
+                    this.leave_place = false;
                     cx.notify();
                 }
                 elsewhere
@@ -1013,6 +1023,7 @@ impl Workspaces {
         if err == DaemonError::NotConnected {
             self.pending = Some(request.clone());
         } else {
+            self.leave_place = false;
             self.error = Some(format!("Couldn't open {what}: {err}"));
         }
         cx.notify();
@@ -1028,10 +1039,12 @@ impl Workspaces {
         self.opening = false;
         self.error = None;
         let id = info.id.clone();
-        // Another workspace opened here: the window shows it (Pull
-        // requests stays on the strip). Reopened after a reconnect, the
-        // window keeps showing what it showed.
-        if self.current.as_ref().map(|w| &w.id) != Some(&id) && self.shows_pull_requests() {
+        // The user opened a workspace here, or another one replaced the
+        // window's: the window shows it (Pull requests stays on the strip).
+        // Restored at start or reopened after a reconnect, the window keeps
+        // showing what it showed.
+        let replaced = self.current.as_ref().is_some_and(|w| w.id != id);
+        if (std::mem::take(&mut self.leave_place) || replaced) && self.shows_pull_requests() {
             self.pull_requests = PullRequests::Open;
         }
         self.current = Some(info);

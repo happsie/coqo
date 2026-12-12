@@ -60,8 +60,14 @@ pub enum DockEvent {
     /// A tab was opened or brought forward ([`Dock::open_tab_at`],
     /// [`Dock::activate_tab`]), also one that was shown already: something
     /// asked to show it. A window that draws another dock in this one's
-    /// place shows this one again (#1231).
-    TabShown(TabId),
+    /// place shows this one again when the user asked (#1231).
+    TabShown {
+        tab: TabId,
+        /// Shown while [`Dock::set_background`] was on: not by something
+        /// the user did in this window (an agent's reveal), so a window
+        /// that draws another dock keeps drawing it.
+        background: bool,
+    },
 }
 
 /// The drag payload of a tab.
@@ -126,6 +132,9 @@ pub struct Dock {
     corner: Option<CornerFactory>,
     /// That strip's width at the last frame.
     corner_width: Rc<Cell<Option<Pixels>>>,
+    /// What is opened or brought forward now is not the user's doing
+    /// ([`Dock::set_background`]).
+    background: bool,
 }
 
 impl EventEmitter<DockEvent> for Dock {}
@@ -167,6 +176,7 @@ impl Dock {
             renaming: None,
             corner: None,
             corner_width: Rc::new(Cell::new(None)),
+            background: false,
         }
     }
 
@@ -341,7 +351,7 @@ impl Dock {
         self.active_group = group;
         self.focus_tab(id, window, cx);
         self.changed(cx);
-        cx.emit(DockEvent::TabShown(id));
+        self.shown(id, cx);
         id
     }
 
@@ -375,8 +385,24 @@ impl Dock {
             self.active_group = self.tree.group_of(id).expect("activated");
             self.focus_tab(id, window, cx);
             self.changed(cx);
-            cx.emit(DockEvent::TabShown(id));
+            self.shown(id, cx);
         }
+    }
+
+    /// Mark the tabs opened or brought forward from now on as not asked
+    /// for by the user in this window (`true`), or as asked for again
+    /// (`false`, the default): an agent's reveal opens its file between
+    /// the two. Their [`DockEvent::TabShown`] says so, and the owner
+    /// decides (#1231). Focus moves as for any other.
+    pub fn set_background(&mut self, on: bool) {
+        self.background = on;
+    }
+
+    fn shown(&self, tab: TabId, cx: &mut Context<Self>) {
+        cx.emit(DockEvent::TabShown {
+            tab,
+            background: self.background,
+        });
     }
 
     fn focus_tab(&self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {

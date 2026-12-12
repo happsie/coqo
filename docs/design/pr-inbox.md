@@ -11,9 +11,11 @@ This doc covers the list of open pull requests that involve the user, across eve
 The inbox and every PR view live in **Pull requests**, a place of the window on the [worktree strip](workbench.md#worktree-strip), not in a workspace's dock (#1231, [ADR 0063](../adr/0063-pull-requests-place.md); board *Worktree strip*, `Strip-PR`, its strip styled as `Strip-B2`). Pull requests are account-wide, so they no longer mix with one worktree's files and chats, nor go when the window switches worktree.
 
 - **On the strip:** after the worktrees (or Home, a folder, "No workspace open") and a thin divider, one `strip_pill`: the pull-request icon, **Pull requests**, the count of review requests in a `sand` badge (as the rail's button; none at zero), and a close cross (`strip_close_button`, tooltip "Close Pull requests"), the only strip item with one. Its tooltip is the rail button's ("Pull requests · 3 reviews requested"). It never scrolls with the worktree pills or shrinks: the pills give way first. While the window shows it, it is lit like a shown worktree (the rail's sage, `text` in semibold, the icon in `sage`) and no worktree pill is; otherwise it is a plain label with its icon, count and cross. A click shows it.
-- **Shown:** the sidebar is not drawn and one dock fills the row: **Inbox** and a tab per opened PR view, its top-right strip ending with the window's controls (search, slot items, bolt, `coqod`, split) as every top-right group does. Splits, tab groups, drag, closing and the palette work as in any dock. With no tab it says "No pull request open" and offers **Show the inbox**. The project's rail tile stays lit (the window still has that worktree).
-- **Its layout is the user's**, not a workspace's: tabs, splits and each PR view's saved state, in `layouts/pull-requests.json` in the UI's data dir, saved with the workspace's layout. Switching worktree and back, or closing and reopening it, keeps its tabs; so does a UI restart (the place itself comes back on the first click).
-- **Leaving it:** a click on a worktree pill, the window's project tile on the rail, the rail's sidebar button or a sidebar pane shows the worktree again, and the place stays on the strip. The cross closes it: its tabs are kept as saved and the window shows its worktree. Anything of a worktree (a chat, a file, a walkthrough, the agents overview, Settings) opens in the worktree's dock and shows it: nothing of a worktree opens inside the place.
+- **Shown:** the sidebar is not drawn and one dock fills the row: **Inbox** and a tab per opened PR view, in one tab strip (a PR view opens as a tab beside the inbox's, in front), its top-right strip ending with the window's controls (search, slot items, bolt, `coqod`, split) as every top-right group does. Splits, tab groups, drag, closing and the palette work as in any dock. With no tab it says "No pull request open" and offers **Show the inbox**. The project's rail tile stays lit (the window still has that worktree).
+- **Its layout is the user's**, not a workspace's: tabs, splits and each PR view's saved state, in `layouts/pull-requests.json` in the UI's data dir, saved with the workspace's layout. Switching worktree and back, or closing and reopening it, keeps its tabs.
+- **Restored as a workspace is:** on the strip at quit, it is on the strip after a restart; shown at quit, it is shown again, with the keyboard in it, and the worktree the window reopens behind it doesn't take the window. Closed at quit, it stays closed, and its tabs come back on the first click. Where it stood is saved with its layout.
+- **Leaving it:** a click on a worktree pill, the window's project tile on the rail, the rail's sidebar button or a sidebar pane shows the worktree again, and the place stays on the strip. The cross closes it: its tabs are kept as saved and the window shows its worktree. Anything of a worktree the user opens (a chat, a file, a walkthrough, a terminal, the agents overview, Settings) opens in the worktree's dock and shows it: nothing of a worktree opens inside the place.
+- **Nothing takes the window out of it but the user:** what opens without the user (an agent's reveal of a file) opens in the worktree's dock, where it waits; the window stays on the pull request being read and the keyboard stays in the place.
 - **From a pull request:** **Open worktree**, **Open project**, a clone, and what a walkthrough or review starts (a session in the PR's worktree) switch the window to that worktree as before; Pull requests stays on the strip, so going back is one click.
 - **Status bar:** while it is shown, the items about the workspace (branch, problems, the language and navigation chips) are left out, as in a window with no workspace; the others stay.
 - **Windows:** the place is in one window at a time, as a workspace is: opening it from another window focuses the window that has it on its strip.
@@ -23,7 +25,7 @@ The inbox and every PR view live in **Pull requests**, a place of the window on 
 
 ![Pull requests in a 900 x 600 window: the pills give way, the item stays whole](screenshots/pull-requests-small-dark.png)
 
-**Differences from board Strip-PR.** Its strip is drawn in the older boxed style; the strip here is Strip-B2's (pills, the shown one in the rail's sage). The first PR view opened from the inbox still opens in a split beside it (board 5's list and view, [below](#layout-1)); the board draws the PR views as tabs in the inbox's strip, which a drag gives (the screenshot shows that arrangement). The Inbox tab keeps the pull-request icon (the board's list icon is not bundled). The board's status bar text "Pull requests · 2 accounts" is not added: the inbox's header already shows the accounts.
+**Differences from board Strip-PR.** Its strip is drawn in the older boxed style; the strip here is Strip-B2's (pills, the shown one in the rail's sage). The Inbox tab keeps the pull-request icon (the board's list icon is not bundled). The board's status bar text "Pull requests · 2 accounts" is not added: the inbox's header already shows the accounts.
 
 In the light appearance: [shown](screenshots/pull-requests-shown-light.png), [on the strip](screenshots/pull-requests-on-strip-light.png), [900 x 600](screenshots/pull-requests-small-light.png).
 
@@ -33,7 +35,7 @@ In the light appearance: [shown](screenshots/pull-requests-shown-light.png), [on
 - **Badge:** the number of pull requests in *Review requested*, in a `sand` badge at the top right, the same as the workspace buttons' waiting badge. "99+" above 99. There is no badge at zero. The tooltip reads "Pull requests · 3 reviews requested".
 - **Command:** "Show pull requests" (`inbox.show`) in the palette. It has no default key.
 - The inbox is a tab of kind `inbox`, keyed `inbox`, titled **Inbox**, in the Pull requests place, so there is at most one. Showing it again brings that tab forward. It is restored with the place's layout.
-- **Alerts:** clicking an inbox alert (`AlertTarget::ChangeRequest`) shows the place and the inbox, clears any filter that hides the row, selects the row and scrolls it into view.
+- **Alerts:** clicking an inbox alert (`AlertTarget::ChangeRequest`) shows the place, clears any filter of the inbox that hides the row, selects the row and scrolls it into view, and opens the PR view in front.
 
 ## Layout
 
@@ -69,7 +71,7 @@ A row never lets its text run into the local action (**Open project**, **Open wo
 
 ## Opening a row
 
-- Clicking a row selects it, marks it read (`inbox/markRead`, and the dot goes at once) and opens its [PR view](#the-pr-view) beside the inbox. An inbox alert does the same: it reveals the row and opens the view.
+- Clicking a row selects it, marks it read (`inbox/markRead`, and the dot goes at once) and opens its [PR view](#the-pr-view) in a tab beside the inbox's, in front. An inbox alert does the same: it reveals the row and opens the view.
 
 ## The local action
 
@@ -97,7 +99,7 @@ The daemon polls faster while an inbox is on screen. The shell tells the `Inbox`
 
 ## Differences from board 5
 
-- **The PR view is a tab beside the list,** not a fixed right pane (see [The PR view](#the-pr-view)).
+- **The PR view is a tab beside the list's,** not a fixed right pane (see [The PR view](#the-pr-view)).
 - **Account chips instead of "via gh".** Board 5 names one source. Coqo can have several accounts, so with more than one it shows a switcher, and each account's trouble shows as a note.
 - **Filter chips.** Board 5 has only the text field. The chips add the filters #105 asks for: repository, draft or ready, CI failing, and waiting on me.
 - **Assigned.** Board 5 shows three sections. The daemon also reports pull requests assigned to the user, so they get their own section between *Review requested* and *Yours*.
@@ -111,7 +113,7 @@ One pull request, read from its code host (#106). It opens whether or not the re
 ### Layout
 
 - **A tab per pull request** (kind `pull-request`, keyed `provider:host/owner/name#n`), in the [Pull requests place](#the-pull-requests-place), from wherever it is opened (an inbox row, an alert, the Git pane's new pull request). Opening one that is open shows its tab.
-- **Where it opens:** in the group that already holds a PR view; otherwise in a split to the right of the inbox, when the inbox is open; otherwise in the active group. So the first PR opened from the inbox gives board 5's list-and-view, and the next ones stack as tabs beside it. The split is half and half, and the user can drag it. Keeping the inbox its own tab (capped at 760 px) rather than a fixed 340–380 px column was chosen because the dock already gives a list beside a view, a view can also be opened alone (from an alert, later from a link), and several PRs can be open at once.
+- **Where it opens:** in the group that already holds a PR view; otherwise in the inbox's group, as a tab after the inbox's; otherwise in the active group. It comes in front. So the place holds one tab strip, Inbox and the PR tabs, as board Strip-PR draws it. This replaces board 5's list and view side by side as the default ([ADR 0063](../adr/0063-pull-requests-place.md#its-tabs)): in a place of their own the inbox is one tab away. A split is the user's, by dragging a tab or the split button, and the place's layout keeps it; the next PR views then open beside the ones moved. Keeping the inbox its own tab (capped at 760 px) rather than a fixed 340–380 px column was chosen because the dock already gives a list beside a view when wanted, a view can also be opened alone (from an alert, later from a link), and several PRs can be open at once.
 - **Header:** no card: **one row** on the panel with a hairline under it that wraps only when the tab is too narrow, left to right:
   - `owner/repo · #n` in 12 px `text_muted`;
   - the title (14 px semibold, cut with an ellipsis, the whole title in its tooltip), with a *Draft*, *Merged* or *Closed* pill when it applies (draft only when the host has drafts);
@@ -194,4 +196,4 @@ The tab plays the PR's walkthrough in board 3's player (ADR 0020, *PR walkthroug
 - **The footer has a summary field** under its row. The board has none, but GitHub's review takes one.
 - **The suggestion editor is a plain field:** Shift+Return adds a line in it, as in every prompt field.
 - **The diff's own header stays** ("Review changes", the counts and the side-by-side switch): it is the shared diff's, and the PR header above it is the PR's.
-- **The view is a tab, beside the inbox,** rather than a fixed pane; see Layout.
+- **The view is a tab, beside the inbox's,** rather than a fixed pane; see Layout.
