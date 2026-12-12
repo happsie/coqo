@@ -530,6 +530,9 @@ impl WorktreeSwitcher {
 
     /// Fetch the list again (`git/worktrees`).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        // The list's own listing supersedes one the strip asked for
+        // earlier, which could land after it and show older worktrees.
+        self._strip_request = None;
         #[cfg(test)]
         if self.fixed_for_tests {
             return;
@@ -847,6 +850,8 @@ impl WorktreeSwitcher {
     pub fn set_for_tests(&mut self, list: WorktreesResult, open: bool, cx: &mut Context<Self>) {
         self.fixed_for_tests = true;
         self._request = None;
+        // Nor does a strip listing already on its way (#1241).
+        self._strip_request = None;
         self.loading = false;
         self.list = Some(list);
         self.open = open;
