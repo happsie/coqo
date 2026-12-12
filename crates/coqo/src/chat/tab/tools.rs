@@ -406,12 +406,14 @@ impl ChatTab {
                         .child(self.styled_output(tail, cx)),
                 );
             } else if let Some(latest) = tool.children.last() {
-                card = card.child(div().pl(px(46.)).py(px(2.)).child(self.render_child(
-                    ix,
-                    tool.children.len() - 1,
-                    latest,
-                    cx,
-                )));
+                // Its status ends in the parent's status column.
+                card = card.child(
+                    div()
+                        .pl(px(46.))
+                        .pr(px(6.))
+                        .py(px(2.))
+                        .child(self.render_child(ix, tool.children.len() - 1, latest, cx)),
+                );
             }
         }
         if open {
@@ -663,6 +665,12 @@ impl ChatTab {
             },
         };
         let title = tool_title(&child.call);
+        // A running call's time in the colour its parent's status has.
+        let label_color = if child.live().runs() {
+            p.blue
+        } else {
+            p.text_subtle
+        };
         div()
             .id(ElementId::Name(id.into()))
             .test_support()
@@ -682,7 +690,7 @@ impl ChatTab {
                 d.child(
                     div()
                         .flex_none()
-                        .text_color(p.text_subtle.hsla())
+                        .text_color(label_color.hsla())
                         .child(label),
                 )
             })

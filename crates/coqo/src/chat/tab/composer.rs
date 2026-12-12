@@ -1870,9 +1870,10 @@ impl ChatTab {
     }
 
     /// What the settings give this chat's workspace for the skeleton and
-    /// walkthrough modes, and where each comes from: the dropdown's last
-    /// line.
-    fn mode_defaults_line(&self, cx: &App) -> String {
+    /// walkthrough modes, and where each comes from: the tooltips of the
+    /// session menu's Skeleton and Walkthrough rows (an explanation, so not
+    /// on screen; declutter rule 3).
+    fn mode_defaults(&self, cx: &App) -> (String, String) {
         let workspace = self
             .info
             .as_ref()
@@ -1893,10 +1894,15 @@ impl ChatTab {
             .iter()
             .find(|(m, ..)| *m == walkthrough)
             .map_or("Auto", |(_, name, _)| name);
-        format!(
-            "Defaults: skeleton {skeleton} from {}, walkthrough {walkthrough} from {}",
-            source(crate::settings::SKELETON_MODE),
-            source(crate::settings::WALKTHROUGH_MODE),
+        (
+            format!(
+                "Default: skeleton {skeleton}, from {}",
+                source(crate::settings::SKELETON_MODE)
+            ),
+            format!(
+                "Default: walkthrough {walkthrough}, from {}",
+                source(crate::settings::WALKTHROUGH_MODE)
+            ),
         )
     }
 
@@ -2513,6 +2519,15 @@ impl ChatTab {
                 if session {
                     card = card.w(px(340.));
                 }
+                let defaults = session.then(|| self.mode_defaults(cx));
+                let default_tip = |key: &str| -> Option<SharedString> {
+                    let (skeleton, walkthrough) = defaults.as_ref()?;
+                    match key {
+                        "skeleton" => Some(skeleton.clone().into()),
+                        "walkthrough" => Some(walkthrough.clone().into()),
+                        _ => None,
+                    }
+                };
                 for (ix, item) in items.iter().enumerate() {
                     list = list.child(match item {
                         MenuItem::Toggle(r) => {
@@ -2551,6 +2566,9 @@ impl ChatTab {
                                 ix == selected,
                                 cx,
                             )
+                            .when_some(default_tip(key), |d, tip| {
+                                d.tooltip(move |_, cx| tooltip(tip.clone(), cx))
+                            })
                             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                                 if *hovered {
                                     this.hover_item(ix, cx);
@@ -2678,9 +2696,6 @@ impl ChatTab {
                     .absolute()
                     .size_full(),
                 );
-                if session {
-                    card = card.child(self.render_hint(self.mode_defaults_line(cx), cx));
-                }
             }
             _ => return None,
         }
@@ -2900,9 +2915,9 @@ impl ChatTab {
             .flex()
             .items_center()
             .min_w_0()
-            .rounded(px(9.))
-            .border_1()
-            .border_color(p.border.hsla())
+            // Ghost controls side by side, no frame round them, as the
+            // boards (#1223).
+            .gap(px(4.))
             .child(self.render_chip(
                 "chat-provider",
                 provider,
@@ -2911,10 +2926,9 @@ impl ChatTab {
                 provider_tip,
                 cx,
             ));
-        let divider = || div().flex_none().w(px(1.)).h(px(14.)).bg(p.border.hsla());
         // The model and the settings that go with it, in one menu.
         if let Some(label) = self.model_chip_label() {
-            group = group.child(divider()).child(self.render_chip(
+            group = group.child(self.render_chip(
                 "chat-config",
                 label.clone(),
                 None,
@@ -2927,7 +2941,7 @@ impl ChatTab {
             ));
         } else if let Some(model) = tr.usage.as_ref().and_then(|u| u.model.clone()) {
             // Without a model option the model is a label, from usage reports.
-            group = group.child(divider()).child(
+            group = group.child(
                 div()
                     .id("chat-model")
                     .test_support()

@@ -607,7 +607,7 @@ impl Default for Metrics {
             control_height_sm: px(22.),
             icon_button: px(30.),
             icon_button_sm: px(22.),
-            field_height: px(28.),
+            field_height: px(30.),
             status_bar_height: px(20.),
             kbd_height: px(18.),
             chip_height: px(18.),

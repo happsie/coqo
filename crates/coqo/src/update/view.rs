@@ -247,10 +247,10 @@ fn notes(text: &str, cx: &App) -> AnyElement {
         .gap(px(3.))
         .max_h(px(240.))
         .overflow_y_scroll()
-        .px(px(10.))
+        // On the popover itself, between hairlines: not a card in the card.
         .py(px(8.))
-        .rounded(px(9.))
-        .bg(p.panel.hsla())
+        .border_y_1()
+        .border_color(p.border.hsla())
         .text_size(m.text_sm)
         .text_color(p.text_muted.hsla());
     let text = text.trim();
@@ -393,10 +393,7 @@ fn card(updates: &Entity<Updates>, cx: &App) -> AnyElement {
                     )
                     .child(line(sub))
                     .child(notes(&release.notes, cx))
-                    .child(line(
-                        "Signed with Coqo's release key and verified. Coqo restarts on the new version; the daemon follows once agents are idle."
-                            .into(),
-                    ));
+                    .child(line("Signed with Coqo's release key and verified.".into()));
                 if dev {
                     body = body.child(line(
                         "Running a development build: nothing to install into.".into(),
@@ -416,6 +413,13 @@ fn card(updates: &Entity<Updates>, cx: &App) -> AnyElement {
                     true,
                     cx,
                 );
+                // What the button does, in its tooltip (declutter rule 3).
+                let go = go.tooltip(|_, cx| {
+                    coqo_ui::widgets::tooltip(
+                        "Coqo restarts on the new version; the daemon follows once agents are idle.",
+                        cx,
+                    )
+                });
                 let go = if dev || installing {
                     go.opacity(0.5)
                         .cursor_default()

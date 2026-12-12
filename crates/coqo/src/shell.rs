@@ -1111,8 +1111,11 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
-            .p(m.gap)
-            .gap(m.gap)
+            // As the boards: 8 px round the panels, and a 28 px band under
+            // them for the status bar (4 px above it, 4 px below).
+            .pt(m.gap)
+            .px(m.gap)
+            .pb(STATUS_BAND_PAD)
             .bg(p.ground.hsla())
             .font_family(m.font_ui.clone())
             .text_size(m.text_md)
@@ -1479,6 +1482,10 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .flex_none()
+                    // A hairline over Chats and 8 px under it, as the boards.
+                    .border_t_1()
+                    .border_color(p.border.hsla())
+                    .pt(m.gap)
                     .px(m.gap)
                     .pb(CHATS_PAD_BOTTOM)
                     .when_some(self.chats_height, |d, h| {
@@ -1805,8 +1812,10 @@ fn corner_items(width: Option<Pixels>, window: &mut Window, cx: &mut App) -> Any
         .into_any_element()
 }
 
-/// The status bar's height: its tallest item, the navigation source chip.
-const STATUS_BAR_HEIGHT: Pixels = px(20.);
+/// The room above and below the status bar: with its 20 px
+/// (`status_bar_height`) the band under the panels is 28 px, as the boards
+/// draw it.
+const STATUS_BAND_PAD: Pixels = px(4.);
 
 fn status_bar(window: &mut Window, cx: &mut App) -> AnyElement {
     let start = Slots::render(Slot::StatusBarStart, window, cx);
@@ -1818,7 +1827,8 @@ fn status_bar(window: &mut Window, cx: &mut App) -> AnyElement {
         div()
             // One fixed height, so an item that comes and goes (a count, a
             // chip) never moves the bar (#1036).
-            .h(STATUS_BAR_HEIGHT)
+            .h(m.status_bar_height)
+            .mt(STATUS_BAND_PAD)
             .flex()
             .flex_none()
             .items_center()

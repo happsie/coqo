@@ -408,8 +408,8 @@ pub fn render_section(dock: WeakEntity<Dock>, window: &Window, cx: &App) -> AnyE
         .test_support()
         .flex()
         .flex_col()
-        .gap(px(2.))
-        .text_size(px(12.))
+        // Rows edge to edge, 12.5 px, as the boards' Chats.
+        .text_size(m.text_sm)
         .child(header);
     let (sessions, closed, history_open, error, actions) = match &list {
         Some(list) => {

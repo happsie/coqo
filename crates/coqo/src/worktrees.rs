@@ -392,10 +392,12 @@ impl WorktreeSwitcher {
         }
     }
 
-    /// Whether the header's button shows the project's name: only when the
-    /// branch (and the folder, up to its 120 px) keep their whole width
-    /// beside at least [`NAME_MIN`] of it. The rail names the project too.
-    fn name_fits(&self, branch: &str, folder: Option<&str>, window: &Window, cx: &App) -> bool {
+    /// Whether the header's button shows the project's name: when, beside
+    /// the name (up to [`NAME_MAX`]), the branch keeps at least
+    /// [`BRANCH_MIN`]; the branch ends in an ellipsis past that, as on the
+    /// boards. In a sidebar too narrow for both the name drops out (the rail
+    /// names the project too) and the branch keeps the room.
+    fn name_fits(&self, name: &str, window: &Window, cx: &App) -> bool {
         let Some(width) = self.sidebar_width else {
             return true;
         };
@@ -404,15 +406,14 @@ impl WorktreeSwitcher {
             let run = window.text_style().to_run(text.len());
             window
                 .text_system()
-                .shape_line(text.to_owned().into(), m.text_sm, &[run], None)
+                .shape_line(text.to_owned().into(), m.text_md, &[run], None)
                 .width
         };
         // The row's padding (34 px on the right for the close button), the
         // button's padding and border, its icon and chevron, and the gaps
         // around the text and after the name.
         let chrome = m.gap + px(34.) + px(22.) + px(13.) + px(12.) + px(8.) * 3.;
-        let folder = folder.map_or(px(0.), |f| measure(f).min(px(120.)) + px(8.));
-        width - chrome - measure(branch) - folder >= NAME_MIN
+        width - chrome - measure(name).min(NAME_MAX) >= BRANCH_MIN
     }
 
     fn current(&self, cx: &App) -> Option<WorkspaceInfo> {
@@ -966,7 +967,7 @@ impl Render for WorktreeSwitcher {
             None => format!("{} · {label}\nSwitch worktree", project.name),
         }
         .into();
-        let show_name = self.name_fits(&label, detail.as_deref(), window, cx);
+        let show_name = self.name_fits(&project.name, window, cx);
         // A folder named as the project says nothing the name beside it
         // doesn't ("shop main shop"): with the name shown, it stays in the
         // tooltip only (board 1: "shop" then "main").
@@ -998,16 +999,16 @@ impl Render for WorktreeSwitcher {
                     .gap_2()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    // The name gives way first and, where the branch would
-                    // be cut, drops out; then the folder; the branch is cut
-                    // last. The tooltip has them all.
+                    // The name keeps its width (up to `NAME_MAX`), the
+                    // folder gives way first, then the branch ends in an
+                    // ellipsis. The tooltip has them all.
                     .when(show_name, |d| {
                         d.child(
                             div()
                                 .id("workspace-name")
                                 .test_support()
-                                .flex_shrink(100.)
-                                .min_w(px(24.))
+                                .flex_none()
+                                .max_w(NAME_MAX)
                                 .text_ellipsis()
                                 .overflow_hidden()
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -1020,9 +1021,11 @@ impl Render for WorktreeSwitcher {
                             .id("worktree-branch")
                             .test_support()
                             // Flex shrinks by weight × width: next to the
-                            // others' 100 and 10 this is nearly nothing until
-                            // they are at their least.
-                            .flex_shrink(0.001)
+                            // folder's 10 000 this is nearly nothing until
+                            // the folder is at its least. (A weight under 1
+                            // would leave the overflow unshrunk when the
+                            // branch is alone, cut without its ellipsis.)
+                            .flex_shrink(1.)
                             .min_w(px(24.))
                             .text_ellipsis()
                             .overflow_hidden()
@@ -1033,7 +1036,7 @@ impl Render for WorktreeSwitcher {
                         div()
                             .id("worktree-folder")
                             .test_support()
-                            .flex_shrink(10.)
+                            .flex_shrink(10_000.)
                             .min_w_0()
                             .max_w(px(120.))
                             .text_ellipsis()
@@ -1062,9 +1065,13 @@ impl Render for WorktreeSwitcher {
 /// folder's name); the shell centres its close button on it.
 pub const HEADER_ROW: Pixels = px(28.);
 
-/// The least of the project's name the switcher's button shows; with less
-/// room the name drops out and the branch keeps it.
-const NAME_MIN: Pixels = px(60.);
+/// The most of the switcher's row the project's name takes; a longer name
+/// ends in an ellipsis.
+const NAME_MAX: Pixels = px(100.);
+
+/// The least of the branch the switcher's button shows beside the project's
+/// name; with less room the name drops out and the branch keeps it.
+const BRANCH_MIN: Pixels = px(80.);
 
 /// The sidebar header's row, under the sidebar's padding, with room at its
 /// end for the sidebar's close button.

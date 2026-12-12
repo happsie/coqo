@@ -363,8 +363,10 @@ impl Render for Breadcrumbs {
             .h(m.header_height)
             .px(px(16.))
             .gap(px(6.))
-            .text_size(m.text_sm)
-            .text_color(p.text_muted.hsla());
+            // Quiet, as the boards: 12 px, folders in `text_subtle`, the
+            // file and its symbols in `text_muted`.
+            .text_size(px(12.))
+            .text_color(p.text_subtle.hsla());
         // Folders shrink first: the file name and the symbols stay readable.
         bar = bar.child(
             div()
@@ -384,7 +386,14 @@ impl Render for Breadcrumbs {
                         div()
                             .flex_none()
                             .whitespace_nowrap()
-                            .text_color(if ix == last { p.text } else { p.text_muted }.hsla())
+                            .text_color(
+                                if ix == last {
+                                    p.text_muted
+                                } else {
+                                    p.text_subtle
+                                }
+                                .hsla(),
+                            )
                             .child(part.to_string())
                             .into_any_element(),
                     );

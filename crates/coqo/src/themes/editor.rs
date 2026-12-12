@@ -19,7 +19,7 @@ use std::path::PathBuf;
 
 use coqo_ui::{
     ActiveTokens as _, Appearance, Rgb,
-    color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
+    color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState, Sizable as _, Size},
     gpui::{
         self, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
         FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
@@ -449,7 +449,12 @@ impl ThemeEditor {
                     .id(SharedString::from(format!("theme-swatch-{id}")))
                     .test_support()
                     .flex_none()
-                    .child(ColorPicker::new(picker).accessibility_label(field.key)),
+                    // Field height, as the fields beside it (#1224).
+                    .child(
+                        ColorPicker::new(picker)
+                            .with_size(Size::Size(m.field_height))
+                            .accessibility_label(field.key),
+                    ),
             )
             .child(
                 div()

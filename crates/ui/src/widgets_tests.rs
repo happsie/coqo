@@ -195,6 +195,9 @@ fn a_key_cap_and_a_chip_fit_inside_their_control() {
     let b = |id: &str| *found.get(id).unwrap_or_else(|| panic!("{id} drawn"));
 
     assert_eq!(b("field").size.height, m.field_height);
+    // A field and the button beside it are one height, as the boards draw
+    // them (#1223).
+    assert_eq!(m.field_height, m.control_height);
     assert_eq!(b("compact").size.height, m.control_height_compact);
     assert_eq!(b("small").size.height, m.control_height_sm);
     for (holder, child) in [

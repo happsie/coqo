@@ -3077,7 +3077,38 @@ fn chat_screenshots() {
         };
         let rules = rules.clone();
         let image = render_offscreen(appearance, size(1440., 900.), move |window, cx| {
+            crate::workspace::init(None, cx);
             crate::shell::init(cx);
+            if !setup {
+                // The chat's workspace, a repository, so the header shows
+                // Review diff (#1223).
+                use coqo_protocol::methods::workspace::{
+                    ProjectInfo, RootId, WorkspaceId, WorkspaceInfo, WorkspaceRoot,
+                };
+                let shop = WorkspaceInfo {
+                    id: WorkspaceId("ws-shop".into()),
+                    name: "shop".into(),
+                    roots: vec![WorkspaceRoot {
+                        id: RootId(0),
+                        path: "/work/shop".into(),
+                        name: "shop".into(),
+                    }],
+                    created_at: 1,
+                    last_opened_at: 1,
+                    open: true,
+                    project: Some(ProjectInfo {
+                        id: "/work/shop/.git".into(),
+                        name: "shop".into(),
+                        main_worktree: Some("/work/shop".into()),
+                    }),
+                    rail_position: None,
+                    home: false,
+                    color: None,
+                    icon: None,
+                };
+                let known = crate::workspace::KnownWorkspaces::global(cx).unwrap();
+                known.update(cx, |k, cx| k.set_for_tests(vec![shop], cx));
+            }
             let list = ChatList::global(cx).unwrap();
             list.update(cx, |l, cx| {
                 if setup {
@@ -4627,6 +4658,23 @@ fn a_question_card_is_answered_with_keys_picks_and_typed_text() {
     });
     assert!(ui.shows(&format!("chat-agent-question-{ix}-question_0-Red")));
     assert!(ui.shows(&format!("chat-agent-question-{ix}-question_0-other")));
+    // Options are one tall line each, and the own-words field sits on one
+    // row with the card's buttons, as the in-code card (#1223).
+    ui.frame(|window, cx| {
+        let m = coqo_ui::ActiveTokens::tokens(cx).metrics.clone();
+        let option = window
+            .find(name(&format!("chat-agent-question-{ix}-question_0-Red")))
+            .bounds();
+        assert_eq!(option.size.height, m.row_height_lg, "{option:?}");
+        let field = window
+            .find(name(&format!("chat-agent-question-{ix}-question_0-other")))
+            .bounds();
+        let next = window
+            .find(name(&format!("chat-agent-question-{ix}-send")))
+            .bounds();
+        assert_eq!(field.center().y, next.center().y, "{field:?} {next:?}");
+        assert_eq!(field.size.height, next.size.height, "one height");
+    });
     // A card with several questions is a wizard: one at a time (#1112).
     assert!(!ui.shows(&format!("chat-agent-question-{ix}-question_1-Cat")));
     assert!(ui.shows(&format!("chat-agent-question-{ix}-step")));

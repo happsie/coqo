@@ -745,7 +745,7 @@ impl QuestionPopover {
         let p = t.palette.clone();
         match q.kind {
             QuestionKind::Decision => {
-                let mut list = div().px(px(14.)).pt(px(8.)).flex().flex_col().gap(px(4.));
+                let mut list = div().px(px(14.)).pt(px(8.)).flex().flex_col().gap(px(8.));
                 for (ix, option) in q.options.iter().enumerate() {
                     let selected = self.selected.as_deref() == Some(option.id.as_str());
                     let letter = char::from(b'A' + (ix % 26) as u8).to_string();

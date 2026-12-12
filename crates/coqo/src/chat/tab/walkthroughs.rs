@@ -483,8 +483,8 @@ impl ChatTab {
             .px(px(10.))
             .py(px(4.))
             .rounded(px(9.))
-            .border_1()
-            .border_color(p.surface.hsla())
+            // A filled row, as the boards.
+            .bg(p.surface.hsla())
             .cursor_pointer()
             .text_size(m.text_sm)
             .child(line)

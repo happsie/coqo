@@ -679,7 +679,7 @@ pub fn kbd(keys: impl Into<SharedString>, cx: &App) -> Div {
         .h(m.kbd_height)
         .px(px(5.))
         .rounded(px(5.))
-        .bg(t.palette.surface_strong.hsla())
+        .bg(t.palette.surface.hsla())
         .text_color(t.palette.text_subtle.hsla())
         .font_family(m.font_mono.clone())
         .text_size(m.text_kbd)
@@ -978,7 +978,8 @@ pub fn segmented(fill: Rgb, cx: &App) -> Div {
 }
 
 /// One segment of a [`segmented`] choice: 24 px high (the compact control
-/// height), 12 px text; the selected one is raised.
+/// height), 12 px text; the selected one is a flat `surface_selected` fill
+/// with a `border_strong` hairline, as the boards draw it.
 pub fn segment(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -998,7 +999,10 @@ pub fn segment(
         .whitespace_nowrap()
         .cursor_pointer();
     let base = if selected {
-        raised(base, cx).text_color(p.text.hsla())
+        base.bg(p.surface_selected.hsla())
+            .border_1()
+            .border_color(p.border_strong.hsla())
+            .text_color(p.text.hsla())
     } else {
         base.border_1()
             .border_color(gpui_kit::transparent_black())
@@ -1054,8 +1058,9 @@ pub fn badge(label: impl Into<SharedString>, color: Rgb, cx: &App) -> Div {
 /// A pill: a compact (24 px) rounded toggle or target picker whose label
 /// ends in an ellipsis when it has no room, with the full label in a
 /// tooltip. It never gets shorter or wraps; it gets narrower down to its
-/// ellipsis, and is at most 240 px wide (narrow it with `.max_w(…)`). The
-/// selected one is raised.
+/// ellipsis, and is at most 240 px wide (narrow it with `.max_w(…)`). It
+/// has a `border_strong` hairline; the selected one is a flat
+/// `surface_selected` fill, as the boards draw it.
 pub fn pill(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -1080,12 +1085,11 @@ pub fn pill(
         .overflow_hidden()
         .cursor_pointer();
     let base = if selected {
-        raised(base, cx).text_color(p.text.hsla())
+        base.bg(p.surface_selected.hsla()).text_color(p.text.hsla())
     } else {
-        base.border_1()
-            .border_color(p.border.hsla())
-            .text_color(p.text_muted.hsla())
+        base.text_color(p.text_muted.hsla())
     };
+    let base = base.border_1().border_color(p.border_strong.hsla());
     base.child(truncated_text(label.clone()))
         .id(id)
         .tooltip(move |_, cx| tooltip(label.clone(), cx))
@@ -1117,7 +1121,8 @@ pub fn row_label(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Sta
     truncated_label(id, text).flex_1()
 }
 
-/// A single-line field's frame (text or number): 28 px high, radius 8,
+/// A single-line field's frame (text or number): 30 px high (the height of
+/// the buttons beside it), radius 8,
 /// 8 px sideways, 12.5 px text, the quiet `ground` fill with a hairline. Set the width at the
 /// call site: about 56 px for a number, 160 to 220 px for text.
 pub fn field_frame(cx: &App) -> Div {

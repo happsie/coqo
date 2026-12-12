@@ -212,7 +212,11 @@ fn renders_board_one_chrome() {
         // status bar is below them, and the controls end the tab strip.
         assert_eq!(rail.top(), rail.left());
         assert_eq!(main.top(), rail.left());
-        assert_eq!(status.top() - main.bottom(), px(8.));
+        // The band under the panels is 28 px, as the boards: 4, the 20 px
+        // status bar, 4 (#1223).
+        assert_eq!(status.top() - main.bottom(), px(4.));
+        assert_eq!(status.size.height, px(20.));
+        assert_eq!(window.viewport_size().height - status.bottom(), px(4.));
         let strip = window.find(("tab-strip", group.0)).bounds();
         let controls = window.find("top-bar").bounds();
         assert!(strip.contains(&controls.center()));
@@ -770,7 +774,8 @@ fn a_narrow_group_folds_the_search_then_the_slot_items() {
         "{strip:?}"
     );
     h.frame(|window, _| {
-        assert_eq!(window.find("command-search").bounds().size.width, px(28.));
+        // Folded to a square of the field height.
+        assert_eq!(window.find("command-search").bounds().size.width, px(30.));
         assert!(window.find("test-branch").visible());
         assert!(window.try_find("corner-more").is_none());
     });

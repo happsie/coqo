@@ -745,9 +745,10 @@ fn the_home_button_is_first_apart_and_shows_home() {
     ui.frame(0, |window, _| {
         let home = window.find("rail-home").bounds();
         let first = window.find(("workspace", 0usize)).bounds();
+        // A core button's size, as the boards draw Home (#1223).
         assert_eq!(
             (home.size.width.as_f32(), home.size.height.as_f32()),
-            (36., 36.)
+            (30., 30.)
         );
         assert!(home.bottom() < first.top(), "Home is above the projects");
         let line = window.find("rail-home-separator").bounds();

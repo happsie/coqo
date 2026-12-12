@@ -1307,7 +1307,10 @@ impl Render for SearchPane {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .px_1()
+                    // 6 px under the pane strip's hairline, as the boards;
+                    // the sidebar's own padding puts the fields 8 px in,
+                    // as the other panes' rows.
+                    .pt(px(6.))
                     .child(query)
                     .child(replace)
                     .child(filters_toggle)

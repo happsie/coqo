@@ -871,6 +871,14 @@ fn the_card_and_the_pane_are_compact() {
     });
 }
 
+/// A zero count shows without its number ("Answered", not "Answered 0").
+#[test]
+fn a_zero_count_shows_without_its_number() {
+    use crate::questions::panel::counted;
+    assert_eq!(counted("Answered", 0), "Answered");
+    assert_eq!(counted("Open", 2), "Open 2");
+}
+
 /// A long question is the row's text, on up to two lines, never cut to a
 /// few words (#1212); the filter is a small dropdown in the header row.
 #[test]
