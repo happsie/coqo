@@ -320,7 +320,7 @@ fn labels_through(rows: &[MenuRow], ix: usize) -> usize {
 }
 
 /// The composer's corner radius.
-const COMPOSER_RADIUS: f32 = 14.;
+pub(super) const COMPOSER_RADIUS: f32 = 14.;
 
 /// The skeleton modes the chip offers, with what each does.
 const SKELETON_MODES: [(SkeletonMode, &str, &str); 3] = [
@@ -3030,7 +3030,8 @@ impl ChatTab {
             )
         };
         let completion = self.render_completion(cx);
-        div()
+        let status = self.render_status(cx);
+        let card = div()
             .id("chat-composer")
             .test_support()
             .relative()
@@ -3039,7 +3040,7 @@ impl ChatTab {
             .gap(px(8.))
             .px(px(12.))
             .py(px(10.))
-            .rounded(px(COMPOSER_RADIUS))
+            .rounded_b(px(COMPOSER_RADIUS))
             .bg(p.surface.hsla())
             .text_size(px(13.5))
             .border_1()
@@ -3052,21 +3053,34 @@ impl ChatTab {
                 let color = p.blue.alpha(0.6);
                 move |s, _, _, _| s.border_color(color)
             })
+            .children(self.render_image_chips(cx))
+            .child(self.composer.clone())
+            .child(row)
+            .children(completion);
+        // The status strip and the composer are one card (#1285).
+        div()
+            .id("chat-composer-card")
+            .test_support()
+            .relative()
+            .flex()
+            .flex_col()
+            .child(status)
+            .child(card)
             // While the agent works, the top border breathes (#1113, #1144):
             // a 2 px border on an overlay with the card's own outline and
-            // radius, so it runs along the top edge and round both top
-            // corners, thinning out down the sides. Only its opacity
-            // animates: no layout per frame.
+            // radius, so it runs along the top edge (the status strip's,
+            // #1285) and round both top corners, thinning out down the
+            // sides. Only its opacity animates: no layout per frame.
             .when(self.state(cx) == AgentState::Working, |d| {
                 d.child(
                     div()
                         .id("chat-working-border")
                         .test_support()
                         .absolute()
-                        .top(px(-1.))
-                        .left(px(-1.))
-                        .right(px(-1.))
-                        .bottom(px(-1.))
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
                         .rounded(px(COMPOSER_RADIUS))
                         .border_t_2()
                         .border_color(p.blue.hsla())
@@ -3079,10 +3093,6 @@ impl ChatTab {
                         ),
                 )
             })
-            .children(self.render_image_chips(cx))
-            .child(self.composer.clone())
-            .child(row)
-            .children(completion)
             .into_any_element()
     }
 }

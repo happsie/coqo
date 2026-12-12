@@ -38,7 +38,7 @@ Several notes that arrive during one turn become one row per child: the daemon k
 
 ## The team card
 
-The parent's session panel shows the team card under the status card when the session has children:
+The parent's session panel shows the team card at its top when the session has children:
 
 - **Header:** `TEAM` in the panel's section style, with a count ("3").
 - **Rows:** grouped by project, with the project name as a small `text_subtle` header.
@@ -50,7 +50,7 @@ The parent's session panel shows the team card under the status card when the se
 
 ## In the child
 
-The child's status card adds one line above the state pill: "Started by *Release prep*" in `text_subtle`, with the parent's title as a link that opens the parent's chat in Home.
+The child's status strip (on top of its composer, #1285) has "Started by *Release prep*" in its details, in `text_subtle`, with the parent's title as a link that opens the parent's chat in Home.
 
 ## In the agents overview
 
@@ -66,7 +66,7 @@ Children are listed under their parent: the parent's row first, then its childre
 
 ![The same, light](screenshots/team-light.png)
 
-![A child's status card with "Started by Release prep", dark](screenshots/started-by-dark.png)
+![A child's old status card with "Started by Release prep", dark](screenshots/started-by-dark.png)
 
 ![The same, light](screenshots/started-by-light.png)
 

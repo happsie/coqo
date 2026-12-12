@@ -76,7 +76,7 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Ghost line.** Before [ADR 0054](adr/0054-code-skeletons.md): a skeleton step drawn as a line of its own in the review's read-only editor. A code skeleton has none: its pseudo-code is real comment lines in the proposed code. Not the trace explorer's *inline ghost values*.
 
-**Child agent.** A session started by another session (its *parent*) with the orchestrator's `start_agent`, in a worktree. A real session in every way; its questions and reviews go to the user, never the parent. UI: "Started by …" in its status card, grouped under the parent in the agents overview. [ADR 0057](adr/0057-home-orchestrator.md).
+**Child agent.** A session started by another session (its *parent*) with the orchestrator's `start_agent`, in a worktree. A real session in every way; its questions and reviews go to the user, never the parent. UI: "Started by …" in its status strip's details, grouped under the parent in the agents overview. [ADR 0057](adr/0057-home-orchestrator.md).
 
 **Harness.** The agent's own host program, such as Claude Code. Skills, slash commands, plugins, and file reading and searching belong to the harness, not to Coqo; Coqo adds editor MCP tools only for what the harness cannot do. [PLAN §5, §7.4](PLAN.md).
 
@@ -134,7 +134,7 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Session.** An agent conversation, owned by the daemon (`sessions/*` methods), with a state: `idle`, `working`, `needs_input`, `needs_permission`, `blocked`, `error`, `done`. A *chat tab* views it; closing the tab doesn't end it. Code: `crates/agents`, `crates/coqod/src/agents.rs`. [ADR 0015](adr/0015-agent-state-and-status.md).
 
-**Session panel.** The 300 px column at the right of a chat tab: the status card, then only the cards with something in them: team, plan, walkthroughs, skeleton, rules ([ADR 0065](adr/0065-no-acceptance-criteria.md)). UI: board 1. Code: `crates/coqo/src/chat/tab/`.
+**Session panel.** The 300 px column at the right of a chat tab: only the cards with something in them: team, plan, walkthroughs, skeleton, rules ([ADR 0065](adr/0065-no-acceptance-criteria.md)); with none, no panel. The session's status is in the **status strip** on top of the composer (#1285). UI: board 1. Code: `crates/coqo/src/chat/tab/`.
 
 **Shape (skeleton element kind).** Before [ADR 0064](adr/0064-skeleton-map.md): the stored form of every skeleton element of a code skeleton ([ADR 0054](adr/0054-code-skeletons.md)), one file the change adds, modifies, removes or moves, with `stub`, its whole proposed text. The agent proposes it as `content` (a new file) or `edits` (`old_text` / `new_text` in an existing one). See *Skeleton*.
 

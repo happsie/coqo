@@ -85,8 +85,6 @@ impl Drop for PanelShownByDefault {
 /// A card of the session panel the summary row opens it at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelCard {
-    /// The status card, at the top.
-    Status,
     Plan,
 }
 
@@ -211,6 +209,21 @@ impl ChatTab {
     /// Whether the session panel is open.
     pub fn panel_open(&self) -> bool {
         self.panel_open.is_open()
+    }
+
+    /// Whether the session panel has a card to show: a team, a plan,
+    /// walkthroughs, a skeleton or a permission rule. Without one there is
+    /// no panel and no button for it.
+    pub(super) fn has_session_cards(&self, cx: &App) -> bool {
+        let tr = &self.transcript;
+        !tr.plan.is_empty()
+            || !tr.walkthroughs.is_empty()
+            || !self.permissions.rules.is_empty()
+            || tr
+                .entries
+                .iter()
+                .any(|e| matches!(e, super::Entry::Skeleton(_)))
+            || !self.team(cx).is_empty()
     }
 
     /// The summary row's width as last drawn (`0` before it is).
@@ -358,7 +371,8 @@ impl ChatTab {
             right_w,
         );
         let labels = fit <= Fit::NoBar;
-        let fact = |id: &'static str, name: &'static str, glyph: Icon, card: PanelCard| {
+        // A fact that opens the panel at its card, or (`None`) only says.
+        let fact = |id: &'static str, name: &'static str, glyph: Icon, card: Option<PanelCard>| {
             div()
                 .id(id)
                 .test_support()
@@ -369,8 +383,6 @@ impl ChatTab {
                 .px(px(4.))
                 .py(px(2.))
                 .rounded(px(6.))
-                .cursor_pointer()
-                .hover(|s| s.bg(p.surface_selected.hsla()))
                 .map(|d| {
                     if labels {
                         d.child(name)
@@ -378,10 +390,14 @@ impl ChatTab {
                         d.child(icon(glyph, px(12.), p.text_muted.hsla()))
                     }
                 })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.open_panel_at(card, cx)
-                }))
+                .when_some(card, |d, card| {
+                    d.cursor_pointer()
+                        .hover(|s| s.bg(p.surface_selected.hsla()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_panel_at(card, cx)
+                        }))
+                })
         };
         // The view's header row (the thin scale), its facts 16 px apart in
         // 12 px text, which `fit` measures.
@@ -439,7 +455,7 @@ impl ChatTab {
                     .tooltip(move |_, cx| tooltip(why.clone(), cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
-                        this.open_panel_at(PanelCard::Status, cx)
+                        this.open_status(cx)
                     })),
             );
         }
@@ -460,32 +476,37 @@ impl ChatTab {
                 .collect();
             let tip = format!("Plan: {done} of {total} done\n{}", steps.join("\n"));
             row = row.child(
-                fact("chat-summary-plan", "Plan", Icon::ListTree, PanelCard::Plan)
-                    .when(fit == Fit::Full, |d| {
-                        d.child(
-                            div()
-                                .id("chat-summary-plan-bar")
-                                .test_support()
-                                .flex_none()
-                                .w(px(64.))
-                                .h(px(4.))
-                                .rounded(px(2.))
-                                .bg(p.surface_strong.hsla())
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(fraction))
-                                        .rounded(px(2.))
-                                        .bg(p.sand.hsla()),
-                                ),
-                        )
-                    })
-                    .child(div().text_color(p.text.hsla()).child(if labels {
-                        format!("{done} of {total}")
-                    } else {
-                        format!("{done}/{total}")
-                    }))
-                    .tooltip(move |_, cx| tooltip(tip.clone(), cx)),
+                fact(
+                    "chat-summary-plan",
+                    "Plan",
+                    Icon::ListTree,
+                    Some(PanelCard::Plan),
+                )
+                .when(fit == Fit::Full, |d| {
+                    d.child(
+                        div()
+                            .id("chat-summary-plan-bar")
+                            .test_support()
+                            .flex_none()
+                            .w(px(64.))
+                            .h(px(4.))
+                            .rounded(px(2.))
+                            .bg(p.surface_strong.hsla())
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(fraction))
+                                    .rounded(px(2.))
+                                    .bg(p.sand.hsla()),
+                            ),
+                    )
+                })
+                .child(div().text_color(p.text.hsla()).child(if labels {
+                    format!("{done} of {total}")
+                } else {
+                    format!("{done}/{total}")
+                }))
+                .tooltip(move |_, cx| tooltip(tip.clone(), cx)),
             );
         }
         if let Some((n, added, removed)) = summary.changes {
@@ -497,29 +518,26 @@ impl ChatTab {
                 .collect();
             let tip = format!("Changes: {}\n{}", files_label(n), files.join("\n"));
             row = row.child(
-                fact(
-                    "chat-summary-changes",
-                    "Changes",
-                    Icon::FilePen,
-                    PanelCard::Status,
-                )
-                .child(div().text_color(p.text.hsla()).child(if labels {
-                    files_label(n)
-                } else {
-                    n.to_string()
-                }))
-                .when(fit < Fit::Tight, |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .gap(px(4.))
-                            .font_family(m.font_mono.clone())
-                            .text_size(px(11.5))
-                            .child(div().text_color(p.green.hsla()).child(format!("+{added}")))
-                            .child(div().text_color(p.rose.hsla()).child(format!("−{removed}"))),
-                    )
-                })
-                .tooltip(move |_, cx| tooltip(tip.clone(), cx)),
+                fact("chat-summary-changes", "Changes", Icon::FilePen, None)
+                    .child(div().text_color(p.text.hsla()).child(if labels {
+                        files_label(n)
+                    } else {
+                        n.to_string()
+                    }))
+                    .when(fit < Fit::Tight, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .gap(px(4.))
+                                .font_family(m.font_mono.clone())
+                                .text_size(px(11.5))
+                                .child(div().text_color(p.green.hsla()).child(format!("+{added}")))
+                                .child(
+                                    div().text_color(p.rose.hsla()).child(format!("−{removed}")),
+                                ),
+                        )
+                    })
+                    .tooltip(move |_, cx| tooltip(tip.clone(), cx)),
             );
         }
         row = row.child(div().flex_1().min_w_0());
@@ -559,6 +577,7 @@ impl ChatTab {
             cx.stop_propagation();
             this.toggle_panel(cx)
         }));
+        let toggle = self.has_session_cards(cx).then_some(toggle);
         row.child(
             div()
                 .id("chat-summary-right")
@@ -568,7 +587,7 @@ impl ChatTab {
                 .items_center()
                 .gap(px(8.))
                 .children(review)
-                .child(toggle),
+                .children(toggle),
         )
         .into_any_element()
     }

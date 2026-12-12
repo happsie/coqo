@@ -1922,38 +1922,6 @@ fn file_steps_screenshots() {
 
 // ---- small windows --------------------------------------------------------------------
 
-/// The elements of `ids` that are drawn stack top to bottom without
-/// painting over each other, and none leaves the window sideways.
-fn assert_stacked(window: &mut Window, ids: &[ElementId], what: &str) {
-    let view = window.viewport_size();
-    let mut found: Vec<(ElementId, coqo_ui::gpui::Bounds<coqo_ui::gpui::Pixels>)> = ids
-        .iter()
-        .filter_map(|id| Some((id.clone(), window.try_find(id.clone())?.bounds())))
-        .collect();
-    assert!(
-        found.len() >= 2,
-        "{what}: only {} of {ids:?} drawn",
-        found.len()
-    );
-    found.sort_by(|a, b| a.1.top().partial_cmp(&b.1.top()).unwrap());
-    for pair in found.windows(2) {
-        assert!(
-            pair[0].1.bottom() <= pair[1].1.top() + px(0.5),
-            "{what}: {:?} {:?} paints over {:?} {:?}",
-            pair[0].0,
-            pair[0].1,
-            pair[1].0,
-            pair[1].1
-        );
-    }
-    for (id, b) in &found {
-        assert!(
-            b.right() <= view.width + px(0.5),
-            "{what}: {id:?} {b:?} leaves the window"
-        );
-    }
-}
-
 #[test]
 fn small_windows_stack_the_panel_cards_and_fit_the_player_nav() {
     // About the panel's cards: the panel is shown, as for a user who
@@ -1968,10 +1936,15 @@ fn small_windows_stack_the_panel_cards_and_fit_the_player_nav() {
         ui.frame(|window, _| window.resize(size(px(w), px(h))));
         ui.wait_for("the panel cards", |ui| ui.exists("chat-walkthroughs"));
         ui.frame(|window, _| {
-            let cards = ["chat-status", "chat-walkthroughs"].map(|id| ElementId::Name(id.into()));
-            assert_stacked(window, &cards, &format!("{w}x{h} session panel"));
-            // The cards sit inside the panel, which scrolls.
+            // The card sits inside the panel, which scrolls.
             let panel = window.find("chat-session-panel").bounds();
+            let card = window.find("chat-walkthroughs").bounds();
+            assert!(
+                card.top() >= panel.top()
+                    && card.left() >= panel.left()
+                    && card.right() <= panel.right(),
+                "{w}x{h}: {card:?} in {panel:?}"
+            );
             assert!(panel.bottom() <= window.viewport_size().height);
         });
     }

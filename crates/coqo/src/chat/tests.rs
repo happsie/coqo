@@ -462,13 +462,32 @@ fn streams_the_agent_reply_into_the_tab_and_the_sidebar() {
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
     let chat = ui.new_chat();
     assert_eq!(ui.listed()[0].provider, "fake");
-    // A new chat's panel has only the status card: no empty plan,
-    // walkthroughs or skeleton cards.
+    // A new chat has no session panel and no button for it: no empty
+    // plan, walkthroughs or skeleton cards. Its status is on top of the
+    // composer, one card with it (#1285).
     ui.frame(|window, _| {
-        assert!(window.try_find("chat-status").is_some());
-        for card in ["chat-plan", "chat-walkthroughs", "chat-skeleton-area"] {
+        for card in [
+            "chat-session-panel",
+            "chat-panel-toggle",
+            "chat-plan",
+            "chat-walkthroughs",
+            "chat-skeleton-area",
+        ] {
             assert!(window.try_find(card).is_none(), "{card} shows empty");
         }
+        let strip = window.find("chat-status").bounds();
+        let composer = window.find("chat-composer").bounds();
+        assert!(strip.size.height <= px(34.), "one line: {strip:?}");
+        assert!(
+            (strip.bottom() - composer.top()).abs() <= px(1.),
+            "on the composer"
+        );
+        assert_eq!(
+            (strip.left(), strip.right()),
+            (composer.left(), composer.right())
+        );
+        assert!(window.try_find("chat-status-pill").is_some());
+        assert!(window.try_find("chat-status-text").is_some());
     });
 
     ui.send(&chat, "Say hello");
@@ -496,6 +515,14 @@ fn streams_the_agent_reply_into_the_tab_and_the_sidebar() {
             "the plan's card, once it has one"
         );
         assert!(window.try_find(("chat-plan-entry", 0usize)).is_some());
+        assert!(
+            window.try_find("chat-panel-toggle").is_some(),
+            "and its button"
+        );
+        assert!(
+            window.try_find("chat-status-progress").is_some(),
+            "the strip counts the plan"
+        );
     });
     // The composer was cleared on send.
     let composer = ui.cx.read(|cx| chat.read(cx).composer().clone());
@@ -642,8 +669,19 @@ fn the_session_panel_counts_the_coqo_tools_the_agent_used() {
     ui.wait_for("the tool-use line", |ui| {
         ui.cx.read(|cx| chat.read(cx).tool_use_line(cx)).as_deref() == Some(line)
     });
+    // In the status strip's details (#1285): a click on the strip opens them.
+    ui.frame(|window, _| {
+        assert!(window.try_find("chat-tool-use").is_none(), "folded");
+    });
+    ui.frame(|window, cx| window.click("chat-status-line", cx));
+    ui.cx.run_until_parked();
     ui.frame(|window, _| {
         assert!(window.try_find("chat-tool-use").is_some());
+    });
+    ui.frame(|window, cx| window.click("chat-status-line", cx));
+    ui.cx.run_until_parked();
+    ui.frame(|window, _| {
+        assert!(window.try_find("chat-tool-use").is_none(), "folded again");
     });
 }
 
@@ -890,7 +928,7 @@ fn the_agents_status_shows_in_the_panel_the_list_and_the_tab() {
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
     let chat = ui.new_chat();
     ui.frame(|window, _| {
-        assert!(window.try_find("chat-status").is_some(), "the status card");
+        assert!(window.try_find("chat-status").is_some(), "the status strip");
         assert!(window.try_find("chat-status-progress").is_none());
     });
     ui.send(&chat, "Fix the tests");
@@ -1222,10 +1260,10 @@ fn a_remembered_rule_answers_the_next_matching_request_without_a_card() {
     let fixture = Fixture::new(provider);
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
     let chat = ui.new_chat();
-    ui.wait_for("the panel", |ui| ui.shows("chat-session-cards"));
+    ui.frame(|_, _| {});
     assert!(
-        !ui.shows("chat-rules"),
-        "no rules, no card: the panel doesn't list an empty set"
+        !ui.shows("chat-rules") && !ui.shows("chat-session-cards"),
+        "no rules, no card: the panel doesn't list an empty set (and has no other card)"
     );
 
     // Asked: tick "remember for this workspace", then allow once.
@@ -3537,9 +3575,19 @@ fn dragging_the_panel_edge_resizes_the_session_panel_within_limits() {
     // About the panel's cards: the panel is shown, as for a user who
     // keeps it open.
     let _panel = crate::chat::tab::PanelShownByDefault::new();
-    let fixture = Fixture::new(ScriptedProvider::new());
+    // A plan, so the panel has a card to show.
+    let fixture = Fixture::new(ScriptedProvider::new().turn([
+        Step::Update(AgentUpdate::Plan(vec![PlanEntry {
+            content: "Resize".into(),
+            priority: Default::default(),
+            status: PlanEntryStatus::InProgress,
+        }])),
+        Step::Stop(StopReason::EndTurn),
+    ]));
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
     let chat = ui.new_chat();
+    ui.send(&chat, "Plan");
+    ui.wait_for("the panel", |ui| ui.shows("chat-session-panel"));
     let panel = |ui: &mut Ui| ui.frame(|w, _| w.find("chat-session-panel").bounds().size.width);
     assert_eq!(panel(&mut ui), px(300.));
     let drag_to = |ui: &mut Ui, x: f32| {
@@ -6055,10 +6103,18 @@ fn the_toggle_hides_tool_calls_and_a_working_agent_breathes() {
     ui.frame(|window, _| {
         assert!(window.try_find(("chat-tool", ix)).is_some());
         // The composer's top border breathes while the agent works (#1144),
-        // on the composer's own outline, so it follows the rounded corners.
+        // on the outline of the card the status strip tops (#1285), so it
+        // runs along the strip's top edge and round its corners.
+        let card = window.find("chat-composer-card").bounds();
+        let strip = window.find("chat-status").bounds();
         let composer = window.find("chat-composer").bounds();
         let border = window.find("chat-working-border").bounds();
-        assert_eq!(border, composer, "the pulse has the composer's outline");
+        assert_eq!(border, card, "the pulse has the card's outline");
+        assert_eq!(border.top(), strip.top(), "along the strip's top edge");
+        assert!(
+            strip.bottom() <= composer.top() + px(0.5),
+            "the strip tops the composer"
+        );
     });
     ui.frame(|window, cx| window.click("chat-hide-tools", cx));
     ui.cx.run_until_parked();

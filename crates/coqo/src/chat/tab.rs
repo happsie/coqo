@@ -26,6 +26,7 @@ mod question;
 mod queue;
 mod resize;
 mod skeletons;
+mod status;
 mod summary;
 mod team;
 mod tools;
@@ -58,7 +59,6 @@ use coqo_ui::{
         ListAlignment, ListState, ParentElement as _, Render, SharedString,
         StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
         component::input::Escape as InputEscape, div, list, prelude::FluentBuilder as _, px,
-        relative,
     },
     input::{PromptInput, PromptInputEvent},
     resize::{Axis, edge},
@@ -75,7 +75,7 @@ use super::{
     diff::{DiffLine, DiffPreview, LineKind, file_name},
     list::ChatList,
     rename::{self, Place},
-    sign_in_help, state_color, state_name,
+    sign_in_help,
     transcript::{Entry, NoticeKind, Transcript},
 };
 use crate::activity::AgentActivity;
@@ -116,6 +116,8 @@ pub struct ChatTab {
     panel_width: PanelSize,
     /// Whether the session panel is open; the summary bar flips it.
     panel_open: summary::PanelOpen,
+    /// Whether the status strip's details are open.
+    status_open: bool,
     /// The last failed request, shown above the composer.
     error: Option<String>,
     /// A sign-in button for `error`, when it is a provider's "needs you to
@@ -278,6 +280,7 @@ impl ChatTab {
             expanded: HashSet::new(),
             panel_width: PanelSize::load(&resize::PANEL_WIDTH, window, cx),
             panel_open: summary::PanelOpen::load(window, cx),
+            status_open: false,
             error: None,
             error_sign_in: None,
             setup: HashMap::new(),
@@ -1794,162 +1797,6 @@ impl ChatTab {
         banners
     }
 
-    /// The panel's first card: the state, the agent's status line (or why
-    /// it waits) and its progress (the status's, else the plan's).
-    fn render_status(&self, cx: &App) -> AnyElement {
-        let t = cx.tokens();
-        let (p, m) = (&t.palette, &t.metrics);
-        let state = self.state(cx);
-        let color = state_color(state, p);
-        let status = self.latest_info(cx).and_then(|i| i.status.as_ref());
-        let text = status
-            .map(|s| s.text.clone())
-            .or_else(|| self.state_reason(cx).map(str::to_owned))
-            .filter(|t| !t.is_empty());
-        let quiet = match state {
-            AgentState::Idle => "Ready for a prompt",
-            AgentState::Working => "Working on your prompt",
-            AgentState::NeedsInput => "Waiting for your answer",
-            AgentState::NeedsPermission => "Waiting for your permission",
-            AgentState::Blocked => "Needs your help to go on",
-            AgentState::Error => "The last turn failed",
-            AgentState::Done => "Finished the last turn",
-        };
-        let plan = &self.transcript.plan;
-        let progress = status
-            .and_then(|s| s.progress)
-            .map(|p| (p.current, p.total, false));
-        let progress = progress.or_else(|| {
-            let done = plan
-                .iter()
-                .filter(|e| e.status == PlanEntryStatus::Completed)
-                .count() as u64;
-            (!plan.is_empty() && state != AgentState::Idle).then_some((
-                done,
-                plan.len() as u64,
-                true,
-            ))
-        });
-        let mut card = div()
-            .id("chat-status")
-            .test_support()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .px(px(12.))
-            .py(px(10.))
-            .rounded(px(10.))
-            .bg(p.panel_raised.hsla())
-            .text_size(m.text_sm)
-            .children(self.render_started_by(cx))
-            .child(
-                div().flex().child(
-                    div()
-                        .id("chat-status-pill")
-                        .test_support()
-                        .px(px(7.))
-                        .py(px(1.))
-                        .rounded(px(7.))
-                        .bg(color.alpha(0.18))
-                        .text_color(color.hsla())
-                        .text_size(m.text_label)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(state_name(state)),
-                ),
-            )
-            .child(
-                div()
-                    .id("chat-status-text")
-                    .test_support()
-                    .px_1()
-                    .when_some(text.clone(), |d, text| {
-                        d.text_color(p.text.hsla()).child(text)
-                    })
-                    .when(text.is_none(), |d| {
-                        d.text_color(p.text_subtle.hsla()).child(quiet)
-                    }),
-            );
-        if let Some((current, total, from_plan)) = progress {
-            let fraction = if total == 0 {
-                0.
-            } else {
-                (current as f32 / total as f32).clamp(0., 1.)
-            };
-            let label = if from_plan {
-                format!("Plan: {current} of {total} done")
-            } else {
-                format!("{current} of {total}")
-            };
-            card = card.child(
-                div()
-                    .id("chat-status-progress")
-                    .test_support()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .px_1()
-                    .child(
-                        div()
-                            .flex_1()
-                            .h(px(4.))
-                            .rounded(px(2.))
-                            .bg(p.surface.hsla())
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(fraction))
-                                    .rounded(px(2.))
-                                    .bg(color.hsla()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(m.text_label)
-                            .text_color(p.text_muted.hsla())
-                            .child(label),
-                    ),
-            );
-        }
-        if let Some(label) = self
-            .latest_info(cx)
-            .and_then(|i| tool_use_label(&i.tool_use))
-        {
-            card = card.child(
-                div()
-                    .id("chat-tool-use")
-                    .test_support()
-                    .px_1()
-                    .text_size(m.text_label)
-                    .text_color(p.text_muted.hsla())
-                    .child(label),
-            );
-        }
-        if let Some(info) = self.latest_info(cx)
-            && let Some(label) = editor_tools_label(info)
-        {
-            let dot = match info.editor_tools {
-                Some(EditorTools::Connected) => p.sage,
-                Some(EditorTools::Failed) => p.rose,
-                _ => p.text_subtle,
-            };
-            card = card.child(
-                div()
-                    .id("chat-editor-tools")
-                    .test_support()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px_1()
-                    .text_size(m.text_label)
-                    .text_color(p.text_muted.hsla())
-                    .child(div().flex_none().size(px(6.)).rounded_full().bg(dot.hsla()))
-                    .child(label),
-            );
-        }
-        card.into_any_element()
-    }
-
     fn render_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
@@ -1995,17 +1842,14 @@ impl ChatTab {
         // paint over each other in a short window.)
         // The cards are the scroller's own children, so the summary row can
         // open the panel at one of them.
-        // Only cards with something in them show (the status card always
-        // does): no plan, walkthrough or skeleton, no card.
+        // Only cards with something in them show: no team, plan,
+        // walkthrough, skeleton or rule, no panel (`has_session_cards`).
+        // The status is on the composer (#1285).
         let team = self.render_team(cx);
         let plan = (!tr.plan.is_empty()).then_some(plan);
-        let plan_ix = 1 + usize::from(team.is_some());
-        if let Some(card) = self.panel_open.target.take() {
-            let ix = match card {
-                summary::PanelCard::Status => 0,
-                summary::PanelCard::Plan => plan_ix,
-            };
-            self.panel_open.scroll.scroll_to_top_of_item(ix);
+        let plan_ix = usize::from(team.is_some());
+        if let Some(summary::PanelCard::Plan) = self.panel_open.target.take() {
+            self.panel_open.scroll.scroll_to_top_of_item(plan_ix);
         }
         let scroller = div()
             .id("chat-session-cards")
@@ -2020,7 +1864,6 @@ impl ChatTab {
             .gap(px(10.))
             .px(px(12.))
             .py(px(12.))
-            .child(self.render_status(cx))
             .children(team)
             .children(plan)
             .children(self.render_walkthroughs(cx))
@@ -2072,7 +1915,7 @@ fn resolved_label(request: &PermissionRequest, outcome: Option<&PermissionOutcom
     }
 }
 
-/// The status card's tool-use line: the Coqo tools (core and mod) the agent
+/// The status strip's tool-use line: the Coqo tools (core and mod) the agent
 /// called, most used first ("Coqo tools: set_status 5 · ask_question 2"),
 /// or `None` before it called any.
 pub(crate) fn tool_use_label(stats: &[ToolUse]) -> Option<String> {
@@ -2289,7 +2132,8 @@ impl Render for ChatTab {
         let queue = self.render_queue(cx);
         let composer = self.render_composer(cx);
         let summary = self.render_summary(cx);
-        let panel = self.panel_open().then(|| self.render_panel(cx));
+        let panel =
+            (self.panel_open() && self.has_session_cards(cx)).then(|| self.render_panel(cx));
         let drop_listener = self.render_drop_listener(cx);
         let state = self.state(cx);
         let t = cx.tokens();
