@@ -48,15 +48,19 @@ impl ChatTab {
     }
 
     /// Why the session can't move to the CLI right now, if it can't: only
-    /// between turns, and, for a CLI that can't start a conversation, once
-    /// the agent has one to continue.
+    /// between turns, and, for a CLI that can't start a conversation or a
+    /// chat started from another (#1242), once the agent has answered.
     pub(super) fn cli_blocked(&self, cx: &App) -> Option<&'static str> {
         let tr = &self.transcript;
         if tr.running || self.sending || tr.pending_permissions().next().is_some() {
             Some("Continue in the terminal once the turn ends")
         } else if self.handing_off {
             Some("Opening the terminal…")
-        } else if !Self::has_prompts(tr) && !self.cli_caps(cx).is_some_and(|c| c.terminal_start) {
+        } else if !Self::has_prompts(tr)
+            && (tr.started_from.is_some() || !self.cli_caps(cx).is_some_and(|c| c.terminal_start))
+        {
+            // A chat started from another has that chat's context to send
+            // with its first prompt; a CLI conversation would never see it.
             Some("Continue in the terminal once the agent has answered")
         } else {
             None

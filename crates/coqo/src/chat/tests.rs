@@ -6022,6 +6022,59 @@ fn cli_start_fixture(provider: ScriptedProvider) -> (Fixture, FakeCli) {
     (fixture, cli)
 }
 
+/// #1242: a chat started from another waits for its first answer before
+/// the terminal icon works, even when the CLI can start a conversation: the
+/// source's context goes with the first prompt, which the CLI never sees.
+#[test]
+fn a_chat_started_from_another_continues_in_the_terminal_after_its_first_answer() {
+    let (fixture, cli) = cli_start_fixture(
+        ScriptedProvider::new()
+            .turn([chunk("Fixed"), Step::Stop(StopReason::EndTurn)])
+            .turn([chunk("Forked"), Step::Stop(StopReason::EndTurn)]),
+    );
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.send(&chat, "Fix the login test");
+    ui.wait_for("the answer", |ui| {
+        ui.agent_text(&chat) == "Fixed" && !running(ui, &chat)
+    });
+    let session = ui.cx.read(|cx| chat.read(cx).session().clone());
+    ui.frame(|window, cx| {
+        window.dispatch_action(
+            Box::new(super::StartFromChat {
+                session: session.0.clone(),
+                through: None,
+                prompt: None,
+            }),
+            cx,
+        )
+    });
+    ui.wait_for("the new chat", |ui| ui.chats().len() == 2);
+    let fork = ui.chats().into_iter().find(|c| c != &chat).unwrap();
+    ui.wait_for("its notice", |ui| {
+        matches!(ui.entries(&fork).first(), Some(Entry::Notice { .. }))
+    });
+    ui.wait_for("the terminal button", |ui| ui.shows("chat-terminal"));
+    assert_eq!(
+        ui.cx.read(|cx| fork.read(cx).terminal_blocked(cx)),
+        Some("Continue in the terminal once the agent has answered")
+    );
+    ui.click("chat-terminal");
+    ui.cx.run_until_parked();
+    assert!(cli.launched.lock().unwrap().is_empty());
+    assert!(ui.shows("chat-composer"));
+
+    ui.send(&fork, "Go on");
+    ui.wait_for("the fork's answer", |ui| {
+        ui.agent_text(&fork) == "Forked" && !running(ui, &fork)
+    });
+    ui.wait_for("the button to be usable", |ui| {
+        ui.cx
+            .read(|cx| fork.read(cx).terminal_blocked(cx))
+            .is_none()
+    });
+}
+
 /// #1233: with a CLI that can start a conversation, a chat with no turn
 /// continues in the terminal; back in the chat, what was said there is in
 /// the transcript, and the next message goes on in that conversation.
