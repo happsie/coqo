@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use coqo_symbols::changemap::{
-    ChangeMap, ChangedFile, Direction, Hunk, MapLimits, Role, change_map, neighbours,
+    ChangeMap, ChangedFile, Direction, Hunk, MapLimits, Named, NamedMap, Role, SymbolName,
+    change_map, named_map, neighbours,
 };
 use coqo_symbols::nav::IndexFiles;
 use coqo_symbols::{FileKey, FileSymbols, Pos, Stamp, SymbolIndex, indexed_language};
@@ -332,10 +333,75 @@ fn links(m: &ChangeMap) -> Vec<String> {
 /// One small change per language: `total` changed, calling `sum` in its
 /// own file and `round` from another, and called by `checkout` from a third
 /// file. `lines`: `total`'s body lines (0-based).
+///
+/// The same symbols named instead (path and name only, #1258) give the
+/// same map: the same nodes and the same links, each as sure.
 fn per_language(files: &[(&str, &str)], changed: &str, lines: (u32, u32)) -> ChangeMap {
     let m = map(files, &[(changed, lines)]);
     eprintln!("{changed}: {:#?}\n{:#?}", describe(&m).0, links(&m));
+    let names: Vec<SymbolName> = m
+        .nodes
+        .iter()
+        .filter(|n| n.role == Role::Changed)
+        .map(|n| SymbolName {
+            file: n.file.clone(),
+            name: n.name.clone(),
+            container: Vec::new(),
+            kinds: Vec::new(),
+            line: None,
+        })
+        .collect();
+    assert!(!names.is_empty(), "{m:#?}");
+    let named = named(files, &names, MapLimits::default());
+    assert!(
+        named.names.iter().all(|n| matches!(n, Named::Mapped(_))),
+        "{:#?}",
+        named.names
+    );
+    assert_eq!(describe(&named.map), describe(&m), "{changed}");
+    assert_eq!(links(&named.map), links(&m), "{changed}");
+    assert_eq!(named.map.ambiguous_calls, m.ambiguous_calls, "{changed}");
     m
+}
+
+/// The map of `names` over `files`.
+fn named(files: &[(&str, &str)], names: &[SymbolName], limits: MapLimits) -> NamedMap {
+    let mut index = SymbolIndex::new();
+    let mut texts = HashMap::new();
+    for (path, text) in files {
+        let key = FileKey::new(0, *path);
+        let lang = indexed_language(path).unwrap();
+        index.insert(
+            key.clone(),
+            Stamp::default(),
+            Arc::new(FileSymbols::extract(lang, text)),
+        );
+        texts.insert(key, (*text).to_owned());
+    }
+    let snapshot = index.snapshot();
+    let listing = index.listing();
+    let read = |k: &FileKey| texts.get(k).cloned();
+    named_map(
+        names,
+        &listing,
+        &read,
+        IndexFiles {
+            snapshot: &snapshot,
+            overlay: &[],
+        },
+        limits,
+    )
+}
+
+/// `name` in `path`, narrowed by nothing.
+fn name(path: &str, name: &str) -> SymbolName {
+    SymbolName {
+        file: FileKey::new(0, path),
+        name: name.to_owned(),
+        container: Vec::new(),
+        kinds: Vec::new(),
+        line: None,
+    }
 }
 
 fn has(m: &ChangeMap, edge: &str) -> bool {
@@ -1329,4 +1395,170 @@ pub fn call() -> Poll<()> {
         Direction::Callers,
     );
     assert!(m.edges.is_empty(), "{:#?}", rust_links(&m));
+}
+
+const PAYMENTS: &str = "\
+pub struct Card;
+pub struct Cash;
+
+impl Card {
+    pub fn refund(&self) -> u32 {
+        fee()
+    }
+}
+
+impl Cash {
+    pub fn refund(&self) -> u32 {
+        0
+    }
+}
+
+fn fee() -> u32 {
+    1
+}
+";
+
+#[test]
+fn a_named_symbol_maps_like_a_changed_one() {
+    let files = [
+        ("src/cart.rs", CART),
+        ("src/checkout.rs", CHECKOUT),
+        ("src/invoice.rs", OTHER),
+    ];
+    // `total` changed in a diff, and `total` named: the same map.
+    let diff = map(&files, &[("src/cart.rs", (4, 5))]);
+    let m = named(
+        &files,
+        &[name("src/cart.rs", "total")],
+        MapLimits::default(),
+    );
+    assert_eq!(m.names, [Named::Mapped(0)], "{m:#?}");
+    assert_eq!(describe(&m.map), describe(&diff));
+    assert_eq!(links(&m.map), links(&diff));
+    let total = &m.map.nodes[0];
+    assert_eq!(
+        (total.role, total.added, total.removed),
+        (Role::Changed, 0, 0)
+    );
+    assert_eq!(total.container, ["Cart"]);
+}
+
+#[test]
+fn an_unknown_symbol_is_reported_not_guessed() {
+    let files = [("src/cart.rs", CART), ("src/checkout.rs", CHECKOUT)];
+    let wrong_container = SymbolName {
+        container: vec!["Invoice".into()],
+        ..name("src/cart.rs", "total")
+    };
+    let m = named(
+        &files,
+        &[
+            name("src/cart.rs", "refund"),
+            name("src/nowhere.rs", "total"),
+            // A file outside the index is not read, even if it exists.
+            name("../outside.rs", "total"),
+            wrong_container,
+            name("src/checkout.rs", "checkout"),
+        ],
+        MapLimits::default(),
+    );
+    assert_eq!(m.names[0], Named::Unknown(Vec::new()));
+    assert_eq!(m.names[1], Named::NoFile);
+    assert_eq!(m.names[2], Named::NoFile);
+    // The container ruled it out: the one it may have meant comes back.
+    let Named::Unknown(near) = &m.names[3] else {
+        panic!("{:#?}", m.names);
+    };
+    assert_eq!(near.len(), 1);
+    assert_eq!(
+        (near[0].container.as_slice(), near[0].lines),
+        (&["Cart".to_owned()][..], (3, 6))
+    );
+    // The known one is still mapped, and nothing else is at the centre.
+    assert!(matches!(m.names[4], Named::Mapped(_)), "{:#?}", m.names);
+    let (nodes, _) = describe(&m.map);
+    assert_eq!(
+        nodes,
+        ["Callee Cart", "Callee total", "Changed checkout"],
+        "{m:#?}"
+    );
+}
+
+#[test]
+fn two_of_one_name_in_a_file_are_ambiguous_until_narrowed() {
+    let files = [("src/pay.rs", PAYMENTS)];
+    let m = named(
+        &files,
+        &[name("src/pay.rs", "refund")],
+        MapLimits::default(),
+    );
+    let Named::Ambiguous(c) = &m.names[0] else {
+        panic!("{:#?}", m.names);
+    };
+    let mut seen: Vec<(String, u32)> = c
+        .iter()
+        .map(|c| (c.container.join("::"), c.start.line))
+        .collect();
+    seen.sort();
+    assert_eq!(seen, [("Card".to_owned(), 4), ("Cash".to_owned(), 10)]);
+    assert!(m.map.nodes.is_empty());
+
+    // By its container, or by a line of its definition.
+    let by_container = SymbolName {
+        container: vec!["Card".into()],
+        ..name("src/pay.rs", "refund")
+    };
+    let by_line = SymbolName {
+        line: Some(6),
+        ..name("src/pay.rs", "refund")
+    };
+    for n in [by_container, by_line] {
+        let m = named(&files, std::slice::from_ref(&n), MapLimits::default());
+        assert_eq!(m.names, [Named::Mapped(0)], "{n:?}");
+        assert_eq!(m.map.nodes[0].container, ["Card"]);
+        assert_eq!(links(&m.map), ["refund -> fee Certain"], "{n:?}");
+    }
+    // A kind that rules both out: unknown, with both as candidates.
+    let by_kind = SymbolName {
+        kinds: vec![coqo_syntax::SymbolKind::Struct],
+        ..name("src/pay.rs", "refund")
+    };
+    let m = named(&files, &[by_kind], MapLimits::default());
+    assert!(
+        matches!(&m.names[0], Named::Unknown(c) if c.len() == 2),
+        "{:#?}",
+        m.names
+    );
+}
+
+#[test]
+fn named_symbols_keep_the_maps_limits() {
+    let files = [("src/cart.rs", CART), ("src/checkout.rs", CHECKOUT)];
+    let m = named(
+        &files,
+        &[
+            name("src/cart.rs", "sum"),
+            // The same symbol twice is one node.
+            name("src/cart.rs", "sum"),
+            name("src/cart.rs", "apply_discount"),
+        ],
+        MapLimits {
+            max_changed: 1,
+            ..MapLimits::default()
+        },
+    );
+    assert_eq!(
+        m.names,
+        [Named::Mapped(0), Named::Mapped(0), Named::LeftOut],
+        "{m:#?}"
+    );
+    assert_eq!(m.map.more_changed, 1);
+    let changed: Vec<&str> = m
+        .map
+        .nodes
+        .iter()
+        .filter(|n| n.role == Role::Changed)
+        .map(|n| n.name.as_str())
+        .collect();
+    assert_eq!(changed, ["sum"]);
 }

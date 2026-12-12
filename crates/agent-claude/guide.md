@@ -13,7 +13,7 @@ Three rules:
 - **annotate**: a non-blocking note on lines.
 - **set_status**: what you are doing now; state "blocked" when you need the user.
 - **editor_reveal**: show code you discuss or changed.
-- **propose_skeleton**: a change's skeleton, before you write it; the review's outcome comes as the user's next message.
+- **propose_skeleton**: map_symbols first for existing code it changes; the review comes as the user's next message.
 - **publish_walkthrough**: when you finish a change, before saying it's done.
 - **reply_to_review**: one reply per review thread, after fixing it.
 - **lsp_definition, lsp_references, lsp_implementations, lsp_type_hierarchy, lsp_call_hierarchy, lsp_workspace_symbols**: navigate like the user, when intellisense is on. Otherwise find_symbol and find_references_approx, before grepping.

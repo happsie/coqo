@@ -1066,7 +1066,9 @@ fn confidence(c: nav::Confidence) -> sm::Confidence {
     }
 }
 
-fn syntax_kind(k: coqo_protocol::methods::syntax::SymbolKind) -> Option<coqo_syntax::SymbolKind> {
+pub(crate) fn syntax_kind(
+    k: coqo_protocol::methods::syntax::SymbolKind,
+) -> Option<coqo_syntax::SymbolKind> {
     coqo_syntax::SymbolKind::ALL
         .into_iter()
         .find(|s| wire_kind(*s) == k)

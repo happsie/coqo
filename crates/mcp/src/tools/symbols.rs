@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `find_symbol` and `find_references_approx`: the workspace symbol index
-//! (`symbols/*`, ADR 0043, issue #205).
+//! (`symbols/*`, ADR 0043, issue #205); `map_symbols`: the change map of
+//! named symbols, built on it (`symbols/namedMap`, ADR 0052, #1258).
 //!
 //! Core tools although ADR 0014 leaves code search to the harness: the
 //! index is Coqo's own, kept warm in the daemon for the whole workspace
@@ -11,14 +12,15 @@
 
 use coqo_protocol::methods::editor::{Position, Range};
 use coqo_protocol::methods::symbols::{
-    self as sm, MAX_REFERENCES_LIMIT, MAX_SEARCH_LIMIT, PositionParams, ReferenceConfidence,
-    ReferencesParams, SearchParams, SymbolMatch,
+    self as sm, ChangeMapNode, MAX_REFERENCES_LIMIT, MAX_SEARCH_LIMIT, NameStatus, NamedMapParams,
+    NamedMapResult, PositionParams, ReferenceConfidence, ReferencesParams, SearchParams,
+    SymbolMatch, SymbolName,
 };
 use coqo_protocol::methods::syntax::SymbolKind;
-use coqo_protocol::methods::workspace::WorkspaceInfo;
+use coqo_protocol::methods::workspace::{RootId, WorkspaceInfo};
 use serde_json::{Map, Value, json};
 
-use super::{absolute, opt_str, opt_u64, path_properties, target, workspace};
+use super::{absolute, opt_str, opt_u64, path_properties, place, target, workspace};
 use crate::registry::{BoxFuture, Tool, ToolContext, ToolDefinition, ToolError, ToolOutput};
 
 /// The tools' names.
@@ -462,6 +464,365 @@ impl Tool for FindReferencesTool {
     }
 }
 
+/// `map_symbols`.
+pub const MAP_SYMBOLS: &str = "map_symbols";
+
+/// Most symbols one `map_symbols` call names: the map's own limit.
+const MAX_MAPPED: u64 = 40;
+
+/// `A.b`, `A::b`, `A#b`, `A->b`, `A\b`: the containers and the name.
+fn split_qualified(name: &str) -> (Vec<String>, String) {
+    let mut parts: Vec<String> = name
+        .split(['.', '#', '\\', ':'])
+        .flat_map(|p| p.split("->"))
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let last = parts.pop().unwrap_or_default();
+    (parts, last)
+}
+
+/// `Cart::total` for a node, as its language writes it.
+fn qualified_in(language: &str, container: &[String], name: &str) -> String {
+    let sep = separator(language);
+    let mut q = container.join(sep);
+    if !q.is_empty() {
+        q.push_str(sep);
+    }
+    q.push_str(name);
+    q
+}
+
+fn confidence_name(c: sm::EdgeConfidence) -> &'static str {
+    match c {
+        sm::EdgeConfidence::Certain => "certain",
+        sm::EdgeConfidence::Likely => "likely",
+    }
+}
+
+/// `map_symbols`: the change map of the symbols an agent names.
+#[derive(Debug)]
+pub struct MapSymbolsTool;
+
+impl Tool for MapSymbolsTool {
+    fn definition(&self) -> ToolDefinition {
+        let kinds: Vec<&str> = KINDS.iter().map(|(n, _)| *n).collect();
+        let mut item = path_properties("The file the symbol is defined in");
+        item.insert(
+            "name".into(),
+            json!({ "type": "string", "minLength": 1, "maxLength": 200, "description": "Its name, alone (`total`) or with its container (`Cart.total`, `Cart::total`) when the file has more than one." }),
+        );
+        item.insert(
+            "kind".into(),
+            json!({ "type": "string", "enum": kinds, "description": "Only a definition of this kind (`type` is any class, interface, trait, struct, enum or alias)." }),
+        );
+        item.insert(
+            "line".into(),
+            json!({ "type": "integer", "minimum": 1, "description": "A 1-based line of its definition, when the name and container are not enough." }),
+        );
+        ToolDefinition::new(
+            MAP_SYMBOLS,
+            "Use it when you plan a change to existing code, before propose_skeleton: name the \
+             functions, methods and types you will change, and get what calls each one and what \
+             each one calls across the workspace, in one call. It is the map the user sees of a \
+             change, from Coqo's symbol index (unsaved edits included, no language server). Each \
+             link is `certain` (proven through imports and declared types, or a plain call in \
+             the same file) or `likely` (the best match by an import, the package, or a name \
+             defined once); calls that match several definitions are left out and counted, \
+             never guessed. Name each symbol by its file and name; a name the index does not \
+             know, or that matches several definitions, comes back as such with the candidates.",
+        )
+        .with_title("Map symbols' callers and callees")
+        .with_schema(json!({
+            "type": "object",
+            "properties": {
+                "symbols": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": MAX_MAPPED,
+                    "description": "The existing symbols at the centre of the map.",
+                    "items": {
+                        "type": "object",
+                        "properties": item,
+                        "required": ["path", "name"],
+                        "additionalProperties": false,
+                    },
+                },
+            },
+            "required": ["symbols"],
+            "additionalProperties": false,
+        }))
+        .read_only()
+        .closed_world()
+    }
+
+    fn call<'a>(
+        &'a self,
+        cx: &'a ToolContext,
+        args: Map<String, Value>,
+    ) -> BoxFuture<'a, Result<ToolOutput, ToolError>> {
+        Box::pin(async move {
+            let ws = workspace(cx).await?;
+            let given = args
+                .get("symbols")
+                .and_then(Value::as_array)
+                .ok_or_else(|| ToolError::InvalidArguments("`symbols` is required".into()))?;
+            let mut names = Vec::with_capacity(given.len());
+            // What the agent wrote, to answer in its own words.
+            let mut asked = Vec::with_capacity(given.len());
+            for s in given {
+                let Some(s) = s.as_object() else {
+                    return Err(ToolError::InvalidArguments(
+                        "each symbol is an object".into(),
+                    ));
+                };
+                let path = opt_str(s, "path")
+                    .ok_or_else(|| ToolError::InvalidArguments("`path` is required".into()))?;
+                let written = opt_str(s, "name")
+                    .ok_or_else(|| ToolError::InvalidArguments("`name` is required".into()))?;
+                let root = opt_u64(s, "root")
+                    .and_then(|n| u32::try_from(n).ok())
+                    .map(RootId);
+                let (root, rel) = place(&ws, path, root)?;
+                let (container, name) = split_qualified(written);
+                let kinds = match opt_str(s, "kind") {
+                    None => Vec::new(),
+                    Some(k) => KINDS
+                        .iter()
+                        .find(|(n, _)| *n == k)
+                        .map(|(_, of)| of.to_vec())
+                        .ok_or_else(|| {
+                            ToolError::InvalidArguments(format!("unknown kind `{k}`"))
+                        })?,
+                };
+                let line = opt_u64(s, "line").map(|l| to_u32(l) - 1);
+                asked.push((written.to_owned(), absolute(&ws, root, &rel)));
+                names.push(SymbolName {
+                    root,
+                    path: rel,
+                    name,
+                    container,
+                    kinds,
+                    line,
+                });
+            }
+            let r = cx
+                .daemon()
+                .request::<sm::NamedMap>(NamedMapParams {
+                    workspace: cx.workspace().clone(),
+                    symbols: names,
+                })
+                .await?;
+            Ok(map_output(&ws, &asked, &r))
+        })
+    }
+}
+
+/// The map as text an agent reads, and as structured content.
+fn map_output(ws: &WorkspaceInfo, asked: &[(String, String)], r: &NamedMapResult) -> ToolOutput {
+    let m = &r.map;
+    let node_at = |n: &ChangeMapNode| {
+        format!(
+            "{}:{}  {} {}",
+            absolute(ws, n.root, &n.path),
+            n.range.start.line + 1,
+            kind_name(n.kind),
+            qualified_in(&n.language, &n.container, &n.name),
+        )
+    };
+    let node_json = |n: &ChangeMapNode| {
+        json!({
+            "name": n.name,
+            "qualifiedName": qualified_in(&n.language, &n.container, &n.name),
+            "kind": kind_name(n.kind),
+            "path": absolute(ws, n.root, &n.path),
+            "line": n.range.start.line + 1,
+            "endLine": n.end_line + 1,
+            "test": n.test,
+        })
+    };
+    let link_json = |n: &ChangeMapNode, e: &sm::ChangeMapEdge| {
+        let mut v = node_json(n);
+        v["confidence"] = json!(confidence_name(e.confidence));
+        v["sites"] = json!(e.sites);
+        v
+    };
+    let candidate = |c: &sm::NameCandidate, path: &str| {
+        format!(
+            "{path}:{}  {} {}",
+            c.range.start.line + 1,
+            kind_name(c.kind),
+            qualified_in(&c.language, &c.container, &c.name)
+        )
+    };
+    let mapped = r
+        .names
+        .iter()
+        .filter(|n| n.status == NameStatus::Mapped)
+        .count();
+    let mut lines = vec![format!(
+        "Map of {mapped} of {} named symbols, from Coqo's symbol index (no language server). \
+         certain: proven; likely: the best match by an import, the package or a name defined once.",
+        r.names.len()
+    )];
+    let mut symbols = Vec::new();
+    let mut not_mapped = Vec::new();
+    let mut seen = Vec::new();
+    for (n, (written, path)) in r.names.iter().zip(asked) {
+        match (n.status, n.node.and_then(|i| m.nodes.get(i as usize))) {
+            (NameStatus::Mapped, Some(node)) => {
+                let ix = n.node.unwrap_or_default();
+                let mut v = node_json(node);
+                v["asked"] = json!(written);
+                v["status"] = json!("mapped");
+                if seen.contains(&ix) {
+                    symbols.push(v);
+                    continue;
+                }
+                seen.push(ix);
+                lines.push(String::new());
+                lines.push(node_at(node));
+                if node.test {
+                    lines.push("  (a test: what it calls is not followed)".into());
+                }
+                let callers: Vec<&sm::ChangeMapEdge> =
+                    m.edges.iter().filter(|e| e.to == ix).collect();
+                let callees: Vec<&sm::ChangeMapEdge> =
+                    m.edges.iter().filter(|e| e.from == ix).collect();
+                let link = |other: &ChangeMapNode, e: &sm::ChangeMapEdge| {
+                    format!(
+                        "    {}  {}{}",
+                        node_at(other),
+                        confidence_name(e.confidence),
+                        if e.sites > 1 {
+                            format!(", {} sites", e.sites)
+                        } else {
+                            String::new()
+                        }
+                    )
+                };
+                if callers.is_empty() && node.more_callers == 0 {
+                    lines.push("  called by: nothing found".into());
+                } else {
+                    lines.push("  called by:".into());
+                    for e in &callers {
+                        lines.push(link(&m.nodes[e.from as usize], e));
+                    }
+                    if node.more_callers > 0 {
+                        lines.push(format!(
+                            "    and {} more callers, not shown (the map keeps the surest and busiest)",
+                            node.more_callers
+                        ));
+                    }
+                }
+                if callees.is_empty() {
+                    if !node.test {
+                        lines.push("  calls: nothing in the workspace".into());
+                    }
+                } else {
+                    lines.push("  calls:".into());
+                    for e in &callees {
+                        lines.push(link(&m.nodes[e.to as usize], e));
+                    }
+                }
+                v["callers"] = callers
+                    .iter()
+                    .map(|e| link_json(&m.nodes[e.from as usize], e))
+                    .collect();
+                v["callees"] = callees
+                    .iter()
+                    .map(|e| link_json(&m.nodes[e.to as usize], e))
+                    .collect();
+                v["moreCallers"] = json!(node.more_callers);
+                symbols.push(v);
+            }
+            (status, _) => {
+                let why = match status {
+                    NameStatus::Ambiguous => format!(
+                        "matches {} definitions; name one with its container (`{}`), `kind` or \
+                         `line`:",
+                        n.candidates.len(),
+                        n.candidates.first().map_or(String::new(), |c| qualified_in(
+                            &c.language,
+                            &c.container,
+                            &c.name
+                        ))
+                    ),
+                    NameStatus::Unknown if n.candidates.is_empty() => {
+                        "no such definition in that file; find it with find_symbol".into()
+                    }
+                    NameStatus::Unknown => {
+                        "no definition matches the container, kind or line given; that file has:"
+                            .into()
+                    }
+                    NameStatus::NoFile => {
+                        "not a code file the index has (check the path with find_symbol)".into()
+                    }
+                    _ => format!(
+                        "left out: the map keeps at most {MAX_MAPPED} symbols at its centre"
+                    ),
+                };
+                not_mapped.push(format!("  `{written}` in {path}: {why}"));
+                for c in &n.candidates {
+                    not_mapped.push(format!("    {}", candidate(c, path)));
+                }
+                symbols.push(json!({
+                    "asked": written,
+                    "path": path,
+                    "status": match status {
+                        NameStatus::Ambiguous => "ambiguous",
+                        NameStatus::Unknown => "unknown",
+                        NameStatus::NoFile => "noFile",
+                        _ => "leftOut",
+                    },
+                    "candidates": n.candidates.iter().map(|c| json!({
+                        "qualifiedName": qualified_in(&c.language, &c.container, &c.name),
+                        "kind": kind_name(c.kind),
+                        "path": path,
+                        "line": c.range.start.line + 1,
+                        "endLine": c.end_line + 1,
+                    })).collect::<Vec<_>>(),
+                }));
+            }
+        }
+    }
+    if !not_mapped.is_empty() {
+        lines.push(String::new());
+        lines.push("Not mapped:".into());
+        lines.extend(not_mapped);
+    }
+    let mut left_out = Vec::new();
+    if m.ambiguous_calls > 0 {
+        left_out.push(format!(
+            "{} calls matched several definitions by name and are not shown",
+            m.ambiguous_calls
+        ));
+    }
+    if m.truncated {
+        left_out.push("the time budget ran out, so callers may be missing".into());
+    }
+    if m.indexing {
+        left_out.push(
+            "the index is still being built, so links may be missing; try again shortly".into(),
+        );
+    }
+    if !left_out.is_empty() {
+        lines.push(String::new());
+        lines.push(format!("Left out: {}.", left_out.join("; ")));
+    }
+    ToolOutput {
+        text: lines.join("\n"),
+        structured: Some(json!({
+            "symbols": symbols,
+            "ambiguousCalls": m.ambiguous_calls,
+            "moreSymbols": m.more_changed,
+            "truncated": m.truncated,
+            "indexing": m.indexing,
+        })),
+    }
+}
+
 fn to_u32(n: u64) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX).max(1)
 }
@@ -565,6 +926,55 @@ mod tests {
                 "{ok}"
             );
         }
+    }
+
+    #[test]
+    fn map_symbols_takes_a_file_and_a_name_each() {
+        let schema = MapSymbolsTool.definition().input_schema;
+        for bad in [
+            json!({}),
+            json!({ "symbols": [] }),
+            json!({ "symbols": [{ "name": "total" }] }),
+            json!({ "symbols": [{ "path": "a.rs" }] }),
+            json!({ "symbols": [{ "path": "a.rs", "name": "" }] }),
+            json!({ "symbols": [{ "path": "a.rs", "name": "x", "kind": "nope" }] }),
+            json!({ "symbols": [{ "path": "a.rs", "name": "x", "line": 0 }] }),
+            json!({ "symbols": [{ "path": "a.rs", "name": "x", "extra": 1 }] }),
+            json!({ "symbols": vec![json!({ "path": "a.rs", "name": "x" }); 41] }),
+        ] {
+            assert!(
+                crate::schema::validate_arguments(&schema, &args(bad.clone())).is_err(),
+                "{bad}"
+            );
+        }
+        let ok = args(json!({ "symbols": [
+            { "path": "src/pay.rs", "name": "Card.refund", "kind": "method", "line": 5, "root": 0 },
+            { "path": "/abs/x.kt", "name": "total" },
+        ]}));
+        assert!(crate::schema::validate_arguments(&schema, &ok).is_ok());
+        // Every way a language writes a container.
+        let split = |s: &str| split_qualified(s);
+        assert_eq!(split("total"), (vec![], "total".to_owned()));
+        for q in [
+            "Cart.total",
+            "Cart::total",
+            "Cart#total",
+            "Cart->total",
+            "Cart\\total",
+        ] {
+            assert_eq!(
+                split(q),
+                (vec!["Cart".to_owned()], "total".to_owned()),
+                "{q}"
+            );
+        }
+        assert_eq!(
+            split("shop::Cart::total"),
+            (
+                vec!["shop".to_owned(), "Cart".to_owned()],
+                "total".to_owned()
+            )
+        );
     }
 
     #[test]

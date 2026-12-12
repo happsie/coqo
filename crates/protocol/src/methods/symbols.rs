@@ -498,6 +498,115 @@ impl Method for Neighbours {
     type Result = ChangeMapResult;
 }
 
+/// Most symbols one [`NamedMap`] may name. The map itself keeps at most 40
+/// at its centre, as a diff's map does; the rest are counted.
+pub const MAX_NAMED_SYMBOLS: usize = 100;
+
+/// A symbol named for [`NamedMap`]: the file it is defined in and its
+/// name, narrowed when that is not enough by the end of its container
+/// path, its kind or a line of its definition. A name is never guessed:
+/// one that matches no definition, or several, comes back as such.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SymbolName {
+    pub root: RootId,
+    /// The file it is defined in, relative to the root. It must be one the
+    /// index has (or an open buffer's).
+    pub path: String,
+    /// Its own name, as the index has it: `total`, not `Cart.total`.
+    pub name: String,
+    /// The innermost containers, outermost first: `["Cart"]` matches a
+    /// method of `shop::Cart`. Empty: any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub container: Vec<String>,
+    /// Only these kinds. Empty: any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<SymbolKind>,
+    /// A line (0-based) of its definition, from its first to its last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+}
+
+/// `symbols/namedMap`'s parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedMapParams {
+    pub workspace: WorkspaceId,
+    /// The symbols at the map's centre, at most [`MAX_NAMED_SYMBOLS`].
+    pub symbols: Vec<SymbolName>,
+}
+
+/// What became of a [`SymbolName`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NameStatus {
+    /// It is `node` of the map (role `changed`).
+    Mapped,
+    /// Found, but past the map's limit of symbols: counted in
+    /// `moreChanged`.
+    LeftOut,
+    /// The file is not one the index has.
+    NoFile,
+    /// No definition in the file matches; `candidates` are those of that
+    /// name its container, kinds or line ruled out (often none).
+    Unknown,
+    /// Several definitions match (`candidates`): name one by its
+    /// container, kind or a line.
+    Ambiguous,
+}
+
+/// A definition a name could mean.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NameCandidate {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub container: Vec<String>,
+    pub kind: SymbolKind,
+    pub language: String,
+    /// Its name.
+    pub range: Range,
+    /// Its first and last line, 0-based, inclusive.
+    pub start_line: u32,
+    pub end_line: u32,
+}
+
+/// What became of one name, in the order the names were given.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedSymbol {
+    pub status: NameStatus,
+    /// Its node in `map.nodes`, when mapped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<NameCandidate>,
+}
+
+/// `symbols/namedMap`'s result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedMapResult {
+    /// The map: the named symbols have role `changed` with nothing added
+    /// or removed; `base` is empty and `files` is how many files were named.
+    pub map: ChangeMapResult,
+    /// One per name given, in order.
+    pub names: Vec<NamedSymbol>,
+}
+
+/// `symbols/namedMap` (#1258): the change map of symbols that exist,
+/// named rather than found in a diff (a plan, before the code changes):
+/// their callers and callees by the same rules, confidence and limits as
+/// [`ChangeMap`]. For the daemon token, and a session in its own
+/// workspace (the agent's `map_symbols` tool).
+#[derive(Debug)]
+pub enum NamedMap {}
+impl Method for NamedMap {
+    const NAME: &'static str = "symbols/namedMap";
+    type Params = NamedMapParams;
+    type Result = NamedMapResult;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -527,6 +636,23 @@ mod tests {
         assert_eq!(
             serde_json::to_value(Confidence::SamePackage).unwrap(),
             json!("samePackage")
+        );
+        // A named symbol: path and name, the rest optional.
+        let n: NamedMapParams = serde_json::from_value(json!({
+            "workspace": "ws",
+            "symbols": [
+                { "root": 0, "path": "src/pay.rs", "name": "refund" },
+                { "root": 0, "path": "src/pay.rs", "name": "refund",
+                  "container": ["Card"], "kinds": ["method"], "line": 4 }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(n.symbols[0].container, Vec::<String>::new());
+        assert_eq!(n.symbols[1].kinds, [SymbolKind::Method]);
+        assert_eq!(n.symbols[1].line, Some(4));
+        assert_eq!(
+            serde_json::to_value(NameStatus::NoFile).unwrap(),
+            json!("noFile")
         );
     }
 }

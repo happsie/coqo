@@ -321,6 +321,7 @@ Hard rules, documented in `agent-claude` and in CONTRIBUTING: no claude.ai OAuth
 | `reply_to_review` | Replies in a review thread the user sent (§7.7), optionally resolving it ([ADR 0022](adr/0022-review-threads.md)) |
 | `find_symbol` | Where definitions are in the whole workspace, by fuzzy name, kind and path glob, from Coqo's symbol index (unsaved edits included, bolt off); absolute path, 1-based line and container ([ADR 0043](adr/0043-workspace-symbol-index.md)) |
 | `find_references_approx` | An identifier's references by name and scope, without types, labelled approximate |
+| `map_symbols` | The change map of the existing symbols the agent names (file and name): their callers and callees, each `certain` or `likely`, what was left out, and names that are unknown or ambiguous, with the candidates ([ADR 0052](adr/0052-change-map.md), #1258) |
 | `request_review` | Asks the user to review the diff |
 | `trace_launch` / `trace_plan` / `scenario_begin` / `scenario_end` / `trace_query` | Live trace (§7.10) |
 | `maven_run` / `maven_test` | Build and test |

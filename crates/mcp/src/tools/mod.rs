@@ -6,7 +6,8 @@
 //! editor's live state, the user, and Coqo's own features (ADR 0014,
 //! *Editor-only tools*). Reading, listing and searching files, outlines and
 //! code navigation are left to the harness (Claude Code's Read, Glob, Grep),
-//! except Coqo's own workspace symbol index (`find_symbol`, ADR 0043).
+//! except Coqo's own workspace symbol index (`find_symbol`, ADR 0043) and
+//! the change map built on it (`map_symbols`, ADR 0052).
 //!
 //! Core tools run in the bridge and reach editor state through daemon
 //! methods on the session-scoped connection:
@@ -24,6 +25,7 @@
 //! | `reply_to_review` | answer a thread of the user's code review, optionally resolving it | `review/reply` |
 //! | `find_symbol` | where definitions are in the workspace, by (fuzzy) name, kind and path | `symbols/search` |
 //! | `find_references_approx` | an identifier's references by name and scope, labelled approximate | `symbols/search`, `symbols/referencesAt`, `fs/read` |
+//! | `map_symbols` | the change map of named symbols: their callers and callees, certain or likely, and what was left out | `symbols/namedMap` |
 //!
 //! [`daemon`] adds the tools mods contribute in the daemon (`mcp/*`), and
 //! the daemon's own ones (the orchestrator's, ADR 0057). Of those,
@@ -58,12 +60,12 @@ pub use questions::{AnnotateTool, AskQuestionTool, AwaitAnswerTool};
 pub use review::ReplyToReviewTool;
 pub use skeleton::ProposeSkeletonTool;
 pub use status::SetStatusTool;
-pub use symbols::{FindReferencesTool, FindSymbolTool};
+pub use symbols::{FindReferencesTool, FindSymbolTool, MapSymbolsTool};
 pub use walkthrough::PublishWalkthroughTool;
 
 /// Register the core tools.
 pub fn core(registry: &ToolRegistry) {
-    let tools: [Arc<dyn Tool>; 11] = [
+    let tools: [Arc<dyn Tool>; 12] = [
         Arc::new(EditorContextTool),
         Arc::new(EditorRevealTool),
         Arc::new(SetStatusTool),
@@ -75,6 +77,7 @@ pub fn core(registry: &ToolRegistry) {
         Arc::new(ReplyToReviewTool),
         Arc::new(FindSymbolTool),
         Arc::new(FindReferencesTool),
+        Arc::new(MapSymbolsTool),
     ];
     for error in registry.update(&[], tools.into()) {
         tracing::warn!(error = %error, "cannot register a core tool");
@@ -175,33 +178,42 @@ pub(crate) async fn target(
         })
         .transpose()?;
     let ws = workspace(cx).await?;
-    let (root, rel) = if Path::new(path).is_absolute() {
-        locate(&ws, path, root)?
-    } else {
-        let root = match root {
-            Some(root) => root,
-            None => {
-                ws.roots
-                    .first()
-                    .ok_or_else(|| ToolError::Failed("the workspace has no folder roots".into()))?
-                    .id
-            }
-        };
-        let rel = path.trim_start_matches("./").trim_end_matches('/');
-        (
-            root,
-            if rel == "." {
-                String::new()
-            } else {
-                rel.to_owned()
-            },
-        )
-    };
+    let (root, rel) = place(&ws, path, root)?;
     Ok(Target {
         ws,
         root,
         path: rel,
     })
+}
+
+/// The root and root-relative path of `path`, absolute or relative to
+/// `root` (default: the first root).
+pub(crate) fn place(
+    ws: &WorkspaceInfo,
+    path: &str,
+    root: Option<RootId>,
+) -> Result<(RootId, String), ToolError> {
+    if Path::new(path).is_absolute() {
+        return locate(ws, path, root);
+    }
+    let root = match root {
+        Some(root) => root,
+        None => {
+            ws.roots
+                .first()
+                .ok_or_else(|| ToolError::Failed("the workspace has no folder roots".into()))?
+                .id
+        }
+    };
+    let rel = path.trim_start_matches("./").trim_end_matches('/');
+    Ok((
+        root,
+        if rel == "." {
+            String::new()
+        } else {
+            rel.to_owned()
+        },
+    ))
 }
 
 /// The root an absolute `path` is in, and the path relative to it.

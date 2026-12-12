@@ -36,6 +36,7 @@ pub const CORE_TOOLS: &[&str] = &[
     "reply_to_review",
     "find_symbol",
     "find_references_approx",
+    "map_symbols",
 ];
 
 /// Params of [`Tools`] and the [`ToolsChanged`] topic.

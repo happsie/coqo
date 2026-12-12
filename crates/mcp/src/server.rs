@@ -41,7 +41,8 @@ pub(crate) const INSTRUCTIONS: &str = "Coqo is the desktop editor the user works
      saying it is done; reply_to_review once per thread when the user sends you a code review \
      from Coqo; find_symbol before grepping for \
      where a class, function or field is defined, and find_references_approx for its uses (by \
-     name, without types). Paths are absolute or relative to a \
+     name, without types); map_symbols for what calls, and is called by, the code you plan to \
+     change. Paths are absolute or relative to a \
      workspace root; \
      lines and columns are 1-based. Other tools here come from Coqo mods and say when to use \
      them. With list_projects and start_agent you orchestrate agents in other worktrees: never \
