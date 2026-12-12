@@ -36,6 +36,7 @@ pub mod persist;
 mod resolve;
 mod search;
 mod signature;
+mod web;
 
 pub use file::{
     Arity, FileSymbols, FileSymbolsBuilder, INDEXED_LANGUAGES, Import, LineStarts, MAX_FILE_BYTES,

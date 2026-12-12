@@ -332,12 +332,13 @@ fn typescript_imports_and_qualifiers() {
         ),
         ("web/lib/other.ts", "export class Cart {}\n"),
     ]);
+    // The import names the file: that one only, not the other `Cart`
+    // (#1262).
     let defs = ws.definition("web/src/checkout.ts", "Cart", 1);
     assert_eq!(
-        defs[0],
-        ("web/src/cart.ts:1:Cart".to_owned(), Confidence::Imported)
+        defs,
+        [("web/src/cart.ts:1:Cart".to_owned(), Confidence::Imported)]
     );
-    assert_eq!(defs[1].0, "web/lib/other.ts:1:Cart");
     // A qualifier naming the container wins.
     let defs = ws.definition("web/src/checkout.ts", "count", 0);
     assert_eq!(defs[0].0, "web/src/order.ts:2:Order.count");

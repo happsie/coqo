@@ -158,3 +158,38 @@ All 14 wrong certain callees and all 10 wrong certain callers are gone. The cost
 - trait dispatch: which impl's `call` a `Service::call` reaches, and a trait's own associated types (`type Future;` in a `trait` is not indexed);
 - generic parameters (`T::new()`), type aliases of a type (`type R = Route<E>; R::new()`), `use … as` renames and re-exports (`pub use`), which the import ranking reads as text;
 - what a macro expands to, `macro_rules!` and procedural alike.
+
+## Amendment 2026-12-12: TypeScript and JavaScript links (#1262)
+
+A hand-judged measurement (nest and excalidraw in TypeScript, eslint and svelte in JavaScript) found that what the graph showed for the web family was mostly right, and that much was missing: multi-line imports (svelte's runtime `get`: 0 of 30+ callers), `require`-bound modules, JSX children (`LayerUI` renders 43 components, 0 shown), `#private` methods, code in `describe`/`it` callbacks. Imports were matched as line text. Five certain links were wrong: overload signatures counted as call sites, a class in one `it` block linked to its namesake in another, and a shorthand method (`fix(fixer) {…}`) read as a call. The web family now has its own resolver (`web.rs`), next to the JVM and PHP adapters:
+
+- **Import facts.** The index stores each file's bindings with their module specifiers: `import` in every form (default, named, renamed, namespace, multi-line, `import x = require(…)`), top-level `require` bindings (`const x = require('./x')`, `const { a } = require(…)`), and exports (`export { a as b }`, `export … from`, `export *`, `export default`, `module.exports = …`, `exports.a = …`). A relative specifier is a path, tried with the family's extensions and `index` files (`./cart.js` in TypeScript names `cart.ts`). A bare one (`react`, `iterall`) is a package outside the workspace, unless the workspace has exactly one shallowest folder of that name with an `index` file (a monorepo's `@excalidraw/element`): then it is a **likely** import, never a certain one. Re-exports are followed (barrels, `export *`, default re-exports). A file with only re-exports is in the index's snapshot even though it defines nothing.
+- **A name on its own** is the innermost visible definition of its file (a class declared in an `it` block stays in that block), else what its import binding names, else a global. JavaScript has no implicit `this`, so it is **never a class member**. In a module (a file that imports or exports), a name defined and imported nowhere is a global: it links to nothing. A same-file `const f = () => …` is the definition, not a local, so its calls are links.
+- **Members.** `ns.f` through a namespace import or a `require`d module is that module's export `f`. `Cart.of` and `config.load` are members of the class or object literal the name resolves to. `this.m` and `super.m` are members of the enclosing class and of the classes it `extends` (stored as the class's detail). An unknown receiver (`x.push()`, `cache.clear()`) **never reaches a top-level function**; it reaches a member only as a **likely** link when the receiver is named after the member's file (`container.getModules()`), or when the member's name is defined once in the workspace.
+- **Definitions.** Arrow class fields, an object literal's arrow properties (`perform: () => …`) and components wrapped in `memo(…)` or `forwardRef(…)` are definitions (the tags queries changed). Overload signatures, shorthand methods, object keys and JSX attributes are declarations, never call sites; of several overloads, the last one (the implementation) is the target.
+- **JSX elements are callees** of the component that renders them, once: the closing tag is not a second site, and a lowercase tag (`<div>`) is an element, not a component.
+- **`#private` methods and fields** are searched with their `#`.
+- **Other names.** A definition's callers include its uses under the names it is exported as (`export { let_builder as let }`, used as `b.let(…)`) and the local names other files import it as (`const assert = require('./assert')`).
+- **The file is the caller** of top-level code and of anonymous callbacks (`describe('…', () => …)`), by the rule of the PHP amendment. Import lines, `export default x`, `module.exports = …` and closing tags are not call sites.
+- **Receivers are read from the tree**, so a comment ending with `.` before a call is not a receiver.
+- **Certain** means the resolver followed the file's scope and relative imports to exactly one definition. A same-file match the resolver didn't confirm is **likely**.
+
+**What the web graph can't see:**
+- **a receiver's type** (`app.actionManager.executeAction(…)`, `this.client.send(…)` through an injected constructor parameter): left to the language server (#1264), which this amendment doesn't try to replace with declared-type reading;
+- **interface dispatch** (a call through an interface to the classes that implement it);
+- **string and visitor dispatch**: `obj[name]()`, visitor tables (`{ BinaryExpression: report }` called by a walker), event names, route tables, decorators' metadata;
+- **path aliases** (`@/components/x` from `tsconfig` `paths`) and package `exports` maps, beyond the monorepo folder rule;
+- **dynamic `import()`** and a `require` inside a function.
+
+**Measured again** with the same symbols (neighbours of about 60 symbols in nest, excalidraw, eslint and svelte; every caller counted, including those past the 8-caller limit) and the same 13 commits' maps, before and after, release build:
+
+| | before: certain / likely | after: certain / likely |
+|---|---|---|
+| Neighbours: callees | 107 / 131 | 233 / 67 |
+| Neighbours: callers | 220 / 970 | 598 / 1055 |
+| Commit maps: all links | 62 / 107 | 177 / 43 |
+
+- The five wrong certain links are gone (read in the outputs): `Reflector` → `getAllAndOverride` ×2 (the overloads are declarations), `TestModule` → the other block's `TestController` (the `it` callback's file is now the caller of the right one), and eqeqeq's `report` → `fix` ×2.
+- Recall on the cases that were 0: svelte's runtime `get` has 81 certain callers (283 sites; 1 likely before), `LayerUI` 53 certain callees (its components and hooks; 1 before), eslint's `hash` 3 certain callers through `require` (0 before), `#skips` 5 callers (0), and the compiler's `b.call(…)` through `import * as b from '#compiler/builders'` 119 callers (115 of them likely: the alias is matched by its path segment; 67 likely before, by unique name). `executeAction` stays at 0 of 66: every call goes through a typed receiver (#1264).
+- A sample of the new certain links was read at both ends (about 20, in all four repos: relative imports, JSX tags, `require`, a package-folder import, block scope, the file as caller); all were right. One likely link in the sample was a mock (`mockReflector.getAllAndOverride.mockReturnValue`, by unique name). The likely links were re-counted, not re-judged.
+- Index build, one thread, median of three: nest 883 → 905 ms, svelte 505 → 535 ms, excalidraw 844 → 883 ms (more definitions from the query changes, and the import facts). A commit map can take longer, since a site in the web family now builds the resolver's view (excalidraw a0351b8: 0.48 → 1.8 s, within the 8 s budget).

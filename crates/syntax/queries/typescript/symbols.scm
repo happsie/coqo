@@ -19,6 +19,9 @@
 ((method_definition name: (_) @name) @definition.method
   (#not-eq? @name "constructor"))
 (abstract_method_signature name: (_) @name) @definition.method
+; A field holding a function (`onClick = () => …`) is a method.
+(public_field_definition name: (_) @name
+  value: [(arrow_function) (function_expression)]) @definition.method
 (public_field_definition name: (_) @name) @definition.field
 
 ; Members of interfaces and of object type aliases, not of inline types.
@@ -26,6 +29,21 @@
 (interface_body (property_signature name: (_) @name) @definition.field)
 (type_alias_declaration value: (object_type (method_signature name: (_) @name) @definition.method))
 (type_alias_declaration value: (object_type (property_signature name: (_) @name) @definition.field))
+
+; A property holding a function in an object literal (`perform: () => …`)
+; is a method, like a shorthand method (`fix(fixer) {…}`).
+(pair
+  key: [(property_identifier) (string)] @name
+  value: [(arrow_function) (function_expression)]) @definition.method
+
+; A component wrapped in `memo(…)` or `forwardRef(…)` (or `React.memo`).
+(variable_declarator
+  name: (identifier) @name
+  value: (call_expression
+    function: [(identifier) @_wrap
+               (member_expression property: (property_identifier) @_wrap)]
+    arguments: (arguments . [(arrow_function) (function_expression)]))
+  (#match? @_wrap "^(memo|forwardRef)$")) @definition.function
 
 ; `const f = () => …` and `const f = function () {…}` anywhere.
 (variable_declarator

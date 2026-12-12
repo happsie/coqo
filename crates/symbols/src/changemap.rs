@@ -293,6 +293,11 @@ fn sureness(
     qualifier: Option<&str>,
 ) -> Option<EdgeConfidence> {
     let first = defs.first()?;
+    // A definition inside the body (a shorthand method `fix(fixer) {…}`)
+    // is not a call of itself.
+    if first.confidence == Confidence::Declaration {
+        return None;
+    }
     if resolved {
         return Some(EdgeConfidence::Certain);
     }
@@ -304,7 +309,9 @@ fn sureness(
     });
     match first.confidence {
         Confidence::Declaration | Confidence::Local => None,
-        Confidence::SameFile if own => Some(EdgeConfidence::Certain),
+        // TypeScript and JavaScript: the resolver says when a same-file
+        // name is that definition (block scope); a ranked one is likely.
+        Confidence::SameFile if own && !is_web(first.language) => Some(EdgeConfidence::Certain),
         Confidence::Member
         | Confidence::SameFile
         | Confidence::Imported
@@ -320,6 +327,9 @@ fn sureness(
 /// for `self`/`this`). A type path (`Placement::Below`, `Cart.of(…)`) must
 /// name the definition's container.
 fn qualifier_fits(qualifier: Option<&str>, d: &Definition, resolved: bool) -> bool {
+    if is_web(d.language) {
+        return web_fits(qualifier, d, resolved);
+    }
     let Some(q) = qualifier else {
         return true;
     };
@@ -371,6 +381,76 @@ fn file_node(key: &FileKey, text: &str, lines: &LineStarts, language: &'static s
         removed: 0,
         more_callers: 0,
         test: is_test(&key.path, &name),
+    }
+}
+
+fn is_web(language: &str) -> bool {
+    crate::file::family(language) == "web"
+}
+
+/// A class's or an object's member, never what a name on its own means
+/// in TypeScript or JavaScript.
+fn is_member(d: &Definition) -> bool {
+    matches!(
+        d.kind,
+        Some(
+            SymbolKind::Method
+                | SymbolKind::Field
+                | SymbolKind::Constructor
+                | SymbolKind::EnumMember
+        )
+    )
+}
+
+/// [`qualifier_fits`] for TypeScript and JavaScript (#1262), whose
+/// resolver follows imports, namespaces, `this` and `extends`: what it
+/// didn't resolve is
+/// - a plain call: never a class member (there is no implicit `this`);
+/// - `this.m()`, `ns.f()`: not that definition (the resolver knows them);
+/// - `Cart.of()`: a member of a type named so;
+/// - any other receiver (`x.push()`, `cache.clear()`): of unknown type,
+///   never a top-level function.
+fn web_fits(qualifier: Option<&str>, d: &Definition, resolved: bool) -> bool {
+    if resolved {
+        return true;
+    }
+    match qualifier {
+        None => !is_member(d),
+        Some("this" | "super") => false,
+        Some(q) if q.starts_with(char::is_uppercase) => {
+            d.container.last().is_some_and(|c| c == q) || d.name == q
+        }
+        // A namespace's member the resolver could only guess (an aliased
+        // module); `container.getModules()`: a member of a class in
+        // `container.ts`. Both likely.
+        Some(q) => {
+            d.confidence == Confidence::Member || (is_member(d) && named_after(q, &d.file.path))
+        }
+    }
+}
+
+/// Whether a file or one of its folders is named `q` (`container` for
+/// `injector/container.ts`).
+fn named_after(q: &str, path: &str) -> bool {
+    path.split('/').any(|part| {
+        part.strip_suffix(".rs")
+            .or_else(|| part.split('.').next())
+            .is_some_and(|stem| stem == q)
+    })
+}
+
+/// Whether a call through `qualifier` that only matches `d` by its name,
+/// the only one in the workspace, may count as a caller. TypeScript and
+/// JavaScript: a plain call of a top-level function, or a member call of
+/// a member, never across.
+fn unique_name_fits(qualifier: Option<&str>, d: &Definition) -> bool {
+    if !is_web(d.language) {
+        return true;
+    }
+    match qualifier {
+        None => !is_member(d),
+        Some("this" | "super") => false,
+        Some(_) => is_member(d),
     }
 }
 
@@ -770,6 +850,13 @@ fn add_callers(
         {
             continue;
         }
+        // A closing JSX tag or an import is not a second site (#1262).
+        if is_web(cp.analyzed.doc().language().id())
+            && nav::identifier_node(cp.analyzed.doc(), offset)
+                .is_some_and(|n| crate::web::not_a_site(n, ctext))
+        {
+            continue;
+        }
         let confidence = if r.confidence == RefConfidence::Resolved {
             EdgeConfidence::Certain
         } else {
@@ -789,7 +876,8 @@ fn add_callers(
                         // the callers searched for are calls of this name.
                         if is_node(d, &id, &node.name)
                             && (qualifier_fits(qualifier.as_deref(), d, out.resolved)
-                                || out.definitions.len() == 1) =>
+                                || (out.definitions.len() == 1
+                                    && unique_name_fits(qualifier.as_deref(), d))) =>
                     {
                         match sureness(out.resolved, &out.definitions, qualifier.as_deref()) {
                             Some(c) => c,

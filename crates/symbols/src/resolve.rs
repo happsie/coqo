@@ -41,9 +41,9 @@ use crate::lang::{Adapter, Expr, Site, Typed, text_of};
 use crate::nav::{Confidence, local_declaration, occurrences};
 
 /// A file of a [`View`]: an index into the world's files, or [`CUR`].
-type FileId = u32;
+pub(crate) type FileId = u32;
 /// The file being resolved.
-const CUR: FileId = u32::MAX;
+pub(crate) const CUR: FileId = u32::MAX;
 
 /// A symbol of a [`View`]: its file and its index there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -153,7 +153,7 @@ impl<'w, 'a> View<'w, 'a> {
     }
 
     /// Every symbol named `name`.
-    fn named(&self, name: &str) -> Vec<Sym> {
+    pub(crate) fn named(&self, name: &str) -> Vec<Sym> {
         let mut out: Vec<Sym> = self
             .cur
             .iter()
@@ -213,7 +213,7 @@ impl<'w, 'a> View<'w, 'a> {
     }
 
     /// `s`'s container path and name: the container path of its members.
-    fn path_of(&self, s: Sym) -> Vec<&str> {
+    pub(crate) fn path_of(&self, s: Sym) -> Vec<&str> {
         let r = self.sym(s);
         let mut p: Vec<&str> = r.container().collect();
         p.push(r.name());
@@ -221,7 +221,7 @@ impl<'w, 'a> View<'w, 'a> {
     }
 
     /// The symbols of file `f` named `name` directly in `container`.
-    fn in_container(&self, f: FileId, container: &[&str], name: &str) -> Vec<Sym> {
+    pub(crate) fn in_container(&self, f: FileId, container: &[&str], name: &str) -> Vec<Sym> {
         self.symbols(f)
             .iter()
             .enumerate()
@@ -238,6 +238,33 @@ impl<'w, 'a> View<'w, 'a> {
     }
 }
 
+impl View<'_, '_> {
+    /// The file at `key`, if the view has it: the current file, or one of
+    /// the world's.
+    pub(crate) fn file_id(&self, key: &FileKey) -> Option<FileId> {
+        if key == self.cur_key {
+            return Some(CUR);
+        }
+        self.world
+            .position
+            .get(key)
+            .copied()
+            .filter(|f| Some(*f) != self.shadowed)
+    }
+
+    /// The world's file keys (the current file's own copy included), for a
+    /// lookup that scans paths.
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &FileKey> {
+        self.world.files.iter().map(|(k, _)| *k)
+    }
+
+    /// The world's files and their symbols (the current file's indexed
+    /// copy included).
+    pub(crate) fn files(&self) -> impl Iterator<Item = (&FileKey, &FileSymbols)> {
+        self.world.files.iter().map(|(k, s)| (*k, &***s))
+    }
+}
+
 /// What a lookup found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Found {
@@ -251,7 +278,7 @@ pub(crate) enum Found {
 }
 
 impl Found {
-    fn some(syms: Vec<Sym>, how: Confidence) -> Self {
+    pub(crate) fn some(syms: Vec<Sym>, how: Confidence) -> Self {
         if syms.is_empty() {
             Found::Unknown
         } else {

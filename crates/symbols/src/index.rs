@@ -151,10 +151,10 @@ impl SymbolIndex {
         if !self.files.contains_key(&key) {
             self.listing = None;
         }
-        let changed = !symbols.is_empty();
+        let changed = !symbols.is_blank();
         if let Some(old) = self.files.insert(key, Entry { stamp, symbols }) {
             self.symbols -= old.symbols.len();
-            if !old.symbols.is_empty() || changed {
+            if !old.symbols.is_blank() || changed {
                 self.snapshot = None;
             }
         } else if changed {
@@ -168,7 +168,7 @@ impl SymbolIndex {
             Some(old) => {
                 self.symbols -= old.symbols.len();
                 self.listing = None;
-                if !old.symbols.is_empty() {
+                if !old.symbols.is_blank() {
                     self.snapshot = None;
                 }
                 true
@@ -181,10 +181,12 @@ impl SymbolIndex {
     pub fn retain(&mut self, mut keep: impl FnMut(&FileKey) -> bool) -> usize {
         let before = self.files.len();
         let mut dropped_symbols = 0;
+        let mut dropped_seen = false;
         self.files.retain(|k, e| {
             let kept = keep(k);
             if !kept {
                 dropped_symbols += e.symbols.len();
+                dropped_seen |= !e.symbols.is_blank();
             }
             kept
         });
@@ -192,7 +194,7 @@ impl SymbolIndex {
         if gone > 0 {
             self.symbols -= dropped_symbols;
             self.listing = None;
-            if dropped_symbols > 0 {
+            if dropped_seen {
                 self.snapshot = None;
             }
         }
@@ -212,13 +214,14 @@ impl SymbolIndex {
         }))
     }
 
-    /// The files with symbols, as they are now.
+    /// The files with symbols or imports (a barrel file that only
+    /// re-exports), as they are now.
     pub fn snapshot(&mut self) -> Snapshot {
         let files = &self.files;
         Arc::clone(self.snapshot.get_or_insert_with(|| {
             let mut list: Vec<(FileKey, Arc<FileSymbols>)> = files
                 .iter()
-                .filter(|(_, e)| !e.symbols.is_empty())
+                .filter(|(_, e)| !e.symbols.is_blank())
                 .map(|(k, e)| (k.clone(), Arc::clone(&e.symbols)))
                 .collect();
             // A stable order, so equal results come back the same way.
