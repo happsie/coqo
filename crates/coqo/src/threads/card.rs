@@ -92,6 +92,20 @@ pub fn flat(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) 
         .child(label.into())
 }
 
+/// The fold's `Show` / `Hide`: [`flat`] at the small (22 px) size, so a
+/// folded thread stays one line.
+pub fn flat_small(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let p = &cx.tokens().palette;
+    button_frame(ButtonKind::Quiet, true, cx)
+        .hover(|d| d.bg(p.surface_strong.hsla()))
+        .id(id)
+        .child(label.into())
+}
+
 /// A small raised button: the shared raised button, 28 px high.
 pub fn raised_button(
     id: impl Into<ElementId>,
@@ -216,7 +230,7 @@ pub fn resolved_row_marked(
     mark: Option<FoldMark>,
     cx: &App,
 ) -> Stateful<Div> {
-    let p = &cx.tokens().palette;
+    let (p, m) = (&cx.tokens().palette, &cx.tokens().metrics);
     let mark = match mark {
         None => div()
             .font_weight(FontWeight::BOLD)
@@ -233,8 +247,8 @@ pub fn resolved_row_marked(
         .mx(px(12.))
         .my(px(4.))
         .px(px(10.))
-        .py(px(4.))
-        .min_h(px(28.))
+        .h(m.row_height)
+        .flex_none()
         .rounded(px(9.))
         .bg(p.surface.hsla())
         .flex()
@@ -247,7 +261,7 @@ pub fn resolved_row_marked(
         .child(show)
 }
 
-/// The line above an outdated thread's code ("OUTDATED · …").
+/// The line above an outdated thread's code ("Outdated · …").
 pub fn stale_label(text: impl Into<SharedString>, cx: &App) -> Div {
     let t = cx.tokens();
     div()

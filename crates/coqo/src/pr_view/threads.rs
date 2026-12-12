@@ -11,10 +11,10 @@
 //!   base), a `new` one (`RIGHT`) on the head's. A thread on the whole
 //!   file, or an outdated one (an orphaned anchor), shows under the file's
 //!   header, with the hunk it was written on.
-//! - **Outdated** threads say so ("OUTDATED"); **resolved** ones fold to
+//! - **Outdated** threads say so ("Outdated"); **resolved** ones fold to
 //!   one line, and "Show" opens them.
 //! - **The pending review.** Every comment the user writes here goes into
-//!   their pending review on the host and shows "PENDING" until they
+//!   their pending review on the host and shows "Pending" until they
 //!   submit it from the footer ([`super::review`]): a new thread from the
 //!   `+` beside a line or a selection (the composer, with "Suggest a
 //!   change" pre-filled with the head's lines), a comment on the file
@@ -22,10 +22,10 @@
 //!   pending comments can be edited and deleted. **Resolve** and
 //!   **Unresolve** are the exception: they take effect on the host at
 //!   once, and their tooltip says so.
-//! - **Saving.** A new thread or reply shows at once, marked "SAVING", and
+//! - **Saving.** A new thread or reply shows at once, marked "Saving", and
 //!   its field closes: the host write (a round trip of a second or more)
 //!   runs behind it, several at a time, and the host's answer takes its
-//!   place. A failed one stays on its card, "NOT SAVED", with the error,
+//!   place. A failed one stays on its card, "Not saved", with the error,
 //!   **Retry** and **Discard**, so nothing typed is lost. Submit and
 //!   Discard review wait until nothing is saving.
 //! - The gutter has a marker on each placed thread's first line; the file
@@ -1205,7 +1205,7 @@ impl CardBackend for PrThreadsState {
                     .and_then(|h| h.diff_hunk.as_deref())
                     .map(hunk_tail)
                     .filter(|s| !s.is_empty());
-                ("OUTDATED · the code it was on changed since", code)
+                ("Outdated · the code it was on changed since", code)
             }),
             border: if outdated(t) {
                 p.sand.alpha(0.35)

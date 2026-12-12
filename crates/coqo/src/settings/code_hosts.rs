@@ -407,9 +407,8 @@ impl CodeHostsPage {
                     .test_support()
                     .flex_none()
                     .px(px(8.))
-                    .py(px(2.))
+                    .map(|d| chip_size(d, cx))
                     .rounded(px(7.))
-                    .text_size(t.metrics.text_xs)
                     .when(signed_in, |d| {
                         d.bg(p.surface.mix(p.sage, 0.25).hsla())
                             .text_color(p.text.hsla())

@@ -10,7 +10,7 @@
 //!
 //! - **What a card shows** ([`CardBackend::thread_view`],
 //!   [`CardBackend::comment_view`]): the authors, the comments' state
-//!   ("PENDING", or a PR's "SAVING" and "NOT SAVED"), who can edit or
+//!   ("Pending", or a PR's "Saving" and "Not saved"), who can edit or
 //!   delete what, how replying works, whether and how a thread resolves,
 //!   when it folds and what its folded line says.
 //! - **What its buttons do**: reply, resolve, edit, delete, discard, and a
@@ -34,7 +34,8 @@ use coqo_ui::{
 };
 
 use super::card::{
-    self, FieldLook, error_line, field_box, first_line, flat, go_button, lines_label, raised_button,
+    self, FieldLook, error_line, field_box, first_line, flat, flat_small, go_button, lines_label,
+    raised_button,
 };
 
 /// A part of a card, for its element id ([`CardBackend::element`]). The
@@ -47,7 +48,7 @@ pub enum Part {
     Comment,
     /// A comment's text.
     CommentBody,
-    /// A comment's state: "PENDING", "SAVING", "NOT SAVED".
+    /// A comment's state: "Pending", "Saving", "Not saved".
     Badge,
     Edit,
     Delete,
@@ -283,7 +284,7 @@ pub fn render_thread<B: CardBackend>(
     let view = state.thread_view(t, shown, cx);
     let inline = frame == Frame::Inline;
     if let Some(summary) = view.folded.filter(|_| inline) {
-        let show = flat(el(Part::Show), "Show", cx)
+        let show = flat_small(el(Part::Show), "Show", cx)
             .test_support()
             .on_click(move |_, _, cx| {
                 weak.update(cx, |s, cx| s.toggle_expanded(id, cx)).ok();
@@ -323,41 +324,42 @@ pub fn render_thread<B: CardBackend>(
             .px(px(12.))
             .pb(px(10.)),
     };
-    let footer =
-        footer
-            .children(render_reply(id, view.reply, &weak, cx))
-            .children(view.resolve.map(|r| {
-                let toggle = weak.clone();
-                flat(el(Part::Resolve), r.label, cx)
+    let footer = footer
+        .children(render_reply(id, view.reply, &weak, cx))
+        .children(view.resolve.map(|r| {
+            let toggle = weak.clone();
+            flat(el(Part::Resolve), r.label, cx)
+                .test_support()
+                .when_some(r.tip, |d, tip| {
+                    d.tooltip(move |_, cx| tooltip(tip.clone(), cx))
+                })
+                .on_click(move |_, window, cx| {
+                    toggle
+                        .update(cx, |s, cx| s.toggle_resolved(id, window, cx))
+                        .ok();
+                })
+        }))
+        .when(view.discard, |d| {
+            let discard = weak.clone();
+            d.child(
+                flat(el(Part::DiscardPending), "Discard", cx)
                     .test_support()
-                    .when_some(r.tip, |d, tip| {
-                        d.tooltip(move |_, cx| tooltip(tip.clone(), cx))
-                    })
-                    .on_click(move |_, window, cx| {
-                        toggle
-                            .update(cx, |s, cx| s.toggle_resolved(id, window, cx))
-                            .ok();
-                    })
-            }))
-            .when(view.discard, |d| {
-                let discard = weak.clone();
-                d.child(
-                    flat(el(Part::DiscardPending), "Discard", cx)
-                        .test_support()
-                        .on_click(move |_, _, cx| {
-                            discard.update(cx, |s, cx| s.discard_pending(id, cx)).ok();
-                        }),
-                )
-            })
-            .when(view.hide && inline, |d| {
-                let hide = weak.clone();
-                d.child(flat(el(Part::Hide), "Hide", cx).test_support().on_click(
-                    move |_, _, cx| {
+                    .on_click(move |_, _, cx| {
+                        discard.update(cx, |s, cx| s.discard_pending(id, cx)).ok();
+                    }),
+            )
+        })
+        .when(view.hide && inline, |d| {
+            let hide = weak.clone();
+            d.child(
+                flat_small(el(Part::Hide), "Hide", cx)
+                    .test_support()
+                    .on_click(move |_, _, cx| {
                         hide.update(cx, |s, cx| s.toggle_expanded(id, cx)).ok();
-                    },
-                ))
-            })
-            .children(extra);
+                    }),
+            )
+        })
+        .children(extra);
     let card = match frame {
         Frame::Floating => popover(cx).rounded(px(look.radius)),
         Frame::Inline => div()
@@ -655,9 +657,9 @@ fn render_comment<B: CardBackend>(
                 .children(link)
                 .when_some(view.badge, |d, badge| {
                     let (label, bg) = match badge {
-                        Badge::Pending => ("PENDING", p.sand.hsla()),
-                        Badge::Saving => ("SAVING", p.text_subtle.hsla()),
-                        Badge::NotSaved => ("NOT SAVED", p.rose.hsla()),
+                        Badge::Pending => ("Pending", p.sand.hsla()),
+                        Badge::Saving => ("Saving", p.text_subtle.hsla()),
+                        Badge::NotSaved => ("Not saved", p.rose.hsla()),
                     };
                     d.child(
                         div()

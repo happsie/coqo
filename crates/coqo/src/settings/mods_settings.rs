@@ -24,7 +24,7 @@ use coqo_ui::gpui::{Focusable as _, Subscription};
 use coqo_ui::input::{SecretInput, SecretInputEvent};
 use serde_json::Value;
 
-use super::super::page::{SAVE_PAUSE, parse_text, value_text};
+use super::super::page::{FIELD_WIDTH, SAVE_PAUSE, parse_text, value_text};
 use super::*;
 use coqo_ui::widgets::{segment, segmented};
 
@@ -538,13 +538,8 @@ impl ModsPage {
             }
             ModSettingType::Secret => self.secret_control(m, own, s, cx),
             ModSettingType::String | ModSettingType::Number => {
-                // A number is narrow, a text field 220 px. The number keeps
-                // room for its "Default: …" placeholder.
-                let width = if s.kind == ModSettingType::Number {
-                    px(96.)
-                } else {
-                    px(220.)
-                };
+                // Text and numbers share the settings page's field width.
+                let width = px(FIELD_WIDTH);
                 let field = field_frame(cx).id(fid("setting")).test_support().w(width);
                 match own.inputs.get(&s.key) {
                     Some(input) => field.child(input.clone()).into_any_element(),
@@ -651,7 +646,7 @@ impl ModsPage {
                     field_frame(cx)
                         .id(fid("secret-field"))
                         .test_support()
-                        .w(px(220.))
+                        .w(px(FIELD_WIDTH))
                         .child(input),
                 )
                 .child(

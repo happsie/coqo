@@ -636,7 +636,7 @@ impl ModsPage {
             .py(px(14.))
             .child(
                 div()
-                    .text_size(px(15.))
+                    .text_size(t.metrics.text_title)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
