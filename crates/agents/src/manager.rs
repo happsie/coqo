@@ -50,14 +50,13 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use coqo_kernel::BoxFuture;
 use coqo_protocol::methods::agents::{
     AgentQuestionKind, AgentState, AgentStatus, AgentTools, ChatCommandParams, ChatCommandResult,
-    ConfigValue, ContentBlock, CreateSessionParams, CriterionAuthor, EDITOR_TOOLS_SERVER,
-    EditorTools, Handoff, ImageResult, ListSessionsParams, ModeChange, PermissionDetail,
-    PermissionOptionKind, PermissionOutcome, PermissionRequest, PermissionRequestId,
-    PermissionRule, PermissionRuleId, PromptResult, PromptSource, ProviderInfo, QuestionAnswer,
-    RuleDecision, RunActionParams, SessionId, SessionInfo, SessionList, SessionOrigin,
-    SessionSnapshot, SessionUpdate, SetCriteriaParams, SetStatusParams, SkippedSession, StartFrom,
-    StatusProgress, StopReason, ToolCallUpdate, ToolKind, WorktreeActivity, current_mode,
-    mode_change,
+    ConfigValue, ContentBlock, CreateSessionParams, EDITOR_TOOLS_SERVER, EditorTools, Handoff,
+    ImageResult, ListSessionsParams, ModeChange, PermissionDetail, PermissionOptionKind,
+    PermissionOutcome, PermissionRequest, PermissionRequestId, PermissionRule, PermissionRuleId,
+    PromptResult, PromptSource, ProviderInfo, QuestionAnswer, RuleDecision, RunActionParams,
+    SessionId, SessionInfo, SessionList, SessionOrigin, SessionSnapshot, SessionUpdate,
+    SetStatusParams, SkippedSession, StartFrom, StatusProgress, StopReason, ToolCallUpdate,
+    ToolKind, WorktreeActivity, current_mode, mode_change,
 };
 use coqo_protocol::methods::questions::Question;
 use coqo_protocol::methods::skeletons::{SkeletonMode, SkeletonSummary};
@@ -68,6 +67,7 @@ use coqo_storage::Timestamp;
 use tokio::sync::{broadcast, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
+use crate::context;
 use crate::effort::{EffortDefault, effort_change};
 use crate::error::AgentError;
 use crate::feed::{Page, feed};
@@ -84,7 +84,6 @@ use crate::state::{self, Event, Tracked};
 use crate::store::{SessionStore, StoredSession, TitleSource};
 use crate::title;
 use crate::tool_use;
-use crate::{context, criteria};
 
 type Result<T> = std::result::Result<T, AgentError>;
 
@@ -1682,7 +1681,6 @@ impl SessionManager {
                 state_reason: None,
                 state_since: Some(ts),
                 status: None,
-                criteria: Vec::new(),
                 tool_use: Vec::new(),
                 mode: None,
                 worktrees: Vec::new(),
@@ -2142,38 +2140,6 @@ impl SessionManager {
             });
         if !repeat {
             inner.transition(&s, &mut st, event)?;
-        }
-        Ok(st.info().clone())
-    }
-
-    /// Sets or updates the session's acceptance criteria
-    /// (`sessions/setCriteria`, the `set_acceptance_criteria` MCP tool) as
-    /// [`crate::criteria`] says, the changes made by `author`. Returns the
-    /// session's new info; a change also goes out on `sessions/changes`. A
-    /// call that changes nothing sends nothing. Criteria are not part of the
-    /// state machine: they last as long as the session.
-    pub fn set_criteria(
-        &self,
-        params: SetCriteriaParams,
-        author: CriterionAuthor,
-    ) -> Result<SessionInfo> {
-        let inner = &self.inner;
-        let id = &params.session;
-        let s = inner.session(id)?;
-        let mut st = lock(&s.state);
-        if st.info().closed {
-            return Err(AgentError::Closed(id.clone()));
-        }
-        let change = criteria::Change {
-            author,
-            now: now(),
-            cwd: &st.info().cwd,
-        };
-        let next = criteria::apply(&st.info().criteria, params.criteria, params.replace, change)
-            .map_err(AgentError::InvalidParams)?;
-        if next != st.info().criteria {
-            st.stored.info.criteria = next;
-            inner.save_info(&mut st)?;
         }
         Ok(st.info().clone())
     }

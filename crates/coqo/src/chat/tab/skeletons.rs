@@ -114,11 +114,10 @@ impl ChatTab {
     }
 
     /// The session panel's "Skeleton" area, like the Walkthroughs one: the
-    /// session's newest skeleton revision, opening its review.
-    pub(super) fn render_skeleton_area(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens();
-        let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let latest = self
+    /// session's newest skeleton revision, opening its review; none until
+    /// the agent proposes one.
+    pub(super) fn render_skeleton_area(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let s = self
             .transcript()
             .entries
             .iter()
@@ -126,7 +125,9 @@ impl ChatTab {
             .find_map(|e| match e {
                 super::Entry::Skeleton(s) => Some(self.current_skeleton(s, cx)),
                 _ => None,
-            });
+            })?;
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
         let mut card = div()
             .id("chat-skeleton-area")
             .test_support()
@@ -139,16 +140,6 @@ impl ChatTab {
             .bg(p.panel_raised.hsla())
             .text_size(m.text_sm)
             .child(section_label("Skeleton", cx));
-        let Some(s) = latest else {
-            return card
-                .child(
-                    div()
-                        .px_2()
-                        .text_color(p.text_subtle.hsla())
-                        .child("None yet: the agent proposes one before a big change"),
-                )
-                .into_any_element();
-        };
         let action = OpenSkeletonReview { id: s.id.0.clone() };
         let focus = self.focus.clone();
         card = card.child(
@@ -186,7 +177,7 @@ impl ChatTab {
                     window.dispatch_action(Box::new(action.clone()), cx);
                 }),
         );
-        card.into_any_element()
+        Some(card.into_any_element())
     }
 
     /// What each skeleton card says: its entry, headline and second line

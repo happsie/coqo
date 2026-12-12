@@ -1093,10 +1093,7 @@ fn agents_screenshots() {
         PROTOCOL_VERSION,
         daemon::{DaemonStatus, IdlePhase, IdleStatus, MemoryUsage},
         methods::{
-            agents::{
-                AcceptanceCriterion, AgentStatus, CriterionAuthor, CriterionStatus,
-                PermissionRequest, PermissionRequestId, StatusProgress,
-            },
+            agents::{AgentStatus, PermissionRequest, PermissionRequestId, StatusProgress},
             walkthroughs::{ScopeKind, StorageMode, WalkthroughSummary},
             workspace::{RootId, WorkspaceId, WorkspaceRoot},
         },
@@ -1136,7 +1133,6 @@ fn agents_screenshots() {
         state_reason: None,
         state_since: Some(now - mins * MIN),
         status: None,
-        criteria: Vec::new(),
         tool_use: Vec::new(),
         worktrees: Vec::new(),
         editor_tools: None,
@@ -1150,14 +1146,6 @@ fn agents_screenshots() {
         updated_at: now - mins * MIN,
         parent: None,
     };
-    let criterion = |id: &str, status| AcceptanceCriterion {
-        id: id.into(),
-        text: id.into(),
-        status,
-        evidence: Vec::new(),
-        changed_by: CriterionAuthor::Agent,
-        updated_at: now,
-    };
     let mut asks = session(
         "s-1",
         1,
@@ -1168,11 +1156,6 @@ fn agents_screenshots() {
     );
     asks.state_reason =
         Some("Loyalty bonus before or after the 500 EUR cap? · DiscountService.kt:14".into());
-    asks.criteria = vec![
-        criterion("AC1", CriterionStatus::Met),
-        criterion("AC2", CriterionStatus::Met),
-        criterion("AC3", CriterionStatus::Pending),
-    ];
     let perm = session(
         "s-2",
         1,
@@ -1361,7 +1344,6 @@ fn a_long_agents_list_keeps_its_row_heights() {
             state_reason: Some("A reason long enough to be cut at the row's end".into()),
             state_since: Some(now - (i as i64) * MIN),
             status: None,
-            criteria: Vec::new(),
             tool_use: Vec::new(),
             worktrees: Vec::new(),
             editor_tools: None,

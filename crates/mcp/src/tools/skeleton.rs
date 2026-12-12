@@ -203,8 +203,7 @@ impl Tool for ProposeSkeletonTool {
                  not-implemented placeholder (`todo!()`, never a silent default); logic inside \
                  existing code is such a block at the exact spot. Write it to compile. Coqo \
                  writes it when the user approves it. Add `decisions` that are the user's, each on the \
-                 elements it is about (`at`: a line of its code). Refer to criteria from \
-                 set_acceptance_criteria by id in `criteria_refs`. Proposing writes nothing. \
+                 elements it is about (`at`: a line of its code). Proposing writes nothing. \
                  The whole skeleton is checked: if \
                  anything is wrong, nothing is proposed and every problem is listed with its \
                  JSON path, so fix them all and call it again. Proposing again (after changes \

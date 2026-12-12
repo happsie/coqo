@@ -260,7 +260,7 @@ mod tests {
         let text = guide();
         let list = text.find("\n- **").expect("a tool list");
         let (rules, _) = text.split_at(list);
-        for tool in ["set_acceptance_criteria", "set_status", "ask_question"] {
+        for tool in ["set_status", "ask_question"] {
             assert!(rules.contains(tool), "{tool} is not in the rules: {rules}");
         }
         assert!(rules.contains("several steps"), "{rules}");

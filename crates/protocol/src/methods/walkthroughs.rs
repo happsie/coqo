@@ -5,8 +5,7 @@
 //!
 //! A walkthrough is the change in reading order: steps (entry point, flow,
 //! data model, edge cases, tests, …), each anchored to code, with what it
-//! does, why, and its risks, referring to the session's acceptance criteria
-//! by id (ADR 0017). An agent writes a [`WalkthroughDraft`] (the format
+//! does, why, and its risks. An agent writes a [`WalkthroughDraft`] (the format
 //! `walkthrough.schema.json` describes, [`SCHEMA_JSON`]) and publishes it
 //! with the `publish_walkthrough` MCP tool, which sends it as [`Create`].
 //! The daemon checks it, pins each anchor to the code as it is now, resolves
@@ -70,7 +69,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::agents::{CriterionStatus, SessionId};
+use super::agents::SessionId;
 use super::editor::LineRange;
 use super::inbox::ChangeRef;
 use super::questions::{AnchorResolution, CodeAnchor};
@@ -288,11 +287,6 @@ pub struct WalkthroughDraft {
     pub summary: String,
     /// What the walkthrough covers.
     pub scope: ScopeDraft,
-    /// The acceptance criteria the change addresses, by id. Default: every
-    /// criterion of this session (`set_acceptance_criteria`). A criterion
-    /// that is not the session's needs `text`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acceptance_criteria: Option<Vec<CriterionDraft>>,
     /// The steps, in reading order: 1 to 100.
     #[cfg_attr(test, schemars(length(min = 1, max = 100)))]
     pub steps: Vec<StepDraft>,
@@ -337,19 +331,6 @@ pub struct ScopeDraft {
     pub root: Option<RootId>,
 }
 
-/// An acceptance criterion a walkthrough addresses.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct CriterionDraft {
-    /// Its id: one of the session's (`AC1`) or a new one.
-    pub id: String,
-    /// What must hold. Default: the session criterion's text; required for
-    /// a criterion that is not the session's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-}
-
 /// One step of a walkthrough: code to read, and what, why and the risks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -378,9 +359,6 @@ pub struct StepDraft {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(test, schemars(length(max = 16)))]
     pub risks: Vec<Risk>,
-    /// The acceptance criteria (ids) this step helps meet.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub criteria_refs: Vec<String>,
     /// Steps (ids) to read before this one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
@@ -463,22 +441,6 @@ pub struct WalkthroughScope {
     pub head_commit: Option<String>,
 }
 
-/// An acceptance criterion a walkthrough addresses, as it was when it was
-/// published. Steps refer to it by `id`; the session's live criteria (ADR
-/// 0017) say whether it holds now.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-pub struct WalkthroughCriterion {
-    /// Its id, e.g. `AC1`.
-    pub id: String,
-    /// What must hold.
-    pub text: String,
-    /// Its status in the session when published; absent for a criterion
-    /// only the walkthrough names.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<CriterionStatus>,
-}
-
 /// One code location of a step.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -511,9 +473,6 @@ pub struct Step {
     /// What could go wrong.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub risks: Vec<Risk>,
-    /// Acceptance criteria (ids) it helps meet.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub criteria_refs: Vec<String>,
     /// Steps (ids) to read first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
@@ -581,9 +540,6 @@ pub struct Walkthrough {
     pub summary: String,
     /// What it covers.
     pub scope: WalkthroughScope,
-    /// The acceptance criteria it addresses.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub acceptance_criteria: Vec<WalkthroughCriterion>,
     /// The steps, in reading order.
     pub steps: Vec<Step>,
     /// Hunks that need no explanation.
@@ -1141,7 +1097,6 @@ mod tests {
             "title": "Volume discount",
             "summary": "Orders of 100+ units get 10% off, capped at 500 EUR.",
             "scope": { "kind": "worktree" },
-            "acceptance_criteria": [{ "id": "AC1" }],
             "steps": [{
                 "id": "s1",
                 "title": "The discount rule",
@@ -1150,7 +1105,6 @@ mod tests {
                 "what": "Computes the discount.",
                 "why": "One place for the rule.",
                 "risks": [{ "severity": "med", "text": "Rounding." }],
-                "criteria_refs": ["AC1"],
             }, {
                 "id": "s2",
                 "title": "Tests",
@@ -1193,11 +1147,6 @@ mod tests {
                 base_commit: Some("abc".into()),
                 head_commit: None,
             },
-            acceptance_criteria: vec![WalkthroughCriterion {
-                id: "AC1".into(),
-                text: "t".into(),
-                status: Some(CriterionStatus::Met),
-            }],
             steps: vec![],
             trivial_hunks: vec![TrivialHunk {
                 root: RootId(0),
@@ -1246,7 +1195,6 @@ mod tests {
                 "title": "Volume discount",
                 "summary": "s",
                 "scope": { "kind": "worktree", "root": 0, "base": "HEAD", "baseCommit": "abc" },
-                "acceptanceCriteria": [{ "id": "AC1", "text": "t", "status": "met" }],
                 "steps": [],
                 "trivialHunks": [{ "root": 0, "path": "a.rs", "lines": { "start": 0, "end": 2 } }],
                 "coverage": {

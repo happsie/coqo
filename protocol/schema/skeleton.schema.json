@@ -167,13 +167,6 @@
   "additionalProperties": false,
   "description": "A skeleton as an agent proposes it with `propose_skeleton`: the change's\nstructure as **code**, before its bodies are written (ADR 0054). Every\nelement is one file. Declarations are real (types, fields, signatures,\nimports); a new body is a pseudo-code comment block that starts with\n`TODO(skeleton):`, then the language's not-implemented placeholder\n(`todo!()`, `TODO()`, `throw new UnsupportedOperationException(\"todo\")`);\na change inside an existing body is such a block at the exact spot.\nIt is written to compile. Coqo writes it into the worktree when the user\napproves it, and nothing before. Coqo fills in the id, revision, author\nand time.",
   "properties": {
-    "criteria_refs": {
-      "description": "The acceptance criteria (ids, from `set_acceptance_criteria`) the\nskeleton is meant to meet.",
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    },
     "decisions": {
       "description": "The choices that are the user's, each about one or more elements:\nat most 20. The user answers every one before approving.",
       "items": {

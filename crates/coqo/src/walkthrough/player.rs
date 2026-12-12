@@ -82,8 +82,8 @@ struct DraggedNavEdge;
 /// The tab kind. Persisted: never change it.
 pub const KIND: &str = "walkthrough";
 
-/// The least height the steps list keeps beside the criteria: below it the
-/// nav scrolls instead.
+/// The least height the steps list keeps: below it the nav scrolls
+/// instead.
 const STEPS_MIN_HEIGHT: f32 = 120.;
 /// The header folds to one line on its own in a tab lower or narrower than
 /// this (#769). Lower than the PR view's, since the player often sits
@@ -94,9 +94,6 @@ const HEADER_FOLD_BELOW: Size<Pixels> = Size {
 };
 /// The step list folds on its own in a tab narrower than this (#769).
 const NAV_FOLD_BELOW: Pixels = px(760.);
-
-/// The tallest the opened criteria list gets before it scrolls itself.
-const CRITERIA_MAX_HEIGHT: f32 = 168.;
 
 /// Markers per step: one per anchor.
 const MARKERS_PER_STEP: u64 = 16;
@@ -182,8 +179,6 @@ pub struct WalkthroughPlayer {
     /// A mouse-down outside the list just closed it: the chip's own
     /// mouse-down in the same click must not open it again.
     coverage_out_closed: bool,
-    /// The acceptance criteria are listed (else only their summary shows).
-    criteria_open: bool,
     /// The comment is being posted.
     attaching: bool,
     /// Whether the header is folded to one line (#769).
@@ -276,7 +271,6 @@ impl WalkthroughPlayer {
             header_fold: SharedCollapse::default(),
             nav_fold: SharedCollapse::default(),
             nav_width: PanelSize::load(&NAV_WIDTH, window, cx),
-            criteria_open: false,
             attaching: false,
             _attaching: None,
             _asking: HashMap::new(),
@@ -1698,122 +1692,6 @@ impl WalkthroughPlayer {
                     ),
             );
         }
-        let criteria = (!w.acceptance_criteria.is_empty()).then(|| {
-            let total = w.acceptance_criteria.len();
-            let met = w
-                .acceptance_criteria
-                .iter()
-                .filter(|c| c.status == Some(coqo_protocol::methods::agents::CriterionStatus::Met))
-                .count();
-            let open = self.criteria_open;
-            let summary = format!(
-                "{total} {} · {met} met",
-                if total == 1 { "criterion" } else { "criteria" }
-            );
-            let header = div()
-                .id("walkthrough-criteria-toggle")
-                .test_support()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .cursor_pointer()
-                .child(icon(
-                    if open {
-                        Icon::ChevronDown
-                    } else {
-                        Icon::ChevronRight
-                    },
-                    px(12.),
-                    p.text_subtle.hsla(),
-                ))
-                .child(
-                    div()
-                        .text_size(m.text_label)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.text_subtle.hsla())
-                        .child("Acceptance criteria"),
-                )
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .text_size(m.text_xs)
-                        .text_color(p.text_muted.hsla())
-                        .child(summary),
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.criteria_open = !this.criteria_open;
-                    cx.notify();
-                }));
-            let mut list = div()
-                .id("walkthrough-criteria-list")
-                .test_support()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .max_h(px(CRITERIA_MAX_HEIGHT))
-                .overflow_y_scroll();
-            for c in &w.acceptance_criteria {
-                use coqo_protocol::methods::agents::CriterionStatus as S;
-                let (glyph, color) = match c.status {
-                    Some(S::Met) => (Icon::Check, p.sage.hsla()),
-                    Some(S::Failed) => (Icon::CircleX, p.rose.hsla()),
-                    Some(S::Pending) => (Icon::Circle, p.sand.hsla()),
-                    Some(S::Unknown) | None => (Icon::CircleAlert, p.text_subtle.hsla()),
-                };
-                let steps = super::steps_list(&super::criterion_steps(w, &c.id));
-                list = list.child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap(px(8.))
-                        .child(div().pt(px(2.)).child(icon(glyph, px(12.), color)))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap(px(6.))
-                                        .child(
-                                            div()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(p.blue.hsla())
-                                                .child(SharedString::from(c.id.clone())),
-                                        )
-                                        .child(div().text_color(p.text_subtle.hsla()).child(
-                                            format!(
-                                                "{} · {steps}",
-                                                super::criterion_label(c.status)
-                                            ),
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .text_color(p.text_muted.hsla())
-                                        .child(SharedString::from(c.text.clone())),
-                                ),
-                        ),
-                );
-            }
-            div()
-                .id("walkthrough-criteria")
-                .test_support()
-                .flex_none()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .px(px(8.))
-                .py(px(8.))
-                .border_t_1()
-                .border_color(p.border.hsla())
-                .text_size(m.text_sm)
-                .child(header)
-                .when(open, |d| d.child(list))
-        });
         div()
             .id("walkthrough-nav")
             .test_support()
@@ -1823,9 +1701,7 @@ impl WalkthroughPlayer {
             .min_w(self.nav_width.min())
             .w(self.nav_width.get())
             .min_h_0()
-            // In a short window the steps and the criteria stack at their
-            // own height and the column scrolls, instead of the criteria
-            // painting over the steps.
+            // In a short window the column scrolls.
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -1849,7 +1725,6 @@ impl WalkthroughPlayer {
                     )),
             )
             .child(list)
-            .children(criteria)
             .into_any_element()
     }
 

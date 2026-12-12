@@ -395,7 +395,6 @@ fn info(state: AgentState) -> SessionInfo {
         status: None,
         mode: None,
         closed: false,
-        criteria: Vec::new(),
         tool_use: Vec::new(),
         worktrees: Vec::new(),
         editor_tools: None,

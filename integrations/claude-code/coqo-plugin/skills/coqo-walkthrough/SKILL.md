@@ -39,11 +39,7 @@ Put `config` and `migration` steps right before the step that needs them. One id
 
 Every hunk must overlap a step's anchor or be listed in `trivial_hunks` as `{ path, start_line, end_line, reason }` (formatting, imports, renames, generated files). A deleted file goes in `trivial_hunks` with just its `path` and a reason, or is explained in the step that replaces it. For lines removed inside a file, anchor the code around the gap. Before publishing, check your hunk list against the anchors.
 
-## 5. Refer to acceptance criteria
-
-If the session has acceptance criteria (`set_acceptance_criteria`), leave `acceptance_criteria` out (it defaults to the session's) and put their ids in each step's `criteria_refs`. Criteria from the user or an issue that are not registered go in `acceptance_criteria` with `id` and `text`. Each criterion should be referenced by at least one step; if one is not met, say so in `summary`.
-
-## 6. Publish, then fix
+## 5. Publish, then fix
 
 Call `publish_walkthrough` with `title`, `summary` (two to five sentences: what changed and why), `scope`, `steps` and `trivial_hunks`. If it refuses, it lists every problem with its JSON path: fix them all (re-read the file for a wrong line or `text`) and call it again. Never drop a step or a hunk just to get it accepted. If the result starts with `COVERAGE INCOMPLETE`, it lists the changed hunks no step or trivial entry covers: add each to a step's anchors (or to `trivial_hunks` with a reason) and publish again with the same `title` and `scope`: that replaces the walkthrough in place, so the user sees one (if you change the title, pass `replaces` with the id the result gave). Set `require_coverage: true` to have an incomplete walkthrough refused instead.
 

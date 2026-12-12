@@ -23,11 +23,10 @@ use crate::registry::{ToolContext, ToolDefinition, ToolError, ToolRegistry};
 pub(crate) const INSTRUCTIONS: &str = "Coqo is the desktop editor the user works in; this server \
      connects you to it, for the Coqo workspace this session belongs to. Keep using your own \
      tools to read, search and edit files and to run commands: Coqo sees your edits. Use these \
-     tools for what only the editor knows or can do. Before you start a task of several steps, \
-     call set_acceptance_criteria to say what done means, then set_status at the start of each \
-     step and with state \"done\" at the end (\"blocked\" when you need the user). When a choice \
-     is the user's (a product value, anything they call their decision or are unsure about), \
-     do not decide it: call ask_question anchored to the lines it affects (it blocks until \
+     tools for what only the editor knows or can do. When you work through a task of several \
+     steps, call set_status at the start of each step and with state \"done\" at the end \
+     (\"blocked\" when you need the user). When a choice is the user's (a product value, \
+     anything they call their decision or are unsure about), do not decide it: call ask_question anchored to the lines it affects (it blocks until \
      answered, or use wait:false and await_answer later). But when a skill or the user says \
      how to ask (AskUserQuestion, or a question in the chat), ask that way; Coqo pins it to \
      code itself. Before you write a change that touches more than one file, adds files or \
@@ -38,8 +37,7 @@ pub(crate) const INSTRUCTIONS: &str = "Coqo is the desktop editor the user works
      editor_context first when the user says \"this\", \"here\", \"the selection\" or \"the \
      open file\"; editor_reveal to show the user code you are talking about or just changed; \
      ask_question for any other question about specific code; annotate to pin a non-blocking \
-     note to lines; set_acceptance_criteria again as you verify each criterion; \
-     publish_walkthrough when you finish a change, before \
+     note to lines; publish_walkthrough when you finish a change, before \
      saying it is done; reply_to_review once per thread when the user sends you a code review \
      from Coqo; find_symbol before grepping for \
      where a class, function or field is defined, and find_references_approx for its uses (by \

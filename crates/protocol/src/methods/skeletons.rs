@@ -245,10 +245,6 @@ pub struct SkeletonDraft {
     /// The change and its approach in two to five sentences (markdown).
     #[cfg_attr(test, schemars(length(min = 1)))]
     pub summary: String,
-    /// The acceptance criteria (ids, from `set_acceptance_criteria`) the
-    /// skeleton is meant to meet.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub criteria_refs: Vec<String>,
     /// The files of the change, one element each: 1 to 60.
     #[cfg_attr(test, schemars(length(min = 1, max = 60)))]
     pub elements: Vec<ElementDraft>,
@@ -790,9 +786,6 @@ pub struct Skeleton {
     pub title: String,
     /// The change and its approach (markdown).
     pub summary: String,
-    /// The acceptance criteria (ids) it is meant to meet.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub criteria_refs: Vec<String>,
     /// The pieces, in the agent's order.
     pub elements: Vec<Element>,
     /// The user's choices, with their answers.
@@ -1363,7 +1356,6 @@ mod tests {
         json!({
             "title": "Partial refunds",
             "summary": "Refunds may be partial, never above what was paid.",
-            "criteria_refs": ["AC1"],
             "elements": [{
                 "id": "api",
                 "role": "The refund entry point",
@@ -1443,7 +1435,6 @@ mod tests {
             workspace: WorkspaceId("ws-1".into()),
             title: "Partial refunds".into(),
             summary: "s".into(),
-            criteria_refs: vec!["AC1".into()],
             elements: vec![
                 Element {
                     id: "api".into(),
@@ -1578,7 +1569,6 @@ mod tests {
         let s = skeleton();
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v["id"], "partial-refunds-3f2a9c1b");
-        assert_eq!(v["criteriaRefs"], json!(["AC1"]));
         assert_eq!(
             v["elements"][0]["shape"],
             json!({

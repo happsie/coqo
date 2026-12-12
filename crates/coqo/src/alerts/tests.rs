@@ -1069,7 +1069,6 @@ fn a_long_alert_list_keeps_its_rows_and_says_which_chat_each_is_about() {
         state_reason: None,
         state_since: None,
         status: None,
-        criteria: Vec::new(),
         tool_use: Vec::new(),
         worktrees: Vec::new(),
         editor_tools: None,

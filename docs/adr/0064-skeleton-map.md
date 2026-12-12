@@ -1,6 +1,6 @@
 # 64. The skeleton as a map with steps, on Coqo's code graph, with no proposed code
 
-- **Status:** Accepted (design; the build is the sub-issues of #1256)
+- **Status:** Accepted (design; the build is the sub-issues of #1256); amended by [0065](0065-no-acceptance-criteria.md): no acceptance criteria (`set_acceptance_criteria`, `criteria_refs` removed)
 - **Date:** 2026-12-12
 - **Issue:** #1257 (epic #1256). Supersedes [ADR 0054](0054-code-skeletons.md) in part: the proposal as code, editing it as code, writing it on approval, the code review in the diff view, the "every element seen" gate and the code drift guard. 0054's plan-mode path, revisions, the stopped-turn and unheard-outcome rules (all from [ADR 0035](0035-skeleton-plan-mode.md) and [0036](0036-skeletons.md)) stay. Builds on [ADR 0052](0052-change-map.md) (the change map) and #1258 (the map from named symbols and the agent's graph tool), [ADR 0020](0020-walkthroughs.md) (walkthroughs and the coverage guard) and [ADR 0016](0016-anchored-questions.md) (questions and the user's threads).
 - **Design:** boards `project/SkelMap-Map`, `SkelMap-Box`, `SkelMap-Long`, `SkelMap-Focus` and `SkelMap-Feedback` on the private canvas (page **Skeleton map**), recorded in words in [docs/design/skeleton.md](../design/skeleton.md).

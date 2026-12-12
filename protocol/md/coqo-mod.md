@@ -143,7 +143,6 @@ Requests a mod sends, each with the permission it needs: `params` → `result`.
 ## Types
 
 ```ts
-type AcceptanceCriterion = { changedBy: CriterionAuthor; evidence?: CriterionEvidence[]; id: string; status: CriterionStatus; text: string; updatedAt: number };
 type ActionResult = { action?: ViewAction };
 type AgentQuestion = { anchor?: QuestionAnchorHint; header?: string; id: string; kind?: AgentQuestionKind; options?: QuestionChoice[]; other?: boolean; question: string; required?: boolean };
 type AgentQuestionKind = "single" | "multi" | "text" | "number";
@@ -171,9 +170,6 @@ type ContentBlock =
   | { type: "resource"; mimeType?: string; text: string; uri: string };
 type CoqoInfo = { version: string };
 type Cost = { amount: number; currency: string };
-type CriterionAuthor = "agent" | "user";
-type CriterionEvidence = { line?: number; path?: string; text: string };
-type CriterionStatus = "pending" | "met" | "failed" | "unknown";
 type DiffLine = { kind: LineKind; newLine?: number; newline: boolean; oldLine?: number; text: string };
 type DiffSide =
   | "worktree"
@@ -251,7 +247,7 @@ type SelectOption = { label?: string; value: string };
 type Selection = { range: Range; text?: string; truncated?: boolean };
 type SessionConfigOption = { category?: string; description?: string; id: string; name: string } & ({ type: "select"; currentValue: string; options: ConfigOptionValue[] } | { type: "boolean"; currentValue: boolean });
 type SessionId = string;
-type SessionInfo = { closed: boolean; createdAt: number; criteria?: AcceptanceCriterion[]; cwd: string; editorTools?: EditorTools; editorToolsReason?: string; id: SessionId; mode?: string; parent?: SessionId; provider: string; skeletonMode?: SkeletonMode; state: AgentState; stateReason?: string; stateSince?: number; status?: AgentStatus; terminal?: TerminalId; title?: string; toolUse?: ToolUse[]; updatedAt: number; walkthroughMode?: WalkthroughMode; workspace?: string; worktrees?: WorktreeActivity[] };
+type SessionInfo = { closed: boolean; createdAt: number; cwd: string; editorTools?: EditorTools; editorToolsReason?: string; id: SessionId; mode?: string; parent?: SessionId; provider: string; skeletonMode?: SkeletonMode; state: AgentState; stateReason?: string; stateSince?: number; status?: AgentStatus; terminal?: TerminalId; title?: string; toolUse?: ToolUse[]; updatedAt: number; walkthroughMode?: WalkthroughMode; workspace?: string; worktrees?: WorktreeActivity[] };
 type SessionMode = { description?: string; id: string; name: string };
 type SessionModes = { availableModes: SessionMode[]; currentModeId: string };
 type SettingValues = Record<string, unknown>;

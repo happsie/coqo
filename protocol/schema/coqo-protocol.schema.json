@@ -1,47 +1,6 @@
 {
   "$comment": "Generated from crates/protocol by `COQO_BLESS=1 cargo test -p coqo-protocol schema`. Do not edit.",
   "$defs": {
-    "AcceptanceCriterion": {
-      "description": "One acceptance criterion of a session's task.",
-      "properties": {
-        "changedBy": {
-          "$ref": "#/$defs/CriterionAuthor",
-          "description": "Who changed it last."
-        },
-        "evidence": {
-          "description": "Why it has that status.",
-          "items": {
-            "$ref": "#/$defs/CriterionEvidence"
-          },
-          "type": "array"
-        },
-        "id": {
-          "description": "Stable id within the session (`AC1`, or the agent's own), which\nwalkthroughs and trace scenarios refer to.",
-          "type": "string"
-        },
-        "status": {
-          "$ref": "#/$defs/CriterionStatus",
-          "description": "Whether it holds."
-        },
-        "text": {
-          "description": "What must hold, one sentence.",
-          "type": "string"
-        },
-        "updatedAt": {
-          "description": "When it last changed, Unix milliseconds.",
-          "format": "int64",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "id",
-        "text",
-        "status",
-        "changedBy",
-        "updatedAt"
-      ],
-      "type": "object"
-    },
     "AccountState": {
       "description": "How an account's polling stands.",
       "oneOf": [
@@ -2479,7 +2438,7 @@
       "type": "object"
     },
     "ChildNote": {
-      "description": "What the daemon tells a parent about one of its children\n([`PromptSource::Child`]): \"Agent *Split the parser* (coqo ·\nparser-split) is done: 4 of 4 criteria met.\"",
+      "description": "What the daemon tells a parent about one of its children\n([`PromptSource::Child`]): \"Agent *Split the parser* (coqo ·\nparser-split) is done: Split into three modules.\"",
       "properties": {
         "place": {
           "description": "Where it works: `project · branch`, or its workspace's name.",
@@ -2494,7 +2453,7 @@
           "description": "Its state then."
         },
         "text": {
-          "description": "What happened, after the title and place: \"is done: 4 of 4\ncriteria met.\"",
+          "description": "What happened, after the title and place: \"is done: Split\ninto three modules.\"",
           "type": "string"
         },
         "title": {
@@ -4077,137 +4036,6 @@
         "body"
       ],
       "type": "object"
-    },
-    "CriterionAuthor": {
-      "description": "Who last changed a criterion.",
-      "oneOf": [
-        {
-          "const": "agent",
-          "description": "The session's agent (a session token: the MCP tool).",
-          "type": "string"
-        },
-        {
-          "const": "user",
-          "description": "The user (the daemon token: the UI or the CLI).",
-          "type": "string"
-        }
-      ]
-    },
-    "CriterionDraft": {
-      "additionalProperties": false,
-      "description": "An acceptance criterion a walkthrough addresses.",
-      "properties": {
-        "id": {
-          "description": "Its id: one of the session's (`AC1`) or a new one.",
-          "type": "string"
-        },
-        "text": {
-          "description": "What must hold. Default: the session criterion's text; required for\na criterion that is not the session's.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "id"
-      ],
-      "type": "object"
-    },
-    "CriterionEvidence": {
-      "description": "Why a criterion has its status: a test, a command, a place in the code.",
-      "properties": {
-        "line": {
-          "description": "Line in `path`, **1-based**.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "path": {
-          "description": "A file that shows it: absolute (a relative path is taken from the\nsession's `cwd`).",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "text": {
-          "description": "What shows it, in a few words (\"test `volume_discount_caps` passes\").",
-          "type": "string"
-        }
-      },
-      "required": [
-        "text"
-      ],
-      "type": "object"
-    },
-    "CriterionInput": {
-      "description": "One entry of `sessions/setCriteria`: a new criterion, or a change to\nthe one with `id`.",
-      "properties": {
-        "evidence": {
-          "description": "Replaces its evidence (`[]` clears it).",
-          "items": {
-            "$ref": "#/$defs/CriterionEvidence"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "id": {
-          "description": "The criterion to change; a new one gets this id (or `AC<n>`).",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "status": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/CriterionStatus"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Its status; a new criterion is `pending`."
-        },
-        "text": {
-          "description": "Its text; required for a new criterion.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    },
-    "CriterionStatus": {
-      "description": "Whether an acceptance criterion holds.",
-      "oneOf": [
-        {
-          "const": "pending",
-          "description": "Not checked yet.",
-          "type": "string"
-        },
-        {
-          "const": "met",
-          "description": "Verified to hold; the evidence says how.",
-          "type": "string"
-        },
-        {
-          "const": "failed",
-          "description": "Checked and does not hold.",
-          "type": "string"
-        },
-        {
-          "const": "unknown",
-          "description": "Cannot be checked here (needs the user, an environment, …).",
-          "type": "string"
-        }
-      ]
     },
     "Cursor": {
       "description": "The cursor, in screen coordinates.",
@@ -18216,13 +18044,6 @@
           "format": "int64",
           "type": "integer"
         },
-        "criteria": {
-          "description": "The task's acceptance criteria, in order (`sessions/setCriteria`).",
-          "items": {
-            "$ref": "#/$defs/AcceptanceCriterion"
-          },
-          "type": "array"
-        },
         "cwd": {
           "description": "The agent's working directory (the workspace root).",
           "type": "string"
@@ -19130,31 +18951,6 @@
       ],
       "type": "object"
     },
-    "SetCriteriaParams": {
-      "description": "Params of `sessions/setCriteria`.",
-      "properties": {
-        "criteria": {
-          "description": "New criteria and changes, in order.",
-          "items": {
-            "$ref": "#/$defs/CriterionInput"
-          },
-          "type": "array"
-        },
-        "replace": {
-          "description": "The list becomes exactly `criteria`, in that order: criteria not\nnamed are dropped, named ones keep what their entry does not change.\nOtherwise an entry with a known id changes that criterion in place\nand the others are added at the end.",
-          "type": "boolean"
-        },
-        "session": {
-          "$ref": "#/$defs/SessionId",
-          "description": "The session."
-        }
-      },
-      "required": [
-        "session",
-        "criteria"
-      ],
-      "type": "object"
-    },
     "SetModeParams": {
       "description": "Params of `sessions/setMode`.",
       "properties": {
@@ -19810,13 +19606,6 @@
           "$ref": "#/$defs/SkeletonAuthor",
           "description": "Who proposed it."
         },
-        "criteriaRefs": {
-          "description": "The acceptance criteria (ids) it is meant to meet.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
         "decisions": {
           "description": "The user's choices, with their answers.",
           "items": {
@@ -20072,13 +19861,6 @@
       "additionalProperties": false,
       "description": "A skeleton as an agent proposes it with `propose_skeleton`: the change's\nstructure as **code**, before its bodies are written (ADR 0054). Every\nelement is one file. Declarations are real (types, fields, signatures,\nimports); a new body is a pseudo-code comment block that starts with\n`TODO(skeleton):`, then the language's not-implemented placeholder\n(`todo!()`, `TODO()`, `throw new UnsupportedOperationException(\"todo\")`);\na change inside an existing body is such a block at the exact spot.\nIt is written to compile. Coqo writes it into the worktree when the user\napproves it, and nothing before. Coqo fills in the id, revision, author\nand time.",
       "properties": {
-        "criteria_refs": {
-          "description": "The acceptance criteria (ids, from `set_acceptance_criteria`) the\nskeleton is meant to meet.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
         "decisions": {
           "description": "The choices that are the user's, each about one or more elements:\nat most 20. The user answers every one before approving.",
           "items": {
@@ -21004,13 +20786,6 @@
           },
           "type": "array"
         },
-        "criteriaRefs": {
-          "description": "Acceptance criteria (ids) it helps meet.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
         "dependsOn": {
           "description": "Steps (ids) to read first.",
           "items": {
@@ -21091,13 +20866,6 @@
           },
           "maxItems": 16,
           "minItems": 1,
-          "type": "array"
-        },
-        "criteria_refs": {
-          "description": "The acceptance criteria (ids) this step helps meet.",
-          "items": {
-            "type": "string"
-          },
           "type": "array"
         },
         "depends_on": {
@@ -24115,13 +23883,6 @@
     "Walkthrough": {
       "description": "A published walkthrough.",
       "properties": {
-        "acceptanceCriteria": {
-          "description": "The acceptance criteria it addresses.",
-          "items": {
-            "$ref": "#/$defs/WalkthroughCriterion"
-          },
-          "type": "array"
-        },
         "coverage": {
           "anyOf": [
             {
@@ -24315,49 +24076,10 @@
       ],
       "type": "object"
     },
-    "WalkthroughCriterion": {
-      "description": "An acceptance criterion a walkthrough addresses, as it was when it was\npublished. Steps refer to it by `id`; the session's live criteria (ADR\n0017) say whether it holds now.",
-      "properties": {
-        "id": {
-          "description": "Its id, e.g. `AC1`.",
-          "type": "string"
-        },
-        "status": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/CriterionStatus"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Its status in the session when published; absent for a criterion\nonly the walkthrough names."
-        },
-        "text": {
-          "description": "What must hold.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "text"
-      ],
-      "type": "object"
-    },
     "WalkthroughDraft": {
       "additionalProperties": false,
       "description": "A code walkthrough as an agent publishes it with `publish_walkthrough`:\nthe change in the order a reader should follow it (entry point → flow →\ndata → logic → edge cases → tests), every step anchored to code. Coqo\nfills in the id, the author and the time. Lines are 1-based.",
       "properties": {
-        "acceptance_criteria": {
-          "description": "The acceptance criteria the change addresses, by id. Default: every\ncriterion of this session (`set_acceptance_criteria`). A criterion\nthat is not the session's needs `text`.",
-          "items": {
-            "$ref": "#/$defs/CriterionDraft"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
         "replaces": {
           "description": "The id of this session's walkthrough this one replaces (publishing\nit again after a fix). Default: the session's latest walkthrough with\nthe same title and scope is replaced, if there is one; otherwise this\nis a new walkthrough.",
           "type": [
@@ -27894,17 +27616,6 @@
       },
       "result": {
         "type": "null"
-      }
-    },
-    "sessions/setCriteria": {
-      "description": "Set or update the session's acceptance criteria (session tokens: own session).",
-      "direction": "client→server",
-      "kind": "request",
-      "params": {
-        "$ref": "#/$defs/SetCriteriaParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionInfo"
       }
     },
     "sessions/setMode": {

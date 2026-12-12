@@ -211,7 +211,7 @@ fn propose_annotations(tools: &[Value]) -> &Value {
 }
 
 /// The core tools, in the order `tools/list` gives them.
-const CORE_TOOLS: [&str; 12] = [
+const CORE_TOOLS: [&str; 11] = [
     "annotate",
     "ask_question",
     "await_answer",
@@ -222,7 +222,6 @@ const CORE_TOOLS: [&str; 12] = [
     "propose_skeleton",
     "publish_walkthrough",
     "reply_to_review",
-    "set_acceptance_criteria",
     "set_status",
 ];
 
@@ -297,7 +296,7 @@ async fn initialize_list_and_call() {
         assert!(description.starts_with(trigger), "{name}: {description}");
     }
     let rules = instructions.find("Also:").unwrap();
-    for tool in ["set_acceptance_criteria", "set_status", "ask_question"] {
+    for tool in ["set_status", "ask_question"] {
         assert!(
             instructions[..rules].contains(tool),
             "{tool} in {instructions}"

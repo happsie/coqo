@@ -462,6 +462,14 @@ fn streams_the_agent_reply_into_the_tab_and_the_sidebar() {
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
     let chat = ui.new_chat();
     assert_eq!(ui.listed()[0].provider, "fake");
+    // A new chat's panel has only the status card: no empty plan,
+    // walkthroughs or skeleton cards.
+    ui.frame(|window, _| {
+        assert!(window.try_find("chat-status").is_some());
+        for card in ["chat-plan", "chat-walkthroughs", "chat-skeleton-area"] {
+            assert!(window.try_find(card).is_none(), "{card} shows empty");
+        }
+    });
 
     ui.send(&chat, "Say hello");
     ui.wait_for("the first chunk and the plan", |ui| {
@@ -482,6 +490,10 @@ fn streams_the_agent_reply_into_the_tab_and_the_sidebar() {
         assert!(
             window.try_find("chat-stop").is_some(),
             "Stop shows while running"
+        );
+        assert!(
+            window.try_find("chat-plan").is_some(),
+            "the plan's card, once it has one"
         );
         assert!(window.try_find(("chat-plan-entry", 0usize)).is_some());
     });
@@ -2659,7 +2671,6 @@ fn chat_screenshots() {
         state_reason: None,
         state_since: None,
         status: None,
-        criteria: Vec::new(),
         tool_use: Vec::new(),
         worktrees: Vec::new(),
         editor_tools: Some(coqo_agents::model::EditorTools::Connected),
@@ -2684,19 +2695,7 @@ fn chat_screenshots() {
         i
     };
     let shipping = move || {
-        use coqo_agents::model::{
-            AcceptanceCriterion, CriterionAuthor, CriterionEvidence, CriterionStatus,
-        };
-        let criterion =
-            |id: &str, text: &str, status, evidence: Vec<CriterionEvidence>| AcceptanceCriterion {
-                id: id.into(),
-                text: text.into(),
-                status,
-                evidence,
-                changed_by: CriterionAuthor::Agent,
-                updated_at: 3,
-            };
-        let mut i = with_status(
+        with_status(
             info(
                 "s1",
                 "Free shipping threshold",
@@ -2705,36 +2704,7 @@ fn chat_screenshots() {
             ),
             "Writing tests for the threshold",
             Some((2, 4)),
-        );
-        i.criteria = vec![
-            criterion(
-                "AC1",
-                "Orders of 50 EUR or more ship free",
-                CriterionStatus::Met,
-                vec![CriterionEvidence {
-                    text: "test free_from_threshold passes".into(),
-                    path: Some("/work/shop/src/shipping.rs".into()),
-                    line: Some(7),
-                }],
-            ),
-            criterion(
-                "AC2",
-                "Smaller orders keep the flat fee",
-                CriterionStatus::Pending,
-                vec![],
-            ),
-            criterion(
-                "AC3",
-                "Totals show the saving",
-                CriterionStatus::Failed,
-                vec![CriterionEvidence {
-                    text: "Cart::totals drops the discount line".into(),
-                    path: None,
-                    line: None,
-                }],
-            ),
-        ];
-        i
+        )
     };
     let diff = |path: &str, old: Option<&str>, new: &str| ToolCallContent::Diff {
         path: format!("/work/shop/{path}"),
@@ -3100,7 +3070,6 @@ fn chat_screenshots() {
                     "Overloaded: try again in a moment".into()
                 });
                 i.status = None;
-                i.criteria.clear();
             }
             if question || plan {
                 i.state = if plan {
@@ -3109,7 +3078,6 @@ fn chat_screenshots() {
                     AgentState::NeedsInput
                 };
                 i.status = None;
-                i.criteria.clear();
             }
             i
         };
@@ -3565,134 +3533,6 @@ fn images_screenshots() {
 }
 
 #[test]
-fn acceptance_criteria_show_in_the_panel_and_the_user_can_mark_them() {
-    // About the panel's cards: the panel is shown, as for a user who
-    // keeps it open.
-    let _panel = crate::chat::tab::PanelShownByDefault::new();
-    use coqo_agents::model::{
-        CriterionAuthor, CriterionEvidence, CriterionInput, CriterionStatus, SetCriteriaParams,
-    };
-    let next = Arc::new(Notify::new());
-    let provider =
-        ScriptedProvider::new().turn([Step::Wait(next.clone()), Step::Stop(StopReason::EndTurn)]);
-    let fixture = Fixture::new(provider);
-    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
-    let chat = ui.new_chat();
-    ui.frame(|window, _| {
-        assert!(window.try_find("chat-criteria").is_some(), "the empty card");
-        assert!(window.try_find(("chat-criterion", 0usize)).is_none());
-    });
-    ui.send(&chat, "Add the volume discount");
-    ui.wait_for("the turn", |ui| running(ui, &chat));
-    let id = ui.listed()[0].id.clone();
-
-    // The agent registers two criteria and verifies one (as the MCP tool
-    // does, through the manager).
-    let manager = &fixture.daemon.manager;
-    manager
-        .set_criteria(
-            SetCriteriaParams {
-                session: id.clone(),
-                criteria: vec![
-                    CriterionInput {
-                        text: Some("100+ units get 10% off".into()),
-                        status: Some(CriterionStatus::Met),
-                        evidence: Some(vec![CriterionEvidence {
-                            text: "test volume_discount passes".into(),
-                            path: Some("src/main.rs".into()),
-                            line: Some(1),
-                        }]),
-                        ..CriterionInput::default()
-                    },
-                    CriterionInput {
-                        text: Some("Discount capped at 500 EUR".into()),
-                        ..CriterionInput::default()
-                    },
-                ],
-                replace: true,
-            },
-            CriterionAuthor::Agent,
-        )
-        .unwrap();
-    ui.wait_for("the criteria", |ui| {
-        ui.cx.read(|cx| chat.read(cx).criteria(cx).len()) == 2
-    });
-    ui.frame(|window, _| {
-        assert!(window.try_find(("chat-criterion", 0usize)).is_some());
-        assert!(window.try_find(("chat-criterion", 1usize)).is_some());
-        assert!(window.try_find("chat-criteria-count").is_some());
-        // Folded: the title line only.
-        assert!(
-            window
-                .try_find(name("chat-criterion-evidence-0-0"))
-                .is_none()
-        );
-    });
-    // Clicking the title unfolds it to the evidence, and again folds it.
-    ui.frame(|window, cx| window.click(("chat-criterion-title", 0usize), cx));
-    ui.frame(|window, _| {
-        assert!(
-            window
-                .try_find(name("chat-criterion-evidence-0-0"))
-                .is_some()
-        );
-    });
-    ui.frame(|window, cx| window.click(("chat-criterion-title", 0usize), cx));
-    ui.frame(|window, _| {
-        assert!(
-            window
-                .try_find(name("chat-criterion-evidence-0-0"))
-                .is_none()
-        );
-    });
-    ui.frame(|window, cx| window.click(("chat-criterion-title", 0usize), cx));
-    ui.frame(|window, cx| window.click(("chat-criterion-title", 1usize), cx));
-    ui.frame(|window, _| {
-        assert!(
-            window
-                .try_find(("chat-criterion-by-user", 1usize))
-                .is_none()
-        );
-    });
-
-    // The user marks the pending one met: the daemon has it, as theirs.
-    ui.frame(|window, cx| window.click(("chat-criterion-mark", 1usize), cx));
-    ui.wait_for("the user's mark", |ui| {
-        ui.cx
-            .read(|cx| chat.read(cx).criteria(cx).get(1).map(|c| c.status))
-            == Some(CriterionStatus::Met)
-    });
-    let snapshot = manager.snapshot(&id).unwrap();
-    assert_eq!(snapshot.info.criteria[1].changed_by, CriterionAuthor::User);
-    ui.frame(|window, _| {
-        assert!(
-            window
-                .try_find(("chat-criterion-by-user", 1usize))
-                .is_some()
-        );
-    });
-
-    // Evidence with a file opens it.
-    ui.frame(|window, cx| window.click(name("chat-criterion-evidence-0-0"), cx));
-    let ws = ui.cx.read(|cx| {
-        Workspaces::global(cx)
-            .unwrap()
-            .read(cx)
-            .current()
-            .unwrap()
-            .clone()
-    });
-    let key = editor::key(&ws.id, ws.roots[0].id, "src/main.rs");
-    let dock = ui.cx.read(|cx| ui.shell.read(cx).dock().clone());
-    ui.wait_for("the file tab", |ui| {
-        ui.cx
-            .read(|cx| dock.read(cx).find_tab(editor::KIND, &key, cx).is_some())
-    });
-    next.notify_one();
-    ui.wait_for("the end of the turn", |ui| !running(ui, &chat));
-}
-
-#[test]
 fn dragging_the_panel_edge_resizes_the_session_panel_within_limits() {
     // About the panel's cards: the panel is shown, as for a user who
     // keeps it open.
@@ -4046,10 +3886,9 @@ fn a_published_walkthrough_shows_as_a_card_and_opens_its_player() {
     let chat = ui.new_chat();
     ui.frame(|window, _| {
         assert!(
-            window.try_find("chat-walkthroughs").is_some(),
-            "the empty card"
+            window.try_find("chat-walkthroughs").is_none(),
+            "no card until one is published"
         );
-        assert!(window.try_find(("chat-walkthrough-row", 0usize)).is_none());
     });
     ui.send(&chat, "Add the volume discount");
     ui.wait_for("the turn", |ui| running(ui, &chat));
@@ -5117,7 +4956,7 @@ fn a_note_about_a_child_is_a_system_row_that_opens_the_childs_chat() {
             title: "Split the parser".into(),
             place: "coqo · parser-split".into(),
             state: AgentState::Done,
-            text: "is done: 4 of 4 criteria met.".into(),
+            text: "is done: Split into three modules.".into(),
         };
         manager
             .prompt_from(
@@ -5657,9 +5496,7 @@ fn a_file_or_folder_dragged_from_the_tree_is_mentioned() {
 fn team_screenshots() {
     // The team card is in the session panel: shown.
     let _panel = crate::chat::tab::PanelShownByDefault::new();
-    use coqo_agents::model::{
-        AcceptanceCriterion, AgentStatus, CriterionAuthor, CriterionStatus, SessionId,
-    };
+    use coqo_agents::model::{AgentStatus, SessionId};
     use coqo_protocol::methods::workspace::{
         ProjectInfo, RootId, WorkspaceId, WorkspaceInfo, WorkspaceRoot,
     };
@@ -5714,7 +5551,6 @@ fn team_screenshots() {
                 state_reason: None,
                 state_since: Some(now - mins * minute),
                 status: None,
-                criteria: Vec::new(),
                 tool_use: Vec::new(),
                 worktrees: Vec::new(),
                 editor_tools: None,
@@ -5739,7 +5575,7 @@ fn team_screenshots() {
         });
         i
     };
-    let mut c1 = with_status(
+    let c1 = with_status(
         session(
             "c1",
             "ws-shop",
@@ -5750,20 +5586,6 @@ fn team_screenshots() {
         ),
         "Updating the changelog",
     );
-    c1.criteria = (0..4)
-        .map(|n| AcceptanceCriterion {
-            id: format!("AC{n}"),
-            text: format!("AC{n}"),
-            status: if n < 2 {
-                CriterionStatus::Met
-            } else {
-                CriterionStatus::Pending
-            },
-            evidence: Vec::new(),
-            changed_by: CriterionAuthor::Agent,
-            updated_at: 1,
-        })
-        .collect();
     let mut c2 = session(
         "c2",
         "ws-api",
@@ -6294,15 +6116,10 @@ fn the_summary_bar_counts_the_session_and_folds_the_panel() {
     ui.wait_for("the edit", |ui| {
         !running(ui, &chat) && ui.shows("chat-summary-changes") && ui.shows("chat-usage")
     });
-    let summary = ui.cx.read(|cx| chat.read(cx).summary(cx));
+    let summary = ui.cx.read(|cx| chat.read(cx).summary());
     assert_eq!(summary.plan, Some((1, 2)));
     assert_eq!(summary.changes, Some((1, 3, 1)));
-    assert_eq!(summary.criteria, None, "no criteria, no count");
     assert!(ui.shows("chat-summary-plan"));
-    assert!(
-        !ui.shows("chat-summary-criteria"),
-        "nothing to show, left out"
-    );
 
     // The panel starts closed in a workspace that has not chosen.
     let stored = |ui: &mut Ui| {

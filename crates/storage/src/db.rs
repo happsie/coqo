@@ -178,8 +178,9 @@ pub const GLOBAL_MIGRATIONS: &[Migration] = &[
         version: 7,
         name: "agent session acceptance criteria",
         // The task's acceptance criteria (#96, `coqo-agents`): the JSON
-        // array of `AcceptanceCriterion` (id, text, status, evidence, who
-        // changed it and when), NULL when there are none.
+        // array of an `AcceptanceCriterion` (id, text, status, evidence,
+        // who changed it and when), NULL when there were none. Unused
+        // since acceptance criteria were removed (ADR 0065, #1259).
         sql: "
             ALTER TABLE agent_sessions ADD COLUMN criteria TEXT;
         ",

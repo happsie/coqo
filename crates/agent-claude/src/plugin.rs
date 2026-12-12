@@ -246,14 +246,7 @@ mod tests {
                     .map(|k| k.as_str()),
             );
         }
-        for top in [
-            "title",
-            "summary",
-            "scope",
-            "steps",
-            "trivial_hunks",
-            "acceptance_criteria",
-        ] {
+        for top in ["title", "summary", "scope", "steps", "trivial_hunks"] {
             fields.push(top);
         }
         for f in fields {
@@ -399,7 +392,7 @@ mod tests {
             "Call `list_projects` first",
             "One worktree per independent task",
             "The child doesn't see this chat",
-            "Acceptance criteria",
+            "Done when",
             "open its own pull request",
             // Wake notes, not polling; await_agent only where no wake comes.
             "Coqo wakes you",

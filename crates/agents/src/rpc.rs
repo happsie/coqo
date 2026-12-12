@@ -5,24 +5,21 @@
 //! `agents/deletePermissionRule`) and the agents' MCP servers and plugins
 //! (`agents/tools`, `agents/chatCommand`).
 
-use coqo_protocol::methods::agents::CriterionAuthor;
 use coqo_protocol::methods::agents::{
     BackToChat, Cancel, Changes, ChatCommand, Close, Create, DeletePermissionRule, Get, ImageData,
     List, OpenInTerminal, PermissionRules, Prompt, Providers, Rename, Reopen, RespondPermission,
-    Retry, RunAction, SetConfigOption, SetCriteria, SetMode, SetSkeletonMode, SetStatus,
-    SetWalkthroughMode, Tools, Updates,
+    Retry, RunAction, SetConfigOption, SetMode, SetSkeletonMode, SetStatus, SetWalkthroughMode,
+    Tools, Updates,
 };
-use coqo_protocol::{Access, Router, Scope};
+use coqo_protocol::{Access, Router};
 
 use crate::manager::SessionManager;
 
 /// Adds the agent methods and topics, served by `manager`. All of them but
-/// two need the daemon token: they reach every session and workspace, and
+/// one need the daemon token: they reach every session and workspace, and
 /// run provider actions, so a session token (`coqod mcp`) gets `FORBIDDEN`.
-/// The exceptions are `sessions/setStatus` and `sessions/setCriteria`,
-/// which a session token may call for its own session (the `set_status`
-/// and `set_acceptance_criteria` MCP tools). A session token's criteria
-/// changes are the agent's, the daemon token's the user's.
+/// The exception is `sessions/setStatus`, which a session token may call
+/// for its own session (the `set_status` MCP tool).
 pub fn register(router: Router, manager: SessionManager) -> Router {
     let m = manager;
     let providers = m.clone();
@@ -41,7 +38,6 @@ pub fn register(router: Router, manager: SessionManager) -> Router {
     let set_walkthrough_mode = m.clone();
     let set_config = m.clone();
     let set_status = m.clone();
-    let set_criteria = m.clone();
     let rename = m.clone();
     let reopen = m.clone();
     let retry = m.clone();
@@ -127,15 +123,6 @@ pub fn register(router: Router, manager: SessionManager) -> Router {
         })
         .method_with::<SetStatus, _, _>(Access::session(|p| &p.session.0), move |_, p| {
             let r = set_status.set_status(p).map_err(Into::into);
-            async move { r }
-        })
-        .method_with::<SetCriteria, _, _>(Access::session(|p| &p.session.0), move |cx, p| {
-            let author = if matches!(*cx.scope, Scope::Daemon) {
-                CriterionAuthor::User
-            } else {
-                CriterionAuthor::Agent
-            };
-            let r = set_criteria.set_criteria(p, author).map_err(Into::into);
             async move { r }
         })
         .method_with::<Rename, _, _>(Access::daemon(), move |_, p| {

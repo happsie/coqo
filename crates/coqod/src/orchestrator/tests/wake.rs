@@ -105,27 +105,6 @@ async fn caught_up(h: &Harness, ws: &WorkspaceInfo) {
 async fn an_idle_parent_gets_one_note_when_its_child_is_done() {
     let t = team().await;
     let (home, child) = (&t.home.session, &t.child.session);
-    t.h.ui
-        .request::<agm::SetCriteria>(SetCriteriaParams {
-            session: child.clone(),
-            criteria: vec![
-                CriterionInput {
-                    id: Some("AC1".into()),
-                    text: Some("The lexer has its own module".into()),
-                    status: Some(CriterionStatus::Met),
-                    evidence: None,
-                },
-                CriterionInput {
-                    id: Some("AC2".into()),
-                    text: Some("Tests pass".into()),
-                    status: None,
-                    evidence: None,
-                },
-            ],
-            replace: true,
-        })
-        .await
-        .unwrap();
     let mut feed = updates(&t.h, home, head(&t.h, home).await).await;
     set_status(
         &t.h,
@@ -142,7 +121,7 @@ async fn an_idle_parent_gets_one_note_when_its_child_is_done() {
             title: "Split the parser".into(),
             place: "alpha · feature".into(),
             state: agm::AgentState::Done,
-            text: "is done: Split into three modules; 1 of 2 criteria met.".into(),
+            text: "is done: Split into three modules.".into(),
         }]
     );
     // A normal turn: the parent ran it, and is done.

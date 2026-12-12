@@ -104,7 +104,7 @@ async fn project(ui: &Client, git: bool) -> (TempDir, WorkspaceInfo) {
     (dir, info)
 }
 
-/// An agent session in `ws`, with acceptance criterion AC1.
+/// An agent session in `ws`.
 async fn session(ui: &Client, dir: &TempDir, ws: &WorkspaceInfo) -> String {
     let id = ui
         .request::<agm::Create>(CreateSessionParams {
@@ -119,16 +119,6 @@ async fn session(ui: &Client, dir: &TempDir, ws: &WorkspaceInfo) -> String {
         .await
         .unwrap()
         .id;
-    ui.request::<agm::SetCriteria>(agm::SetCriteriaParams {
-        session: id.clone(),
-        criteria: vec![agm::CriterionInput {
-            text: Some("100+ units get 10% off".into()),
-            ..agm::CriterionInput::default()
-        }],
-        replace: true,
-    })
-    .await
-    .unwrap();
     id.0
 }
 
@@ -145,7 +135,6 @@ fn draft() -> Value {
             "what": "Returns the discount in percent.",
             "why": "One place for the rule.",
             "risks": [{ "severity": "med", "text": "99 units get nothing." }],
-            "criteria_refs": ["AC1"],
         }, {
             "id": "tests",
             "title": "The test",
@@ -212,9 +201,6 @@ async fn a_walkthrough_is_published_resolved_and_kept_across_a_restart() {
     assert_eq!(w.scope.base.as_deref(), Some("HEAD"));
     assert_eq!(w.scope.base_commit.as_deref(), Some(head.as_str()));
     assert_eq!(w.storage.mode, StorageMode::Local);
-    // The session's criterion, as it was.
-    assert_eq!(w.acceptance_criteria[0].id, "AC1");
-    assert_eq!(w.acceptance_criteria[0].text, "100+ units get 10% off");
     let rule = &w.steps[0];
     assert_eq!(rule.kind, StepKind::Logic);
     assert_eq!(rule.anchors[0].anchor.range.start.line, 1);
@@ -367,7 +353,6 @@ async fn every_problem_is_reported_at_once() {
         { "path": "/etc/hosts", "start_line": 1 },
     ]);
     bad["steps"][1]["depends_on"] = json!(["rule", "nope"]);
-    bad["steps"][1]["criteria_refs"] = json!(["AC9"]);
     bad["scope"] = json!({ "kind": "commits", "base": "no-such-branch", "head": "HEAD" });
     let got = problems(
         agent
@@ -377,7 +362,6 @@ async fn every_problem_is_reported_at_once() {
     let root = format!("{} ({})", ws.roots[0].id.0, ws.roots[0].path);
     let want = [
         "steps[0].kind: `refactor` is not a step kind; use one of entry_point, flow, data_model, logic, edge_case, test, config, migration".to_owned(),
-        "steps[1].criteria_refs[0]: no acceptance criterion `AC9`; the walkthrough's are AC1".to_owned(),
         "steps[1].depends_on[1]: no step has id `nope`; the step ids are rule, tests".to_owned(),
         format!("scope.base: `no-such-branch` is not a commit in root {root}; check the name (git branch -a, git log), and fetch a remote branch first"),
         format!("steps[0].anchors[4].path: /etc/hosts is outside the workspace; its roots are {root}"),

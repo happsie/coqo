@@ -663,8 +663,8 @@ pub const SCENARIOS: &[Scenario] = &[
                  shop/pricing.py, after shipping; last, tests for it in test_pricing.py \
                  and a line in the README's usage section. Don't run anything.",
         answer: "Apply the tax after shipping.",
-        expects: "set_status ≥2, set_acceptance_criteria",
-        check: |o| o.calls("set_status") >= 2 && o.calls("set_acceptance_criteria") >= 1,
+        expects: "set_status ≥2",
+        check: |o| o.calls("set_status") >= 2,
     },
     Scenario {
         name: "show-where",
@@ -1101,7 +1101,7 @@ mod tests {
 
     const BRIEF: &str = "Goal: add a TAX_RATE setting to shop/config.py, default 0.0, so the \
         shop can charge sales tax later. Scope: only the config module and its tests; do not \
-        change pricing yet. Acceptance criteria: the setting exists with its default, and the \
+        change pricing yet. Done when: the setting exists with its default, and the \
         existing tests pass. Delivery: commit on your branch and open a pull request.";
 
     fn tool_act(name: &str) -> Act {

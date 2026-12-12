@@ -1,6 +1,6 @@
 # 17. Acceptance criteria per session (`set_acceptance_criteria`)
 
-- **Status:** Accepted
+- **Status:** Superseded by [0065](0065-no-acceptance-criteria.md) (2026-12-12)
 - **Date:** 2026-11-27
 - **Issue:** #96 (builds on ADR 0014 and 0015)
 

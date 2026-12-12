@@ -35,8 +35,8 @@ use coqo_ui::{
 
 use super::{
     AgentTarget, Confirm, Detail, Group, KEY_CONTEXT, KIND, SelectNext, SelectPrev,
-    WAITING_FOR_SKELETON, badge, criteria_line, criteria_short, detail, group, meta, nest, ordered,
-    questions_of, state_word, target_of, title, walkthrough_line, workspace_name,
+    WAITING_FOR_SKELETON, badge, detail, group, meta, nest, ordered, questions_of, state_word,
+    target_of, title, walkthrough_line, workspace_name,
 };
 use crate::{
     activity::AgentActivity,
@@ -886,7 +886,7 @@ impl AgentsTab {
             .map(|w| format!(" · {w}"))
             .unwrap_or_default();
         let questions = self.question_count(info, cx);
-        let mut chips: Vec<String> = criteria_line(info).into_iter().collect();
+        let mut chips: Vec<String> = Vec::new();
         match questions {
             0 => {}
             1 => chips.push("1 open question".into()),
@@ -1024,11 +1024,6 @@ impl AgentsTab {
                 )
             }
             _ => meta(info, &self.provider(&info.provider), now),
-        };
-        // The criteria's progress leads the meta: "2/3 · Claude · 4m".
-        let meta = match criteria_short(info) {
-            Some(c) => format!("{c} · {meta}"),
-            None => meta,
         };
         // Everything the line has no room for.
         let mut tip = vec![

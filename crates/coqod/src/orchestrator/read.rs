@@ -8,10 +8,7 @@
 //! Each answers with text for the model and a JSON twin. A session the
 //! caller can't reach is answered like one that doesn't exist.
 
-use coqo_agents::model::{
-    AcceptanceCriterion, AgentState, AgentStatus, CriterionStatus, ProviderInfo, SessionId,
-    SessionInfo,
-};
+use coqo_agents::model::{AgentState, AgentStatus, ProviderInfo, SessionId, SessionInfo};
 use coqo_protocol::methods::mcp::ToolInfo;
 use coqo_protocol::methods::skeletons::{SkeletonListParams, SkeletonSummary};
 use coqo_protocol::methods::workspace::WorkspaceId;
@@ -362,7 +359,6 @@ struct StatusOut {
     /// What the agent last said it is doing (`set_status`).
     #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<AgentStatus>,
-    criteria: Vec<AcceptanceCriterion>,
     /// Changed files in its worktree, when they could be counted.
     #[serde(skip_serializing_if = "Option::is_none")]
     changed_files: Option<u32>,
@@ -379,13 +375,6 @@ struct SkeletonOut {
     state: String,
     decisions: u32,
     answered: u32,
-}
-
-fn criterion_name(status: CriterionStatus) -> String {
-    serde_json::to_value(status)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_default()
 }
 
 fn status_text(s: &StatusOut) -> String {
@@ -409,26 +398,6 @@ fn status_text(s: &StatusOut) -> String {
         text.push_str(&format!("\nStatus: {}", status.text));
         if let Some(p) = status.progress {
             text.push_str(&format!(" ({} of {})", p.current, p.total));
-        }
-    }
-    if !s.criteria.is_empty() {
-        let met = s
-            .criteria
-            .iter()
-            .filter(|c| c.status == CriterionStatus::Met)
-            .count();
-        text.push_str(&format!("\nCriteria: {met} of {} met", s.criteria.len()));
-        for c in &s.criteria {
-            text.push_str(&format!(
-                "\n- {} [{}] {}",
-                c.id,
-                criterion_name(c.status),
-                c.text
-            ));
-            let evidence: Vec<&str> = c.evidence.iter().map(|e| e.text.as_str()).collect();
-            if !evidence.is_empty() {
-                text.push_str(&format!(" (evidence: {})", evidence.join("; ")));
-            }
         }
     }
     if let Some(n) = s.changed_files {
@@ -481,8 +450,7 @@ impl OrchestratorTool for AgentStatusTool {
         info(
             "agent_status",
             "One agent session in your reach in detail: state and why, project, branch, the \
-             status line it last set, its acceptance criteria with evidence, the changed-file \
-             count of its worktree and where its skeleton stands. Use it to check on an agent \
+             status line it last set, the changed-file count of its worktree and where its skeleton stands. Use it to check on an agent \
              before telling the user, or before pushing or merging its work: only a settled \
              agent's (done or idle, nothing waiting for the user, a clean worktree). Don't \
              poll it; Coqo wakes this chat with a note when an agent is done or waits.",
@@ -541,7 +509,6 @@ impl OrchestratorTool for AgentStatusTool {
             let out = StatusOut {
                 agent: agent_out(p, w, s),
                 status: s.status.clone(),
-                criteria: s.criteria.clone(),
                 changed_files: w.changes,
                 skeleton: skeleton(cx, s),
             };
