@@ -15,11 +15,13 @@
 //!   receiver expression, and the declared type of a local.
 //!
 //! Java, Kotlin and PHP have adapters; the other languages keep the name-based
-//! heuristics of [`crate::nav`] until theirs land.
+//! heuristics of [`crate::nav`] until theirs land. Rust adds its scoping
+//! rules to those heuristics ([`rust`], #1260).
 
 mod java;
 mod kotlin;
 mod php;
+pub(crate) mod rust;
 
 use coqo_syntax::SymbolKind;
 use coqo_syntax::tree_sitter::Node;

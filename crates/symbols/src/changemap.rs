@@ -281,7 +281,7 @@ fn node_of(key: &FileKey, s: &Symbol, lines: &LineStarts, text: &str, role: Role
         added: 0,
         removed: 0,
         more_callers: 0,
-        test: is_test(&key.path, &s.name),
+        test: is_test(&key.path, &s.name) || in_test_module(&key.path, &s.container),
     }
 }
 
@@ -330,10 +330,16 @@ fn qualifier_fits(qualifier: Option<&str>, d: &Definition, resolved: bool) -> bo
     match q.trim_start_matches('$') {
         "self" | "this" | "Self" | "super" => d.confidence <= Confidence::SameFile,
         _ if q.starts_with(char::is_uppercase) => {
-            d.container.last().is_some_and(|c| c == q) || d.name == q
+            // Rust's `impl Route<E>` is `Route` (#1260).
+            d.container
+                .last()
+                .is_some_and(|c| c == q || crate::lang::rust::base_type(c) == q)
+                || d.name == q
         }
-        // A module path (`nav::references_at`) names the file or folder.
+        // A module path (`nav::references_at`) names the file or folder,
+        // or an inline module.
         _ if d.container.is_empty() && d.confidence <= Confidence::Imported => true,
+        _ if d.container.iter().any(|c| c == q) => true,
         _ => d.file.path.split('/').any(|part| {
             part.strip_suffix(".rs")
                 .or_else(|| part.split('.').next())
@@ -386,6 +392,23 @@ pub fn is_test(path: &str, name: &str) -> bool {
         || name.starts_with("test_")
 }
 
+/// Whether a Rust definition is in an inline test module (`#[cfg(test)]
+/// mod tests`).
+fn in_test_module(path: &str, container: &[String]) -> bool {
+    path.ends_with(".rs") && container.iter().any(|c| c == "tests" || c == "test")
+}
+
+/// Whether `n` is inside a Rust `macro_rules!` body: its tokens are a
+/// pattern, not calls or definitions (#1260).
+fn in_macro_rules(n: Node<'_>) -> bool {
+    crate::lang::ancestor(n, "macro_definition").is_some()
+}
+
+/// Whether `n` is inside a Rust `use` declaration: an import, not a use.
+fn in_rust_use(n: Node<'_>) -> bool {
+    crate::lang::ancestor(n, "use_declaration").is_some()
+}
+
 /// Whether definition `d` is the node at `id` named `name`: the same
 /// place, or a constructor of that class.
 fn is_node(d: &Definition, id: &Id, name: &str) -> bool {
@@ -414,8 +437,12 @@ fn calls_in(
         if n.end_byte() <= range.start || range.end <= n.start_byte() {
             continue;
         }
+        // A Rust `macro_rules!` body is a pattern, not calls (#1260).
+        if n.kind() == "macro_definition" {
+            continue;
+        }
         if nav::is_identifier(n) {
-            if n.byte_range() == *name_range {
+            if n.byte_range() == *name_range || in_macro_rules(n) {
                 continue;
             }
             let ident = nav::describe(doc, &lines, n);
@@ -733,6 +760,16 @@ fn add_callers(
         let Some(cp) = entry.as_ref() else { continue };
         let ctext = cp.analyzed.doc().text();
         let offset = cp.lines.offset(ctext, r.start);
+        if cp
+            .analyzed
+            .doc()
+            .tree()
+            .root_node()
+            .descendant_for_byte_range(offset, offset)
+            .is_some_and(|n| in_macro_rules(n) || in_rust_use(n))
+        {
+            continue;
+        }
         let confidence = if r.confidence == RefConfidence::Resolved {
             EdgeConfidence::Certain
         } else {
@@ -780,6 +817,9 @@ fn add_callers(
                     n
                 })
             }
+            // Rust has no top-level code: an `impl` header or an attribute
+            // names a type without calling it (#1260).
+            None if language == crate::lang::rust::ID => continue,
             None => b.node((r.file.clone(), Pos::default()), || {
                 file_node(&r.file, ctext, &cp.lines, language)
             }),
@@ -880,6 +920,6 @@ fn callee_node(
         added: 0,
         removed: 0,
         more_callers: 0,
-        test: is_test(&d.file.path, &d.name),
+        test: is_test(&d.file.path, &d.name) || in_test_module(&d.file.path, &d.container),
     })
 }
