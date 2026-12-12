@@ -1,6 +1,6 @@
 # 35. The skeleton on Claude Code's plan mode: one approval, then `session/set_mode`
 
-- **Status:** Accepted; amended by [ADR 0054](0054-code-skeletons.md): a skeleton is code (declarations and `TODO(skeleton):` pseudo-code blocks), reviewed in the shared diff view and written on approval (Decisions 6, 8, 9 and 10); ADR 0051's text-only amendment is superseded
+- **Status:** Accepted; amended by [ADR 0064](0064-skeleton-map.md) (the map with steps; the seen gate of Decision 9 is removed, approval writes nothing) and before it by [ADR 0054](0054-code-skeletons.md): a skeleton is code (declarations and `TODO(skeleton):` pseudo-code blocks), reviewed in the shared diff view and written on approval (Decisions 6, 8, 9 and 10); ADR 0051's text-only amendment is superseded
 - **Date:** 2026-11-29
 - **Spike:** S8, issue #272. Prototype in [`docs/spikes/s8-skeleton-plan-mode/`](../spikes/s8-skeleton-plan-mode/). Builds on [ADR 0005](0005-claude-integration.md) (the adapter), [ADR 0016](0016-anchored-questions.md) (blocking tools), [ADR 0029](0029-agent-question-tools.md) (plan approval as a permission card), [ADR 0030](0030-skill-questions-in-code.md) (the session-only plugin) and [ADR 0021](0021-diff-view.md) (diff sources). Signatures are #276's and not covered here.
 

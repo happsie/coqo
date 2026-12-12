@@ -1,6 +1,6 @@
 # 54. Code skeletons: real declarations, pseudo-code bodies, applied on approval
 
-- **Status:** Accepted
+- **Status:** Superseded in part by [ADR 0064](0064-skeleton-map.md): the skeleton is a map with steps on the code graph, with no proposed code; approval writes nothing again (2305 retired again), the "every element seen" gate is removed, and the drift check compares the real change map. Revisions stored in this form still load, read-only. What this ADR says about plan mode, revisions and ending a proposal stands
 - **Date:** 2026-12-04
 - **Issue:** #851. Supersedes [ADR 0051](0051-text-only-skeletons.md). Amends [ADR 0035](0035-skeleton-plan-mode.md) (Decisions 6, 8, 9 and 10) and [ADR 0036](0036-skeletons.md) (the draft, *What a stub is*, validation and editing), and restores what 0051 took out of 0036's approval (writing the files, `SKELETON_CONFLICT`). It also amends [ADR 0021](0021-diff-view.md): the skeleton review is a view on the shared diff surface.
 
