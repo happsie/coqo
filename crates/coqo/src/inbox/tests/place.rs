@@ -316,6 +316,32 @@ fn switching_worktree_and_back_keeps_the_place_and_its_tabs() {
 }
 
 #[test]
+fn a_folder_given_at_start_leaves_the_restored_place() {
+    let rows = board();
+    let fixture = Fixture::new(snapshot(
+        vec![account("github.com", AccountState::Ok)],
+        &rows,
+    ));
+    let store = MemoryLayoutStore::default();
+    {
+        let mut ui = open_ui_with(&fixture, store.clone());
+        ui.show_inbox();
+        ui.assert_place_shown();
+        let shell = ui.shell.clone();
+        ui.cx.update(|cx| shell.update(cx, |s, cx| s.save_now(cx)));
+        assert!(store.load(PULL_REQUESTS_KEY).unwrap().unwrap().place_shown);
+    }
+    assert!(store.load(PULL_REQUESTS_KEY).unwrap().unwrap().place_shown);
+
+    // Shown at quit, a folder given at start: the folder is shown.
+    let mut ui = open_ui_with(&fixture, store.clone());
+    ui.assert_workspace_shown();
+    ui.assert_workspace_clean();
+    // The place's tabs are kept; its layout says it isn't shown now.
+    assert!(!store.load(PULL_REQUESTS_KEY).unwrap().unwrap().place_shown);
+}
+
+#[test]
 fn the_place_is_shown_again_after_a_restart_if_it_was() {
     let rows = board();
     let fixture = Fixture::new(snapshot(
@@ -324,6 +350,7 @@ fn the_place_is_shown_again_after_a_restart_if_it_was() {
     ));
     let store = MemoryLayoutStore::default();
     let id = id_of(&rows, 470);
+    fixture.daemon.open(&fixture.project);
     let saved = |store: &MemoryLayoutStore| store.load(PULL_REQUESTS_KEY).unwrap().expect("saved");
     {
         let mut ui = open_ui_with(&fixture, store.clone());
@@ -342,7 +369,7 @@ fn the_place_is_shown_again_after_a_restart_if_it_was() {
     // Shown at quit: shown again, with its tabs and the keyboard, and the
     // workspace that opens behind it doesn't take the window.
     {
-        let mut ui = open_ui_with(&fixture, store.clone());
+        let mut ui = restart_ui_with(&fixture, store.clone());
         ui.assert_place_shown();
         ui.assert_workspace_clean();
         assert_eq!(ui.pr_id(), Some(id.clone()));

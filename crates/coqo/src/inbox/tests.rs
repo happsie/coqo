@@ -382,16 +382,25 @@ fn open_ui(fixture: &Fixture) -> Ui {
 /// [`open_ui`] over `store`: a clone shares its layouts, as the app's store
 /// keeps them over a restart.
 fn open_ui_with(fixture: &Fixture, store: MemoryLayoutStore) -> Ui {
+    start_ui(fixture, store, Some(fixture.project.clone()))
+}
+
+/// A plain start (`coqo`, no folder): the window restores the daemon's
+/// last workspace, so the fixture must have opened one.
+fn restart_ui_with(fixture: &Fixture, store: MemoryLayoutStore) -> Ui {
+    start_ui(fixture, store, None)
+}
+
+fn start_ui(fixture: &Fixture, store: MemoryLayoutStore, start: Option<PathBuf>) -> Ui {
     let mut cx = TestAppContext::single();
     cx.executor().allow_parking();
     let paths = fixture.daemon.paths.clone();
-    let folder = fixture.project.clone();
     let (window, shell) = cx.update(|cx| {
         coqo_ui::init(Appearance::Dark, cx);
         let mut config = DaemonConfig::at(paths);
         config.spawn = false;
         daemon::init(config, cx);
-        workspace::init(Some(folder), cx);
+        workspace::init(start, cx);
         crate::shell::init(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {

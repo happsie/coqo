@@ -59,7 +59,7 @@ It is loaded whenever the place is shown, so it survives a worktree switch and a
 
 The place is restored as a workspace is. The layout carries whether the window showed the place (`WorkbenchLayout::place_shown`; a workspace's layout never sets it, and a build without the field ignores it). A window that starts while no other shows the place shows it again if it was shown, with the keyboard in its dock.
 
-The workspace the window restores or reopens behind it doesn't take the window: the last one, a reopen after a reconnect, or a folder given at start. One the user opens does (see "Going back to a project"). There is no "on the strip but not shown" state to restore. Not shown at quit, the window starts on its workspace, and the place's tabs come back on the first click.
+The workspace the window restores or reopens behind it doesn't take the window: the last one or a reopen after a reconnect. One the user opens does, and a folder given at start (`coqo <folder>`) is one (see "Going back to a project"). There is no "on the strip but not shown" state to restore. Not shown at quit, the window starts on its workspace, and the place's tabs come back on the first click.
 
 ### How routing picks it
 

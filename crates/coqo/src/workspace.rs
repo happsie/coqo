@@ -552,7 +552,9 @@ impl Workspaces {
             window: Some(handle),
             current: None,
             pull_requests: false,
-            leave_place: false,
+            // A folder given at start is the user's open (#1245): it
+            // leaves a restored Pull requests place once it opens.
+            leave_place: matches!(first, Some(FirstWindow::Open(_))),
             state: BTreeMap::new(),
             restore_last: first == Some(FirstWindow::RestoreLast),
             pending: match first {
