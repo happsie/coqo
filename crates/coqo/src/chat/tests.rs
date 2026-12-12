@@ -1339,6 +1339,50 @@ fn the_context_meter_follows_the_providers_auto_compact_setting() {
     );
 }
 
+/// The meter is in the composer's row, and a charge on an API key stands
+/// beside it (#1234).
+#[test]
+fn an_api_key_charge_stands_beside_the_meter_in_the_composer() {
+    use coqo_protocol::methods::agents::{Cost, Usage};
+    let provider = ScriptedProvider::new().turn([
+        Step::Update(AgentUpdate::AuthStatus(AuthStatus {
+            kind: AuthKind::ApiKey,
+            label: None,
+            plan: None,
+        })),
+        Step::Update(AgentUpdate::Usage(Usage {
+            used_tokens: Some(40_000),
+            context_size: Some(200_000),
+            cost: Some(Cost {
+                amount: 0.42,
+                currency: "USD".into(),
+            }),
+            ..Default::default()
+        })),
+        chunk("Done"),
+        Step::Stop(StopReason::EndTurn),
+    ]);
+    let fixture = Fixture::new(provider);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.send(&chat, "Go");
+    ui.wait_for("the charge", |ui| ui.shows("chat-cost"));
+    ui.frame(|window, _| {
+        let composer = window.find("chat-composer").bounds();
+        let summary = window.find("chat-summary").bounds();
+        let usage = window.find("chat-usage").bounds();
+        let cost = window.find("chat-cost").bounds();
+        assert!(composer.contains(&usage.origin) && composer.contains(&cost.origin));
+        assert!(usage.top() >= composer.top() && usage.bottom() <= composer.bottom());
+        assert!(usage.top() >= summary.bottom(), "not in the summary row");
+        assert!(
+            cost.left() >= usage.left() && cost.right() <= usage.right(),
+            "the charge is beside the meter: {cost:?} in {usage:?}"
+        );
+        assert!(window.find("chat-summary").bounds().size.height > px(0.));
+    });
+}
+
 #[test]
 fn escape_and_stop_cancel_the_running_turn() {
     let never = Arc::new(Notify::new());
@@ -6071,8 +6115,8 @@ fn the_summary_bar_counts_the_session_and_folds_the_panel() {
     assert!(!ui.shows("chat-session-panel"), "closed by default");
 
     // One row across the top, above the transcript: the facts on the left,
-    // the meter, Review diff and the panel button at the right end. The
-    // meter is in the row, not in the composer. At a narrow tab the row
+    // Review diff and the panel button at the right end. The
+    // meter is in the composer, not in the row. At a narrow tab the row
     // sheds the plan's bar, then its labels, and never wraps or clips.
     // (Tab widths: about 1130, 590 and 450 px.)
     for (w, h) in [(1440., 900.), (900., 600.), (760., 600.)] {
@@ -6096,7 +6140,6 @@ fn the_summary_bar_counts_the_session_and_folds_the_panel() {
             for id in [
                 "chat-summary-plan",
                 "chat-summary-changes",
-                "chat-usage",
                 "chat-review-diff",
                 "chat-panel-toggle",
             ] {
@@ -6124,7 +6167,23 @@ fn the_summary_bar_counts_the_session_and_folds_the_panel() {
             let composer = window.find("chat-composer").bounds();
             let send = window.find("chat-send").bounds();
             let usage = window.find("chat-usage").bounds();
-            assert!(usage.bottom() <= bar.bottom(), "the meter is in the row");
+            // The meter is in the composer's row, before the tool-calls
+            // toggle, and not in the summary row (#1234).
+            assert!(
+                usage.top() >= composer.top() && usage.bottom() <= composer.bottom(),
+                "the meter is in the composer at {w}: {usage:?}"
+            );
+            assert!(
+                usage.top() >= bar.bottom() || usage.bottom() <= bar.top(),
+                "the meter is not in the summary row at {w}"
+            );
+            if let Some(tools) = window.try_find("chat-hide-tools").map(|e| e.bounds()) {
+                assert!(
+                    usage.right() <= tools.left(),
+                    "the meter is before the toggle"
+                );
+            }
+            assert!(usage.right() <= send.left(), "the meter is before Send");
             for id in [
                 "chat-provider",
                 "chat-session",

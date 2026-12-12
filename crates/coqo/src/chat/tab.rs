@@ -343,6 +343,23 @@ impl ChatTab {
     /// Show `info` and a provider name without a daemon (screenshots).
     #[cfg(test)]
     pub fn set_preview(&mut self, info: SessionInfo, provider: &str, cx: &mut Context<Self>) {
+        // The agent has a CLI, so the pictures show the terminal icon (#1234).
+        self.providers = vec![ProviderInfo {
+            id: info.provider.clone(),
+            name: provider.to_owned(),
+            kind: coqo_agents::model::ProviderKind::Acp,
+            description: None,
+            available: true,
+            capabilities: Some(coqo_agents::model::ProviderCapabilities {
+                resume: true,
+                modes: true,
+                images: true,
+                embedded_context: true,
+                terminal: true,
+            }),
+            status: None,
+            roles: Default::default(),
+        }];
         self.info = Some(info);
         self.provider_name = Some(provider.to_owned());
         cx.notify();
