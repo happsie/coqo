@@ -107,6 +107,15 @@ fn daemon_with_modes(
 }
 
 impl Daemon {
+    /// Stops the daemon as coqod does before a restart: once this returns
+    /// the manager writes nothing more, so a new daemon on the same
+    /// database reads what this one left. Dropping it alone doesn't wait:
+    /// a turn's end is broadcast before its state is saved, and a daemon
+    /// opened in between finds the turn still running (#1247).
+    async fn stop(self) {
+        self.manager.shutdown().await;
+    }
+
     async fn connect(&self) -> Client {
         let (client_io, server_io) = tokio::io::duplex(1 << 20);
         let server = self.server.clone();
@@ -650,6 +659,7 @@ async fn transcripts_survive_a_daemon_restart_and_sessions_resume() {
             )
         })
         .await;
+        d.stop().await;
         (id, transcript)
     };
 
@@ -2055,6 +2065,7 @@ async fn titles_come_from_the_first_prompt_the_agent_and_the_user() {
             .await
             .unwrap_err();
         assert_eq!(app_error(unknown), app_codes::UNKNOWN_SESSION);
+        d.stop().await;
         id
     };
 
@@ -2117,6 +2128,7 @@ async fn one_turn(db: &std::path::Path) -> SessionId {
     let id = create(&client).await.id;
     let mut sub = subscribe(&client, &id, Some(0)).await;
     turn(&client, &mut sub, &id, "first").await;
+    d.stop().await;
     id
 }
 
@@ -2151,6 +2163,7 @@ async fn a_session_the_agent_cant_resume_is_ended_not_restarted() {
         let e = prompt(&client, &id, "second").await.unwrap_err();
         assert_eq!(app_error(e), app_codes::PROVIDER_ERROR);
         assert_eq!(snapshot(&client, &id).await.info.state, AgentState::Done);
+        d.stop().await;
     }
     assert_eq!(down.calls(), [Call::Resume("fake-1".into())]);
 
@@ -2230,7 +2243,19 @@ async fn a_new_chat_and_a_fork_carry_the_transcript_as_context() {
     let mut sub = subscribe(&client, &source, Some(0)).await;
     turn(&client, &mut sub, &source, "Fix the flaky test").await;
     let second = prompt(&client, &source, "Now run it").await.unwrap();
+    // The turn's end, and the state it leaves (recorded after it): a chat
+    // started in between takes the transcript through the turn's end only.
     until(&mut sub, turn_ended).await;
+    until(&mut sub, |u| {
+        matches!(
+            u,
+            SessionUpdate::State {
+                state: AgentState::Done,
+                ..
+            }
+        )
+    })
+    .await;
 
     let start = |through: Option<u64>| CreateSessionParams {
         provider: "fake".into(),
@@ -4334,6 +4359,7 @@ mod default_effort {
                 .unwrap();
             prompt(&client, &id, "hi").await.unwrap();
             wait_for(&client, &id, |s| s.info.state == AgentState::Done).await;
+            d.stop().await;
             id
         };
 
