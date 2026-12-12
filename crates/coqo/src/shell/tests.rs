@@ -770,7 +770,7 @@ fn a_narrow_group_folds_the_search_then_the_slot_items() {
         "{strip:?}"
     );
     h.frame(|window, _| {
-        assert_eq!(window.find("command-search").bounds().size.width, px(26.));
+        assert_eq!(window.find("command-search").bounds().size.width, px(28.));
         assert!(window.find("test-branch").visible());
         assert!(window.try_find("corner-more").is_none());
     });
@@ -1267,4 +1267,36 @@ fn a_narrow_sidebar_moves_mod_panes_into_more_and_keeps_core_titles_whole() {
         assert!(window.find("sidebar-git").visible());
         assert!(window.find("sidebar-mod:a:recent").visible());
     });
+}
+
+/// The frame's controls are the boards' sizes (#1211): the search button holds
+/// its key cap with room to spare, the chrome icon buttons are 30 px and a
+/// tab's close button is at least 22 px.
+#[test]
+fn the_frames_controls_are_the_boards_sizes() {
+    let mut h = open(Appearance::Dark);
+    h.dock(|d, window, cx| d.open_tab(welcome::new(cx), window, cx));
+    let group = h.groups()[0];
+    let tab = h.dock(|d, _, _| d.active_tab().unwrap());
+    let m =
+        h.cx.read(|cx| coqo_ui::ActiveTokens::tokens(cx).metrics.clone());
+    let search = h.bounds("command-search");
+    assert_eq!(search.size.height, m.field_height, "{search:?}");
+    let kbd_height = m.kbd_height;
+    assert!(
+        search.size.height - px(2.) >= kbd_height + px(6.),
+        "the key cap ({kbd_height:?}) sits well inside the search button {search:?}"
+    );
+    let bolt = h.bounds("bolt");
+    assert_eq!(
+        (bolt.size.width, bolt.size.height),
+        (m.icon_button, m.icon_button)
+    );
+    let split = h.bounds(("split", group.0));
+    assert_eq!(split.size.width, m.icon_button);
+    let close = h.bounds(("tab-close", tab.0));
+    assert!(close.size.width >= px(22.) && close.size.height >= px(22.));
+    // Pane tabs are 30 px squares; a count never widens one.
+    let files = h.bounds("sidebar-files");
+    assert_eq!(files.size.width, m.icon_button, "{files:?}");
 }

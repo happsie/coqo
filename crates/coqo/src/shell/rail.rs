@@ -1173,6 +1173,7 @@ impl Rail {
                 .bg(p.sand.hsla())
                 .text_color(text.hsla())
                 .text_size(px(10.))
+                .line_height(px(15.))
                 .font_weight(FontWeight::BOLD)
                 .child(if waiting > 99 {
                     "99+".to_owned()
@@ -1382,19 +1383,9 @@ impl Rail {
         let path = project.folder();
         let several = project.workspaces.len() > 1;
         let item = |id: &'static str, glyph: Icon, label: &'static str, color: Rgb| {
-            div()
-                .id(id)
+            coqo_ui::widgets::menu_item(id, cx)
                 .test_support()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .mx(px(6.))
-                .px(px(10.))
-                .py(px(7.))
-                .rounded(px(8.))
-                .cursor_pointer()
                 .text_color(color.hsla())
-                .hover(|s| s.bg(p.surface_selected.hsla()))
                 .child(icon(glyph, px(14.), color.hsla()))
                 .child(label)
         };
@@ -1848,6 +1839,7 @@ fn render_badge(
         .bg(color.hsla())
         .text_color(text.hsla())
         .text_size(px(10.))
+        .line_height(px(15.))
         .font_weight(FontWeight::BOLD)
         .when(ringed, |b| {
             // A ring outside the badge, so its size stays put.

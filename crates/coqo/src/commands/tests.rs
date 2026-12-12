@@ -686,3 +686,37 @@ fn palette_screenshots() {
         }
     }
 }
+
+/// A palette with more rows than fit keeps every row at its token height
+/// instead of squashing them to their text's height (#1211).
+#[test]
+fn an_overflowing_palette_keeps_its_row_heights() {
+    let mut ui = open_ui();
+    ui.cx.update(|cx| {
+        let many: Vec<Command> = (0..40)
+            .map(|i| Command::new(format!("test.many{i}"), format!("Many {i}"), "Test", Say))
+            .collect();
+        register(cx, many);
+    });
+    ui.press(OPEN_COMMANDS_KEY);
+    let height = ui
+        .cx
+        .read(|cx| coqo_ui::ActiveTokens::tokens(cx).metrics.row_height);
+    let rows = ui.frame(|window, _| {
+        (0..40usize)
+            .filter_map(|i| window.try_find(("palette-item", i)).map(|e| e.bounds()))
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        rows.len() >= 10,
+        "the palette draws its rows: {}",
+        rows.len()
+    );
+    for pair in rows.windows(2) {
+        assert_eq!(pair[0].size.height, height, "{:?}", pair[0]);
+        assert!(
+            pair[1].origin.y >= pair[0].origin.y + height,
+            "rows don't overlap: {pair:?}"
+        );
+    }
+}

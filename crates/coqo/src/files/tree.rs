@@ -78,7 +78,6 @@ use crate::{
 };
 
 /// Height of one row.
-const ROW_HEIGHT: f32 = 26.;
 /// Indent per level.
 const INDENT: f32 = 13.;
 /// The path of the row a new entry's name is typed in: no real name has a
@@ -2049,7 +2048,7 @@ impl FileTree {
                     .id(("file-row", ix))
                     .test_support()
                     .w_full()
-                    .h(px(ROW_HEIGHT))
+                    .h(m.row_height)
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -2080,6 +2079,10 @@ impl FileTree {
                     .when(is_selected, |d| d.bg(p.surface_selected.hsla()))
                     .when(!is_selected, |d| d.hover(|s| s.bg(p.surface.hsla())))
                     .when(row.ignored, |d| d.opacity(0.75))
+                    .tooltip({
+                        let full = row.name.clone();
+                        move |_, cx| coqo_ui::widgets::tooltip(full.clone(), cx)
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -2163,7 +2166,7 @@ impl FileTree {
                 .test_support()
                 .flex_1()
                 .min_w_0()
-                .h(px(ROW_HEIGHT - 4.))
+                .h(cx.tokens().metrics.row_height - px(4.))
                 .flex()
                 .items_center()
                 .px(px(6.))
@@ -2413,30 +2416,23 @@ impl FileTree {
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let target = menu.target.clone();
         let is_root = target.path.is_empty();
-        let item =
-            |id: &'static str, glyph: Icon, label: &'static str, key: Option<&'static str>| {
-                div()
-                    .id(id)
-                    .test_support()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(26.))
-                    .mx(px(4.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .text_color(p.text.hsla())
-                    .hover(|s| s.bg(p.surface_selected.hsla()))
-                    .child(icon(glyph, px(14.), p.text_muted.hsla()))
-                    .child(div().flex_1().child(label))
-                    .children(key.map(|key| {
-                        div()
-                            .text_size(m.text_xs)
-                            .text_color(p.text_subtle.hsla())
-                            .child(key)
-                    }))
-            };
+        let item = |cx: &App,
+                    id: &'static str,
+                    glyph: Icon,
+                    label: &'static str,
+                    key: Option<&'static str>| {
+            coqo_ui::widgets::menu_item(id, cx)
+                .test_support()
+                .text_color(p.text.hsla())
+                .child(icon(glyph, px(14.), p.text_muted.hsla()))
+                .child(div().flex_1().child(label))
+                .children(key.map(|key| {
+                    div()
+                        .text_size(m.text_xs)
+                        .text_color(p.text_subtle.hsla())
+                        .child(key)
+                }))
+        };
         let separator = || {
             div()
                 .h(px(1.))
@@ -2467,21 +2463,27 @@ impl FileTree {
         }
         card = card
             .child(
-                item("file-menu-new-file", Icon::Plus, "New File…", None).on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        this.start_create(new_file.clone(), EntryKind::File, window, cx)
-                    },
-                )),
-            )
-            .child(
-                item("file-menu-new-folder", Icon::Folder, "New Folder…", None).on_click(
+                item(cx, "file-menu-new-file", Icon::Plus, "New File…", None).on_click(
                     cx.listener(move |this, _, window, cx| {
-                        this.start_create(new_folder.clone(), EntryKind::Dir, window, cx)
+                        this.start_create(new_file.clone(), EntryKind::File, window, cx)
                     }),
                 ),
             )
             .child(
                 item(
+                    cx,
+                    "file-menu-new-folder",
+                    Icon::Folder,
+                    "New Folder…",
+                    None,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.start_create(new_folder.clone(), EntryKind::Dir, window, cx)
+                })),
+            )
+            .child(
+                item(
+                    cx,
                     "file-menu-new-scratch",
                     Icon::FilePen,
                     "New Scratch File",
@@ -2495,7 +2497,7 @@ impl FileTree {
             );
         if !is_root {
             card = card.child(separator()).child(
-                item("file-menu-rename", Icon::FilePen, "Rename…", Some("F2")).on_click(
+                item(cx, "file-menu-rename", Icon::FilePen, "Rename…", Some("F2")).on_click(
                     cx.listener(move |this, _, window, cx| {
                         this.start_rename(rename.root, &rename.path, window, cx)
                     }),
@@ -2508,29 +2510,34 @@ impl FileTree {
         if !is_root {
             card = card
                 .child(
-                    item("file-menu-duplicate", Icon::File, "Duplicate", None).on_click(
+                    item(cx, "file-menu-duplicate", Icon::File, "Duplicate", None).on_click(
                         cx.listener(move |this, _, window, cx| {
                             this.duplicate(duplicate.clone(), window, cx)
                         }),
                     ),
                 )
-                .child(item("file-menu-copy", Icon::File, "Copy", None).on_click(
-                    cx.listener(move |this, _, _, cx| this.copy_entry(copy_entry.clone(), cx)),
-                ));
+                .child(
+                    item(cx, "file-menu-copy", Icon::File, "Copy", None).on_click(
+                        cx.listener(move |this, _, _, cx| this.copy_entry(copy_entry.clone(), cx)),
+                    ),
+                );
         }
         if can_paste {
-            card = card.child(item("file-menu-paste", Icon::File, "Paste", None).on_click(
-                cx.listener(move |this, _, window, cx| this.paste(paste_into.clone(), window, cx)),
-            ));
+            card = card.child(
+                item(cx, "file-menu-paste", Icon::File, "Paste", None).on_click(cx.listener(
+                    move |this, _, window, cx| this.paste(paste_into.clone(), window, cx),
+                )),
+            );
         }
         card = card
             .child(separator())
             .child(
-                item("file-menu-copy-path", Icon::File, "Copy Path", None)
+                item(cx, "file-menu-copy-path", Icon::File, "Copy Path", None)
                     .on_click(cx.listener(move |this, _, _, cx| this.copy_path(&copy, false, cx))),
             )
             .child(
                 item(
+                    cx,
                     "file-menu-copy-relative-path",
                     Icon::File,
                     "Copy Relative Path",
@@ -2539,7 +2546,7 @@ impl FileTree {
                 .on_click(cx.listener(move |this, _, _, cx| this.copy_path(&copy_rel, true, cx))),
             )
             .child(
-                item("file-menu-reveal", Icon::FolderOpen, REVEAL_LABEL, None)
+                item(cx, "file-menu-reveal", Icon::FolderOpen, REVEAL_LABEL, None)
                     .on_click(cx.listener(move |this, _, _, cx| this.reveal(&reveal, cx))),
             );
         if !is_root {

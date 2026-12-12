@@ -171,6 +171,10 @@ impl ResultsTab {
             .font_family(m.font_mono.clone())
             .text_size(m.text_xs)
             .text_color(p.text_muted.hsla());
+        let full: SharedString = preview
+            .clone()
+            .map(SharedString::from)
+            .unwrap_or_else(|| SharedString::from(display_parts(location).0));
         let line = match (preview, word) {
             (Some(text), Some(word)) if text.contains(word.as_str()) => {
                 // The preview lost its indent, so the reference is the last
@@ -202,7 +206,9 @@ impl ResultsTab {
         div()
             .id(("nav-ref", ix))
             .test_support()
-            .h(px(24.))
+            .tooltip(move |_, cx| coqo_ui::widgets::tooltip(full.clone(), cx))
+            .flex_none()
+            .h(m.row_height)
             .flex()
             .items_center()
             .gap(px(8.))
@@ -292,7 +298,8 @@ impl Render for ResultsTab {
                 div()
                     .id(("nav-ref-file", gix))
                     .test_support()
-                    .h(px(24.))
+                    .flex_none()
+                    .h(m.row_height)
                     .flex()
                     .items_center()
                     .gap(px(6.))

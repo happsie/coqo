@@ -64,7 +64,6 @@ pub const DEBOUNCE: Duration = Duration::from_millis(150);
 /// its edits to send them to the daemon before it runs again.
 const SYNC_WAIT: Duration = Duration::from_secs(5);
 
-const ROW_HEIGHT: f32 = 24.;
 const MATCH_INDENT: f32 = 26.;
 
 /// A file with matches.
@@ -1039,11 +1038,14 @@ impl SearchPane {
                             Icon::ChevronDown
                         };
                         let count = f.matches.len();
+                        let full = coqo_ui::gpui::SharedString::from(f.path.clone());
                         div()
                             .id(("search-file", i))
                             .test_support()
+                            .tooltip(move |_, cx| coqo_ui::widgets::tooltip(full.clone(), cx))
                             .w_full()
-                            .h(px(ROW_HEIGHT))
+                            .flex_none()
+                            .h(m.row_height)
                             .flex()
                             .items_center()
                             .gap(px(6.))
@@ -1142,11 +1144,14 @@ impl SearchPane {
                             .into_iter()
                             .filter(|(r, _)| !r.is_empty())
                             .collect();
+                        let full = coqo_ui::gpui::SharedString::from(mat.preview.trim().to_owned());
                         div()
                             .id(("search-match", ix))
                             .test_support()
+                            .tooltip(move |_, cx| coqo_ui::widgets::tooltip(full.clone(), cx))
                             .w_full()
-                            .h(px(ROW_HEIGHT))
+                            .flex_none()
+                            .h(m.row_height)
                             .flex()
                             .items_center()
                             .gap(px(6.))

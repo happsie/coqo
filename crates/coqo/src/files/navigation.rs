@@ -53,7 +53,6 @@ coqo_ui::gpui::actions!(
 pub const OUTLINE_WIDTH: f32 = 260.;
 /// How many sibling rows a crumb's dropdown shows before it scrolls.
 const DROPDOWN_ROWS: f32 = 12.;
-const ROW_HEIGHT: f32 = 24.;
 
 /// Register the outline and folding commands.
 pub fn init(cx: &mut App) {
@@ -111,7 +110,7 @@ fn kind_badge(kind: SymbolKind, cx: &App) -> AnyElement {
     div()
         .flex_none()
         .w(px(22.))
-        .text_size(px(10.))
+        .text_size(cx.tokens().metrics.text_label)
         .font_family(cx.tokens().metrics.font_mono.clone())
         .text_color(color)
         .child(label)
@@ -211,8 +210,8 @@ impl Breadcrumbs {
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(22.))
-                .rounded(px(6.))
+                .size(cx.tokens().metrics.icon_button)
+                .rounded(px(8.))
                 .cursor_pointer()
                 .when(on, |d| d.bg(p.surface_selected.hsla()))
                 .hover(|s| s.bg(p.surface.hsla()))
@@ -309,22 +308,12 @@ impl Breadcrumbs {
                 let here = current.as_ref() == Some(&symbol.range);
                 let name = symbol.name.clone();
                 let kind = symbol.kind;
-                div()
-                    .id(("crumb-item", row))
+                coqo_ui::widgets::menu_item(("crumb-item", row), cx)
                     .test_support()
-                    .flex()
-                    .items_center()
-                    .h(px(ROW_HEIGHT))
-                    .px(px(10.))
-                    .mx(px(4.))
-                    .rounded(px(8.))
-                    .text_size(m.text_sm)
                     .text_color(if here { p.text } else { p.text_muted }.hsla())
-                    .cursor_pointer()
                     .when(here, |d| d.bg(p.surface_selected.hsla()))
-                    .hover(|s| s.bg(p.surface_strong.hsla()))
                     .child(kind_badge(kind, cx))
-                    .child(div().truncate().child(name))
+                    .child(coqo_ui::widgets::row_label(("crumb-item-name", row), name))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.jump(&symbol, window, cx);
                     }))
@@ -332,22 +321,26 @@ impl Breadcrumbs {
             })
             .collect();
         deferred(
-            div().absolute().top(px(24.)).left(px(0.)).child(
-                popup("crumb-dropdown", cx)
-                    .when_some(coqo_ui::popup::room(48., cx), |d, h| d.max_h(h))
-                    .test_support()
-                    .min_w(px(180.))
-                    .max_w(px(360.))
-                    .max_h(px(ROW_HEIGHT * DROPDOWN_ROWS + 8.))
-                    .py(px(4.))
-                    .overflow_y_scroll()
-                    .occlude()
-                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                        this.open = None;
-                        cx.notify();
-                    }))
-                    .children(rows),
-            ),
+            div()
+                .absolute()
+                .top(m.control_height_compact)
+                .left(px(0.))
+                .child(
+                    popup("crumb-dropdown", cx)
+                        .when_some(coqo_ui::popup::room(48., cx), |d, h| d.max_h(h))
+                        .test_support()
+                        .min_w(px(180.))
+                        .max_w(px(360.))
+                        .max_h(m.menu_row_height * DROPDOWN_ROWS + px(8.))
+                        .py(px(4.))
+                        .overflow_y_scroll()
+                        .occlude()
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            this.open = None;
+                            cx.notify();
+                        }))
+                        .children(rows),
+                ),
         )
         .with_priority(4)
         .into_any_element()
@@ -367,8 +360,8 @@ impl Render for Breadcrumbs {
             .flex()
             .flex_none()
             .items_center()
-            .h(px(28.))
-            .px(px(14.))
+            .h(m.header_height)
+            .px(px(16.))
             .gap(px(6.))
             .text_size(m.text_sm)
             .text_color(p.text_muted.hsla());
@@ -437,8 +430,8 @@ impl Render for Breadcrumbs {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(22.))
-                        .rounded(px(6.))
+                        .size(m.icon_button)
+                        .rounded(px(8.))
                         .cursor_pointer()
                         .when(self.outline_open, |d| d.bg(p.surface_selected.hsla()))
                         .hover(|s| s.bg(p.surface.hsla()))
@@ -629,7 +622,7 @@ impl Render for OutlinePanel {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .h(px(ROW_HEIGHT))
+                    .h(m.row_height)
                     .pl(px(8. + 12. * row.depth as f32))
                     .pr(px(8.))
                     .mx(px(4.))
@@ -640,7 +633,10 @@ impl Render for OutlinePanel {
                     .when(active, |d| d.bg(p.surface_selected.hsla()))
                     .hover(|s| s.bg(p.surface.hsla()))
                     .child(kind_badge(row.symbol.kind, cx))
-                    .child(div().truncate().child(row.symbol.name.clone()))
+                    .child(coqo_ui::widgets::row_label(
+                        ("outline-row-name", ix),
+                        row.symbol.name.clone(),
+                    ))
                     .when(filtered && !row.symbol.container.is_empty(), |d| {
                         d.child(
                             div()
