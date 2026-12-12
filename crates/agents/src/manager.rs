@@ -74,8 +74,8 @@ use crate::feed::{Page, feed};
 use crate::fold::Fold;
 use crate::images;
 use crate::provider::{
-    ActionRequest, AgentUpdate, EventSink, KeepAlive, McpServer, PermissionAsk, ProviderError,
-    ProviderSession, ResumeRequest, SessionContext, SessionEvents, TURN_BUSY_PREFIX,
+    ActionRequest, AgentUpdate, EventSink, HistoryImport, KeepAlive, McpServer, PermissionAsk,
+    ProviderError, ProviderSession, ResumeRequest, SessionContext, SessionEvents, TURN_BUSY_PREFIX,
     WorkspaceContext,
 };
 use crate::registry::ProviderRegistry;
@@ -274,6 +274,16 @@ struct SessionState {
 impl SessionState {
     fn info(&self) -> &SessionInfo {
         &self.stored.info
+    }
+
+    /// Whether the agent's session has a conversation: a turn, history
+    /// imported from its CLI (a cursor, even an unknown one), or a trip to
+    /// the CLI not imported yet. Without one, a move to the CLI starts the
+    /// conversation there (#1233).
+    fn has_history(&self) -> bool {
+        self.fold.turns > 0
+            || self.stored.history_cursor.is_some()
+            || self.stored.import_after.is_some()
     }
 
     /// What the state machine tracks.
@@ -670,7 +680,7 @@ impl Inner {
     /// The live provider session, starting or resuming it if needed.
     async fn ensure_live(self: &Arc<Self>, s: &Arc<Session>) -> Result<Arc<dyn ProviderSession>> {
         let _starting = s.live_lock.lock().await;
-        let (info, provider_session, head, config_options, turns, import_after) = {
+        let (info, provider_session, head, config_options, history, import_after) = {
             let st = lock(&s.state);
             if st.info().closed {
                 return Err(AgentError::Closed(s.id.clone()));
@@ -692,7 +702,9 @@ impl Inner {
                 st.stored.provider_session.clone(),
                 st.head,
                 st.fold.config_options.clone(),
-                st.fold.turns,
+                // A conversation the agent must keep: turns, or one its CLI
+                // started that was imported.
+                st.fold.turns > 0 || st.stored.history_cursor.is_some(),
                 st.stored.import_after.clone(),
             )
         };
@@ -714,18 +726,35 @@ impl Inner {
             session: Arc::clone(s),
         }));
 
-        // A session with turns needs the agent's own session back: a fresh
-        // one would know nothing of the transcript the user sees.
-        let mut lost = (turns > 0
-            && !(provider_session.is_some() && provider.capabilities().resume))
-            .then(|| "the agent can't resume sessions".to_owned());
+        // A session with a conversation needs the agent's own session back:
+        // a fresh one would know nothing of the transcript the user sees.
+        let resumable = provider_session.is_some() && provider.capabilities().resume;
+        let mut lost =
+            (history && !resumable).then(|| "the agent can't resume sessions".to_owned());
+        // A conversation the agent's CLI started (#1233) comes in with the
+        // resume's replay, all of it.
+        let from_start = import_after.as_deref() == Some(handoff::FROM_START);
+        if from_start && !resumable {
+            let mut st = lock(&s.state);
+            st.stored.import_after = None;
+            self.record(
+                s,
+                &mut st,
+                SessionUpdate::Handoff(Handoff::NotImported {
+                    reason: "the agent can't resume sessions".into(),
+                }),
+            )?;
+            self.record(s, &mut st, SessionUpdate::Handoff(Handoff::Chat))?;
+            self.save_info(&mut st)?;
+        }
         let mut live = None;
         if let Some(provider_session) = provider_session
             && provider.capabilities().resume
         {
             // What the agent's CLI added comes in with this resume's replay
             // (`handoff`); otherwise the replay is history Coqo has.
-            let import_after = match import_after {
+            let import = match import_after {
+                Some(c) if c == handoff::FROM_START => Some(HistoryImport::All),
                 Some(c) if c == handoff::UNKNOWN_CURSOR => {
                     let mut st = lock(&s.state);
                     st.stored.import_after = None;
@@ -740,9 +769,10 @@ impl Inner {
                     self.save_info(&mut st)?;
                     None
                 }
-                other => other,
+                Some(c) => Some(HistoryImport::After(c)),
+                None => None,
             };
-            let importing = import_after.is_some();
+            let importing = import.is_some();
             lock(&s.state).replaying = head > 0 && !importing;
             let resumed = provider
                 .resume_session(
@@ -750,7 +780,7 @@ impl Inner {
                         context: context(),
                         provider_session,
                         config_options,
-                        import_after,
+                        import,
                     },
                     events.clone(),
                 )
@@ -759,10 +789,14 @@ impl Inner {
             if importing && resumed.is_ok() {
                 let mut st = lock(&s.state);
                 st.stored.import_after = None;
-                if let Ok(l) = &resumed
-                    && let Some(cursor) = l.history_cursor()
-                {
-                    st.stored.history_cursor = Some(cursor);
+                match resumed.as_ref().ok().and_then(|l| l.history_cursor()) {
+                    Some(cursor) => st.stored.history_cursor = Some(cursor),
+                    // The session has a conversation now, even if Coqo
+                    // can't tell where the transcript ends in it.
+                    None if from_start => {
+                        st.stored.history_cursor = Some(handoff::UNKNOWN_CURSOR.to_owned());
+                    }
+                    None => {}
                 }
                 self.record(s, &mut st, SessionUpdate::Handoff(Handoff::Chat))?;
                 self.save_info(&mut st)?;
@@ -771,13 +805,25 @@ impl Inner {
                 Ok(l) => live = Some(l),
                 Err(e @ ProviderError::AuthRequired(_)) => return Err(e.into()),
                 Err(ProviderError::SessionLost(reason) | ProviderError::Unsupported(reason))
-                    if turns > 0 =>
+                    if history =>
                 {
                     lost = Some(reason);
                 }
                 // The agent couldn't be asked (it didn't start, say): the
                 // next prompt tries again.
-                Err(e) if turns > 0 => return Err(e.into()),
+                Err(e) if history => return Err(e.into()),
+                // The CLI never started its conversation (nothing was said
+                // there): nothing to bring back, and a new session starts.
+                Err(ProviderError::SessionLost(reason) | ProviderError::Unsupported(reason))
+                    if from_start =>
+                {
+                    tracing::info!(session = %s.id, %reason, "the agent's CLI started no conversation");
+                    let mut st = lock(&s.state);
+                    st.stored.import_after = None;
+                    self.record(s, &mut st, SessionUpdate::Handoff(Handoff::Chat))?;
+                    self.save_info(&mut st)?;
+                }
+                Err(e) if from_start => return Err(e.into()),
                 Err(e) => tracing::warn!(
                     session = %s.id, error = %e,
                     "cannot resume the provider session (no turns yet); starting a new one"

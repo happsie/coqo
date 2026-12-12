@@ -4,9 +4,14 @@
 //! in the composer's row, and while the session runs in the CLI, a bar in
 //! place of the composer. coqod does the move (`sessions/openInTerminal`,
 //! `sessions/backToChat`); the chat shows where the session is from its
-//! info's `terminal`.
+//! info's `terminal`. An agent whose CLI can start a conversation
+//! (`terminal_start`) moves there before its first turn too (#1233), and a
+//! new chat opens there when the settings say so (`chat.start_in`,
+//! [`crate::chat::new_chat`]).
 
-use coqo_protocol::methods::agents::{BackToChat, OpenInTerminal, OpenInTerminalParams};
+use coqo_protocol::methods::agents::{
+    BackToChat, OpenInTerminal, OpenInTerminalParams, ProviderCapabilities, ProviderInfo,
+};
 use coqo_protocol::methods::terminal::TerminalId;
 use coqo_ui::gpui::Focusable as _;
 use coqo_ui::{
@@ -27,25 +32,31 @@ impl ChatTab {
         self.latest_info(cx).and_then(|i| i.terminal)
     }
 
-    /// Whether the session's agent has a CLI to continue in.
-    fn has_cli(&self, cx: &App) -> bool {
-        let Some(provider) = self.latest_info(cx).map(|i| i.provider.as_str()) else {
-            return false;
-        };
+    /// What the session's agent can do with its CLI.
+    fn cli_caps(&self, cx: &App) -> Option<ProviderCapabilities> {
+        let provider = self.latest_info(cx)?.provider.as_str();
         self.providers
             .iter()
-            .any(|p| p.id == provider && p.capabilities.is_some_and(|c| c.terminal))
+            .find(|p| p.id == provider)
+            .and_then(|p| p.capabilities)
+            .filter(|c| c.terminal)
+    }
+
+    /// Whether the session's agent has a CLI to continue in.
+    fn has_cli(&self, cx: &App) -> bool {
+        self.cli_caps(cx).is_some()
     }
 
     /// Why the session can't move to the CLI right now, if it can't: only
-    /// between turns, and once the agent has a session to continue.
-    pub(super) fn cli_blocked(&self) -> Option<&'static str> {
+    /// between turns, and, for a CLI that can't start a conversation, once
+    /// the agent has one to continue.
+    pub(super) fn cli_blocked(&self, cx: &App) -> Option<&'static str> {
         let tr = &self.transcript;
         if tr.running || self.sending || tr.pending_permissions().next().is_some() {
             Some("Continue in the terminal once the turn ends")
         } else if self.handing_off {
             Some("Opening the terminal…")
-        } else if !Self::has_prompts(tr) {
+        } else if !Self::has_prompts(tr) && !self.cli_caps(cx).is_some_and(|c| c.terminal_start) {
             Some("Continue in the terminal once the agent has answered")
         } else {
             None
@@ -54,15 +65,36 @@ impl ChatTab {
 
     /// [`Self::cli_blocked`], for tests.
     #[cfg(test)]
-    pub fn terminal_blocked(&self) -> Option<&'static str> {
-        self.cli_blocked()
+    pub fn terminal_blocked(&self, cx: &App) -> Option<&'static str> {
+        self.cli_blocked(cx)
     }
 
     /// Moves the session to its agent's CLI and shows the terminal.
     pub(super) fn open_in_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.cli_blocked().is_some() {
+        if self.cli_blocked(cx).is_some() {
             return;
         }
+        self.move_to_terminal(window, cx);
+    }
+
+    /// A new chat the user started, when the settings say chats start in the
+    /// terminal: moves it there as the terminal button would. `provider` is
+    /// what the chat was created with, as its tab may not know it yet.
+    pub fn start_in_terminal(
+        &mut self,
+        provider: &ProviderInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if provider
+            .capabilities
+            .is_some_and(|c| c.terminal && c.terminal_start)
+        {
+            self.move_to_terminal(window, cx);
+        }
+    }
+
+    fn move_to_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(daemon) = Self::daemon(cx) else {
             return;
         };
@@ -130,7 +162,7 @@ impl ChatTab {
             return None;
         }
         let p = cx.tokens().palette.clone();
-        let blocked = self.cli_blocked();
+        let blocked = self.cli_blocked(cx);
         let tip = blocked.unwrap_or("Continue in the terminal");
         Some(
             div()

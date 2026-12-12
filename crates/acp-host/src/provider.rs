@@ -17,8 +17,8 @@ use coqo_agents::model::{
     StopReason, config_category,
 };
 use coqo_agents::{
-    AgentProvider, AgentUpdate, CliCommand, CliRequest, ProviderError, ProviderSession,
-    ResumeRequest, SessionContext, SessionEvents,
+    AgentProvider, AgentUpdate, CliCommand, CliRequest, HistoryImport, ProviderError,
+    ProviderSession, ResumeRequest, SessionContext, SessionEvents,
 };
 use coqo_kernel::BoxFuture;
 use coqo_kernel::{RestartPolicy, Supervisor};
@@ -104,8 +104,19 @@ where
 /// terminal" by setting [`AcpOptions::cli`].
 pub trait CliLauncher: Send + Sync + 'static {
     /// The command that resumes `request.provider_session` in the agent's
-    /// own CLI, run in `request.context.cwd`.
+    /// own CLI, run in `request.context.cwd`. With no
+    /// `request.provider_session` (only if [`Self::starts_new`]), the command
+    /// that starts a new conversation under an id it chooses and returns in
+    /// [`CliCommand::session`]; the ACP agent must then load that id
+    /// (`session/load`) once the CLI is done.
     fn command(&self, request: &CliRequest) -> Result<CliCommand, ProviderError>;
+
+    /// Whether the CLI can start a new conversation whose id Coqo knows
+    /// (#1233): a chat with no turn yet can move there. A plain function
+    /// launcher can't.
+    fn starts_new(&self) -> bool {
+        false
+    }
 }
 
 impl<F> CliLauncher for F
@@ -192,6 +203,7 @@ impl AcpOptions {
                 embedded_context: true,
                 // Follows `cli`.
                 terminal: false,
+                terminal_start: false,
             },
             roles: ProviderRoles::default(),
             fs: FsHandle::new(),
@@ -341,8 +353,8 @@ impl Inner {
 
     /// Reattaches ACP session `id` on `conn`: `session/resume` if the agent
     /// has it, else `session/load` (whose replay `replay` decides about).
-    /// With `import_after`, always `session/load`, forwarding the history
-    /// after that message ([`ResumeRequest::import_after`]).
+    /// With `import`, always `session/load`, forwarding the history it
+    /// names ([`ResumeRequest::import`]).
     #[allow(clippy::too_many_arguments)]
     async fn reattach(
         &self,
@@ -352,7 +364,7 @@ impl Inner {
         cx: &SessionContext,
         events: &SessionEvents,
         replay: Replay,
-        import_after: Option<String>,
+        import: Option<HistoryImport>,
         state: &Tracking,
     ) -> Result<Attached, ProviderError> {
         let route = |replay, import| Route {
@@ -368,12 +380,12 @@ impl Inner {
         };
         // An agent that can't replay its history can't import: it resumes,
         // and says so.
-        let unimported = import_after.is_some() && !conn.caps.load;
-        let import_after = import_after.filter(|_| conn.caps.load);
+        let unimported = import.is_some() && !conn.caps.load;
+        let import = import.filter(|_| conn.caps.load);
         let session_id = acp::SessionId::new(id);
         let mcp: Vec<acp::McpServer> = cx.mcp_servers.iter().map(convert::to_acp_mcp).collect();
         let mut failure = None;
-        if conn.caps.resume && import_after.is_none() {
+        if conn.caps.resume && import.is_none() {
             host.shared.register(id, route(Replay::Live, None));
             let resumed = self
                 .request_or(
@@ -414,10 +426,13 @@ impl Inner {
                 ProviderError::SessionLost("the agent can't resume sessions".into())
             }));
         }
-        match import_after {
-            Some(after) => host
+        match import {
+            Some(HistoryImport::After(after)) => host
                 .shared
                 .register(id, route(Replay::Import, Some(Import::after(after)))),
+            Some(HistoryImport::All) => host
+                .shared
+                .register(id, route(Replay::Import, Some(Import::all()))),
             None => host.shared.register(id, route(replay, None)),
         }
         let loaded = self
@@ -576,6 +591,12 @@ impl AgentProvider for AcpProvider {
             caps.embedded_context &= conn.caps.embedded_context;
         }
         caps.terminal = self.inner.options.cli.is_some();
+        caps.terminal_start = self
+            .inner
+            .options
+            .cli
+            .as_ref()
+            .is_some_and(|c| c.0.starts_new());
         caps
     }
 
@@ -682,7 +703,7 @@ impl AgentProvider for AcpProvider {
                     &cx,
                     &events,
                     Replay::Forward,
-                    request.import_after,
+                    request.import,
                     &tracking,
                 )
                 .await

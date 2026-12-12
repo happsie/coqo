@@ -424,6 +424,7 @@ async fn an_agents_cli_runs_until_it_exits_or_is_closed() {
         ],
         env_remove: vec!["HOME".into()],
         title: "Fake: Fix the bug".into(),
+        session: None,
     };
 
     let run = service

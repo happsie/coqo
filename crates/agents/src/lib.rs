@@ -74,9 +74,9 @@ pub use manager::{
     SessionManager, SkeletonDefault, UpdateObserver, WALKTHROUGH_REMINDER, WalkthroughDefault,
 };
 pub use provider::{
-    ActionRequest, AgentProvider, AgentUpdate, CliCommand, CliRequest, KeepAlive, McpServer,
-    PermissionAsk, ProviderError, ProviderSession, ResumeRequest, SessionContext, SessionEvents,
-    TURN_BUSY_PREFIX, WorkspaceContext,
+    ActionRequest, AgentProvider, AgentUpdate, CliCommand, CliRequest, HistoryImport, KeepAlive,
+    McpServer, PermissionAsk, ProviderError, ProviderSession, ResumeRequest, SessionContext,
+    SessionEvents, TURN_BUSY_PREFIX, WorkspaceContext,
 };
 pub use registry::{
     AgentProviderImpls, ProviderRegistry, StaticProviders, provider_info, register_provider,

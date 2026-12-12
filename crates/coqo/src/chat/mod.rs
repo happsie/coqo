@@ -622,6 +622,7 @@ pub fn new_chat(dock: WeakEntity<Dock>, window: &mut Window, cx: &mut App) {
     list_error(None, cx);
     let providers = daemon.read(cx).request::<Providers>(());
     let starting = open_starting(&dock, window, cx);
+    let started_in = workspace.clone();
     window
         .spawn(cx, async move |cx| {
             let result = async {
@@ -642,7 +643,7 @@ pub fn new_chat(dock: WeakEntity<Dock>, window: &mut Window, cx: &mut App) {
                         })
                     })
                     .map_err(|e| Problem::from(e.to_string()))?;
-                create.await.map_err(|e| {
+                let info = create.await.map_err(|e| {
                     if e.code() == Some(app_codes::AUTH_REQUIRED) {
                         Problem {
                             message: format!(
@@ -656,16 +657,24 @@ pub fn new_chat(dock: WeakEntity<Dock>, window: &mut Window, cx: &mut App) {
                     } else {
                         format!("Couldn't start a chat: {e}").into()
                     }
-                })
+                })?;
+                Ok((info, provider))
             }
             .await;
             cx.update(|window, cx| match result {
-                Ok(info) => {
+                Ok((info, provider)) => {
                     let id = info.id.clone();
                     if let Some(list) = list::ChatList::global(cx) {
                         list.update(cx, |l, cx| l.upsert(info, cx));
                     }
-                    show_started(&dock, starting, id, window, cx);
+                    show_started(&dock, starting, id.clone(), window, cx);
+                    // Where the user's new chats start (#1233): only these,
+                    // never a chat Coqo or an agent starts.
+                    if crate::settings::get(cx).starts_in_terminal(Some(&started_in))
+                        && let Some(tab) = chat_tab(&dock, &id, cx)
+                    {
+                        tab.update(cx, |t, cx| t.start_in_terminal(&provider, window, cx));
+                    }
                 }
                 Err(problem) => {
                     close_starting(&dock, starting, cx);

@@ -1731,6 +1731,7 @@ fn no_embedding() -> ProviderCapabilities {
         images: false,
         embedded_context: false,
         terminal: false,
+        terminal_start: false,
     }
 }
 
@@ -5416,6 +5417,7 @@ fn takes_images() -> ProviderCapabilities {
         images: true,
         embedded_context: true,
         terminal: false,
+        terminal_start: false,
     }
 }
 
@@ -5959,13 +5961,17 @@ fn a_chat_continues_in_the_terminal_and_comes_back() {
     let chat = ui.new_chat();
     ui.wait_for("the terminal button", |ui| ui.shows("chat-terminal"));
     // Nothing to continue before the agent has answered.
-    assert!(ui.cx.read(|cx| chat.read(cx).terminal_blocked()).is_some());
+    assert!(
+        ui.cx
+            .read(|cx| chat.read(cx).terminal_blocked(cx))
+            .is_some()
+    );
 
     // Not while a turn runs.
     ui.send(&chat, "hi");
     ui.wait_for("the turn", |ui| running(ui, &chat));
     assert_eq!(
-        ui.cx.read(|cx| chat.read(cx).terminal_blocked()),
+        ui.cx.read(|cx| chat.read(cx).terminal_blocked(cx)),
         Some("Continue in the terminal once the turn ends")
     );
     ui.click("chat-terminal");
@@ -5975,7 +5981,9 @@ fn a_chat_continues_in_the_terminal_and_comes_back() {
     gate.notify_one();
     ui.wait_for("the end of the turn", |ui| !running(ui, &chat));
     ui.wait_for("the button to be usable", |ui| {
-        ui.cx.read(|cx| chat.read(cx).terminal_blocked()).is_none()
+        ui.cx
+            .read(|cx| chat.read(cx).terminal_blocked(cx))
+            .is_none()
     });
     ui.click("chat-terminal");
     ui.wait_for("the bar in place of the composer", |ui| {
@@ -6000,6 +6008,149 @@ fn a_chat_continues_in_the_terminal_and_comes_back() {
         e,
         Entry::User { content } if *content == [ContentBlock::text("typed in the cli")]
     )));
+}
+
+/// A fixture whose agent's CLI can start a conversation (#1233), with
+/// daemon terminals for it, and the UI on it.
+fn cli_start_fixture(provider: ScriptedProvider) -> (Fixture, FakeCli) {
+    let fixture = Fixture::new(provider.cli_start("/usr/bin/fake-cli"));
+    let cli = FakeCli::default();
+    fixture
+        .daemon
+        .manager
+        .set_cli_terminals(Arc::new(cli.clone()) as Arc<dyn coqo_agents::CliTerminals>);
+    (fixture, cli)
+}
+
+/// #1233: with a CLI that can start a conversation, a chat with no turn
+/// continues in the terminal; back in the chat, what was said there is in
+/// the transcript, and the next message goes on in that conversation.
+#[test]
+fn a_chat_with_no_turn_continues_in_the_terminal() {
+    let (fixture, cli) = cli_start_fixture(ScriptedProvider::new());
+    fixture.provider.on_import_all([
+        AgentUpdate::UserMessageChunk(ContentBlock::text("typed in the cli")),
+        AgentUpdate::AgentMessageChunk(ContentBlock::text("answered in the cli")),
+    ]);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.wait_for("the terminal button, usable", |ui| {
+        ui.shows("chat-terminal")
+            && ui
+                .cx
+                .read(|cx| chat.read(cx).terminal_blocked(cx))
+                .is_none()
+    });
+    ui.click("chat-terminal");
+    ui.wait_for("the bar in place of the composer", |ui| {
+        ui.shows("chat-in-terminal")
+    });
+    let launched = cli.launched.lock().unwrap().clone();
+    assert_eq!(launched.len(), 1);
+    assert_eq!(launched[0].args, ["--session-id", "cli-1"]);
+
+    ui.click("chat-back-to-chat");
+    ui.wait_for("the composer back, with what was said in the CLI", |ui| {
+        ui.shows("chat-composer") && notice(ui, &chat, "Back in the chat")
+    });
+    assert!(ui.entries(&chat).iter().any(|e| matches!(
+        e,
+        Entry::User { content } if *content == [ContentBlock::text("typed in the cli")]
+    )));
+    assert!(ui.agent_text(&chat).ends_with("answered in the cli"));
+
+    ui.send(&chat, "and now?");
+    ui.wait_for("the answer", |ui| ui.agent_text(&chat).ends_with("ok"));
+    let calls = fixture.provider.calls();
+    assert!(calls.contains(&Call::Import("*".into())), "{calls:?}");
+    assert!(calls.contains(&Call::Prompt(vec![ContentBlock::text("and now?")])));
+}
+
+/// #1233: "New chats start in: Terminal" opens a chat the user starts in
+/// the terminal, if its agent's CLI can start a conversation; "Chat", the
+/// default, and an agent whose CLI can't, keep it in the chat.
+#[test]
+fn new_chats_start_where_the_settings_say() {
+    for (setting, starts, in_terminal) in [
+        (None, true, false),
+        (Some("chat"), true, false),
+        (Some("terminal"), true, true),
+        (Some("terminal"), false, false),
+    ] {
+        let provider = ScriptedProvider::new();
+        let (fixture, cli) = if starts {
+            cli_start_fixture(provider)
+        } else {
+            let fixture = Fixture::new(provider.cli("/usr/bin/fake-cli"));
+            let cli = FakeCli::default();
+            fixture
+                .daemon
+                .manager
+                .set_cli_terminals(Arc::new(cli.clone()) as Arc<dyn coqo_agents::CliTerminals>);
+            (fixture, cli)
+        };
+        let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+        if let Some(setting) = setting {
+            ui.cx.update(|cx| {
+                crate::settings::set_local(cx, crate::settings::START_IN, setting);
+            });
+        }
+        ui.new_chat();
+        let case = format!("{setting:?}, CLI starts: {starts}");
+        if in_terminal {
+            ui.wait_for("the bar in place of the composer", |ui| {
+                ui.shows("chat-in-terminal")
+            });
+            assert_eq!(cli.launched.lock().unwrap()[0].args[0], "--session-id");
+        } else {
+            ui.wait_for("the composer", |ui| ui.shows("chat-composer"));
+            ui.cx.run_until_parked();
+            assert!(cli.launched.lock().unwrap().is_empty(), "{case}");
+            assert!(!ui.shows("chat-in-terminal"), "{case}");
+        }
+    }
+}
+
+/// #1233: the setting is for chats the user starts. An agent's child and a
+/// session Coqo starts itself open in the chat.
+#[test]
+fn child_agents_and_coqos_own_sessions_stay_in_the_chat() {
+    use coqo_agents::model::{CreateSessionParams, SessionId};
+    let (fixture, cli) = cli_start_fixture(ScriptedProvider::new());
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    ui.cx
+        .update(|cx| crate::settings::set_local(cx, crate::settings::START_IN, "terminal"));
+    let project = fixture.project.display().to_string();
+    let workspace = ui.cx.read(|cx| {
+        Workspaces::global(cx)
+            .and_then(|w| w.read(cx).current().map(|w| w.id.0.clone()))
+            .unwrap()
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    let manager = fixture.daemon.manager.clone();
+    fixture.daemon._runtime.spawn(async move {
+        let params = |parent: Option<SessionId>| CreateSessionParams {
+            provider: "fake".into(),
+            cwd: project.clone(),
+            workspace: Some(workspace.clone()),
+            title: None,
+            mode: None,
+            from: None,
+            parent,
+        };
+        let own = manager.create(params(None)).await.unwrap().id;
+        let child = manager.create(params(Some(own.clone()))).await.unwrap().id;
+        tx.send([own, child]).unwrap();
+    });
+    let sessions = rx.recv_timeout(TIMEOUT).unwrap();
+    let dock = ui.cx.read(|cx| ui.shell.read(cx).dock().downgrade());
+    for session in sessions {
+        ui.frame(|window, cx| crate::chat::open_session(dock.clone(), session, window, cx));
+    }
+    ui.wait_for("both chats", |ui| ui.chats().len() == 2);
+    ui.cx.run_until_parked();
+    assert!(cli.launched.lock().unwrap().is_empty());
+    assert!(!ui.shows("chat-in-terminal"));
 }
 
 #[test]

@@ -34,8 +34,9 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::provider::{
-    ActionRequest, AgentProvider, AgentUpdate, CliCommand, CliRequest, PermissionAsk,
-    ProviderError, ProviderSession, ResumeRequest, SessionContext, SessionEvents, WorkspaceContext,
+    ActionRequest, AgentProvider, AgentUpdate, CliCommand, CliRequest, HistoryImport,
+    PermissionAsk, ProviderError, ProviderSession, ResumeRequest, SessionContext, SessionEvents,
+    WorkspaceContext,
 };
 
 /// One step of a scripted turn.
@@ -85,11 +86,12 @@ pub enum Call {
     },
     /// `resume_session` with this provider session id.
     Resume(String),
-    /// `resume_session` that imports the history after this message
-    /// ([`ResumeRequest::import_after`]).
+    /// `resume_session` that imports the history after this message, or
+    /// `*` for all of it ([`ResumeRequest::import`]).
     Import(String),
-    /// `cli_command` for this provider session id.
-    Cli(String),
+    /// `cli_command` for this provider session id (`None`: a new
+    /// conversation).
+    Cli(Option<String>),
     /// `prompt`.
     Prompt(Vec<ContentBlock>),
     /// `cancel`.
@@ -137,6 +139,12 @@ struct Script {
     /// What a resume that imports reports, by the message it imports after;
     /// one it doesn't know reports [`AgentUpdate::NotImported`].
     imports: Mutex<Vec<(String, Vec<AgentUpdate>)>>,
+    /// What a resume that imports all the history of a conversation its
+    /// CLI started reports; `None`: the CLI started none (nothing was said
+    /// there), so the resume fails with [`ProviderError::SessionLost`].
+    import_all: Mutex<Option<Vec<AgentUpdate>>>,
+    /// Conversations its CLI started.
+    cli_started: AtomicU64,
     /// What [`ProviderSession::history_cursor`] says.
     cursor: Mutex<Option<String>>,
 }
@@ -265,6 +273,7 @@ impl ScriptedProvider {
                     images: false,
                     embedded_context: true,
                     terminal: false,
+                    terminal_start: false,
                 },
                 roles: test_roles(),
                 on_start: vec![AgentUpdate::Modes(test_modes())],
@@ -312,6 +321,19 @@ impl ScriptedProvider {
             s.capabilities.terminal = true;
             s.cli = Some(program);
         })
+    }
+
+    /// Its CLI can also start a conversation, under the id `cli-<n>`
+    /// (`--session-id cli-<n>`), for a session with no turn yet.
+    pub fn cli_start(self, program: impl Into<std::path::PathBuf>) -> Self {
+        self.cli(program)
+            .edit(|s| s.capabilities.terminal_start = true)
+    }
+
+    /// What was said in a conversation its CLI started: a resume that
+    /// imports all of it reports `updates`.
+    pub fn on_import_all(&self, updates: impl IntoIterator<Item = AgentUpdate>) {
+        *lock(&self.script.import_all) = Some(updates.into_iter().collect());
     }
 
     /// What its CLI added after message `after`: a resume that imports
@@ -486,11 +508,20 @@ impl AgentProvider for ScriptedProvider {
             .cli
             .clone()
             .ok_or_else(|| ProviderError::Unsupported("no CLI".into()))?;
+        let (flag, session) = match request.provider_session {
+            Some(session) => ("--resume", session),
+            None if self.script.capabilities.terminal_start => {
+                let n = self.script.cli_started.fetch_add(1, Ordering::Relaxed) + 1;
+                ("--session-id", format!("cli-{n}"))
+            }
+            None => return Err(ProviderError::Unsupported("no new conversations".into())),
+        };
         Ok(CliCommand {
             program,
-            args: vec!["--resume".into(), request.provider_session],
+            args: vec![flag.into(), session.clone()],
             env_remove: Vec::new(),
             title: "Fake agent".into(),
+            session: Some(session),
         })
     }
 
@@ -499,8 +530,9 @@ impl AgentProvider for ScriptedProvider {
         request: ResumeRequest,
         events: SessionEvents,
     ) -> BoxFuture<'_, Result<Arc<dyn ProviderSession>, ProviderError>> {
-        self.call(match &request.import_after {
-            Some(after) => Call::Import(after.clone()),
+        self.call(match &request.import {
+            Some(HistoryImport::After(after)) => Call::Import(after.clone()),
+            Some(HistoryImport::All) => Call::Import("*".into()),
             None => Call::Resume(request.provider_session.clone()),
         });
         lock(&self.script.contexts).push(request.context);
@@ -511,7 +543,17 @@ impl AgentProvider for ScriptedProvider {
         for u in &self.script.on_resume {
             events.update(u.clone());
         }
-        if let Some(after) = &request.import_after {
+        if request.import == Some(HistoryImport::All) {
+            match lock(&self.script.import_all).clone() {
+                Some(updates) => updates.into_iter().for_each(|u| events.update(u)),
+                None => {
+                    return Box::pin(std::future::ready(Err(ProviderError::SessionLost(
+                        "no conversation with this id".into(),
+                    ))));
+                }
+            }
+        }
+        if let Some(HistoryImport::After(after)) = &request.import {
             let imported = lock(&self.script.imports)
                 .iter()
                 .find(|(a, _)| a == after)

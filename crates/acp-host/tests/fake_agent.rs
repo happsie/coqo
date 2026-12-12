@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use coqo_acp_host::{
-    AcpExtensions, AcpOptions, AcpProvider, AgentCli, AgentCommand, AgentFs, FsHandle, ToolCallMeta,
+    AcpExtensions, AcpOptions, AcpProvider, AgentCli, AgentCommand, AgentFs, CliLauncher, FsHandle,
+    ToolCallMeta,
 };
 use coqo_agents::model::*;
 use coqo_agents::{
@@ -1734,7 +1735,10 @@ async fn any_acp_agent_that_names_its_cli_continues_there_and_comes_back() {
         o.cli = Some(AgentCli::new(|r: &CliRequest| {
             Ok(CliCommand {
                 program: "fake-cli".into(),
-                args: vec!["resume".into(), r.provider_session.clone()],
+                args: vec![
+                    "resume".into(),
+                    r.provider_session.clone().expect("a chat with a turn"),
+                ],
                 title: "Fake CLI".into(),
                 ..CliCommand::default()
             })
@@ -1770,6 +1774,88 @@ async fn any_acp_agent_that_names_its_cli_continues_there_and_comes_back() {
     );
     assert_eq!(said(&updates), "(answered in the cli)");
     manager.shutdown().await;
+}
+
+/// A CLI that starts new conversations (`new <id>`) as well as resuming them.
+struct StartingCli;
+
+impl CliLauncher for StartingCli {
+    fn command(&self, r: &CliRequest) -> Result<CliCommand, ProviderError> {
+        let (verb, session) = match &r.provider_session {
+            Some(session) => ("resume", session.clone()),
+            None => ("new", "cli-started".to_owned()),
+        };
+        Ok(CliCommand {
+            program: "fake-cli".into(),
+            args: vec![verb.into(), session.clone()],
+            title: "Fake CLI".into(),
+            session: Some(session),
+            ..CliCommand::default()
+        })
+    }
+
+    fn starts_new(&self) -> bool {
+        true
+    }
+}
+
+/// #1233: an ACP agent whose CLI can start a conversation moves there
+/// before its first turn. Coming back loads the CLI's conversation, all of
+/// it comes into the transcript, and the chat goes on in it. Claude-shaped
+/// and plain agents alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_with_no_turn_starts_its_conversation_in_the_cli() {
+    for plain in [false, true] {
+        let env = Env::new();
+        let mut agent_env = vec![("FAKE_ACP_CLI_TURN", "1")];
+        if plain {
+            agent_env.push(("FAKE_ACP_PLAIN", "1"));
+        }
+        let provider = env.provider_with(&agent_env, |o| {
+            o.cli = Some(AgentCli::new(StartingCli));
+        });
+        let caps = provider.capabilities();
+        assert!(caps.terminal && caps.terminal_start, "plain={plain}");
+        let manager = env.manager(provider);
+        let terminals = Arc::new(Terminals::default());
+        manager.set_cli_terminals(Arc::clone(&terminals) as Arc<dyn CliTerminals>);
+        let id = manager.create(env.params("ws-1")).await.unwrap().id;
+
+        let since = head(&manager, &id);
+        manager.open_in_terminal(&id, None).await.unwrap();
+        let launched = terminals.launched.lock().unwrap().clone();
+        assert_eq!(launched[0].0.args, ["new", "cli-started"], "plain={plain}");
+
+        assert!(manager.back_to_chat(&id).await.unwrap());
+        let updates = until(&manager, &id, since, |u| {
+            matches!(u, SessionUpdate::Handoff(Handoff::Chat))
+        })
+        .await;
+        // The CLI's conversation is loaded, and all of it is new.
+        let loaded = env.logged("session/load");
+        assert_eq!(loaded.len(), 1, "plain={plain}");
+        assert_eq!(loaded[0]["sessionId"], "cli-started");
+        for typed in ["(replayed prompt)", "(typed in the cli)"] {
+            assert!(
+                updates.contains(&SessionUpdate::UserMessageChunk {
+                    content: ContentBlock::text(typed),
+                }),
+                "plain={plain}: {updates:?}"
+            );
+        }
+        assert_eq!(said(&updates), "(replayed answer)(answered in the cli)");
+
+        // The next message goes on in that conversation.
+        let since = head(&manager, &id);
+        prompt(&manager, &id, "say second").await;
+        let updates = until(&manager, &id, since, turn_ended).await;
+        assert_eq!(said(&updates), "second", "plain={plain}");
+        assert_eq!(env.logged("session/new").len(), 1, "plain={plain}");
+        assert_eq!(env.logged("session/load").len(), 1, "plain={plain}");
+        let prompted = env.logged("session/prompt");
+        assert_eq!(prompted.last().unwrap()["sessionId"], "cli-started");
+        manager.shutdown().await;
+    }
 }
 
 /// #1106: Codex wrote `hello.txt` with `printf … > hello.txt`, an `execute`

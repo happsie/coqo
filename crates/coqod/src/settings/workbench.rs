@@ -34,6 +34,9 @@ pub const FINDINGS_IN_GUTTER: &str = "questions.findings_in_gutter";
 /// `chat.hide_tool_calls`: the chat's transcript leaves out tool calls
 /// (#1114).
 pub const HIDE_TOOL_CALLS: &str = "chat.hide_tool_calls";
+/// `chat.start_in`: `chat` or `terminal`, where a chat the user starts
+/// opens (#1233). The UI reads it.
+pub const START_IN: &str = "chat.start_in";
 /// `alerts.system_notifications`: a new alert raises an OS notification
 /// while no Coqo window has the focus (#554).
 pub const ALERTS_SYSTEM_NOTIFICATIONS: &str = "alerts.system_notifications";
@@ -204,9 +207,20 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
     )?;
     cx.register_settings(
         SettingsSection::new("chat".parse()?, "Chat")
-            .with_description("How the chat transcript reads.")
+            .with_description("Where new chats open, and how the transcript reads.")
             .with_order(26),
         [
+            Setting::enumeration(
+                START_IN.parse()?,
+                "New chats start in",
+                ["chat", "terminal"],
+                "chat",
+            )
+            .with_description(
+                "Terminal: a chat you start opens in its agent's own CLI, when the agent's CLI \
+                 can start a conversation, and comes back to the chat with what was said there. \
+                 Agents a chat starts, and the chats Coqo starts itself, stay in the chat.",
+            ),
             Setting::boolean(HIDE_TOOL_CALLS.parse()?, "Hide tool calls", false)
                 .with_description("Leave tool calls out of the chat's transcript."),
         ],

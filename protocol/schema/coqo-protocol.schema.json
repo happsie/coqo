@@ -14596,6 +14596,11 @@
           "default": false,
           "description": "A session can move to the agent's own CLI in a daemon terminal and\nback (`sessions/openInTerminal`, `sessions/backToChat`).",
           "type": "boolean"
+        },
+        "terminalStart": {
+          "default": false,
+          "description": "With `terminal`: a session with no turn yet can move there too, the\nCLI starting a new conversation that the chat continues once it is\nback (#1233). Without it, a session moves only once it has a turn.",
+          "type": "boolean"
         }
       },
       "type": "object"

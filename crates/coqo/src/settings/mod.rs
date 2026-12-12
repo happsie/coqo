@@ -71,6 +71,9 @@ pub const FINDINGS_IN_GUTTER: &str = "questions.findings_in_gutter";
 /// `chat.hide_tool_calls`: the chat's transcript leaves out tool calls
 /// (#1114). Off by default.
 pub const HIDE_TOOL_CALLS: &str = "chat.hide_tool_calls";
+/// `chat.start_in`: `chat` or `terminal`, where a chat the user starts
+/// opens (#1233). `chat` by default.
+pub const START_IN: &str = "chat.start_in";
 
 /// `alerts.system_notifications`: a new alert raises an OS notification
 /// while no Coqo window has the focus (#554). On by default.
@@ -130,6 +133,7 @@ fn ui_default(key: &str) -> Option<Value> {
         AUTO_REVEAL => Value::Bool(false),
         FINDINGS_IN_GUTTER => Value::Bool(true),
         HIDE_TOOL_CALLS => Value::Bool(false),
+        START_IN => Value::String("chat".into()),
         ALERTS_SYSTEM_NOTIFICATIONS
         | NOTIFY_PERMISSION
         | NOTIFY_QUESTION
@@ -227,6 +231,15 @@ impl Settings {
             .and_then(Value::as_str)
             .and_then(SkeletonMode::parse)
             .unwrap_or_default()
+    }
+
+    /// Whether a chat the user starts in `workspace` opens in its agent's
+    /// CLI (`chat.start_in` is `terminal`).
+    pub fn starts_in_terminal(&self, workspace: Option<&WorkspaceId>) -> bool {
+        self.value(START_IN, workspace)
+            .as_ref()
+            .and_then(Value::as_str)
+            == Some("terminal")
     }
 
     /// The walkthrough mode the settings give `workspace`'s new chats.
