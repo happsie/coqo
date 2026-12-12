@@ -269,12 +269,12 @@ pub fn kind_label(kind: StepKind) -> &'static str {
     }
 }
 
-/// "HIGH", "MEDIUM", "LOW" (board 3's badges).
+/// "High", "Medium", "Low", in sentence case (docs/design/declutter.md).
 pub fn severity_label(s: RiskSeverity) -> &'static str {
     match s {
-        RiskSeverity::High => "HIGH",
-        RiskSeverity::Med => "MEDIUM",
-        RiskSeverity::Low => "LOW",
+        RiskSeverity::High => "High",
+        RiskSeverity::Med => "Medium",
+        RiskSeverity::Low => "Low",
     }
 }
 

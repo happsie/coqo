@@ -1274,11 +1274,18 @@ class DiscountService(
                 "{id} leaves the view: {b:?} in {all:?}"
             );
         }
+        // One header row (board Next-Git, #1213): the shown file's path is
+        // its title, with no second file row over the code.
         let header = h.frame(|w, _| w.find("diff-header").bounds());
         let path = h.frame(|w, _| w.find("diff-path").bounds());
+        let body = h.frame(|w, _| w.find("diff-body").bounds());
         assert!(
-            header.origin.y + header.size.height <= path.origin.y,
-            "the header doesn't overlap the file's header"
+            header.contains(&path.origin) && path.bottom() <= header.bottom(),
+            "the path {path:?} is in the header row {header:?}"
+        );
+        assert!(
+            body.origin.y - header.bottom() < px(4.),
+            "the code starts under the header's hairline: {header:?}, {body:?}"
         );
     }
 

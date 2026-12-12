@@ -325,7 +325,9 @@ impl DiffOverlay for StepOverlay {
                     .justify_center()
                     .bg(color)
                     .text_color(p.panel.hsla())
+                    // A badge's text on a tight line, inside its 16 px.
                     .text_size(px(10.))
+                    .line_height(coqo_ui::theme::Metrics::tight_line(px(10.)))
                     .font_weight(FontWeight::BOLD)
                     .child((step + 1).to_string()),
             )

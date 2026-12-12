@@ -43,7 +43,7 @@ use coqo_ui::{
     },
     input::{PromptInput, PromptInputEvent},
     text::markdown,
-    widgets::{Icon, TestSupportExt as _, icon, popover, primary, raised, tooltip},
+    widgets::{ButtonKind, Icon, TestSupportExt as _, button_frame, icon, popover, tooltip},
 };
 
 use super::{anchor_location, anchor_status, kind_label, severity_color, severity_label};
@@ -484,26 +484,26 @@ impl StepPopover {
         for (ix, risk) in d.step.risks.iter().enumerate() {
             let color = severity_color(risk.severity, cx).hsla();
             list = list.child(
+                // A dot and the severity in its colour, then the text: no
+                // fill (board Next-Walkthrough).
                 div()
                     .id(("step-risk", ix))
                     .test_support()
                     .flex()
                     .items_start()
                     .gap(px(8.))
-                    .px(px(8.))
-                    .py(px(4.))
-                    .rounded(px(8.))
-                    .bg(p.panel_raised.hsla())
+                    .py(px(2.))
                     .child(
                         div()
+                            .flex()
                             .flex_none()
-                            .px(px(6.))
-                            .py(px(1.))
-                            .rounded(px(6.))
-                            .bg(color.opacity(0.22))
+                            .items_center()
+                            .gap(px(6.))
+                            .h(px(18.))
                             .text_color(color)
-                            .text_size(m.text_label)
-                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(div().size(px(7.)).rounded_full().bg(color))
                             .child(severity_label(risk.severity)),
                     )
                     .child(
@@ -725,26 +725,18 @@ impl StepPopover {
                             )))
                             .child(div().flex_1())
                             .child(
-                                div()
+                                button_frame(ButtonKind::Ghost, false, cx)
                                     .id("step-question-cancel")
                                     .test_support()
-                                    .text_color(p.text_subtle.hsla())
-                                    .cursor_pointer()
                                     .child("Cancel")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.cancel_question(window, cx)
                                     })),
                             )
                             .child(
-                                primary(div(), cx)
+                                button_frame(ButtonKind::Primary, false, cx)
                                     .id("step-question-send")
                                     .test_support()
-                                    .flex()
-                                    .items_center()
-                                    .h(m.control_height)
-                                    .px(px(12.))
-                                    .rounded(m.radius_control)
-                                    .cursor_pointer()
                                     .when(self.sending, |d| d.opacity(0.55))
                                     .child(if self.sending { "Sending…" } else { "Ask" })
                                     .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
@@ -776,11 +768,11 @@ impl StepPopover {
                 .child(icon(Icon::MessageCircle, px(13.), p.blue.hsla()))
                 .child(format!("You asked {} about this step.", d.agent))
                 .child(
-                    div()
+                    button_frame(ButtonKind::Ghost, true, cx)
                         .id("step-asked-open")
                         .test_support()
+                        .text_size(m.text_sm)
                         .text_color(p.blue.hsla())
-                        .cursor_pointer()
                         .child("Open the thread")
                         .on_click(move |_, window, cx| {
                             window.dispatch_action(Box::new(OpenQuestion { id: id.0 }), cx)
@@ -792,21 +784,11 @@ impl StepPopover {
 
     /// A file tab's buttons: Open in player, Close, Mark understood.
     fn render_file_tab_footer(&self, d: &StepData, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens();
-        let m = t.metrics.clone();
-        let p = t.palette.clone();
         let understood = d.state == StepState::Understood;
         let button = |id: &'static str, cx: &App| {
-            raised(div(), cx)
+            button_frame(ButtonKind::Raised, false, cx)
                 .id(id)
                 .test_support()
-                .flex()
-                .items_center()
-                .h(m.control_height)
-                .px(px(12.))
-                .rounded(m.radius_control)
-                .text_size(m.text_sm)
-                .cursor_pointer()
         };
         div()
             .flex()
@@ -819,33 +801,17 @@ impl StepPopover {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(StepEvent::OpenInPlayer))),
             )
             .child(
-                div()
+                button_frame(ButtonKind::Ghost, false, cx)
                     .id("step-close")
                     .test_support()
-                    .flex()
-                    .items_center()
-                    .h(m.control_height)
-                    .px(px(10.))
-                    .rounded(m.radius_control)
-                    .text_size(m.text_sm)
-                    .text_color(p.text_muted.hsla())
-                    .cursor_pointer()
-                    .hover(|d| d.bg(p.surface_strong.hsla()))
                     .child("Close")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(StepEvent::Close))),
             )
             .child(div().flex_1())
             .child(
-                primary(div(), cx)
+                button_frame(ButtonKind::Primary, false, cx)
                     .id("step-understood")
                     .test_support()
-                    .flex()
-                    .items_center()
-                    .h(m.control_height)
-                    .px(px(14.))
-                    .rounded(m.radius_control)
-                    .text_size(m.text_sm)
-                    .cursor_pointer()
                     .child(if understood {
                         "✓ Understood"
                     } else {
@@ -861,23 +827,17 @@ impl StepPopover {
             return self.render_file_tab_footer(d, cx);
         }
         let t = cx.tokens();
-        let m = t.metrics.clone();
         let p = t.palette.clone();
         let at_start = d.ix == 0;
         let at_end = d.ix + 1 >= d.total;
         let understood = d.state == StepState::Understood;
         let agent = d.agent.clone();
+        // The shared frame never shrinks or wraps its label; in a narrow
+        // card the row wraps instead (#1213).
         let button = |id: &'static str, cx: &App| {
-            raised(div(), cx)
+            button_frame(ButtonKind::Raised, false, cx)
                 .id(id)
                 .test_support()
-                .flex()
-                .items_center()
-                .h(m.control_height)
-                .px(px(12.))
-                .rounded(m.radius_control)
-                .text_size(m.text_sm)
-                .cursor_pointer()
         };
         div()
             .flex()
@@ -910,16 +870,9 @@ impl StepPopover {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(StepEvent::ToggleUnderstood))),
             )
             .child(
-                primary(div(), cx)
+                button_frame(ButtonKind::Primary, false, cx)
                     .id("step-next")
                     .test_support()
-                    .flex()
-                    .items_center()
-                    .h(m.control_height)
-                    .px(px(14.))
-                    .rounded(m.radius_control)
-                    .text_size(m.text_sm)
-                    .cursor_pointer()
                     .when(at_end, |d| d.opacity(0.45))
                     .child("Next step →")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(StepEvent::Next))),

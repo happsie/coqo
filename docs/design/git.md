@@ -26,18 +26,18 @@ From top to bottom:
 
 - **Root chips:** shown only when the workspace has more than one root that is a repository. The chip for the root being shown is raised.
 - **Branch row:** the branch button, then Fetch, Pull and Push (#398, ADR 0034), then Pull request (#756).
-  - **Branch button:** a raised button with the `git-branch` icon, the branch name in semibold `text`, `↑n ↓m` against the upstream in `text_subtle` at `text_xs`, and a chevron. A detached `HEAD` shows `detached at <short oid>`.
+  - **Branch button:** a raised button with the `git-branch` icon, the branch name in semibold `text` at 12 px, and `↑n ↓m` against the upstream in `text_subtle` at `text_xs` (board Next-Git, no chevron, #1213). It takes the row's room; the name ends in an ellipsis, whole in the tooltip. A detached `HEAD` shows `detached at <short oid>`.
   - **Branch picker:** clicking the button opens a popover over the pane (the worktree switcher's: `popover`, deferred, closed by a click outside). The pane below it doesn't move.
     - Under a `BRANCHES` label, the local branches. The current one has a sage check on `surface_selected`. Clicking another branch switches to it.
     - After a hairline, **New branch…** (a `plus` row, like the switcher's "New worktree…"). Clicking it shows a `NEW BRANCH` form in the popover: a "Branch, from HEAD" field and a sage **Create** button. Create (or submitting the field) makes the branch at `HEAD`, switches to it and closes the popover.
-  - **Fetch, Pull, Push:** 28 px raised icon buttons (`refresh-cw`, `arrow-down`, `arrow-up`) in `text_muted`.
+  - **Fetch, Pull, Push:** flat 30 px icon buttons (no frame until hovered, 2 px apart; #1213) (`refresh-cw`, `arrow-down`, `arrow-up`) in `text_muted`.
     - Tooltips say what each does: "Fetch from origin", "Pull from origin/main", "Push main to origin", or "Push main and set its upstream".
     - Pull is off with no upstream, and Pull and Push are off on a detached `HEAD`; the tooltip says why.
     - While one runs, its icon is a `sand` loader and all three are off.
   - **Notice:** under the row, a `surface` band says "Fetching…", "Pulling…" or "Pushing…" with a `sand` loader, then what happened with a `green` check: "Fetched origin: origin/main has 3 new commits", "Pulled 21 commits", "Already up to date", "Pushed main to origin". An `x` closes it.
     - A failure is a `rose` 12% band with a `rose` alert and the reason, for example "main has diverged from origin/main (↑2 ↓3)" or "Git couldn't sign in to origin. Set up a credential helper or SSH key, then try again."
     - A diverged branch offers raised **Pull with rebase** and **Pull with merge** buttons, for that pull only. A rejected push ("origin has commits you don't have; pull first") offers **Pull**.
-  - **Pull request:** a 28 px raised `git-pull-request` button after Push (#756, ADR 0039 "Opening a change request"). It is off on a detached `HEAD`, and the tooltip says why. It is `sage` while its form is open, and a click closes the form again.
+  - **Pull request:** a flat 30 px `git-pull-request` icon button after Push (#756, ADR 0039 "Opening a change request"). It is off on a detached `HEAD`, and the tooltip says why. It is `sage` while its form is open, and a click closes the form again.
   - **New pull request form:** a card under the notice (`surface`, `border_strong`, field radius). Top to bottom:
     - A `NEW PULL REQUEST` label with a close `x`.
     - The branch in semibold `text`, "into", and the base as a small raised chip with a chevron; under it, "2 commits · on origin" (or "· pushed to origin first") in `text_muted` at `text_xs`. While `prs/target` runs, a `sand` loader and "Looking up where the branch goes…". A reason it can't go anywhere (not on a code host, signed out: "sign in from Settings → Code hosts") is in `rose`.
@@ -60,10 +60,10 @@ From top to bottom:
 - **Groups:** an upper-case section label with the count (`STAGED · 3`, `CHANGES · 3`, and `CONFLICTS · n` only when there are conflicts), plus a "Stage all" or "Unstage all" link in `text_subtle` on the right. "Changes" also has "Discard all" before it, which turns `rose` on hover.
 - **File rows:**
   - Sizing: 26 px tall, `text_sm`, radius 9, with a `surface` hover.
-  - Status letter: mono semibold, 14 px wide. `M` is `sand`, `A` is `green`, `D` and `U` are `rose`, `T` is `lavender`, `R` (renamed, #226) is `blue`, and `?` is `text_subtle`.
-  - After the letter comes the file name in `text`, then its folder in `text_subtle` at `text_xs`, then a 20 px `+` (stage) or `−` (unstage) button, always shown (tooltip "Stage" / "Unstage"). The full path is in the row's tooltip.
+  - Status letter: mono semibold at `text_xs`, 10 px wide. `M` is `sand`, `A` is `green`, `D` and `U` are `rose`, `T` is `lavender`, `R` (renamed, #226) is `blue`, and `?` is `text_subtle`.
+  - After the letter comes the file name in `text`, then its folder in `text_subtle` at `text_xs` (the folder gives way first, then a long name ends in an ellipsis), then a 22 px `plus` (stage) or `minus` (unstage) icon button, always shown (tooltip "Stage" / "Unstage"). The full path is in the row's tooltip.
   - A rename reads `old → new`: the old name if the file stayed in its folder, else its old path. Staging or unstaging a rename moves both paths together.
-  - An unstaged row that can be discarded has a 20 px discard button (`undo-2`, `text_muted`) before `+`, shown on the row's hover, or while the row's diff is shown (#1170). Intent-to-add files, unstaged renames, conflicts and nested repositories have none.
+  - An unstaged row that can be discarded has a 22 px discard button (`undo-2`, `text_muted`) before `+`, shown on the row's hover, or while the row's diff is shown (#1170). Intent-to-add files, unstaged renames, conflicts and nested repositories have none.
   - **Counts** (#1170): every row (not conflicts) has its `+a` in `green` and `−d` in `rose` (or `binary`) at `text_xs`, right-aligned in a 60 px slot that is there before they load, so a row does not shift when they land. They come from `git/diffFiles`, one call per side (HEAD → index for "Staged", index → work tree for "Changes"), off the UI thread: on first show, then on each `git/changes` event that touches the side (work tree or index for "Changes", index or `HEAD` for "Staged"). The rows keep the previous counts until the new ones arrive.
   - **While the side's diff tab is open** (#1170): the tab has no file list of its own, so the rows carry what it showed: the overlays' badges ("1 pending"), its counts, and the viewed checkbox (`diff::viewed_box`; a click marks the file, as the list's did). The row of the file the active diff tab shows is `surface_selected`.
   - **Menu** (right-click): **Open changes**, **Stage** / **Unstage**, **Discard changes…** (where discard is offered) and, while the diff tab is open, **Mark viewed** / **Mark not viewed**. A popover under the row; a click outside closes it.
@@ -83,7 +83,7 @@ From top to bottom:
 - **Discard note:** after a discard, a `surface` band at the top of the pane shows a `green` check and says what happened, for example "Discarded the changes to “a.rs”" or "Moved “new.txt” to the trash".
   - While the trashed files are still the newest entries in the window's file history, a `sage` **Undo** link restores them. The file tree's undo does the same.
   - An `x` closes the band.
-- **Stashes:** one line: a chevron and `STASHES · n` (no number when there are none), and a "Stash changes" link (untracked files included) on the right. A click on the line opens the list in place: one row per stash with Apply, Pop and Drop links. It starts folded; opening or folding it is saved in the workspace's state (`ui.git.stashes_open`, #1170).
+- **Stashes:** one line: a chevron and `STASHES · n` (no number when there are none), and a "Stash changes" link with a 22 px hit box (untracked files included) on the right. "Discard all", "Stage all" and "Unstage all" are such links too. A click on the line opens the list in place: one row per stash with Apply, Pop and Drop links. It starts folded; opening or folding it is saved in the workspace's state (`ui.git.stashes_open`, #1170).
 - **Errors:** a failed write shows git's message on a `rose` 12% band above everything else. Clicking the band dismisses it.
 
 The pane keeps itself current from `git/changes`, which covers edits, `git` runs in a terminal and other tools. A window's `GitModel` holds the state, and `GitModel::letter(root, path)` gives the same letters to the file tree (#163).

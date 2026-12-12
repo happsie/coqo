@@ -261,7 +261,11 @@ impl DiffOverlay for SkeletonOverlay {
             .count();
         let edited = ids.iter().any(|id| r.is_edited(id));
         let changed = s.revision > 1 && ids.iter().any(|id| crate::skeleton::is_changed(s, id));
-        let mut badge = div().flex().items_center().gap(px(6.)).text_size(px(11.));
+        let mut badge = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(cx.tokens().metrics.text_label);
         let mut any = false;
         if open > 0 {
             any = true;

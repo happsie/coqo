@@ -24,7 +24,10 @@ use coqo_ui::{
     },
     input::{PromptInput, PromptInputEvent},
     serde_json::{Value, json},
-    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon},
+    widgets::{
+        ButtonKind, FluentBuilder as _, Icon, TestSupportExt as _, chip, header_row, icon, segment,
+        segmented, small_button, tooltip,
+    },
 };
 
 use super::{
@@ -171,20 +174,30 @@ pub fn moved_notice<T: 'static>(
         .text_color(p.text_muted.hsla())
         .child(text)
         .child(
-            div()
-                .id(SharedString::from(format!("{id}-refresh")))
-                .test_support()
-                .px(px(8.))
-                .py(px(2.))
-                .rounded(px(8.))
-                .cursor_pointer()
-                .bg(p.surface_selected.hsla())
-                .text_color(p.text.hsla())
-                .hover(|s| s.bg(p.surface_strong.hsla()))
-                .child("Refresh")
-                .on_click(cx.listener(move |this, _, _, cx| refresh(this, cx))),
+            small_button(
+                SharedString::from(format!("{id}-refresh")),
+                "Refresh",
+                ButtonKind::Raised,
+                cx,
+            )
+            .test_support()
+            .on_click(cx.listener(move |this, _, _, cx| refresh(this, cx))),
         )
         .into_any_element()
+}
+
+/// A ref on a commit row (`main`, `origin/feature/…`): a chip of at most
+/// 160 px whose name ends in an ellipsis, the whole name in its tooltip,
+/// so a few long refs never squeeze the summary away.
+pub(super) fn ref_chip(id: String, name: &str, cx: &App) -> impl IntoElement {
+    let blue = cx.tokens().palette.blue;
+    let tip: SharedString = name.to_owned().into();
+    chip(name.to_owned(), blue, cx)
+        .max_w(px(160.))
+        .overflow_hidden()
+        .text_ellipsis()
+        .id(SharedString::from(id))
+        .tooltip(move |_, cx| tooltip(tip.clone(), cx))
 }
 
 /// What the list shows.
@@ -590,31 +603,16 @@ impl LogTab {
                     label: &'static str,
                     field: LogSearchField,
                     cx: &mut Context<Self>| {
-            let on = self.field == field;
-            div()
-                .id(id)
+            segment(id, label, self.field == field, cx)
                 .test_support()
-                .flex()
-                .items_center()
-                .h(m.control_height_sm)
-                .px(px(8.))
-                .rounded(px(7.))
-                .text_size(m.text_xs)
-                .cursor_pointer()
-                .when(on, |d| {
-                    d.bg(p.surface_selected.hsla()).text_color(p.text.hsla())
-                })
-                .when(!on, |d| {
-                    d.text_color(p.text_muted.hsla())
-                        .hover(|s| s.bg(p.surface_strong.hsla()))
-                })
-                .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_field(field, cx)))
         };
         let field = div()
             .id("log-search")
             .test_support()
             .w(px(320.))
+            .flex_shrink_1()
+            .min_w(px(160.))
             .flex()
             .items_center()
             .gap_1()
@@ -628,44 +626,32 @@ impl LogTab {
             .text_size(m.text_sm)
             .child(icon(Icon::Search, px(12.), p.text_subtle.hsla()))
             .child(div().flex_1().min_w_0().child(self.search.clone()));
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
+        // One header row on a hairline (rules 1 and 4): the title, its
+        // summary beside it, the search field and the field choice.
+        header_row(cx)
             .gap_3()
-            .mx(px(8.))
-            .mt(px(8.))
-            .mb(px(4.))
-            .px(px(12.))
-            .py(px(6.))
-            .rounded(m.radius_control)
-            .bg(p.panel_raised.hsla())
             .child(icon(Icon::GitBranch, px(14.), p.text_muted.hsla()))
             .child(
                 div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text.hsla())
+                    .child("Git log"),
+            )
+            .child(
+                div()
+                    .id("log-summary")
+                    .test_support()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text.hsla())
-                            .child("Git log"),
-                    )
-                    .child(
-                        div()
-                            .id("log-summary")
-                            .test_support()
-                            .text_size(px(12.))
-                            .text_color(p.text_muted.hsla())
-                            .truncate()
-                            .child(self.summary()),
-                    ),
+                    .text_size(m.text_label)
+                    .text_color(p.text_subtle.hsla())
+                    .truncate()
+                    .child(self.summary()),
             )
             .child(field)
             .child(
-                div()
-                    .flex()
-                    .gap(px(2.))
+                segmented(p.ground, cx)
                     .child(chip(
                         "log-field-message",
                         "Message",
@@ -764,16 +750,13 @@ impl LogTab {
                                 .text_color(p.blue.hsla())
                                 .child(short(&c.oid).to_owned()),
                         )
-                        .children(c.refs.iter().take(4).map(|r| {
-                            div()
-                                .flex_none()
-                                .px(px(6.))
-                                .rounded(px(6.))
-                                .bg(p.blue.alpha(0.14))
-                                .text_size(px(11.))
-                                .text_color(p.blue.hsla())
-                                .child(r.clone())
-                        }))
+                        .children(
+                            c.refs
+                                .iter()
+                                .take(4)
+                                .enumerate()
+                                .map(|(k, r)| ref_chip(format!("log-ref-{ix}-{k}"), r, cx)),
+                        )
                         .child(
                             div()
                                 .flex_1()

@@ -56,7 +56,7 @@ use crate::{
 #[test]
 fn labels_read_well() {
     assert_eq!(kind_label(StepKind::EntryPoint), "Entry point");
-    assert_eq!(severity_label(RiskSeverity::Med), "MEDIUM");
+    assert_eq!(severity_label(RiskSeverity::Med), "Medium");
     assert_eq!(steps_list(&[1]), "step 1");
     assert_eq!(steps_list(&[1, 3]), "steps 1, 3");
     assert_eq!(files_label(1), "1 file");
@@ -755,7 +755,25 @@ fn steps_are_one_line_with_a_risk_dot_and_the_header_is_one_row() {
         let progress = window.find("walkthrough-progress").bounds();
         assert!(title.top() < storage.bottom() && storage.top() < title.bottom());
         assert!(title.top() < progress.bottom() && progress.top() < title.bottom());
+        // What it covers ("working tree vs HEAD · 2 files") is on screen on
+        // that row again, not only in the title's tooltip (#1213).
+        let facts = window.find("walkthrough-facts").bounds();
+        assert!(title.top() < facts.bottom() && facts.top() < title.bottom());
+        assert!(
+            facts.size.width > px(120.),
+            "the facts have room to read: {facts:?}"
+        );
     });
+    let player = ui.player(&id).unwrap();
+    let facts = ui.cx.read(|cx| {
+        let w = player.read(cx).walkthrough().cloned().unwrap();
+        format!(
+            "{} · {}",
+            super::scope_label(&w),
+            super::files_label(super::files(&w).len())
+        )
+    });
+    assert!(facts.starts_with("working tree vs "), "{facts}");
     drop(ui);
     drop(daemon);
 }

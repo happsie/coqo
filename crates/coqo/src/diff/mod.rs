@@ -61,7 +61,10 @@ use coqo_ui::{
         WeakEntity, Window, base::ObservedElement, div, px, uniform_list,
     },
     resize::{Axis, edge},
-    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, raised, section_label},
+    widgets::{
+        ButtonKind, FluentBuilder as _, Icon, TestSupportExt as _, button, button_frame,
+        header_row, icon, raised, section_label, segment, segmented,
+    },
 };
 
 pub use source::{DiffSource, SourceFile, Staging};
@@ -345,6 +348,13 @@ impl std::fmt::Debug for DiffView {
 
 impl EventEmitter<DiffViewEvent> for DiffView {}
 
+/// The shown file's header, in parts: see [`DiffView::file_parts`].
+struct FileParts {
+    lead: Vec<AnyElement>,
+    path: AnyElement,
+    trail: Vec<AnyElement>,
+}
+
 /// A button of a discard confirmation: raised (Cancel), or tinted with
 /// `fill` (the discard itself).
 pub fn confirm_button(
@@ -363,6 +373,7 @@ pub fn confirm_button(
         .px(px(12.))
         .rounded(t.metrics.radius_control)
         .text_size(text_size)
+        .whitespace_nowrap()
         .font_weight(FontWeight::SEMIBOLD);
     let el = match fill {
         Some(fill) => el
@@ -1390,15 +1401,66 @@ impl DiffView {
         let view = cx.entity().downgrade();
         let stepper = stepper_of(self, view.clone(), cx);
         let toggle = mode_toggle_of(self, view, cx);
+        // Without a file list, the shown file is the header's title (board
+        // Next-Git: one header row): its viewed mark, change letter and
+        // path, its own counts, and its actions at the row's end.
+        let file = (!self.file_list)
+            .then_some(self.selected.as_ref())
+            .flatten()
+            .and_then(|s| self.files.iter().find(|f| &f.path == s))
+            .cloned();
+        let parts = file.as_ref().map(|f| self.file_parts(f, window, cx));
         let t = cx.tokens();
         let (p, m) = (&t.palette, &t.metrics);
         let (n, adds, dels) = self.totals();
-        let facts = format!(
-            "{} vs {} · {n} {} ·",
-            self.source.head_label(),
-            self.source.base_label(),
-            if n == 1 { "file" } else { "files" }
-        );
+        let files = if n == 1 { "file" } else { "files" };
+        let (facts, adds, dels, tip): (String, u32, u32, Option<SharedString>) = match &file {
+            // The view's title and totals stay in the facts' tooltip.
+            Some(f) => (
+                format!(
+                    "{} vs {}",
+                    self.source.head_label(),
+                    self.source.base_label()
+                ),
+                f.additions,
+                f.deletions,
+                Some(
+                    format!(
+                        "{} · {} vs {} · {n} {files} · +{adds} −{dels}",
+                        self.source.title(),
+                        self.source.head_label(),
+                        self.source.base_label(),
+                    )
+                    .into(),
+                ),
+            ),
+            None => (
+                format!(
+                    "{} vs {} · {n} {files} ·",
+                    self.source.head_label(),
+                    self.source.base_label(),
+                ),
+                adds,
+                dels,
+                None,
+            ),
+        };
+        let (lead, title, trail) = match parts {
+            Some(FileParts { lead, path, trail }) => (lead, path, trail),
+            None => (
+                Vec::new(),
+                div()
+                    .min_w_0()
+                    .max_w(px(320.))
+                    .text_size(m.text_md)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text.hsla())
+                    .truncate()
+                    .child(self.source.title())
+                    .into_any_element(),
+                Vec::new(),
+            ),
+        };
         div()
             .id("diff-header")
             .test_support()
@@ -1414,29 +1476,24 @@ impl DiffView {
             .py(px(4.))
             .border_b_1()
             .border_color(p.border.hsla())
-            .child(
-                div()
-                    .min_w_0()
-                    .max_w(px(320.))
-                    .text_size(m.text_md)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text.hsla())
-                    .truncate()
-                    .child(self.source.title()),
-            )
+            .children(lead)
+            .child(title)
             .child(
                 div()
                     .id("diff-summary")
                     .test_support()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(80.))
                     .flex()
                     .items_center()
                     .gap(px(4.))
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_size(m.text_xs)
+                    .text_size(px(12.))
                     .text_color(p.text_muted.hsla())
+                    .when_some(tip, |d, tip| {
+                        d.tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
+                    })
                     .child(div().flex_none().child(facts))
                     .child(
                         div()
@@ -1464,6 +1521,132 @@ impl DiffView {
             .child(stepper)
             .child(toggle)
             .children(extra)
+            .children(trail)
+    }
+
+    /// The shown file's header parts: before its path (the viewed mark and
+    /// the change letter, without a file list), the path, and after it (its
+    /// badges, the overlays' actions, discard and stage of the selected
+    /// lines). The file row over the code draws them, or, without a file
+    /// list, the view's header row.
+    fn file_parts(&self, f: &SourceFile, window: &mut Window, cx: &mut Context<Self>) -> FileParts {
+        let actions: Vec<AnyElement> = self
+            .overlays
+            .iter()
+            .filter_map(|o| o.file_actions(&f.path, window, cx))
+            .collect();
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let name = f.path.rsplit('/').next().unwrap_or(&f.path);
+        let staging = self.source.staging();
+        let stage_lines = self
+            .selection
+            .as_ref()
+            .zip(self.file_diff(&f.path))
+            .map(|(r, d)| patch::selection(d, r))
+            .filter(|s| !s.removed.is_empty() || !s.added.is_empty());
+        let mut lead: Vec<AnyElement> = Vec::new();
+        // Without a file list, its viewed mark and its badges come here
+        // (#1170).
+        if !self.file_list {
+            let ix = self
+                .files
+                .iter()
+                .position(|g| g.path == f.path)
+                .unwrap_or(0);
+            let path = f.path.clone();
+            let word = self.source.viewed_word();
+            let tip: SharedString = if self.file_viewed(f) {
+                format!("Marked {word}").into()
+            } else {
+                format!("Mark {word}").into()
+            };
+            lead.push(
+                viewed_box(("diff-viewed", ix), self.file_viewed(f), cx)
+                    .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_viewed(&path, cx)))
+                    .into_any_element(),
+            );
+        }
+        lead.push(glyph::render(name, cx).into_any_element());
+        let full = match &f.orig_path {
+            Some(orig) => format!("{orig} → {}", f.path),
+            None => f.path.clone(),
+        };
+        let tip = full.clone();
+        let path = div()
+            .id("diff-path")
+            .test_support()
+            .flex_shrink_1()
+            .min_w(px(60.))
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .text_size(if self.file_list {
+                m.text_md
+            } else {
+                m.text_title
+            })
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(p.text.hsla())
+            .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
+            .child(full)
+            .into_any_element();
+        let mut trail: Vec<AnyElement> = Vec::new();
+        let badges = if self.file_list {
+            Vec::new()
+        } else {
+            self.file_badges(&f.path, cx)
+        };
+        if !badges.is_empty() {
+            trail.push(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(m.text_xs)
+                    .children(badges)
+                    .into_any_element(),
+            );
+        }
+        trail.extend(actions);
+        if let Some(lines) = stage_lines.clone().filter(|_| self.source.can_discard()) {
+            let n = lines.removed.len() + lines.added.len();
+            trail.push(
+                button_frame(ButtonKind::Raised, false, cx)
+                    .id("diff-discard-lines")
+                    .test_support()
+                    .text_color(p.rose.hsla())
+                    .child(format!(
+                        "Discard {n} {}…",
+                        if n == 1 { "line" } else { "lines" }
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.request_discard_selection(cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if let Some((staging, lines)) = staging.zip(stage_lines) {
+            let n = lines.removed.len() + lines.added.len();
+            let verb = match staging {
+                Staging::Stage => "Stage",
+                Staging::Unstage => "Unstage",
+            };
+            trail.push(
+                button_frame(ButtonKind::Raised, false, cx)
+                    .id("diff-stage-lines")
+                    .test_support()
+                    .child(format!(
+                        "{verb} {n} {}",
+                        if n == 1 { "line" } else { "lines" }
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| this.stage_selection(cx)))
+                    .into_any_element(),
+            );
+        }
+        FileParts { lead, path, trail }
     }
 
     /// One row of the file list.
@@ -1729,18 +1912,8 @@ impl DiffView {
                         .gap(px(12.))
                         .child(message("diff-failed", err.clone(), p.rose))
                         .child(
-                            raised(div(), cx)
-                                .id("diff-retry")
+                            button("diff-retry", "Try again", ButtonKind::Raised, cx)
                                 .test_support()
-                                .px_3()
-                                .flex()
-                                .items_center()
-                                .h(px(28.))
-                                .rounded(px(9.))
-                                .text_size(px(12.))
-                                .text_color(p.text.hsla())
-                                .cursor_pointer()
-                                .child("Try again")
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.retry_file(&path, cx)),
                                 ),
@@ -1759,73 +1932,20 @@ impl DiffView {
         let file = self
             .selected
             .as_ref()
-            .and_then(|s| self.files.iter().find(|f| &f.path == s));
-        let actions: Vec<AnyElement> = match file {
-            Some(f) => self
-                .overlays
-                .iter()
-                .filter_map(|o| o.file_actions(&f.path, window, cx))
-                .collect(),
-            None => Vec::new(),
-        };
-        let header = file.map(|f| {
-            let name = f.path.rsplit('/').next().unwrap_or(&f.path);
-            let staging = self.source.staging();
-            let stage_lines = self
-                .selection
-                .as_ref()
-                .zip(self.file_diff(&f.path))
-                .map(|(r, d)| patch::selection(d, r))
-                .filter(|s| !s.removed.is_empty() || !s.added.is_empty());
-            // Without a file list, its viewed mark and its badges come here
-            // (#1170).
-            let listless = (!self.file_list).then(|| {
-                let ix = self
-                    .files
-                    .iter()
-                    .position(|g| g.path == f.path)
-                    .unwrap_or(0);
-                let path = f.path.clone();
-                let word = self.source.viewed_word();
-                let tip: SharedString = if self.file_viewed(f) {
-                    format!("Marked {word}").into()
-                } else {
-                    format!("Mark {word}").into()
-                };
-                viewed_box(("diff-viewed", ix), self.file_viewed(f), cx)
-                    .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_viewed(&path, cx)))
-            });
-            let badges = if self.file_list {
-                Vec::new()
-            } else {
-                self.file_badges(&f.path, cx)
-            };
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
+            .and_then(|s| self.files.iter().find(|f| &f.path == s))
+            .cloned();
+        // The file row over the code: one fixed row on a hairline (board
+        // Next-Skeleton). Without a file list and with the view's own
+        // header, the header row carries it instead (board Next-Git).
+        let merged = !self.file_list && self.own_header;
+        let header = file.filter(|_| !merged).map(|f| {
+            let FileParts { lead, path, trail } = self.file_parts(&f, window, cx);
+            header_row(cx)
                 .gap(px(10.))
                 .px_4()
-                .py_2()
                 .text_size(m.text_md)
-                .children(listless)
-                .child(glyph::render(name, cx))
-                .child(
-                    div()
-                        .id("diff-path")
-                        .test_support()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text.hsla())
-                        .child(match &f.orig_path {
-                            Some(orig) => format!("{orig} → {}", f.path),
-                            None => f.path.clone(),
-                        }),
-                )
+                .children(lead)
+                .child(path)
                 .child(
                     div()
                         .flex()
@@ -1843,70 +1963,8 @@ impl DiffView {
                                 .child(format!("−{}", f.deletions)),
                         ),
                 )
-                .when(!badges.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(6.))
-                            .text_size(m.text_xs)
-                            .children(badges),
-                    )
-                })
                 .child(div().flex_1())
-                .children(actions)
-                .children(
-                    stage_lines
-                        .clone()
-                        .filter(|_| self.source.can_discard())
-                        .map(|lines| {
-                            let n = lines.removed.len() + lines.added.len();
-                            raised(div(), cx)
-                                .id("diff-discard-lines")
-                                .test_support()
-                                .flex_none()
-                                .px_3()
-                                .flex()
-                                .items_center()
-                                .h(px(28.))
-                                .rounded(px(9.))
-                                .text_size(px(12.))
-                                .text_color(p.rose.hsla())
-                                .cursor_pointer()
-                                .child(format!(
-                                    "Discard {n} {}…",
-                                    if n == 1 { "line" } else { "lines" }
-                                ))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.request_discard_selection(cx);
-                                }))
-                        }),
-                )
-                .children(staging.zip(stage_lines).map(|(staging, lines)| {
-                    let n = lines.removed.len() + lines.added.len();
-                    let verb = match staging {
-                        Staging::Stage => "Stage",
-                        Staging::Unstage => "Unstage",
-                    };
-                    raised(div(), cx)
-                        .id("diff-stage-lines")
-                        .test_support()
-                        .flex_none()
-                        .px_3()
-                        .flex()
-                        .items_center()
-                        .h(px(28.))
-                        .rounded(px(9.))
-                        .text_size(px(12.))
-                        .text_color(p.text.hsla())
-                        .cursor_pointer()
-                        .child(format!(
-                            "{verb} {n} {}",
-                            if n == 1 { "line" } else { "lines" }
-                        ))
-                        .on_click(cx.listener(|this, _, _, cx| this.stage_selection(cx)))
-                }))
+                .children(trail)
                 .child(
                     div()
                         .flex()
@@ -1926,6 +1984,10 @@ impl DiffView {
                         ),
                 )
         });
+        let file = self
+            .selected
+            .as_ref()
+            .and_then(|s| self.files.iter().find(|f| &f.path == s));
         let error = self.error.clone().map(|err| {
             div()
                 .id("diff-error")
@@ -2005,17 +2067,13 @@ impl DiffView {
                     .map(|d| self.render_discard(d, cx)),
             )
             .children(error)
+            // The code runs flush under the header's hairline: no card.
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
-                    .mx_3()
-                    .when(hint.is_none() && !has_notes, |d| d.mb_3())
                     .flex()
                     .flex_col()
-                    .rounded(px(14.))
-                    .border_1()
-                    .border_color(p.border.hsla())
                     .overflow_hidden()
                     .child(body),
             )
@@ -2058,18 +2116,8 @@ impl DiffView {
             .text_color(p.text_subtle.hsla())
             .child(why.message())
             .child(
-                raised(div(), cx)
-                    .id("diff-load")
+                button("diff-load", "Load diff", ButtonKind::Raised, cx)
                     .test_support()
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .h(px(28.))
-                    .rounded(px(9.))
-                    .text_size(px(12.))
-                    .text_color(p.text.hsla())
-                    .cursor_pointer()
-                    .child("Load diff")
                     .on_click(cx.listener(move |this, _, _, cx| this.load_file(&path, cx))),
             )
             .into_any_element()
@@ -2187,17 +2235,16 @@ pub fn viewed_box(
     viewed: bool,
     cx: &App,
 ) -> ObservedElement<Stateful<Div>> {
-    let p = &cx.tokens().palette;
-    div()
-        .id(id)
-        .test_support()
+    let t = cx.tokens();
+    let p = &t.palette;
+    // A 16 px box in a 22 px hit box, so it is easy to hit.
+    let mark = div()
         .size(px(16.))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
         .rounded(px(5.))
-        .cursor_pointer()
         .map(|d| {
             if viewed {
                 d.bg(p.sage.hsla())
@@ -2205,7 +2252,17 @@ pub fn viewed_box(
             } else {
                 d.border_1().border_color(p.border_strong.hsla())
             }
-        })
+        });
+    div()
+        .id(id)
+        .test_support()
+        .size(t.metrics.icon_button_sm)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .child(mark)
 }
 
 /// A file's counts: `+a` in `green` and `−d` in `rose` (only those that
@@ -2334,36 +2391,13 @@ fn mode_toggle_of(v: &DiffView, view: WeakEntity<DiffView>, cx: &App) -> AnyElem
     let p = &cx.tokens().palette;
     let segment = |id: &'static str, label: &'static str, this_mode: DiffMode| {
         let view = view.clone();
-        let base = div()
-            .flex()
-            .items_center()
-            .h(cx.tokens().metrics.control_height_sm)
-            .px(px(10.))
-            .rounded(px(7.))
-            .text_size(px(12.))
-            .cursor_pointer();
-        let base = if mode == this_mode {
-            raised(base, cx).text_color(p.text.hsla())
-        } else {
-            base.border_1()
-                .border_color(coqo_ui::gpui::transparent_black())
-                .text_color(p.text_muted.hsla())
-        };
-        base.id(id)
+        segment(id, label, mode == this_mode, cx)
             .test_support()
-            .whitespace_nowrap()
-            .child(label)
             .on_click(move |_, _, cx| {
                 view.update(cx, |v, cx| v.set_mode(this_mode, cx)).ok();
             })
     };
-    div()
-        .flex()
-        .flex_none()
-        .p(px(2.))
-        .gap(px(2.))
-        .rounded(px(9.))
-        .bg(p.ground.hsla())
+    segmented(p.ground, cx)
         .child(segment("diff-mode-split", "Side by side", DiffMode::Split))
         .child(segment("diff-mode-unified", "Unified", DiffMode::Unified))
         .into_any_element()

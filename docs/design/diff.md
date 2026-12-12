@@ -35,7 +35,8 @@ Since the declutter (#1170, [declutter.md](declutter.md)) the view is one `panel
   - an overlay's note under the list sits under the body (the pending review has none: its explanation is the tooltip of its count);
   - the Git pane's rows show each file's counts, viewed mark and badges, and the shown file's row is selected.
 - **The diff:**
-  - **File header:** the glyph, the path in semibold, `+a −d`, then, on the right, `base → head` in `text_subtle` and `text_muted`. With lines selected in a stageable diff, a raised **Stage n lines** (or **Unstage n lines**) button sits before the sides. A rename's path reads `old → new`.
+  - **Without a file list** (the Git pane's diff, board Next-Git, #1213) there is one header row: the shown file's viewed box, glyph and path (14 px semibold) are its title, then "<head> vs <base>" with the file's `+a −d` (the view's title and totals in their tooltip), the stepper, the layout toggle, and on the right the file's badges, the overlays' actions and **Discard n lines…** / **Stage n lines**. The code runs flush under the header's hairline, with no card.
+  - **File header** (with a file list): one fixed 38 px row on a hairline: the glyph, the path in semibold, `+a −d`, then, on the right, `base → head` in `text_subtle` and `text_muted`. With lines selected in a stageable diff, a raised **Stage n lines** (or **Unstage n lines**) button sits before the sides. A rename's path reads `old → new`.
   - **Discard (#226):** in a diff whose source can discard (the unstaged git diff), a selection also shows a raised **Discard n lines…** in `rose` before the stage button. It never discards at once. A confirmation band opens under the header, in `surface` with a `border_strong` hairline and radius 10:
     - the `undo-2` icon in `rose`;
     - "Discard n changed lines in “a.rs”?" in semibold;

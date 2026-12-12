@@ -38,7 +38,11 @@ use coqo_ui::{
         px,
     },
     serde_json::{Value, json},
-    widgets::{FluentBuilder as _, Glyph, Icon, TestSupportExt as _, glyph, icon},
+    theme::Metrics,
+    widgets::{
+        ButtonKind, ButtonSize, FluentBuilder as _, Glyph, Icon, TestSupportExt as _,
+        button_frame_sized, chip, glyph, icon,
+    },
 };
 
 use crate::codenav::Navigator;
@@ -741,23 +745,27 @@ impl ChangeMapTab {
                 .child(line)
                 .child(label)
         };
-        let note = self.map.as_ref().map(|m| {
-            let mut s = String::from(
-                "From the symbol index, no language server. Dashed links are likely, not verified",
-            );
+        // Where the map comes from is an explanation: it is in the legend's
+        // tooltip (rule 3). What this map left out, or that the index is
+        // still being built, stays on screen.
+        let note = self.map.as_ref().and_then(|m| {
+            let mut parts = Vec::new();
             if m.ambiguous_calls > 0 {
-                s.push_str(&format!(
-                    "; {} calls that only matched by name were left out",
+                parts.push(format!(
+                    "{} calls that only matched by name were left out",
                     m.ambiguous_calls
                 ));
             }
             if m.truncated {
-                s.push_str("; the callers search ran out of time");
+                parts.push("the callers search ran out of time".to_owned());
             }
             if m.indexing {
-                s.push_str("; the index is still being built");
+                parts.push("the index is still being built".to_owned());
             }
-            s
+            let s = parts.join("; ");
+            let mut chars = s.chars();
+            let first = chars.next()?;
+            Some(first.to_uppercase().chain(chars).collect::<String>())
         });
         div()
             .flex()
@@ -793,11 +801,21 @@ impl ChangeMapTab {
                     )
                     .child(
                         div()
+                            .id("change-map-legend")
+                            .test_support()
                             .flex()
                             .items_center()
                             .gap_3()
                             .text_size(m.text_xs)
                             .text_color(p.text_subtle.hsla())
+                            .tooltip(|_, cx| {
+                                super::pane::tooltip(
+                                    "From the symbol index, no language server. Dashed links \
+                                     are likely, not verified"
+                                        .into(),
+                                    cx,
+                                )
+                            })
                             .child(legend(p.blue.hsla(), "certain", false))
                             .child(
                                 div()
@@ -814,19 +832,9 @@ impl ChangeMapTab {
                             ),
                     )
                     .child(
-                        div()
+                        button_frame_sized(ButtonKind::Ghost, ButtonSize::Compact, cx)
                             .id("change-map-refresh")
                             .test_support()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded(px(8.))
-                            .text_size(m.text_xs)
-                            .text_color(p.text_muted.hsla())
-                            .cursor_pointer()
-                            .hover(|s| s.bg(p.surface_strong.hsla()))
                             .child(icon(Icon::RefreshCw, px(12.), p.text_muted.hsla()))
                             .child("Refresh")
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
@@ -880,7 +888,7 @@ impl ChangeMapTab {
             .id(id)
             .test_support()
             .flex_none()
-            .size(px(20.))
+            .size(cx.tokens().metrics.icon_button_sm)
             .flex()
             .items_center()
             .justify_center()
@@ -981,36 +989,14 @@ impl ChangeMapTab {
                             .text_color(p.text.hsla())
                             .child(node.name.clone()),
                     )
-                    .when(likely, |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .px(px(5.))
-                                .rounded(px(5.))
-                                .bg(p.sand.alpha(0.16))
-                                .text_size(px(10.))
-                                .text_color(p.sand.hsla())
-                                .child("likely"),
-                        )
-                    })
-                    .when(node.test, |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .px(px(5.))
-                                .rounded(px(5.))
-                                .bg(p.green.alpha(0.16))
-                                .text_size(px(10.))
-                                .text_color(p.green.hsla())
-                                .child("test"),
-                        )
-                    })
+                    .when(likely, |d| d.child(chip("likely", p.sand, cx)))
+                    .when(node.test, |d| d.child(chip("test", p.green, cx)))
                     .when_some(badge, |d, (text, colour)| {
                         d.child(
                             div()
                                 .flex_none()
                                 .font_family(m.font_mono.clone())
-                                .text_size(px(10.5))
+                                .text_size(m.text_label)
                                 .text_color(colour.hsla())
                                 .child(text),
                         )
@@ -1019,7 +1005,8 @@ impl ChangeMapTab {
             .child(
                 div()
                     .truncate()
-                    .text_size(px(11.))
+                    .text_size(m.text_label)
+                    .line_height(Metrics::tight_line(m.text_label))
                     .text_color(p.text_subtle.hsla())
                     .child(more.unwrap_or(place)),
             );
@@ -1181,7 +1168,7 @@ impl ChangeMapTab {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .text_size(px(11.))
+                    .text_size(cx.tokens().metrics.text_label)
                     .text_color(p.text_muted.hsla())
                     .child(icon(Icon::FileCode, px(12.), p.text_subtle.hsla()))
                     .child(div().truncate().child(path.clone()))

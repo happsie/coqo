@@ -916,6 +916,75 @@ fn a_decision_card_fits_the_diff_on_a_small_screen() {
 }
 
 #[test]
+fn a_long_option_and_long_own_words_grow_instead_of_overlapping() {
+    // An agent's option can run to two or three lines: it grows, padded,
+    // and the next option starts below it (#1213, a 0.6.0 regression).
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui_sized(&project, &daemon, size(px(1440.), px(900.)));
+    let session = session(&mut ui, &daemon, &project);
+    let mut d = draft(POLICY);
+    d["decisions"][0]["options"] = json!([
+        "Count pending and settled refunds against what is left, and reject a refund \
+         that would take the total above the paid amount even while the gateway has \
+         not settled the earlier ones yet, so a fast double click can never refund twice",
+        "Settled refunds only",
+    ]);
+    let id = propose(&mut ui, &daemon, &session, d);
+    let review = ui.open_review(&id);
+    ui.wait_for("d1's card", |ui| ui.exists("skeleton-decision-done"));
+    let (long, next) = ui.frame(|w, _| {
+        (
+            w.find(("skeleton-option", 0usize)).bounds(),
+            w.find(("skeleton-option", 1usize)).bounds(),
+        )
+    });
+    let control = ui.cx.read(|cx| {
+        use coqo_ui::ActiveTokens as _;
+        cx.tokens().metrics.control_height
+    });
+    assert!(
+        long.size.height > control * 1.5,
+        "the long option wraps and grows: {long:?}"
+    );
+    assert!(
+        long.bottom() <= next.origin.y,
+        "the long option {long:?} ends before the next {next:?}"
+    );
+    assert!(next.size.height >= control, "a short one is a control high");
+
+    // The own-words field grows with its lines too, and Done stays beside
+    // it, below nothing.
+    let words = ui
+        .cx
+        .read(|cx| review.read(cx).own_words().cloned().unwrap());
+    let one = ui.frame(|w, _| w.find("skeleton-own-words").bounds());
+    ui.frame(|window, cx| {
+        words.update(cx, |w, cx| {
+            w.set_text(
+                "Count both.\nThe gateway settles late.\nA double click must not refund twice.",
+                window,
+                cx,
+            )
+        })
+    });
+    ui.frame(|_, _| ());
+    let (three, done) = ui.frame(|w, _| {
+        (
+            w.find("skeleton-own-words").bounds(),
+            w.find("skeleton-decision-done").bounds(),
+        )
+    });
+    assert!(
+        three.size.height > one.size.height * 2.,
+        "three lines grow the field: {one:?} → {three:?}"
+    );
+    assert!(
+        done.origin.y >= three.origin.y && done.bottom() <= three.bottom() + px(1.),
+        "Done {done:?} sits at the field's foot {three:?}"
+    );
+}
+
+#[test]
 fn dragging_the_side_panel_edge_resizes_it_within_limits() {
     let (_tmp, project, daemon) = fixture();
     let mut ui = open_ui_sized(&project, &daemon, size(px(1900.), px(900.)));
