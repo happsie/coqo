@@ -14,29 +14,30 @@ This doc covers the list of open pull requests that involve the user, across eve
 
 ## Layout
 
-The tab is one panel that fills its width (declutter, [declutter.md](declutter.md)): padded 10 px, gap 8 px, no title of its own (the tab says "Pull requests").
+The tab is one panel that fills its width (declutter, [declutter.md](declutter.md)), no title of its own (the tab says "Pull requests"). The list keeps the full tab width; it is not a centred column.
 
-- **Header row:** one row (it wraps only when the tab is too narrow): the PR icon in `sage` (its tooltip says "Pull requests"), the filter field, the scope chips, the account, and the refresh icon button. While a refresh is running, the button shows a spinner.
+- **Header row:** a full-width row with a hairline under it (the shared `header_row`, at least 38 px; it wraps only when the tab is too narrow): the PR icon in `sage` (its tooltip says "Pull requests"), the filter field (at most 320 px), the scope pills, the account, and the refresh icon button (30 px). While a refresh is running, the button shows a spinner.
   - **Filter field:** "Filter by repo, author, title" on `ground` with a `border` hairline. Every word must appear, in any case, in "owner/name #n title author".
-  - **Scope chips** (`text_xs`, radius 9): a hairline when off, raised and semibold when on.
+  - **Scope pills** (the shared `pill`: 24 px, 12 px text, radius 8, a long label ends in an ellipsis with a tooltip): a hairline when off, raised when on.
     - **All repositories ⌄** opens a floating menu of the repositories in the inbox, each with its count.
     - **Ready** and **Drafts**, only when an account's host has drafts.
     - **CI failing**, only when an account's host reports checks.
     - **Waiting on me:** the reviews asked of the user, and the user's own pull requests with changes requested or failing checks.
-  - With one account, the row names it ("@you · github.com", `text_xs`, `text_subtle`). With several, chips follow: "All accounts", then one chip per account. An account that isn't polled normally has a dot: `sand` when it is rate limited, `rose` when it is signed out or failing. Choosing an account narrows the list and the notes to that account.
-- **Notes:** under the header, one slim line per account that isn't polled normally, on `surface`, `text_xs`, `text_muted`:
+  - With one account, the row names it ("@you · github.com", `text_xs`, `text_subtle`). With several, they fold into one dropdown pill, "All accounts ⌄" (the chosen account's name when one is chosen); its menu lists "All accounts" and each account. An account that isn't polled normally has a dot, on its menu row and on the pill: `sand` when it is rate limited, `rose` when it is signed out or failing. Choosing an account narrows the list and the notes to that account.
+- **Notes:** under the header, one inline line per account that isn't polled normally, with no fill or card, `text_xs`, `text_muted`:
   - **Signed out:** a sign-in icon in `sand`, "Not signed in to {host}.", and a "Sign in from Settings" link (`blue`). The link opens Settings at Code hosts.
   - **Rate limited:** an alert icon in `sand`, "{host} is rate limited. The inbox refreshes again in 12 min." The time is relative and redraws every minute.
   - **Failing:** an alert icon in `rose`, "Couldn't refresh {host}: {message}", and a "Try again" link that refreshes that account.
 - **Sections:** *Review requested*, *Assigned*, *Yours* and *Mentioned*, in that order. Each has a label in 11 px semibold capitals in `text_subtle`: "REVIEW REQUESTED · 3". A pull request in several sections is listed once, in the first. Empty sections are left out. When the host had more than the daemon fetched, the count reads "· 50+".
-- **Rows** are one line, 30 px, radius 8, `text_sm`, left to right:
+- **Rows** are one line (the shared `list_row_lg`: 32 px, radius 8, 13 px text), left to right:
   1. a 7 px `blue` dot when unread (the space stays when read);
-  2. the title, semibold, cut with an ellipsis (tooltip: the whole title), and a small "DRAFT" chip for a draft;
-  3. "owner/name #482" in `text_xs`, `text_muted` (tooltip: the whole text);
+  2. the title (13 px), semibold, cut with an ellipsis (tooltip: the whole title), and a small "DRAFT" chip for a draft;
+  3. "owner/name #482 · author" (or the teams) in `text_xs`, `text_subtle`, taking the room that is left (tooltip: the whole text);
   4. the facts, `text_xs`: the author (or "team: payments, team: infra" when a team's review is asked), the checks as an icon (`green` check, `blue` spinner, `rose` cross with "2/14" for failures), "+96 −3", and for the user's own pull requests "approved" (`green`) or "changes requested" (`sand`). The facts' tooltip says it all: "sam-r · 2 of 14 checks failed · +96 −3 · waiting for review";
   5. the age ("8h");
   6. the local action as a `blue` link, cut at 200 px (tooltip: its whole label).
-  - **Hover** shows `surface`. **Selected** shows `surface_selected` with a hairline of `surface_selected` mixed 35 % toward `sage`.
+  - The local action (`blue`) follows, then "approved" / "changes requested" when it applies, then the fixed slots: the checks (14 px), the counts (72 px, right-aligned, mono, `green` `+n` and `rose` `−n`) and the age (28 px, right-aligned), so they line up from row to row.
+  - **Hover** shows `surface`. **Selected** is a plain `surface_selected` fill.
 - **Virtualised:** the rows are a GPUI `list`, so only the rows on screen are laid out. 300 rows scroll as smoothly as 10. The list keeps its scroll position when the snapshot changes.
 
 ## Long text in a row
@@ -88,22 +89,22 @@ One pull request, read from its code host (#106). It opens whether or not the re
 
 - **A tab per pull request** (kind `pull-request`, keyed `provider:host/owner/name#n`). Opening one that is open shows its tab.
 - **Where it opens:** in the group that already holds a PR view; otherwise in a split to the right of the inbox, when the inbox is open; otherwise in the active group. So the first PR opened from the inbox gives board 5's list-and-view, and the next ones stack as tabs beside it. The split is half and half, and the user can drag it. Keeping the inbox its own tab (capped at 760 px) rather than a fixed 340–380 px column was chosen because the dock already gives a list beside a view, a view can also be opened alone (from an alert, later from a link), and several PRs can be open at once.
-- **Header** on `panel_raised`, radius 16: **one row** that wraps only when the tab is too narrow, left to right:
+- **Header:** no card: **one row** on the panel with a hairline under it that wraps only when the tab is too narrow, left to right:
   - `owner/repo · #n` in 12 px `text_muted`;
   - the title (14 px semibold, cut with an ellipsis, the whole title in its tooltip), with a *Draft*, *Merged* or *Closed* pill when it applies (draft only when the host has drafts);
-  - the branches as mono pills on `surface`, `head → base` (the tooltip says "jonas-b wants to merge head into base"), then the checks, only when the host has checks: a `green` check when all passed (tooltip "all 6 checks passed"), `rose` "2 of 14 checks failing" or `blue` "3 of 14 checks running" as text;
+  - the branches as mono text, `head → base` (the tooltip says "jonas-b wants to merge head into base"), then the checks, only when the host has checks: a `green` check when all passed (tooltip "all 6 checks passed"), `rose` "2 of 14 checks failing" or `blue` "3 of 14 checks running" as text;
   - the local chip, then **Open on GitHub**, then **Open walkthrough** (raised);
   - the tabs, as board 5's pills (see below), and the fold.
   - **Local chip**, from the inbox row's local match, which the daemon keeps current (#108): a `sage` dot, with "Local worktree ready" in its tooltip; "Local worktree has changes" (`sand` dot) when it has work of its own; "Local worktree behind" (`sand` dot) with **Update** (`prs/updateWorktree`) when the PR has new commits; **Check out locally** (raised, `prs/checkout`) when there is a clone but no worktree; "Not cloned" in `text_subtle` otherwise (the inbox row offers the clone). While a checkout or update runs, from this view or elsewhere (`prs/progress`), the chip shows the daemon's message with a `blue` dot ("Checking out #482 locally…"). A refusal shows its reason in `rose` beside the button ("Not updated: an agent is working in it").
   - **Tabs:** the selected one raised, the others plain. *Conversation n* (comments and submitted reviews), *Files n*, *Walkthrough*. It opens on Files.
   - **Fold:** in a tab shorter than 620 px or narrower than 640 px the header folds on its own to the title, the state pill, the tabs and the fold button; the user can unfold it, and it stays unfolded.
   - The Files tab's side by side / unified switch is the shared diff's own, in its header under this one.
-- **Body** on `panel`, radius 16.
+- **Body** on the same panel, flush under the header (no nested cards).
 
 ### Files
 
 - The shared diff (ADR 0021), the same as the Git tab's and the walkthrough's: the file list with viewed boxes, side by side or unified. Base is each file at the merge base, head the file at the head commit. Only the shown file is read; a file's diff appears when its two sides are in.
-- **Threads** sit under their last line on their side: a `left` thread under the base's line, a `right` one under the head's. The card is board 4's: `surface`, radius 14, at most 760 px wide; an avatar letter on `blue` at 18 %, the author, "on GitHub · 1h", "line 10" or "lines 14–16", then the body as markdown. A gutter marker (`blue`; `sand` when outdated, `sage` when resolved) marks the first line.
+- **Threads** sit under their last line on their side: a `left` thread under the base's line, a `right` one under the head's. The card is board 4's: `surface`, radius 12, at most 760 px wide; an avatar letter on `blue` at 18 %, the author, "on GitHub · 1h", "line 10" or "lines 14–16", then the body as markdown. A gutter marker (`blue`; `sand` when outdated, `sage` when resolved) marks the first line.
 - **Outdated** threads, and threads on the whole file, sit under the file's header. An outdated thread is **one line** until opened: a `sand` dot, "sam-r · lines 14–16 · outdated · 2 replies · "first words…"" and **Show**. Opened in place it has a `sand` hairline, "OUTDATED · the code it was on changed since" in `sand`, the last lines of the hunk it was written on in mono on `panel`, everything it had before, and **Hide**. An outdated thread with a pending comment of the user's, or an open reply field, stays open.
 - **Resolved** threads fold to one line the same way: a `sage` ✓, "sam-r · line 10 · resolved · 1 reply · "first words…"" and **Show**; open, they have **Hide**.
 - The file list shows a file's open threads (a `blue` speech bubble and count); the summary says "4 threads · 3 open".
@@ -117,7 +118,7 @@ Everything the user writes goes into their **pending review** on the host. Nothi
 - **Suggest a change** appears only on lines of the head, and only on hosts with suggestions. It adds a mono field titled "Suggested change", pre-filled with those lines as they are at the head. The daemon turns it into the host's suggestion block (`coqo_githost::suggestion`).
 - **Your pending comments** have *Edit* (in place, with **Save** and *Cancel*) and *Delete*. Others' comments, and your posted ones, have neither.
 - **Resolve / Unresolve** are enabled. The tooltip says they take effect on GitHub right away, not when you submit, because hosts apply them at once.
-- **The footer** is one row on `panel_raised` (radius 16) under the diff (it wraps only in a narrow tab):
+- **The footer** is one hairline-topped row, no fill, under the diff (it wraps only in a narrow tab):
   - the pending count ("2 comments", `semibold`; the tooltip says "Your review · 2 comments · nothing is posted until you submit"), and "Submitted to GitHub · …" after a submit;
   - the "Leave a summary (optional)" field, filling the room that is left;
   - the verdict control: an inset track on `ground` with Comment (raised when chosen), Approve (`sage` tint) and Request changes (`sand` tint, `sand` text);
