@@ -4,8 +4,7 @@
 //! `Next-Chat`): one header row across the top of the tab with what the
 //! session panel holds, short. Left to right: a chip while the session needs
 //! the user, the plan's progress, the acceptance criteria met, the files the
-//! agent changed with their line counts; then, at the right end, the context
-//! meter, **Review diff** and the button that shows or hides the session
+//! agent changed with their line counts; then, at the right end, **Review diff** and the button that shows or hides the session
 //! panel.
 //!
 //! Plan, Criteria and Changes each open the panel at their card. Every card
@@ -145,8 +144,8 @@ pub struct Summary {
     pub changes: Option<(usize, usize, usize)>,
 }
 
-/// How much of the row fits, widest first. The right-hand group (meter,
-/// Review diff, panel button) always stays.
+/// How much of the row fits, widest first. The right-hand group (Review
+/// diff, panel button) always stays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Fit {
     /// Labels, the plan's bar and every count.
@@ -378,15 +377,12 @@ impl ChatTab {
         let open = self.panel_open();
         let chip = self.attention_chip(cx);
         let review = summary.changes.and_then(|_| self.review_diff_action(cx));
-        let meter = self.render_meter(cx);
-        // The right-hand group: meter, Review diff, panel button.
-        let right_w = if meter.is_some() { 36. + 8. } else { 0. }
-            + if review.is_some() {
-                text_w("Review diff") + 20. + 8.
-            } else {
-                0.
-            }
-            + 26.;
+        // The right-hand group: Review diff, panel button.
+        let right_w = if review.is_some() {
+            text_w("Review diff") + 20. + 8.
+        } else {
+            0.
+        } + 26.;
         let fit = fit(
             self.panel_open.row_width.get(),
             &summary,
@@ -652,7 +648,6 @@ impl ChatTab {
                 .flex_none()
                 .items_center()
                 .gap(px(8.))
-                .children(meter)
                 .children(review)
                 .child(toggle),
         )

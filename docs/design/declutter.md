@@ -65,14 +65,14 @@ The first pass changed structure but kept older, larger sizes in places, so thin
 Each entry lists what changes. Everything not listed stays as it is.
 
 ### Chat ([chat.md](chat.md))
-- The chat's top row (one header row, a hairline under it, the tab's full width) carries the session's summary: on the left a state chip while the session needs the user, **Plan** with its bar and "2 of 4", **Criteria** "1 of 3" (rose "n failed"), **Changes** "3 files +14 −2" (each only when there is one, each opening the session panel at its card); at the right end the **context meter**, **Review diff** and an icon button that shows or hides the session panel. No "Session" word or chevron. At a narrow tab the plan's bar goes first, then the labels become icons with counts, then the changed lines; the right-hand group always stays.
+- The chat's top row (one header row, a hairline under it, the tab's full width) carries the session's summary: on the left a state chip while the session needs the user, **Plan** with its bar and "2 of 4", **Criteria** "1 of 3" (rose "n failed"), **Changes** "3 files +14 −2" (each only when there is one, each opening the session panel at its card); at the right end **Review diff** and an icon button that shows or hides the session panel. No "Session" word or chevron. At a narrow tab the plan's bar goes first, then the labels become icons with counts, then the changed lines; the right-hand group (Review diff, the panel button) always stays.
 - A tool call is one line (what, and its result on the right) and opens in place as today.
 - A walkthrough in the transcript is one line: title, step count, coverage, and it opens the walkthrough.
 - Uncovered hunks never get a standing banner, in the transcript or in the player. The coverage chip turns rose and opens a floating list of the uncovered hunks with the action that asks the agent to explain them.
 - The session panel starts closed in a workspace with no saved choice (`PANEL_OPEN_BY_DEFAULT`, one constant to flip back); the row's button and the saved choice decide after that. Every card, its drag edge and saved width stay.
-- A charge on an API key stays visible beside the context meter.
+- A charge on an API key stays visible beside the context meter, in the composer's footer row.
 - A permission request stays a card (it needs a decision), with the tool and target on one line, the preview, and one row of buttons.
-- Composer footer: one row. Agent, model and effort read as one compact control group; mode, walkthrough mode and skeleton mode keep their controls; context use moves to the top row (the meter, its numbers in its tooltip); plan and billing text move to tooltips.
+- Composer footer: one row. Agent, model and effort read as one compact control group; mode, walkthrough mode and skeleton mode keep their controls; context use stays in this row, at the right before the tool-calls toggle (the meter, its numbers in its tooltip; #1234 put it back here after #1205 moved it to the top row); plan and billing text move to tooltips.
 
 ### Questions and in-code cards ([questions.md](questions.md))
 - The Questions pane lists one line per question: state dot, the question, `file:line` on the right. No explainer text at the top.

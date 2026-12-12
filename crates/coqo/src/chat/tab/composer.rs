@@ -2827,8 +2827,8 @@ impl ChatTab {
     }
 
     /// Context use (#530): the meter, its numbers and the limit in the
-    /// tooltip, a real charge beside it. It sits at the right end of the
-    /// summary row, not in the composer.
+    /// tooltip, a real charge beside it. It sits in the composer's footer row, in the
+    /// right-hand group before the tool-calls toggle (#1234).
     pub(super) fn render_meter(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = cx.tokens();
         let p = t.palette.clone();
@@ -2874,7 +2874,11 @@ impl ChatTab {
                             .bg(p.surface_strong.hsla())
                             .child(div().h_full().w(relative(fill)).rounded(px(2.)).bg(color)),
                     )
-                    .children(cost_label(tr))
+                    .children(
+                        cost_label(tr).map(|cost| {
+                            div().id("chat-cost").test_support().flex_none().child(cost)
+                        }),
+                    )
                     .tooltip(move |_, cx| tooltip(tip.clone(), cx))
                     .into_any_element(),
             )
@@ -2991,6 +2995,7 @@ impl ChatTab {
             );
         }
         row = row.child(div().flex_1());
+        row = row.children(self.render_meter(cx));
         row = row.child(self.render_tool_toggle(cx));
         row = row.children(self.render_cli_button(cx));
         row = if tr.running {
