@@ -449,6 +449,13 @@ Daemon side only; the drift banner and the session panel's count are #1274. Choi
 34. **Coverage anchors** must overlap the definition the box became; a removed box's steps are covered by the reference alone, and an unmapped box's by an anchor anywhere in its file.
 35. **The wire** adds to section 3's `DriftItem`: `text` (the item in one sentence), `reason` (why it can't be confirmed), `root`; `lines` is a 0-based `LineRange`. `DriftReport` adds `walkthrough` and `sources` (per language, as the map's).
 
+### As built (#1274): drift in the UI
+
+38. **Where the map gets its report.** The review of an approved revision asks `skeletons/drift { id, revision }` when it opens and whenever the proposing session publishes a walkthrough (`walkthroughs/changes`). A report with no `walkthrough` (nothing published since the approval) is not drawn: the side panel says the check runs when the agent publishes its walkthrough, and **Check now** shows it against the work tree.
+39. **A walkthrough's summary carries the report's counts** (`WalkthroughSummary.drift: DriftCounts { skeleton, revision, differs, cantConfirm, explained, uncovered, unavailable }`), so the session panel's stage line needs no extra request.
+40. **The walkthrough player's "drift banner"** is a header chip with a floating list, like its coverage chip (#1225), rather than a banner: one row in the header, the items one click away.
+41. **Placed and placeless.** An item whose `target` names a box or link of the revision shown is marked there (`link_unplanned` on its box: its callee may be on no column); `box_extra` and `change_outside` are listed in the side panel.
+
 ### As built (#1275): what the agents are told
 
 36. **Claude** reads the `coqo-skeleton` skill (plugin 0.11.0): `map_symbols` first; boxes, steps, links and decisions as before; after approval, keep each box's name, place and signature or propose a revision first; and a new section, *After the build*: `skeleton_refs` in the walkthrough, `DRIFT:` items fixed or explained in `drift_notes`, nothing blocked. The `coqo-walkthrough` skill names `skeleton_refs` and `drift_notes`; the operating guide (v13) adds "fix or explain each DRIFT item" to `publish_walkthrough`.

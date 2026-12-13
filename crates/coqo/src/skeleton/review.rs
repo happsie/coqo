@@ -12,6 +12,7 @@
 
 mod canvas;
 mod chrome;
+mod drift;
 pub(super) mod feedback;
 pub(super) mod focus;
 mod panel;
@@ -126,6 +127,14 @@ pub struct SkeletonReview {
     avail: Rc<Cell<f32>>,
     /// The workspace's questions, for the proposing session's open ones.
     asked: Option<Entity<WorkspaceQuestions>>,
+    /// An approved revision's drift report (ADR 0064 §8, #1274).
+    drift: Option<skm::DriftReport>,
+    /// The user asked to check before a walkthrough was published.
+    drift_asked: bool,
+    /// `skeletons/drift` is running.
+    drift_busy: bool,
+    _drift: Option<Task<()>>,
+    _walkthroughs: Option<Task<()>>,
     _load: Option<Task<()>>,
     _changes: Option<Task<()>>,
     _request: Option<Task<()>>,
@@ -179,6 +188,11 @@ impl SkeletonReview {
             busy: None,
             avail: Rc::new(Cell::new(1100.)),
             asked: None,
+            drift: None,
+            drift_asked: false,
+            drift_busy: false,
+            _drift: None,
+            _walkthroughs: None,
             _load: None,
             _changes: None,
             _request: None,
@@ -213,6 +227,7 @@ impl SkeletonReview {
                 }
             }
         }));
+        self.follow_walkthroughs(window, cx);
     }
 
     /// `skeletons/get`, the latest revision.
@@ -273,12 +288,25 @@ impl SkeletonReview {
             self.selected = None;
         }
         self.follow_questions(&s.workspace, cx);
+        let approved = s.state == SkeletonState::Approved;
+        let stale = self
+            .drift
+            .as_ref()
+            .is_some_and(|d| d.revision != s.revision);
+        if !approved || stale {
+            self.drift = None;
+            self.drift_asked = false;
+        }
+        let check = approved && (fresh || self.drift.is_none()) && !self.drift_busy;
         let wants = (s.revision > 1).then(|| s.revision - 1);
         if wants.is_some() && self.previous.as_ref().map(|p| p.revision) != wants {
             self.previous = None;
             self.load_previous(&s, cx);
         }
         self.skeleton = Some(s);
+        if check {
+            self.check_drift(false, cx);
+        }
     }
 
     /// `skeletons/get` of the revision before `s`.

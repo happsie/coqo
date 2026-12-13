@@ -297,6 +297,34 @@ impl SkeletonReview {
                     }))
                     .into_any_element(),
             );
+            if let Some((label, fact, tip)) = all[i]
+                .planned
+                .as_deref()
+                .and_then(|id| self.link_drift_mark(s, id))
+            {
+                // Centred over the link's middle, clear of the cards.
+                children.push(
+                    div()
+                        .absolute()
+                        .left(px(x - 60.))
+                        .top(px(y - 26.))
+                        .w(px(120.))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            crate::skeleton::drift::mark(label, fact, cx)
+                                .id(("skeleton-link-drift", i))
+                                .test_support()
+                                .bg(if fact {
+                                    p.panel.mix(p.sand, 0.14).hsla()
+                                } else {
+                                    p.panel.hsla()
+                                })
+                                .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx)),
+                        )
+                        .into_any_element(),
+                );
+            }
             if disputed {
                 children.push(
                     div()
@@ -572,6 +600,7 @@ impl SkeletonReview {
                     .children(self.render_actions(s, &target, true, cx)),
             )
             .child(self.render_words(s, &target, ends, cx))
+            .children(self.render_link_drift(s, &id, cx))
             .children(self.render_under(s, &target, cx))
             .into_any_element()
     }
@@ -620,6 +649,23 @@ impl SkeletonReview {
                     coqo_protocol::methods::skeletons::FeedbackAction::Comment { .. }
                 )
         });
+        let drift = self.box_drift_mark(s, b);
+        let drift_fact = drift.as_ref().is_some_and(|d| d.1);
+        let tip = match &drift {
+            Some((_, _, d)) => format!("{tip}\n\nAfter the build:\n{d}"),
+            None => tip,
+        };
+        let drift_mark = drift.map(|(label, fact, _)| {
+            crate::skeleton::drift::mark(label, fact, cx)
+                .id(SharedString::from(format!("skeleton-box-drift-{}", b.id)))
+                .test_support()
+        });
+        // On the second line, clear of the name; a compact row has one line.
+        let (drift_in_row, drift_mark) = if compact {
+            (drift_mark, None)
+        } else {
+            (None, drift_mark)
+        };
         let name_row = div()
             .flex()
             .items_center()
@@ -645,6 +691,7 @@ impl SkeletonReview {
             .when(b.change == BoxChange::Remove, |r| {
                 r.child(chip("goes", p.rose, cx))
             })
+            .children(drift_in_row)
             .children(mark.map(|answered| {
                 div()
                     .id(SharedString::from(format!("skeleton-box-mark-{}", b.id)))
@@ -669,6 +716,7 @@ impl SkeletonReview {
             .bg(fill)
             .border_1()
             .border_color(line)
+            .when(drift_fact && !open, |d| d.border_color(p.sand.alpha(0.7)))
             .when(open, |d| d.border_color(p.blue.hsla()).border(px(1.5)))
             .when(dim, |d| d.opacity(DIM_CARD))
             .cursor_pointer()
@@ -696,10 +744,20 @@ impl SkeletonReview {
             .when(!compact, |d| {
                 d.child(
                     div()
-                        .truncate()
-                        .text_size(px(11.5))
-                        .text_color(p.text_muted.hsla())
-                        .child(inside),
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .min_w_0()
+                        .children(drift_mark)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.5))
+                                .text_color(p.text_muted.hsla())
+                                .child(inside),
+                        ),
                 )
             })
             .into_any_element()

@@ -60,6 +60,7 @@ impl SkeletonReview {
     pub(super) fn render_header(&self, s: &Skeleton, cx: &mut Context<Self>) -> AnyElement {
         let agent = agent_name(s);
         let questions = self.render_questions_count(cx);
+        let drift = self.render_drift_chip(cx);
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let plan = (s.session_mode.as_deref() == Some("plan") && s.state.is_open()).then(|| {
@@ -156,6 +157,7 @@ impl SkeletonReview {
                     .child(counts(s)),
             )
             .child(div().flex_1())
+            .children(drift)
             .children(source)
             .children(questions)
             .children(plan)

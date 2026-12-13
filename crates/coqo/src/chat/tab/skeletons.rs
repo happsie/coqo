@@ -16,7 +16,8 @@
 //! transcript recorded.
 
 use coqo_protocol::methods::{
-    skeletons::{SkeletonState, SkeletonSummary},
+    skeletons::{DriftCounts, SkeletonState, SkeletonSummary},
+    walkthroughs::WalkthroughSummary,
     workspace::WorkspaceId,
 };
 use coqo_ui::{
@@ -30,7 +31,10 @@ use coqo_ui::{
 };
 
 use super::ChatTab;
-use crate::{skeleton::OpenSkeletonReview, skeleton_status::skeletons_for};
+use crate::{
+    skeleton::{OpenSkeletonReview, drift},
+    skeleton_status::skeletons_for,
+};
 
 /// The card's headline.
 pub(crate) fn headline(s: &SkeletonSummary) -> String {
@@ -75,6 +79,45 @@ pub(crate) fn detail_label(s: &SkeletonSummary) -> String {
         SkeletonState::Proposed => format!("{head} · {}", progress_label(s)),
         _ => head,
     }
+}
+
+/// The session's stages after an approval: Skeleton → Build → Walkthrough
+/// (#1274). The build is done, and the walkthrough there, once the session
+/// published a walkthrough that was compared with this revision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Stages {
+    /// The walkthrough's drift in numbers, once there is one.
+    pub drift: Option<DriftCounts>,
+}
+
+impl Stages {
+    /// The stage line's words: "Approved r2 · 12 min ago · 2 drifts".
+    pub(crate) fn line(&self, s: &SkeletonSummary, now_label: &str) -> String {
+        let mut out = format!("Approved r{}", s.revision);
+        if !now_label.is_empty() {
+            out.push_str(&format!(" · {now_label}"));
+        }
+        match &self.drift {
+            Some(c) => out.push_str(&format!(" · {}", drift::stage_label(c))),
+            None => out.push_str(" · building"),
+        }
+        out
+    }
+}
+
+/// Where an approved revision `s` stands, from the session's walkthroughs
+/// (newest last).
+pub(crate) fn stages(s: &SkeletonSummary, walkthroughs: &[WalkthroughSummary]) -> Option<Stages> {
+    if s.state != SkeletonState::Approved {
+        return None;
+    }
+    let drift = walkthroughs
+        .iter()
+        .rev()
+        .filter_map(|w| w.drift.as_ref())
+        .find(|d| d.skeleton == s.id && d.revision == s.revision)
+        .cloned();
+    Some(Stages { drift })
 }
 
 impl ChatTab {
@@ -134,6 +177,74 @@ impl ChatTab {
             .child(section_label("Skeleton", cx));
         let action = OpenSkeletonReview { id: s.id.0.clone() };
         let focus = self.focus.clone();
+        let stage = stages(&s, &self.transcript().walkthroughs).map(|st| {
+            let when = s.resolved_at.map(crate::questions::ago).unwrap_or_default();
+            let text = st.line(&s, &when);
+            let built = st.drift.is_some();
+            let flagged = st
+                .drift
+                .as_ref()
+                .is_some_and(|c| c.differs > 0 || c.cant_confirm > 0 || c.uncovered > 0);
+            let pill = |id: &'static str, label: &'static str, done: bool| {
+                div()
+                    .id(id)
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_color(if done {
+                        p.sage.hsla()
+                    } else {
+                        p.text_subtle.hsla()
+                    })
+                    .child(icon(
+                        if done { Icon::Check } else { Icon::Circle },
+                        px(11.),
+                        if done {
+                            p.sage.hsla()
+                        } else {
+                            p.text_subtle.hsla()
+                        },
+                    ))
+                    .child(label)
+            };
+            let arrow = || div().text_color(p.text_subtle.hsla()).child("→");
+            div()
+                .id("chat-skeleton-stages")
+                .test_support()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .pl(px(29.))
+                .text_size(m.text_label)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(pill("chat-skeleton-stage-skeleton", "Skeleton", true))
+                        .child(arrow())
+                        .child(pill("chat-skeleton-stage-build", "Build", built))
+                        .child(arrow())
+                        .child(pill(
+                            "chat-skeleton-stage-walkthrough",
+                            "Walkthrough",
+                            built,
+                        )),
+                )
+                .child(
+                    div()
+                        .id("chat-skeleton-stage-line")
+                        .test_support()
+                        .truncate()
+                        .text_color(if flagged {
+                            p.sand.hsla()
+                        } else {
+                            p.text_subtle.hsla()
+                        })
+                        .child(SharedString::from(text)),
+                )
+        });
         card = card.child(
             div()
                 .id("chat-skeleton-area-row")
@@ -169,7 +280,7 @@ impl ChatTab {
                     window.dispatch_action(Box::new(action.clone()), cx);
                 }),
         );
-        Some(card.into_any_element())
+        Some(card.children(stage).into_any_element())
     }
 
     /// What each skeleton card says: its entry, headline and second line
@@ -288,5 +399,60 @@ impl ChatTab {
                 )
             })
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod stage_tests {
+    use coqo_protocol::methods::{
+        skeletons::{SkeletonState, SkeletonSummary},
+        walkthroughs::WalkthroughSummary,
+    };
+    use coqo_ui::serde_json::{self, json};
+
+    use super::stages;
+
+    fn approved() -> SkeletonSummary {
+        serde_json::from_value(json!({
+            "id": "partial-refunds-3f2a9c1b", "revision": 2, "workspace": "ws",
+            "session": "s-1", "title": "Partial refunds", "state": "approved",
+            "boxes": 4, "steps": 16, "decisions": 2, "answered": 2,
+            "createdAt": 1, "resolvedAt": 2,
+        }))
+        .unwrap()
+    }
+
+    fn walkthrough(drift: serde_json::Value) -> WalkthroughSummary {
+        serde_json::from_value(json!({
+            "id": "w-1", "workspace": "ws", "session": "s-1", "title": "Partial refunds",
+            "scope": "worktree", "steps": 3, "storage": "local", "createdAt": 3,
+            "drift": drift,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_stage_line_reads_building_until_a_walkthrough_then_its_drift_count() {
+        let s = approved();
+        let st = stages(&s, &[]).unwrap();
+        assert_eq!(
+            st.line(&s, "12 min ago"),
+            "Approved r2 · 12 min ago · building"
+        );
+        let w = walkthrough(json!({
+            "skeleton": "partial-refunds-3f2a9c1b", "revision": 2,
+            "differs": 2, "cantConfirm": 1, "explained": 1, "uncovered": 0,
+        }));
+        let st = stages(&s, &[w]).unwrap();
+        assert_eq!(
+            st.line(&s, "12 min ago"),
+            "Approved r2 · 12 min ago · 2 drifts · 1 can't confirm"
+        );
+        // A walkthrough compared with another revision doesn't count.
+        let other = walkthrough(json!({ "skeleton": "partial-refunds-3f2a9c1b", "revision": 1 }));
+        assert!(stages(&s, &[other]).unwrap().drift.is_none());
+        let mut open = approved();
+        open.state = SkeletonState::Proposed;
+        assert!(stages(&open, &[]).is_none());
     }
 }

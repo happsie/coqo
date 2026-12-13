@@ -660,6 +660,10 @@ pub struct WalkthroughSummary {
     /// How many times it was published again: 0 the first time.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub revision: u32,
+    /// Its drift report in numbers, when the session has an approved
+    /// skeleton (ADR 0064 §8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift: Option<super::skeletons::DriftCounts>,
 }
 
 fn is_zero(n: &u32) -> bool {

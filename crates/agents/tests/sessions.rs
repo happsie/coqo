@@ -4281,6 +4281,7 @@ mod walkthrough_mode {
             coverage: None,
             created_at: 1,
             revision: 0,
+            drift: None,
         }
     }
 

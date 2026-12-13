@@ -403,3 +403,67 @@ pub fn pending_feedback() -> Vec<coqo_protocol::methods::skeletons::FeedbackItem
         item("f3", "s7", FeedbackAction::Remove),
     ]
 }
+
+/// The boards' example approved: every decision answered.
+pub fn approved() -> Skeleton {
+    let mut s = refunds();
+    s.state = coqo_protocol::methods::skeletons::SkeletonState::Approved;
+    s.session_mode = None;
+    for d in &mut s.decisions {
+        d.answer
+            .get_or_insert(coqo_protocol::methods::skeletons::DecisionAnswer {
+                option: d.options.first().cloned(),
+                text: None,
+                at: 1_765_000_200_000,
+            });
+    }
+    s
+}
+
+/// A drift report on [`approved`] after the build (#1274): a signature
+/// that changed (explained), an unplanned call, a planned call that can't
+/// be confirmed, a helper that is no box, a change outside every box, and
+/// one approved step no walkthrough step covers.
+pub fn drift_report() -> coqo_protocol::methods::skeletons::DriftReport {
+    let check = symbol(POLICY, "RefundPolicy.check", 12);
+    coqo_ui::serde_json::from_value(json!({
+        "skeleton": "partial-refunds-3f2a9c1b",
+        "revision": 1,
+        "scope": { "kind": "worktree", "root": 0, "base": "HEAD" },
+        "walkthrough": "w-1",
+        "computedAt": 1_765_000_900_000_i64,
+        "items": [
+            { "id": "d0000sig1", "kind": "signature_changed", "certainty": "differs",
+              "target": { "box": "check" }, "symbol": check,
+              "root": 0, "path": POLICY, "lines": { "start": 12, "end": 24 },
+              "expected": "fun check(payment: Payment, amount: Money): PolicyResult",
+              "actual": "fun check(payment: Payment, amount: Money, now: Instant): PolicyResult",
+              "text": "Box `check` (RefundPolicy.check) has another signature than the one approved.",
+              "explanation": "the 180-day rule needs the clock; passing it keeps the policy testable" },
+            { "id": "d0000unp1", "kind": "link_unplanned", "certainty": "differs",
+              "target": { "box": "partial" },
+              "symbol": symbol("audit/AuditLog.kt", "AuditLog.write", 9),
+              "root": 0, "path": SERVICE, "lines": { "start": 60, "end": 92 },
+              "actual": "`RefundService.refundPartial` → `AuditLog.write`",
+              "text": "Box `partial` (RefundService.refundPartial) calls `AuditLog.write`, which it did not call before and no link planned." },
+            { "id": "d0000lnk1", "kind": "link_missing", "certainty": "cant_confirm",
+              "target": { "link": "l-ledger" },
+              "root": 0, "path": SERVICE, "lines": { "start": 60, "end": 92 },
+              "expected": "`RefundService.refundPartial` → `LedgerClient.post`",
+              "text": "Planned link `l-ledger` (refundPartial → LedgerClient.post) has no call in the code.",
+              "reason": "the index matches it by name only and no language server confirmed it" },
+            { "id": "d0000ext1", "kind": "box_extra", "certainty": "differs",
+              "symbol": symbol(SERVICE, "RefundService.roundToMinor", 96),
+              "root": 0, "path": SERVICE, "lines": { "start": 96, "end": 104 },
+              "actual": "RefundService.roundToMinor",
+              "text": "`RefundService.roundToMinor` in api/RefundService.kt changed, and it is no box of the skeleton." },
+            { "id": "d0000out1", "kind": "change_outside", "certainty": "differs",
+              "root": 0, "path": "config/application.yml", "lines": { "start": 40, "end": 43 },
+              "actual": "+4 −0",
+              "text": "config/application.yml changed outside every box (1 hunk, +4 −0)." },
+        ],
+        "uncovered": [{ "box": "partial", "step": "s13" }],
+        "sources": [{ "language": "kotlin", "server": "loading", "used": "index" }],
+    }))
+    .expect("a drift report")
+}

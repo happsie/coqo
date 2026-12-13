@@ -193,6 +193,8 @@ impl SkeletonReview {
                         )),
                 ),
         );
+        // After the build: how the code compares with this map.
+        panel = panel.children(self.render_drift_section(s, cx));
         // Decisions.
         if !s.decisions.is_empty() {
             let mut list = div().flex().flex_col().gap(px(6.)).child(caption(

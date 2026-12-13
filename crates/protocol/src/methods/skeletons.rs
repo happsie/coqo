@@ -1561,6 +1561,53 @@ impl DriftReport {
     pub fn is_clean(&self) -> bool {
         self.unavailable.is_none() && self.items.is_empty() && self.uncovered.is_empty()
     }
+
+    /// Its counts, for a list (a walkthrough's summary).
+    pub fn counts(&self) -> DriftCounts {
+        DriftCounts {
+            skeleton: self.skeleton.clone(),
+            revision: self.revision,
+            differs: self.differs() as u32,
+            cant_confirm: self.cant_confirm() as u32,
+            explained: self.explained() as u32,
+            uncovered: self.uncovered.len() as u32,
+            unavailable: self.unavailable.is_some(),
+        }
+    }
+}
+
+/// A drift report in numbers, for the places that list walkthroughs (the
+/// session panel's stage line, #1274).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct DriftCounts {
+    /// The skeleton.
+    pub skeleton: SkeletonId,
+    /// The approved revision compared with.
+    pub revision: u32,
+    /// Items that are facts.
+    #[serde(default)]
+    pub differs: u32,
+    /// Items that can't be confirmed.
+    #[serde(default)]
+    pub cant_confirm: u32,
+    /// Items the agent explained.
+    #[serde(default)]
+    pub explained: u32,
+    /// Approved steps no walkthrough step covers.
+    #[serde(default)]
+    pub uncovered: u32,
+    /// The report could not be computed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unavailable: bool,
+}
+
+impl DriftCounts {
+    /// Items of either certainty.
+    pub fn items(&self) -> u32 {
+        self.differs + self.cant_confirm
+    }
 }
 
 /// Params of [`Drift`].

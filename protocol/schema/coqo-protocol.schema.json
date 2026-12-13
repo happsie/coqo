@@ -5459,6 +5459,58 @@
         }
       ]
     },
+    "DriftCounts": {
+      "description": "A drift report in numbers, for the places that list walkthroughs (the\nsession panel's stage line, #1274).",
+      "properties": {
+        "cantConfirm": {
+          "default": 0,
+          "description": "Items that can't be confirmed.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "differs": {
+          "default": 0,
+          "description": "Items that are facts.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "explained": {
+          "default": 0,
+          "description": "Items the agent explained.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "revision": {
+          "description": "The approved revision compared with.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skeleton": {
+          "$ref": "#/$defs/SkeletonId",
+          "description": "The skeleton."
+        },
+        "unavailable": {
+          "description": "The report could not be computed.",
+          "type": "boolean"
+        },
+        "uncovered": {
+          "default": 0,
+          "description": "Approved steps no walkthrough step covers.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "skeleton",
+        "revision"
+      ],
+      "type": "object"
+    },
     "DriftItem": {
       "description": "One difference between the code and the approved map.",
       "properties": {
@@ -25891,6 +25943,17 @@
           "description": "Published (last published again), Unix milliseconds.",
           "format": "int64",
           "type": "integer"
+        },
+        "drift": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DriftCounts"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its drift report in numbers, when the session has an approved\nskeleton (ADR 0064 §8)."
         },
         "id": {
           "$ref": "#/$defs/WalkthroughId",

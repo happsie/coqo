@@ -331,6 +331,7 @@ impl SkeletonReview {
             .flex()
             .flex_col()
             .gap(px(14.))
+            .children(self.render_box_drift(s, b, cx))
             .children({
                 let under = self.render_under(s, &box_target, cx);
                 (!under.is_empty()).then(|| div().flex().flex_col().children(under))
@@ -734,6 +735,7 @@ impl SkeletonReview {
                     .when(strong, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .child(self.render_words(s, &target, l.step.text.clone(), cx)),
             )
+            .children(self.render_uncovered_mark(b, &l.step.id, cx))
             .children(self.render_actions(s, &target, true, cx))
             .children(chip_el);
         let hover_target = target.clone();

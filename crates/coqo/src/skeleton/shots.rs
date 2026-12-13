@@ -125,4 +125,30 @@ fn skeleton_map_screenshots() {
         (1440., 900.),
         Box::new(|r, _, cx| r.select(Some("partial".into()), cx)),
     );
+    shoot(
+        "drift",
+        fixture::approved(),
+        (1440., 900.),
+        Box::new(|r, _, cx| r.set_drift(Some(fixture::drift_report()), cx)),
+    );
+    shoot(
+        "drift-box",
+        fixture::approved(),
+        (1440., 900.),
+        Box::new(|r, _, cx| {
+            r.set_drift(Some(fixture::drift_report()), cx);
+            r.select(Some("check".into()), cx);
+        }),
+    );
+    shoot(
+        "drift-none",
+        fixture::approved(),
+        (1440., 900.),
+        Box::new(|r, _, cx| {
+            let mut d = fixture::drift_report();
+            d.items.clear();
+            d.uncovered.clear();
+            r.set_drift(Some(d), cx);
+        }),
+    );
 }

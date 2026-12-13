@@ -10,8 +10,9 @@
 //! [`OpenSkeletonReview`] opens the review: the skeleton alert and the
 //! chat's skeleton card dispatch it.
 
+pub mod drift;
 #[cfg(test)]
-mod fixture;
+pub(crate) mod fixture;
 pub mod map;
 pub mod review;
 #[cfg(test)]

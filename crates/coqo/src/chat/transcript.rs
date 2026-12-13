@@ -1470,6 +1470,7 @@ mod tests {
             coverage: None,
             created_at: 1,
             revision: 0,
+            drift: None,
         };
         let again = WalkthroughSummary {
             steps: 3,

@@ -219,6 +219,7 @@ pub(crate) fn summary(w: &Walkthrough) -> WalkthroughSummary {
         coverage: w.coverage.as_ref().map(|c| c.truncated(SUMMARY_UNCOVERED)),
         created_at: w.created_at,
         revision: w.revision,
+        drift: w.drift.as_ref().map(|d| d.counts()),
     }
 }
 

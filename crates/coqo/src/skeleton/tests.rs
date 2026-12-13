@@ -610,6 +610,165 @@ fn r2_marks_what_is_new_changed_and_gone_and_answers_each_note() {
     assert!(v.exists(el("skeleton-rev-removed-s14")));
 }
 
+// ---- #1274: drift on the map of an approved revision --------------------------------
+
+/// The approved example with its drift report.
+fn drifted() -> View {
+    let mut v = show(fixture::approved());
+    v.cx.update(|cx| {
+        v.review
+            .update(cx, |r, cx| r.set_drift(Some(fixture::drift_report()), cx))
+    });
+    v.settle();
+    v
+}
+
+/// The index of planned link `id` in [`map::links`].
+fn link_ix(s: &Skeleton, id: &str) -> usize {
+    map::links(s)
+        .iter()
+        .position(|l| l.planned.as_deref() == Some(id))
+        .unwrap()
+}
+
+#[test]
+fn drift_marks_the_boxes_and_links_that_differ_where_they_are_on_the_map() {
+    let s = fixture::approved();
+    let mut v = drifted();
+    // Another signature, and an unplanned call: on their boxes.
+    assert!(v.exists(el("skeleton-box-drift-check")));
+    assert!(v.exists(el("skeleton-box-drift-partial")));
+    assert!(!v.exists(el("skeleton-box-drift-amount")));
+    // A planned call missing: on its link.
+    assert!(v.exists(("skeleton-link-drift", link_ix(&s, "l-ledger"))));
+    assert!(!v.exists(("skeleton-link-drift", link_ix(&s, "l-psp"))));
+    // The header says it in one chip.
+    assert!(v.exists(el("skeleton-drift-chip")));
+}
+
+#[test]
+fn drift_lists_what_has_no_place_on_the_map_in_the_side_panel() {
+    let mut v = drifted();
+    assert!(v.exists(el("skeleton-drift-headline")));
+    assert!(v.exists(el("skeleton-drift-on-map")));
+    // The helper that is no box, and the change outside every box.
+    assert!(v.exists(("skeleton-drift-item", 0usize)));
+    assert!(v.exists(("skeleton-drift-item", 1usize)));
+    assert!(!v.exists(("skeleton-drift-item", 2usize)));
+    // The approved step no walkthrough step covers opens its box there.
+    v.click(("skeleton-drift-uncovered", 0usize));
+    assert_eq!(
+        v.read(|r, _| r.selected().map(str::to_owned)),
+        Some("partial".into())
+    );
+    assert!(v.exists(el("skeleton-uncovered-s13")));
+    assert!(!v.exists(el("skeleton-uncovered-s12")));
+}
+
+#[test]
+fn cant_confirm_reads_weaker_than_differs_with_its_reason_in_the_tooltip() {
+    let s = fixture::approved();
+    let v = drifted();
+    let (box_mark, link_mark) = v.cx.read(|cx| {
+        let r = v.review.read(cx);
+        (
+            r.box_drift_mark(&s, s.map_box("check").unwrap()),
+            r.link_drift_mark(&s, "l-ledger"),
+        )
+    });
+    let (label, fact, _) = box_mark.unwrap();
+    assert_eq!((label.as_str(), fact), ("another signature", true));
+    let (label, fact, tip) = link_mark.unwrap();
+    assert_eq!((label.as_str(), fact), ("missing", false));
+    assert!(
+        tip.contains("Can't confirm: the index matches it by name only"),
+        "{tip}"
+    );
+}
+
+#[test]
+fn the_agents_explanation_shows_with_its_item() {
+    let s = fixture::approved();
+    let mut v = drifted();
+    let (_, _, tip) =
+        v.cx.read(|cx| {
+            v.review
+                .read(cx)
+                .box_drift_mark(&s, s.map_box("check").unwrap())
+        })
+        .unwrap();
+    assert!(
+        tip.contains("Claude: the 180-day rule needs the clock"),
+        "{tip}"
+    );
+    // In the box, the item is listed with the agent's line under it.
+    v.click(el("skeleton-box-check"));
+    assert!(v.exists(el("skeleton-box-drift")));
+    assert!(v.exists(("skeleton-box-drift-item", 0usize)));
+}
+
+#[test]
+fn a_planned_links_card_lists_its_drift() {
+    let s = fixture::approved();
+    let mut v = drifted();
+    v.click(("skeleton-link", link_ix(&s, "l-ledger")));
+    assert!(v.exists(el("skeleton-link-card")));
+    assert!(v.exists(("skeleton-link-drift-item", 0usize)));
+}
+
+#[test]
+fn no_drift_is_said_plainly() {
+    let mut v = show(fixture::approved());
+    let mut r = fixture::drift_report();
+    r.items.clear();
+    r.uncovered.clear();
+    v.cx.update(|cx| v.review.update(cx, |rv, cx| rv.set_drift(Some(r), cx)));
+    v.settle();
+    assert!(v.exists(el("skeleton-drift-clean")));
+    assert!(v.exists(el("skeleton-drift-chip")));
+    assert!(!v.exists(el("skeleton-box-drift-check")));
+}
+
+#[test]
+fn an_unavailable_report_says_why() {
+    let mut v = show(fixture::approved());
+    let mut r = fixture::drift_report();
+    r.items.clear();
+    r.uncovered.clear();
+    r.unavailable = Some("the scope has no diff".into());
+    v.cx.update(|cx| v.review.update(cx, |rv, cx| rv.set_drift(Some(r), cx)));
+    v.settle();
+    assert!(v.exists(el("skeleton-drift-unavailable")));
+}
+
+#[test]
+fn before_a_walkthrough_drift_is_not_checked_yet_and_nothing_is_marked() {
+    let mut v = show(fixture::approved());
+    let mut r = fixture::drift_report();
+    r.walkthrough = None;
+    v.cx.update(|cx| v.review.update(cx, |rv, cx| rv.set_drift(Some(r), cx)));
+    v.settle();
+    assert!(v.exists(el("skeleton-drift-pending")));
+    assert!(v.exists(el("skeleton-drift-check")));
+    assert!(!v.exists(el("skeleton-box-drift-check")));
+    assert!(!v.exists(el("skeleton-drift-chip")));
+}
+
+#[test]
+fn a_proposed_revision_has_no_drift_section() {
+    let mut v = show(fixture::refunds());
+    assert!(!v.exists(el("skeleton-drift")));
+}
+
+#[test]
+fn drift_never_gates_anything_on_an_approved_map() {
+    // The approved revision has no actions to gate; drift adds none.
+    let mut v = drifted();
+    assert!(!v.exists(el("skeleton-approve")));
+    assert!(!v.exists(el("skeleton-send-back")));
+    assert!(v.exists(el("skeleton-state")));
+}
+
 // ---- against a real daemon ---------------------------------------------------------
 
 const MAIN: &str = "fn main() {}\n";
@@ -928,4 +1087,23 @@ fn send_back_sends_the_note_and_closes_the_revision() {
             Some("Keep the policy in the same file")
         );
     });
+}
+
+#[test]
+fn an_approved_map_asks_for_drift_and_check_now_shows_the_report() {
+    let (mut ui, id, tab) = reviewed(draft());
+    ui.click(el("skeleton-decision-d1"));
+    ui.click(el("skeleton-answer-d1-0"));
+    ui.wait_until(|ui| assert_eq!(ui.cx.read(|cx| tab.read(cx).approve_blocked()), None));
+    ui.click(el("skeleton-approve"));
+    ui.wait_until(|ui| assert_eq!(ui.stored(&id, None).state, SkeletonState::Approved));
+    // The decision opened its box; closing it gives the side panel back.
+    ui.click(el("skeleton-box-close"));
+    // No walkthrough yet: nothing to compare, and it says so.
+    ui.wait_until(|ui| assert!(ui.exists(el("skeleton-drift-pending"))));
+    ui.click(el("skeleton-drift-check"));
+    // The daemon's report is shown: the project is no git repository, so
+    // it says why it could not be checked.
+    ui.wait_until(|ui| assert!(ui.cx.read(|cx| tab.read(cx).drift_shown().is_some())));
+    assert!(ui.exists(el("skeleton-drift-chip")));
 }

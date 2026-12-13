@@ -1879,6 +1879,24 @@ export type DownloadResult = {
 /** How sure the drift check is of an item. */
 export type DriftCertainty = "differs" | "cant_confirm";
 
+/** A drift report in numbers, for the places that list walkthroughs (the session panel's stage line, #1274). */
+export type DriftCounts = {
+  /** Items that can't be confirmed. */
+  cantConfirm?: number;
+  /** Items that are facts. */
+  differs?: number;
+  /** Items the agent explained. */
+  explained?: number;
+  /** The approved revision compared with. */
+  revision: number;
+  /** The skeleton. */
+  skeleton: SkeletonId;
+  /** The report could not be computed. */
+  unavailable?: boolean;
+  /** Approved steps no walkthrough step covers. */
+  uncovered?: number;
+};
+
 /** One difference between the code and the approved map. */
 export type DriftItem = {
   /** What the code has. */
@@ -8356,6 +8374,8 @@ export type WalkthroughSummary = {
   coverage?: WalkthroughCoverage | null;
   /** Published (last published again), Unix milliseconds. */
   createdAt: number;
+  /** Its drift report in numbers, when the session has an approved skeleton (ADR 0064 §8). */
+  drift?: DriftCounts | null;
   /** Id. */
   id: WalkthroughId;
   /** How many are marked with a question. */
