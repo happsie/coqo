@@ -598,6 +598,15 @@ fn generate_checks_out_then_starts_a_session_in_the_worktree_then_plays_on_publi
     assert_eq!(env.reasons(), [Some(CheckoutReason::Walkthrough)]);
     let worktree = env.worktrees.made.lock().unwrap().clone().unwrap();
     // 2. A session in the worktree, asked to walk through the change.
+    // coqod answers the prompt once the turn is recorded and sends it to
+    // the agent from its own task, after the turn's baseline; wait for the
+    // agent to have it.
+    ui.wait_for("the agent asked", |_| {
+        provider
+            .calls()
+            .iter()
+            .any(|c| matches!(c, Call::Prompt(_)))
+    });
     let calls = provider.calls();
     let started = calls.iter().find_map(|c| match c {
         Call::Start { cwd, .. } => Some(cwd.clone()),
