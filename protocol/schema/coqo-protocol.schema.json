@@ -1258,11 +1258,106 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "with_notes": {
+          "description": "Approve with the feedback items not sent yet (\"Approve · 2 notes\"):\ntheir edits and removals are applied to the approved record and\ntheir comments go with it as notes. A revision with pending items is\nnot approved without it, so no item the user did not see counted\ngoes along.",
+          "type": "boolean"
         }
       },
       "required": [
         "id",
         "revision"
+      ],
+      "type": "object"
+    },
+    "ApprovedParams": {
+      "description": "Params of [`Approved`].",
+      "properties": {
+        "session": {
+          "description": "The agent session.",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The session's workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "session"
+      ],
+      "type": "object"
+    },
+    "ApprovedResult": {
+      "description": "Result of [`Approved`].",
+      "properties": {
+        "skeleton": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Skeleton"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session's latest approved revision (its outcome carries the\napproved record); absent when none was approved."
+        }
+      },
+      "type": "object"
+    },
+    "ApprovedSkeleton": {
+      "description": "What an approval of a map records: the contract the drift check\ncompares the build with (ADR 0064 §6).",
+      "properties": {
+        "boxes": {
+          "description": "The boxes, with the user's edits applied and removals dropped.",
+          "items": {
+            "$ref": "#/$defs/MapBox"
+          },
+          "type": "array"
+        },
+        "decisions": {
+          "description": "Every decision, answered.",
+          "items": {
+            "$ref": "#/$defs/Decision"
+          },
+          "type": "array"
+        },
+        "edited": {
+          "description": "What the user rewrote, so the agent knows whose words they are.",
+          "items": {
+            "$ref": "#/$defs/Target2"
+          },
+          "type": "array"
+        },
+        "graph": {
+          "$ref": "#/$defs/ComputedGraph",
+          "description": "The graph as the user reviewed it."
+        },
+        "links": {
+          "description": "The planned and removed links, the same.",
+          "items": {
+            "$ref": "#/$defs/PlannedLink"
+          },
+          "type": "array"
+        },
+        "notes": {
+          "description": "The comments approved with: the agent follows or answers them.",
+          "items": {
+            "$ref": "#/$defs/FeedbackItem"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "description": "The revision approved.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "revision",
+        "boxes",
+        "graph"
       ],
       "type": "object"
     },
@@ -1687,6 +1782,256 @@
       ],
       "type": "object"
     },
+    "Body": {
+      "description": "What a box will do: steps, or parts of steps.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Steps (none: a box with a note only).",
+          "properties": {
+            "steps": {
+              "items": {
+                "$ref": "#/$defs/Step2"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "steps"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Named parts.",
+          "properties": {
+            "parts": {
+              "items": {
+                "$ref": "#/$defs/Part"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "parts"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "BoxChange": {
+      "description": "What the change does to a box.",
+      "oneOf": [
+        {
+          "const": "add",
+          "description": "A new symbol.",
+          "type": "string"
+        },
+        {
+          "const": "modify",
+          "description": "An existing symbol changes.",
+          "type": "string"
+        },
+        {
+          "const": "remove",
+          "description": "An existing symbol goes away.",
+          "type": "string"
+        }
+      ]
+    },
+    "BoxDraft": {
+      "additionalProperties": false,
+      "description": "One box of the map: give exactly one of `touches` (an existing symbol)\nand `new` (one the change adds).",
+      "properties": {
+        "change": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TouchChange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "With `touches`: `modify` (the default) or `remove`."
+        },
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DataDraft"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The data it reads and writes, as names (not checked)."
+        },
+        "failures": {
+          "description": "What can go wrong, each at the step where it happens; at most 20.",
+          "items": {
+            "$ref": "#/$defs/FailureDraft"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "id": {
+          "description": "Unique across the skeleton: `b1`, `refund-partial`.",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+          "type": "string"
+        },
+        "members": {
+          "description": "A new type's fields or variants, each a name and one line; at most\n40. Only for a new type.",
+          "items": {
+            "$ref": "#/$defs/Member"
+          },
+          "maxItems": 40,
+          "type": "array"
+        },
+        "new": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NewBoxDraft"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A symbol the change adds."
+        },
+        "note": {
+          "description": "One line: what changes in it, or what it is for.",
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        },
+        "parts": {
+          "description": "More than seven steps: group them into named parts of at most 7\nsteps each (at most 7 parts).",
+          "items": {
+            "$ref": "#/$defs/PartDraft"
+          },
+          "type": "array"
+        },
+        "signature": {
+          "description": "Its declaration without a body, as code (at most 2 KiB). Required\nfor a new function, method or field; on a touched box only when\nthe signature changes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "steps": {
+          "description": "What it will do, as numbered steps in plain words: at most 7 at one\nlevel, branches at most 3 deep, 60 in all. Either `steps` or\n`parts`, not both.",
+          "items": {
+            "$ref": "#/$defs/StepDraft2"
+          },
+          "type": "array"
+        },
+        "touches": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SymbolRefDraft"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "An existing symbol the change touches. Find it with the graph tool\n(`map_symbols`)."
+        }
+      },
+      "required": [
+        "id",
+        "note"
+      ],
+      "type": "object"
+    },
+    "BoxField": {
+      "description": "Which words of a box a feedback item is about.",
+      "oneOf": [
+        {
+          "const": "note",
+          "description": "Its note (the default).",
+          "type": "string"
+        },
+        {
+          "const": "signature",
+          "description": "Its signature.",
+          "type": "string"
+        }
+      ]
+    },
+    "BoxOrigin": {
+      "description": "Where a box comes from.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "An existing symbol the change touches.",
+          "properties": {
+            "existing": {
+              "properties": {
+                "symbol": {
+                  "$ref": "#/$defs/GraphSymbol",
+                  "description": "The symbol as it is today."
+                }
+              },
+              "required": [
+                "symbol"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "existing"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A symbol the change adds.",
+          "properties": {
+            "new": {
+              "properties": {
+                "container": {
+                  "description": "Its containers, outermost first (empty: top level).",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "kind": {
+                  "$ref": "#/$defs/NewKind",
+                  "description": "What it is."
+                },
+                "name": {
+                  "description": "Its name.",
+                  "type": "string"
+                },
+                "newFile": {
+                  "description": "The file does not exist yet.",
+                  "type": "boolean"
+                },
+                "path": {
+                  "description": "The file, relative to the root.",
+                  "type": "string"
+                },
+                "root": {
+                  "$ref": "#/$defs/RootId",
+                  "description": "The root."
+                }
+              },
+              "required": [
+                "root",
+                "path",
+                "name",
+                "kind"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "new"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Branch": {
       "description": "A branch, in [`BranchesResult`].",
       "properties": {
@@ -1849,6 +2194,28 @@
         "name"
       ],
       "type": "object"
+    },
+    "CallRefDraft": {
+      "anyOf": [
+        {
+          "description": "A planned link of the draft, by id.",
+          "type": "string"
+        },
+        {
+          "description": "A symbol its (touched) box calls today, on Coqo's graph.",
+          "properties": {
+            "symbol": {
+              "$ref": "#/$defs/SymbolRefDraft",
+              "description": "The symbol."
+            }
+          },
+          "required": [
+            "symbol"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "What a step calls."
     },
     "CallResult": {
       "description": "Result of [`Call`]: what the agent gets back.",
@@ -2748,26 +3115,6 @@
       ],
       "type": "object"
     },
-    "CodeEditDraft": {
-      "additionalProperties": false,
-      "description": "One replacement in an existing file.",
-      "properties": {
-        "new_text": {
-          "description": "What replaces it.",
-          "type": "string"
-        },
-        "old_text": {
-          "description": "Text that occurs exactly once in the file: include enough of the\nlines around it to make it unique.",
-          "minLength": 1,
-          "type": "string"
-        }
-      },
-      "required": [
-        "old_text",
-        "new_text"
-      ],
-      "type": "object"
-    },
     "CodeHostsChanged": {
       "description": "One event of `codehosts/changes`.",
       "properties": {
@@ -3400,6 +3747,67 @@
         "items",
         "incomplete"
       ],
+      "type": "object"
+    },
+    "ComputedGraph": {
+      "description": "Coqo's graph around the touched boxes: computed, never the agent's.",
+      "properties": {
+        "ambiguousCalls": {
+          "description": "Calls that only matched several definitions by name: left out.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "boxMoreCallers": {
+          "additionalProperties": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Callers of a touched box left off the map, by box id.",
+          "type": "object"
+        },
+        "computedAt": {
+          "default": 0,
+          "description": "When, Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "edges": {
+          "default": [],
+          "description": "The computed calls between boxes and nodes.",
+          "items": {
+            "$ref": "#/$defs/GraphEdge2"
+          },
+          "type": "array"
+        },
+        "elapsedMs": {
+          "default": 0,
+          "description": "How long it took.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nodes": {
+          "default": [],
+          "description": "Callers and callees of the touched boxes, and every existing symbol\na planned or removed link ends at.",
+          "items": {
+            "$ref": "#/$defs/GraphNode"
+          },
+          "type": "array"
+        },
+        "sources": {
+          "description": "Per language, where the links came from (#1264).",
+          "items": {
+            "$ref": "#/$defs/LanguageSource"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "The time budget ran out: callers may be missing.",
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "Confidence": {
@@ -4147,6 +4555,27 @@
       ],
       "type": "object"
     },
+    "DataDraft": {
+      "additionalProperties": false,
+      "description": "The data a box reads and writes, as words.",
+      "properties": {
+        "reads": {
+          "description": "What it reads: `capturedAmount`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "writes": {
+          "description": "What it writes: `refundedAmount`, `status`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "Decision": {
       "description": "A choice that is the user's, and their answer.",
       "properties": {
@@ -4161,22 +4590,15 @@
           ],
           "description": "The user's answer; absent until they give one. Approving waits for\nevery decision's."
         },
-        "at": {
-          "description": "The line of the first element's proposed text the question sits on\n(ADR 0054); absent: the element's first change.",
+        "box": {
+          "description": "The box it is about (id). Absent only in a row stored by an older\nCoqo.",
           "type": [
             "string",
             "null"
           ]
         },
-        "elementRefs": {
-          "description": "The elements it is about (ids), at least one.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
         "id": {
-          "description": "Unique among the decisions.",
+          "description": "Unique across the skeleton.",
           "type": "string"
         },
         "options": {
@@ -4189,12 +4611,18 @@
         "question": {
           "description": "The question (markdown).",
           "type": "string"
+        },
+        "step": {
+          "description": "The step of that box where it arises (id); absent when it belongs to\nthe box as a whole.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "id",
-        "question",
-        "elementRefs"
+        "question"
       ],
       "type": "object"
     },
@@ -4228,30 +4656,19 @@
     },
     "DecisionDraft": {
       "additionalProperties": false,
-      "description": "A choice that is the user's.",
+      "description": "A choice that is the user's, at the box (and step) where it arises.",
       "properties": {
-        "at": {
-          "description": "A line of the first element's code as proposed (whitespace around it\nignored), occurring once there: the question sits on it. Default: the\nelement's first change.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "element_refs": {
-          "description": "The elements (ids) it is about: at least one. The question is shown\non the first.",
-          "items": {
-            "type": "string"
-          },
-          "minItems": 1,
-          "type": "array"
+        "box": {
+          "description": "The box it is about (id).",
+          "type": "string"
         },
         "id": {
-          "description": "Unique among the decisions: `d1`, `currency`.",
-          "pattern": "^[A-Za-z0-9._-]{1,32}$",
+          "description": "Unique across the skeleton: `d1`.",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
           "type": "string"
         },
         "options": {
-          "description": "The choices, as short labels: none (a free-text answer) or 2 to 6.\nThe user can also answer in their own words.",
+          "description": "The choices, one line each: none (a free-text answer) or 2 to 6.",
           "items": {
             "type": "string"
           },
@@ -4262,12 +4679,19 @@
           "description": "The question, in markdown.",
           "minLength": 1,
           "type": "string"
+        },
+        "step": {
+          "description": "The step of that box where it arises (id); absent when it belongs\nto no step.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "id",
         "question",
-        "element_refs"
+        "box"
       ],
       "type": "object"
     },
@@ -5020,6 +5444,21 @@
       ],
       "type": "object"
     },
+    "EdgeConfidence": {
+      "description": "Whether an edge of a change map is a fact or a likely match.",
+      "oneOf": [
+        {
+          "const": "certain",
+          "description": "A fact: followed through declared types and imports (Java, Kotlin),\nor a plain call of a definition in the same file.",
+          "type": "string"
+        },
+        {
+          "const": "likely",
+          "description": "Likely, not proven: matched by an import, the package, or the only\ndefinition of that name.",
+          "type": "string"
+        }
+      ]
+    },
     "EdgeKind": {
       "description": "How a graph line meets a row.",
       "oneOf": [
@@ -5162,48 +5601,6 @@
       ],
       "type": "object"
     },
-    "EditSkeletonParams": {
-      "description": "Params of [`Edit`]: the user's edit of one element, which replaces\ntheir earlier edit of it. `stub` for a shape, `steps` for a flow;\nneither drops the element's edit (back to the proposal).",
-      "properties": {
-        "element": {
-          "description": "The element (id).",
-          "type": "string"
-        },
-        "id": {
-          "$ref": "#/$defs/SkeletonId",
-          "description": "The skeleton."
-        },
-        "revision": {
-          "description": "The revision under review.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "steps": {
-          "description": "A flow's steps, all of them, in the order the code runs: reworded,\nreordered, added or deleted.",
-          "items": {
-            "$ref": "#/$defs/StepEdit"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "stub": {
-          "description": "A shape's new stub: the whole file as it will be.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "id",
-        "revision",
-        "element"
-      ],
-      "type": "object"
-    },
     "EditorContext": {
       "description": "Result of [`GetContext`].",
       "properties": {
@@ -5294,130 +5691,6 @@
         }
       ]
     },
-    "Element": {
-      "description": "One piece of a stored skeleton.",
-      "properties": {
-        "flow": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Flow"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "For `flow`."
-        },
-        "id": {
-          "description": "Unique within the skeleton.",
-          "type": "string"
-        },
-        "kind": {
-          "$ref": "#/$defs/ElementKind",
-          "description": "Shape or flow."
-        },
-        "role": {
-          "description": "What this piece is for, one line.",
-          "type": "string"
-        },
-        "shape": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Shape"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "For `shape`."
-        }
-      },
-      "required": [
-        "id",
-        "role",
-        "kind"
-      ],
-      "type": "object"
-    },
-    "ElementDraft": {
-      "additionalProperties": false,
-      "description": "One file of a skeleton: what happens to it, and its code.",
-      "properties": {
-        "change": {
-          "$ref": "#/$defs/ShapeChange",
-          "description": "`add` (a new file, with `content`), `modify` (an existing file, with\n`edits`), `remove`, or `move` (from `moved_from`, with `edits` if it\nchanges too)."
-        },
-        "content": {
-          "description": "For `add`: the whole new file.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "edits": {
-          "description": "For `modify` (and a `move` whose file changes): replacements applied\nin order to the file as it is now. Each `old_text` must occur exactly\nonce in the file as the edits before it left it.",
-          "items": {
-            "$ref": "#/$defs/CodeEditDraft"
-          },
-          "type": "array"
-        },
-        "id": {
-          "description": "Unique within the skeleton (letters, digits, `.`, `_`, `-`; at most\n32): `refund-api`, `e1`.",
-          "pattern": "^[A-Za-z0-9._-]{1,32}$",
-          "type": "string"
-        },
-        "moved_from": {
-          "description": "The file it moves from (same root); only for `move`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "path": {
-          "description": "The file, relative to the root or absolute inside the workspace.",
-          "type": "string"
-        },
-        "role": {
-          "description": "One line: what this file is for in the change (for `remove`, why it\ngoes).",
-          "maxLength": 300,
-          "minLength": 1,
-          "type": "string"
-        },
-        "root": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RootId"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Root id from `editor_context`. Default: the first root, or the root\nan absolute path is in."
-        }
-      },
-      "required": [
-        "id",
-        "role",
-        "path",
-        "change"
-      ],
-      "type": "object"
-    },
-    "ElementKind": {
-      "description": "The two kinds of stored element. Every element proposed since ADR 0054\nis a `shape`.",
-      "oneOf": [
-        {
-          "const": "shape",
-          "description": "A file the change adds, modifies, removes or moves, with its\nproposed text.",
-          "type": "string"
-        },
-        {
-          "const": "flow",
-          "description": "Before ADR 0054: logic added inside existing code, as ordered intent\nsteps anchored between the statements where it will go.",
-          "type": "string"
-        }
-      ]
-    },
     "EnableParams": {
       "description": "Params of `mods/enable`.",
       "properties": {
@@ -5450,6 +5723,37 @@
           "type": "string"
         }
       ]
+    },
+    "EndDraft": {
+      "anyOf": [
+        {
+          "description": "A box (id).",
+          "properties": {
+            "box": {
+              "description": "The box id.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "box"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An existing symbol.",
+          "properties": {
+            "symbol": {
+              "$ref": "#/$defs/SymbolRefDraft",
+              "description": "The symbol."
+            }
+          },
+          "required": [
+            "symbol"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "An end of a link: a box of the change, or an existing symbol."
     },
     "EntryKind": {
       "description": "What a path points at.",
@@ -5559,6 +5863,253 @@
         "workspace"
       ],
       "type": "object"
+    },
+    "Failure": {
+      "description": "Something that can go wrong in a box.",
+      "properties": {
+        "id": {
+          "description": "Unique across the skeleton.",
+          "type": "string"
+        },
+        "step": {
+          "description": "The step (id) where it happens.",
+          "type": "string"
+        },
+        "then": {
+          "description": "Then.",
+          "type": "string"
+        },
+        "when": {
+          "description": "When.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "when",
+        "then",
+        "step"
+      ],
+      "type": "object"
+    },
+    "FailureDraft": {
+      "additionalProperties": false,
+      "description": "Something that can go wrong.",
+      "properties": {
+        "id": {
+          "description": "Unique across the skeleton.",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+          "type": "string"
+        },
+        "step": {
+          "description": "The step of this box where it happens (id).",
+          "type": "string"
+        },
+        "then": {
+          "description": "Then: \"the payment is unchanged and the result is Pending\".",
+          "type": "string"
+        },
+        "when": {
+          "description": "When: \"the PSP times out\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "when",
+        "then",
+        "step"
+      ],
+      "type": "object"
+    },
+    "FeedbackAction": {
+      "description": "What a feedback item asks.",
+      "oneOf": [
+        {
+          "description": "A comment on the target (markdown).",
+          "properties": {
+            "kind": {
+              "const": "comment",
+              "type": "string"
+            },
+            "text": {
+              "description": "What the user says.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The user's words in place of the target's: a step's text, a part's\n`title\\nsummary`, a box's note or signature, or a planned link's\nnew end (a box id, or `path:Name`).",
+          "properties": {
+            "kind": {
+              "const": "edit",
+              "type": "string"
+            },
+            "text": {
+              "description": "The new words.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The target goes: a step with its branches, a part with its steps,\na box with its links and decisions, a link.",
+          "properties": {
+            "kind": {
+              "const": "remove",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "FeedbackItem": {
+      "description": "One thing the user said about a revision of a map (ADR 0064 §5).",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/FeedbackAction",
+          "description": "Comment, edit or remove."
+        },
+        "createdAt": {
+          "description": "Written, Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "id": {
+          "description": "Coqo's: `f1`, `f2`, … unique in the skeleton across revisions.",
+          "type": "string"
+        },
+        "revision": {
+          "description": "The revision it was written on.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/FeedbackState",
+          "description": "Pending, sent or applied."
+        },
+        "target": {
+          "$ref": "#/$defs/Target2",
+          "description": "What it is about."
+        }
+      },
+      "required": [
+        "id",
+        "target",
+        "action",
+        "state",
+        "revision",
+        "createdAt"
+      ],
+      "type": "object"
+    },
+    "FeedbackOp": {
+      "description": "What [`Feedback`] does.",
+      "oneOf": [
+        {
+          "const": "add",
+          "description": "A new item on `target`, saying `action`.",
+          "type": "string"
+        },
+        {
+          "const": "update",
+          "description": "A pending item (`item`) says `action` now.",
+          "type": "string"
+        },
+        {
+          "const": "discard",
+          "description": "A pending item (`item`) goes.",
+          "type": "string"
+        }
+      ]
+    },
+    "FeedbackParams": {
+      "description": "Params of [`Feedback`].",
+      "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FeedbackAction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it says, for `add` and `update`."
+        },
+        "id": {
+          "$ref": "#/$defs/SkeletonId",
+          "description": "The skeleton."
+        },
+        "item": {
+          "description": "The item (`f3`), for `update` and `discard`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "op": {
+          "$ref": "#/$defs/FeedbackOp",
+          "description": "Add, update or discard."
+        },
+        "revision": {
+          "description": "The revision under review.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Target2"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it is about, for `add`: a box (and its `note` or `signature`),\na step or part of a box, a planned or removed link, or a decision\n(comments only)."
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "op"
+      ],
+      "type": "object"
+    },
+    "FeedbackState": {
+      "description": "Where a feedback item is.",
+      "oneOf": [
+        {
+          "const": "pending",
+          "description": "Written, not sent yet: the user may change or discard it.",
+          "type": "string"
+        },
+        {
+          "const": "sent",
+          "description": "Sent back to the agent; its next revision answers it.",
+          "type": "string"
+        },
+        {
+          "const": "applied",
+          "description": "Carried into an approval (an edit or removal applied, a comment as\na note).",
+          "type": "string"
+        }
+      ]
     },
     "FetchParams": {
       "description": "Params of [`Fetch`].",
@@ -6248,50 +6799,6 @@
         }
       ]
     },
-    "Flow": {
-      "description": "A flow element's place and steps, as stored.",
-      "properties": {
-        "anchor": {
-          "$ref": "#/$defs/SkeletonAnchor",
-          "description": "The existing code the logic goes into."
-        },
-        "steps": {
-          "description": "The steps, in the order the code runs.",
-          "items": {
-            "$ref": "#/$defs/FlowStep"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "anchor",
-        "steps"
-      ],
-      "type": "object"
-    },
-    "FlowStep": {
-      "description": "One intent step, as stored.",
-      "properties": {
-        "after": {
-          "$ref": "#/$defs/SkeletonAnchor",
-          "description": "The line its code goes after, pinned as a one-line anchor (shown as\na ghost line under it)."
-        },
-        "id": {
-          "description": "Unique within the skeleton.",
-          "type": "string"
-        },
-        "text": {
-          "description": "The intent, one line.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "text",
-        "after"
-      ],
-      "type": "object"
-    },
     "FocusParams": {
       "description": "Params of [`Focus`].",
       "properties": {
@@ -6788,6 +7295,129 @@
       ],
       "type": "object"
     },
+    "GraphEdge2": {
+      "description": "A computed call or use.",
+      "properties": {
+        "confidence": {
+          "$ref": "#/$defs/EdgeConfidence",
+          "description": "A fact, or likely (matched by name)."
+        },
+        "disputed": {
+          "description": "The index says certain and a language server didn't list it.",
+          "type": "boolean"
+        },
+        "from": {
+          "$ref": "#/$defs/GraphEnd",
+          "description": "The caller."
+        },
+        "sites": {
+          "description": "Call or use sites.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/LinkSource",
+          "default": "index",
+          "description": "The index, a language server, or both."
+        },
+        "to": {
+          "$ref": "#/$defs/GraphEnd",
+          "description": "The callee."
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "confidence",
+        "sites"
+      ],
+      "type": "object"
+    },
+    "GraphEnd": {
+      "description": "An end of a computed edge or a planned link.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A box of the change (id).",
+          "properties": {
+            "box": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "box"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A node of the graph (its key).",
+          "properties": {
+            "node": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "node"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "GraphNode": {
+      "description": "An existing symbol on the map that is not a box.",
+      "properties": {
+        "key": {
+          "description": "`<root>:<path>:<Container.name>:<startLine>`.",
+          "type": "string"
+        },
+        "moreCallers": {
+          "description": "Callers left off the map.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "role": {
+          "$ref": "#/$defs/GraphRole",
+          "description": "Caller, callee, or a link's target."
+        },
+        "symbol": {
+          "$ref": "#/$defs/GraphSymbol",
+          "description": "The symbol."
+        },
+        "test": {
+          "description": "It is a test.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "key",
+        "symbol",
+        "role"
+      ],
+      "type": "object"
+    },
+    "GraphRole": {
+      "description": "What a node is to the change.",
+      "oneOf": [
+        {
+          "const": "caller",
+          "description": "It calls a touched box.",
+          "type": "string"
+        },
+        {
+          "const": "callee",
+          "description": "A touched box calls it.",
+          "type": "string"
+        },
+        {
+          "const": "target",
+          "description": "Only a planned or removed link ends at it.",
+          "type": "string"
+        }
+      ]
+    },
     "GraphRow": {
       "description": "The graph at one commit's row. Rows are the same whatever the page.",
       "properties": {
@@ -6808,6 +7438,72 @@
       "required": [
         "column",
         "edges"
+      ],
+      "type": "object"
+    },
+    "GraphSymbol": {
+      "description": "An existing symbol, as Coqo's index has it.",
+      "properties": {
+        "container": {
+          "description": "Its containers, outermost first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "endLine": {
+          "description": "Its last line, 0-based, inclusive.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SymbolKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it is; absent for a symbol in a file the index does not map."
+        },
+        "language": {
+          "description": "The file's language id (`kotlin`); empty when unknown.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its own name.",
+          "type": "string"
+        },
+        "path": {
+          "description": "`/`-separated path relative to the root.",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root `path` is relative to."
+        },
+        "signature": {
+          "description": "Its declaration without the body, whitespace normalised, as it is\ntoday; absent for languages without signature rules (Python, data\nfiles), which compare names only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "startLine": {
+          "description": "Its first and last line, 0-based, inclusive.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "root",
+        "path",
+        "name",
+        "startLine",
+        "endLine"
       ],
       "type": "object"
     },
@@ -8466,6 +9162,31 @@
       ],
       "type": "object"
     },
+    "LanguageSource": {
+      "description": "Per language at the map's centre: its server, and where its links came\nfrom.",
+      "properties": {
+        "language": {
+          "description": "The language id (`rust`, `typescript`).",
+          "type": "string"
+        },
+        "partial": {
+          "description": "A ready server didn't answer every question before the deadline.",
+          "type": "boolean"
+        },
+        "server": {
+          "$ref": "#/$defs/ServerReadiness"
+        },
+        "used": {
+          "$ref": "#/$defs/LinksFrom"
+        }
+      },
+      "required": [
+        "language",
+        "server",
+        "used"
+      ],
+      "type": "object"
+    },
     "LanguageState": {
       "description": "What a language's server is doing.",
       "oneOf": [
@@ -8625,6 +9346,86 @@
         }
       },
       "type": "object"
+    },
+    "LinkDraft": {
+      "additionalProperties": false,
+      "description": "A planned or removed call.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/EndDraft",
+          "description": "The caller: a box of the change (a removed link's always is)."
+        },
+        "id": {
+          "description": "Unique across the skeleton: `l1`.",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/LinkKind",
+          "description": "`planned` (the change adds it) or `removed` (it goes away)."
+        },
+        "to": {
+          "$ref": "#/$defs/EndDraft",
+          "description": "The callee: a box, or an existing symbol."
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "LinkKind": {
+      "description": "A call the change adds or takes away.",
+      "oneOf": [
+        {
+          "const": "planned",
+          "description": "A call the change adds.",
+          "type": "string"
+        },
+        {
+          "const": "removed",
+          "description": "A call the change removes.",
+          "type": "string"
+        }
+      ]
+    },
+    "LinkSource": {
+      "description": "Where a link of a change map comes from (#1264).",
+      "oneOf": [
+        {
+          "const": "index",
+          "description": "The symbol index alone.",
+          "type": "string"
+        },
+        {
+          "const": "server",
+          "description": "A language server alone: the index missed it.",
+          "type": "string"
+        },
+        {
+          "const": "both",
+          "description": "The index, confirmed by a language server.",
+          "type": "string"
+        }
+      ]
+    },
+    "LinksFrom": {
+      "description": "What a map's links of one language came from.",
+      "oneOf": [
+        {
+          "const": "index",
+          "description": "The symbol index alone.",
+          "type": "string"
+        },
+        {
+          "const": "indexAndServer",
+          "description": "The index, with a language server's answers merged in.",
+          "type": "string"
+        }
+      ]
     },
     "ListDirResult": {
       "description": "Result of [`ListDir`].",
@@ -9599,6 +10400,80 @@
       ],
       "type": "object"
     },
+    "MapBox": {
+      "description": "One box of a stored map.",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/Body",
+          "default": {
+            "steps": []
+          },
+          "description": "Its steps or parts."
+        },
+        "change": {
+          "$ref": "#/$defs/BoxChange",
+          "description": "`add` (new), `modify` or `remove`."
+        },
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DataDraft"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it reads and writes."
+        },
+        "failures": {
+          "description": "What can go wrong.",
+          "items": {
+            "$ref": "#/$defs/Failure"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "Unique across the skeleton.",
+          "type": "string"
+        },
+        "members": {
+          "description": "A new type's members.",
+          "items": {
+            "$ref": "#/$defs/Member"
+          },
+          "type": "array"
+        },
+        "note": {
+          "description": "One line: what changes in it, or what it is for.",
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/BoxOrigin",
+          "description": "An existing symbol, or a new one."
+        },
+        "signature": {
+          "description": "The signature the change gives it: a new box's, or a touched box's\nnew one; absent when a touched box keeps today's\n(`origin.existing.symbol.signature`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unchecked": {
+          "description": "Why the index could not check it (its file's language is not\nmapped): no computed links. Absent when checked.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "origin",
+        "change",
+        "note"
+      ],
+      "type": "object"
+    },
     "MarkReadParams": {
       "description": "Params of [`MarkRead`].",
       "properties": {
@@ -9633,34 +10508,6 @@
       },
       "required": [
         "id"
-      ],
-      "type": "object"
-    },
-    "MarkSeenParams": {
-      "description": "Params of [`MarkSeen`].",
-      "properties": {
-        "elements": {
-          "description": "The elements (ids) the user has now seen (every changed line of\neach on screen, ADR 0035, or marked by hand, #752). Added to those\nseen before; for [`UnmarkSeen`], taken out of them.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "id": {
-          "$ref": "#/$defs/SkeletonId",
-          "description": "The skeleton."
-        },
-        "revision": {
-          "description": "The revision under review.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "id",
-        "revision",
-        "elements"
       ],
       "type": "object"
     },
@@ -9891,6 +10738,25 @@
       "required": [
         "server",
         "tool"
+      ],
+      "type": "object"
+    },
+    "Member": {
+      "additionalProperties": false,
+      "description": "A member of a new type: a field or a variant.",
+      "properties": {
+        "name": {
+          "description": "Its name: `Rejected`.",
+          "type": "string"
+        },
+        "text": {
+          "description": "One line: what it is (\"the policy's reason\").",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "text"
       ],
       "type": "object"
     },
@@ -11584,6 +12450,84 @@
       ],
       "type": "object"
     },
+    "NewBoxDraft": {
+      "additionalProperties": false,
+      "description": "A symbol the change adds.",
+      "properties": {
+        "container": {
+          "description": "The type or module it goes in, dotted (`RefundService`); absent\nfor a top-level symbol.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/NewKind",
+          "description": "What it is."
+        },
+        "name": {
+          "description": "Its own name: `refundPartial`.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "path": {
+          "description": "The file it goes in (it may not exist yet), relative to the root or\nabsolute inside the workspace.",
+          "type": "string"
+        },
+        "root": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RootId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Root id from `editor_context`. Default: the first root."
+        }
+      },
+      "required": [
+        "path",
+        "name",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "NewKind": {
+      "description": "What a new box is.",
+      "oneOf": [
+        {
+          "const": "function",
+          "description": "A free function.",
+          "type": "string"
+        },
+        {
+          "const": "method",
+          "description": "A function of a type.",
+          "type": "string"
+        },
+        {
+          "const": "type",
+          "description": "A class, struct, enum, interface, trait or type alias.",
+          "type": "string"
+        },
+        {
+          "const": "field",
+          "description": "A field or property.",
+          "type": "string"
+        },
+        {
+          "const": "constant",
+          "description": "A constant or static.",
+          "type": "string"
+        },
+        {
+          "const": "module",
+          "description": "A module, namespace or package.",
+          "type": "string"
+        }
+      ]
+    },
     "NewOption": {
       "description": "An option as the agent offers it; the daemon numbers them.",
       "properties": {
@@ -11996,6 +12940,72 @@
         "uri",
         "at",
         "what"
+      ],
+      "type": "object"
+    },
+    "Part": {
+      "description": "A named group of steps.",
+      "properties": {
+        "id": {
+          "description": "Unique across the skeleton.",
+          "type": "string"
+        },
+        "steps": {
+          "description": "Its steps.",
+          "items": {
+            "$ref": "#/$defs/Step2"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "description": "One line.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Its name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "summary",
+        "steps"
+      ],
+      "type": "object"
+    },
+    "PartDraft": {
+      "additionalProperties": false,
+      "description": "A named group of at most seven steps.",
+      "properties": {
+        "id": {
+          "description": "Unique across the skeleton.",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+          "type": "string"
+        },
+        "steps": {
+          "description": "Its steps: 1 to 7.",
+          "items": {
+            "$ref": "#/$defs/StepDraft2"
+          },
+          "maxItems": 7,
+          "minItems": 1,
+          "type": "array"
+        },
+        "summary": {
+          "description": "One line: what it does.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Its name: \"Check the request\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "summary",
+        "steps"
       ],
       "type": "object"
     },
@@ -12472,6 +13482,45 @@
           "type": "string"
         }
       ]
+    },
+    "PlannedLink": {
+      "description": "A planned or removed link, as stored.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/GraphEnd",
+          "description": "The caller."
+        },
+        "id": {
+          "description": "Unique across the skeleton.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/LinkKind",
+          "description": "Planned or removed."
+        },
+        "onGraph": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EdgeConfidence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A removed link: how the graph knows the call today; absent when it\ndoesn't (\"not on the graph\"). Always absent for a planned link."
+        },
+        "to": {
+          "$ref": "#/$defs/GraphEnd",
+          "description": "The callee."
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "from",
+        "to"
+      ],
+      "type": "object"
     },
     "PluginRow": {
       "description": "One of an agent's plugins, as its provider reports it.",
@@ -16139,6 +17188,52 @@
       ],
       "type": "object"
     },
+    "ResponseDraft": {
+      "additionalProperties": false,
+      "description": "The agent's answer to one feedback item the user sent back.",
+      "properties": {
+        "feedback": {
+          "description": "The feedback item's id (`f3`).",
+          "type": "string"
+        },
+        "note": {
+          "description": "One line: what was done, or why not.",
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ResponseOutcome",
+          "description": "`done`, `done_differently` or `declined`."
+        }
+      },
+      "required": [
+        "feedback",
+        "outcome",
+        "note"
+      ],
+      "type": "object"
+    },
+    "ResponseOutcome": {
+      "description": "How a feedback item was answered.",
+      "oneOf": [
+        {
+          "const": "done",
+          "description": "Done as asked.",
+          "type": "string"
+        },
+        {
+          "const": "done_differently",
+          "description": "Done, in another way (the note says how).",
+          "type": "string"
+        },
+        {
+          "const": "declined",
+          "description": "Not done (the note says why).",
+          "type": "string"
+        }
+      ]
+    },
     "RestartParams": {
       "description": "Params of `daemon/restartWhenIdle`.",
       "properties": {
@@ -16403,17 +17498,10 @@
       ]
     },
     "ReviewGaps": {
-      "description": "What stands between a revision and its approval.",
+      "description": "What stands between a revision and its approval: open decisions only\n(ADR 0064 §6).",
       "properties": {
         "unanswered": {
           "description": "Decisions (ids) without an answer.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "unseen": {
-          "description": "Elements (ids) not seen yet.",
           "items": {
             "type": "string"
           },
@@ -16487,6 +17575,42 @@
           "type": "object"
         }
       ]
+    },
+    "RevisionDelta": {
+      "description": "What changed between a revision and the one before, by id.",
+      "properties": {
+        "added": {
+          "description": "Boxes, parts, steps, links and decisions new in this revision.",
+          "items": {
+            "$ref": "#/$defs/Target2"
+          },
+          "type": "array"
+        },
+        "against": {
+          "description": "The revision before.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "changed": {
+          "description": "Those whose words, call, signature, members, place (box, part,\nparent step), or a decision's question or options, changed.",
+          "items": {
+            "$ref": "#/$defs/Target2"
+          },
+          "type": "array"
+        },
+        "removed": {
+          "description": "Those of the revision before that are gone.",
+          "items": {
+            "$ref": "#/$defs/Target2"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "against"
+      ],
+      "type": "object"
     },
     "Risk": {
       "additionalProperties": false,
@@ -17604,19 +18728,12 @@
     "SendBackSkeletonParams": {
       "description": "Params of [`SendBack`].",
       "properties": {
-        "comments": {
-          "description": "The user's comments, each on its element, step or lines.",
-          "items": {
-            "$ref": "#/$defs/SkeletonComment"
-          },
-          "type": "array"
-        },
         "id": {
           "$ref": "#/$defs/SkeletonId",
           "description": "The skeleton."
         },
         "note": {
-          "description": "What to change, about the skeleton as a whole (markdown).",
+          "description": "What to change, about the skeleton as a whole (markdown). The\npending feedback items go with it.",
           "type": [
             "string",
             "null"
@@ -17798,6 +18915,36 @@
         "message"
       ],
       "type": "object"
+    },
+    "ServerReadiness": {
+      "description": "How far a language's server was when a map was made (#1264).",
+      "oneOf": [
+        {
+          "const": "ready",
+          "description": "Running and ready: it was asked.",
+          "type": "string"
+        },
+        {
+          "const": "loading",
+          "description": "Starting or loading the project: not asked, not waited for.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "Off in the bolt, stopped, or not running now. The map never starts\none.",
+          "type": "string"
+        },
+        {
+          "const": "notInstalled",
+          "description": "Switched on, but not installed.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Coqo has no language server for it.",
+          "type": "string"
+        }
+      ]
     },
     "ServerState": {
       "description": "The state of one running (or wanted) server.",
@@ -19337,75 +20484,6 @@
         }
       ]
     },
-    "Shape": {
-      "description": "A shape element's file and stub, as stored.",
-      "properties": {
-        "baseHash": {
-          "description": "The `text_hash` (ADR 0013) of the existing file (`moved_from` for a\nmove) as Coqo saw it when proposed (the open buffer, else the disk),\nso approving can tell that it changed since; absent for `add`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "change": {
-          "$ref": "#/$defs/ShapeChange",
-          "description": "What happens to the file."
-        },
-        "movedFrom": {
-          "description": "The file it moves from (same root), for `move`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "path": {
-          "description": "`/`-separated path relative to the root.",
-          "type": "string"
-        },
-        "root": {
-          "$ref": "#/$defs/RootId",
-          "description": "The root `path` is relative to."
-        },
-        "stub": {
-          "description": "The whole file as proposed: an `add`'s content, or the file with\nthe draft's edits applied (ADR 0054). Absent for `remove`, for a\n`move` that does not change the file, and in some revisions stored\nbefore ADR 0054.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "root",
-        "path",
-        "change"
-      ],
-      "type": "object"
-    },
-    "ShapeChange": {
-      "description": "What a shape element does to its file.",
-      "oneOf": [
-        {
-          "const": "add",
-          "description": "A new file (it must not exist yet), given as its `content`.",
-          "type": "string"
-        },
-        {
-          "const": "modify",
-          "description": "An existing file changes, given as `edits` to it.",
-          "type": "string"
-        },
-        {
-          "const": "remove",
-          "description": "An existing file is deleted.",
-          "type": "string"
-        },
-        {
-          "const": "move",
-          "description": "An existing file (`moved_from`) moves to `path`, which must not\nexist yet; with `edits` if it changes too.",
-          "type": "string"
-        }
-      ]
-    },
     "ShutdownParams": {
       "description": "Params of `daemon/shutdown`.",
       "properties": {
@@ -19595,8 +20673,15 @@
       "type": "object"
     },
     "Skeleton": {
-      "description": "One revision of a proposed skeleton.",
+      "description": "One revision of a proposed skeleton: a map with steps (ADR 0064).",
       "properties": {
+        "boxes": {
+          "description": "The boxes of the change, in the agent's order. Empty only in a row\nstored by an older Coqo (the code form), which cannot be approved.",
+          "items": {
+            "$ref": "#/$defs/MapBox"
+          },
+          "type": "array"
+        },
         "createdAt": {
           "description": "Proposed, Unix milliseconds.",
           "format": "int64",
@@ -19613,16 +20698,45 @@
           },
           "type": "array"
         },
-        "elements": {
-          "description": "The pieces, in the agent's order.",
+        "delta": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RevisionDelta"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What changed against the revision before, by id; absent for\nrevision 1."
+        },
+        "feedback": {
+          "description": "What the user said about this revision (`skeletons/feedback`),\npending until sent back or approved with.",
           "items": {
-            "$ref": "#/$defs/Element"
+            "$ref": "#/$defs/FeedbackItem"
           },
           "type": "array"
+        },
+        "graph": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComputedGraph"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A refresh of the graph the user took (`skeletons/refreshGraph`,\n#1268); absent: the review shows\n[`proposed_graph`](Self::proposed_graph)."
         },
         "id": {
           "$ref": "#/$defs/SkeletonId",
           "description": "The skeleton, the same for every revision."
+        },
+        "links": {
+          "description": "The agent's planned and removed links.",
+          "items": {
+            "$ref": "#/$defs/PlannedLink"
+          },
+          "type": "array"
         },
         "outcome": {
           "anyOf": [
@@ -19635,10 +20749,23 @@
           ],
           "description": "How it ended; absent while it is proposed."
         },
-        "review": {
-          "$ref": "#/$defs/SkeletonReview",
-          "default": {},
-          "description": "The user's progress through the review."
+        "proposedGraph": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComputedGraph"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Coqo's graph around the touched boxes as computed when the revision\nwas stored and checked against. It never changes; the drift check\n(#1272) works from the approved record."
+        },
+        "responses": {
+          "description": "The agent's answers to the feedback the revision before was sent\nback with, one per item.",
+          "items": {
+            "$ref": "#/$defs/ResponseDraft"
+          },
+          "type": "array"
         },
         "revision": {
           "description": "This revision, from 1.",
@@ -19658,12 +20785,19 @@
           "description": "Where it is."
         },
         "summary": {
-          "description": "The change and its approach (markdown).",
+          "description": "The intent: the change and its approach (markdown).",
           "type": "string"
         },
         "title": {
           "description": "The change, in a few words.",
           "type": "string"
+        },
+        "warnings": {
+          "description": "What the checks noticed without refusing the draft (the tool result\nlists them after \"Proposed\").",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "workspace": {
           "$ref": "#/$defs/WorkspaceId",
@@ -19676,34 +20810,9 @@
         "workspace",
         "title",
         "summary",
-        "elements",
         "state",
         "createdBy",
         "createdAt"
-      ],
-      "type": "object"
-    },
-    "SkeletonAnchor": {
-      "description": "Code a skeleton is pinned to, and where it is now.",
-      "properties": {
-        "anchor": {
-          "$ref": "#/$defs/CodeAnchor",
-          "description": "The code as proposed (ADR 0013)."
-        },
-        "resolution": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AnchorResolution"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Where it is now: set by [`Get`], absent elsewhere."
-        }
-      },
-      "required": [
-        "anchor"
       ],
       "type": "object"
     },
@@ -19753,7 +20862,7 @@
         },
         {
           "const": "reviewed",
-          "description": "Its review state changed: an element seen, a decision answered.",
+          "description": "Its review state changed: a decision answered, feedback written.",
           "type": "string"
         },
         {
@@ -19780,111 +20889,49 @@
       },
       "type": "object"
     },
-    "SkeletonComment": {
-      "description": "A comment the user left in the review, on an element, a step or lines.",
-      "properties": {
-        "element": {
-          "description": "The element it is on (id); absent for the skeleton as a whole.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "lines": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LineRange"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The lines it is on, 0-based, `end` inclusive: of the element's stub\n(shape) or of its file (flow)."
-        },
-        "step": {
-          "description": "The flow step it is on (id).",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "text": {
-          "description": "What the user wrote (markdown).",
-          "type": "string"
-        }
-      },
-      "required": [
-        "text"
-      ],
-      "type": "object"
-    },
-    "SkeletonConflict": {
-      "description": "A file an approval could not write as approved.",
-      "properties": {
-        "path": {
-          "description": "`/`-separated path relative to the root.",
-          "type": "string"
-        },
-        "reason": {
-          "description": "What is in the way: it changed since the proposal, it is there now\n(or gone), or it has unsaved changes in an editor.",
-          "type": "string"
-        },
-        "root": {
-          "$ref": "#/$defs/RootId",
-          "description": "The root."
-        }
-      },
-      "required": [
-        "root",
-        "path",
-        "reason"
-      ],
-      "type": "object"
-    },
-    "SkeletonConflicts": {
-      "description": "The `data` of [`SKELETON_CONFLICT`](super::codes::SKELETON_CONFLICT).",
-      "properties": {
-        "files": {
-          "description": "Every file in the way.",
-          "items": {
-            "$ref": "#/$defs/SkeletonConflict"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "files"
-      ],
-      "type": "object"
-    },
     "SkeletonDraft": {
       "additionalProperties": false,
-      "description": "A skeleton as an agent proposes it with `propose_skeleton`: the change's\nstructure as **code**, before its bodies are written (ADR 0054). Every\nelement is one file. Declarations are real (types, fields, signatures,\nimports); a new body is a pseudo-code comment block that starts with\n`TODO(skeleton):`, then the language's not-implemented placeholder\n(`todo!()`, `TODO()`, `throw new UnsupportedOperationException(\"todo\")`);\na change inside an existing body is such a block at the exact spot.\nIt is written to compile. Coqo writes it into the worktree when the user\napproves it, and nothing before. Coqo fills in the id, revision, author\nand time.",
+      "description": "A skeleton as a **map with steps** (ADR 0064): the existing symbols the\nchange touches, the new ones it adds, how they call each other, and the\nlogic of each as numbered steps in plain words. No code except\nsignatures (and a new type's members). Coqo computes who calls the\ntouched symbols and what they call from its code graph; give only what\nthe graph cannot know. Ids (`[a-z0-9][a-z0-9-]{0,31}`) are unique across\nthe whole skeleton, whatever they name, and the same thing keeps its id\nin the next revision. Nothing is written when the user approves it.",
       "properties": {
+        "boxes": {
+          "description": "The change: 1 to 40 boxes, each an existing symbol it touches or a\nnew one it adds.",
+          "items": {
+            "$ref": "#/$defs/BoxDraft"
+          },
+          "maxItems": 40,
+          "minItems": 1,
+          "type": "array"
+        },
         "decisions": {
-          "description": "The choices that are the user's, each about one or more elements:\nat most 20. The user answers every one before approving.",
+          "description": "The choices that are the user's, each at the box (and step) where\nit arises; at most 20. The user answers every one before approving.",
           "items": {
             "$ref": "#/$defs/DecisionDraft"
           },
           "maxItems": 20,
           "type": "array"
         },
-        "elements": {
-          "description": "The files of the change, one element each: 1 to 60.",
+        "links": {
+          "description": "Calls the change adds (`planned`) or takes away (`removed`); at\nmost 120. Calls that exist and stay are Coqo's to compute: leave\nthem out.",
           "items": {
-            "$ref": "#/$defs/ElementDraft"
+            "$ref": "#/$defs/LinkDraft"
           },
-          "maxItems": 60,
-          "minItems": 1,
+          "maxItems": 120,
+          "type": "array"
+        },
+        "responses": {
+          "description": "From revision 2 on: one answer to every feedback item the user sent\nback with the revision before, by its id (`f1`, …).",
+          "items": {
+            "$ref": "#/$defs/ResponseDraft"
+          },
           "type": "array"
         },
         "summary": {
-          "description": "The change and its approach in two to five sentences (markdown).",
+          "description": "The intent: the change and its approach in a few sentences\n(markdown, at most 16 KiB).",
           "minLength": 1,
           "type": "string"
         },
         "title": {
-          "description": "The change, in a few words (\"Partial refunds\").",
+          "description": "The change, in a few words (\"Partial refunds\"); at most 200\ncharacters.",
           "maxLength": 200,
           "minLength": 1,
           "type": "string"
@@ -19893,27 +20940,9 @@
       "required": [
         "title",
         "summary",
-        "elements"
+        "boxes"
       ],
       "title": "Coqo skeleton",
-      "type": "object"
-    },
-    "SkeletonEdit": {
-      "description": "What the user changed in one element during the review.",
-      "properties": {
-        "diff": {
-          "description": "The change as a unified diff against the proposal: of the stub\n(shape), or of the steps one per line (flow).",
-          "type": "string"
-        },
-        "element": {
-          "description": "The element (id).",
-          "type": "string"
-        }
-      },
-      "required": [
-        "element",
-        "diff"
-      ],
       "type": "object"
     },
     "SkeletonId": {
@@ -20015,24 +21044,28 @@
       "type": "object"
     },
     "SkeletonOutcome": {
-      "description": "How a proposal ended, and what the user said: what the agent hears with\nthe session's next prompt. Approving and sending back\n(#275) produce it; the daemon also makes one when a revision is\nsuperseded. The decisions' answers are on the skeleton itself.",
+      "description": "How a proposal ended, and what the user said: what the agent hears with\nthe session's next prompt. Approving and sending back produce it; the\ndaemon also makes one when a revision is superseded or abandoned. The\ndecisions' answers are on the skeleton itself.",
       "properties": {
+        "approved": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApprovedSkeleton"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Approved: the record the agent builds from and the drift check\ncompares the build with. Nothing is written."
+        },
         "at": {
           "description": "When, Unix milliseconds.",
           "format": "int64",
           "type": "integer"
         },
-        "comments": {
-          "description": "The user's comments, each on its element, step or lines.",
+        "feedback": {
+          "description": "The feedback items it ended with: sent back (state `sent`; the next\nrevision answers each in `responses`), or approved with (state\n`applied`: edits and removals applied to\n[`approved`](Self::approved), comments its `notes`).",
           "items": {
-            "$ref": "#/$defs/SkeletonComment"
-          },
-          "type": "array"
-        },
-        "edits": {
-          "description": "What the user changed, per element (approved: these are part of the\ncontract; sent back: what the next revision should take on).",
-          "items": {
-            "$ref": "#/$defs/SkeletonEdit"
+            "$ref": "#/$defs/FeedbackItem"
           },
           "type": "array"
         },
@@ -20062,13 +21095,6 @@
         "verdict": {
           "$ref": "#/$defs/SkeletonVerdict",
           "description": "How it ended."
-        },
-        "written": {
-          "description": "Approved: the files written into the worktree.",
-          "items": {
-            "$ref": "#/$defs/WrittenFile"
-          },
-          "type": "array"
         }
       },
       "required": [
@@ -20107,7 +21133,7 @@
           "type": "string"
         },
         "path": {
-          "description": "Where, as a JSON path into the draft:\n`elements[2].flow.steps[0].after_line` (empty for the whole draft).",
+          "description": "Where, as a JSON path into the draft: `boxes[2].steps[0].text`\n(empty for the whole draft).",
           "type": "string"
         }
       },
@@ -20131,33 +21157,6 @@
       "required": [
         "problems"
       ],
-      "type": "object"
-    },
-    "SkeletonReview": {
-      "description": "The user's progress through a revision's review.",
-      "properties": {
-        "changed": {
-          "description": "The elements (ids) that are new or changed since the previous\nrevision ([`Element::unchanged_from`]), in element order; empty for\nrevision 1. A changed element is to be seen again and the decisions\non it answered again; an unchanged one keeps both.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "edited": {
-          "description": "The elements (ids) the user edited in this revision's review\n([`Edit`]), in element order. [`Get`] returns them with the edits\napplied; the stored proposal stays as the agent sent it.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "seen": {
-          "description": "The elements (ids) the user has seen, in element order. The UI\ndecides when an element counts as seen (once every changed line of\nit has been on screen in the review, ADR 0035; opening it from the\noutline only navigates) and reports it with `skeletons/markSeen`;\nthe daemon records it. Approving waits for every element.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      },
       "type": "object"
     },
     "SkeletonState": {
@@ -20200,6 +21199,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "boxes": {
+          "default": 0,
+          "description": "How many boxes (\"4 boxes · 16 steps · 2 decisions\").",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "createdAt": {
           "description": "Proposed, Unix milliseconds.",
           "format": "int64",
@@ -20212,8 +21218,8 @@
           "minimum": 0,
           "type": "integer"
         },
-        "flows": {
-          "description": "How many flow elements.",
+        "feedback": {
+          "description": "Feedback items not sent yet (\"Send back · n\", \"Approve · n notes\").",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -20236,26 +21242,20 @@
           "minimum": 0,
           "type": "integer"
         },
-        "seen": {
-          "default": 0,
-          "description": "How many elements are seen.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
         "session": {
           "$ref": "#/$defs/SessionId",
           "description": "The proposing session."
         },
-        "shapes": {
-          "description": "How many shape elements.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
         "state": {
           "$ref": "#/$defs/SkeletonState",
           "description": "Where it is."
+        },
+        "steps": {
+          "default": 0,
+          "description": "How many steps, in every box at every level.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         },
         "title": {
           "description": "Title.",
@@ -20275,12 +21275,6 @@
         "workspace": {
           "$ref": "#/$defs/WorkspaceId",
           "description": "The workspace."
-        },
-        "written": {
-          "description": "Approved: how many files its approval wrote into the worktree.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
         }
       },
       "required": [
@@ -20290,8 +21284,6 @@
         "session",
         "title",
         "state",
-        "shapes",
-        "flows",
         "createdAt"
       ],
       "type": "object"
@@ -20831,6 +21823,42 @@
       ],
       "type": "object"
     },
+    "Step2": {
+      "description": "One step, as stored. Its number (5, 6.1) is computed from the order.",
+      "properties": {
+        "call": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepCall"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The call this step makes."
+        },
+        "id": {
+          "description": "Unique across the skeleton.",
+          "type": "string"
+        },
+        "steps": {
+          "description": "Its branches.",
+          "items": {
+            "$ref": "#/$defs/Step2"
+          },
+          "type": "array"
+        },
+        "text": {
+          "description": "One line.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text"
+      ],
+      "type": "object"
+    },
     "StepAnchor": {
       "description": "One code location of a step.",
       "properties": {
@@ -20854,6 +21882,37 @@
         "anchor"
       ],
       "type": "object"
+    },
+    "StepCall": {
+      "description": "The call a step makes.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A planned link (id).",
+          "properties": {
+            "link": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "link"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A computed edge of its box: the callee's node key in the graph.",
+          "properties": {
+            "computed": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "computed"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "StepDraft": {
       "additionalProperties": false,
@@ -20919,31 +21978,43 @@
       ],
       "type": "object"
     },
-    "StepEdit": {
-      "description": "One flow step as the user edited it.",
+    "StepDraft2": {
+      "additionalProperties": false,
+      "description": "One step in plain words.",
       "properties": {
-        "afterLine": {
-          "description": "The 1-based line of the file as it is now that the step's code goes\nafter, inside the flow's anchored code. Default: where the step\ngoes now (an existing step), else where the step before it goes\n(for the first, where the proposal's first step goes).",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
+        "call": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CallRefDraft"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "This step is that call: a link id of the draft (`\"l4\"`), or\n`{ \"symbol\": … }` for a call its touched box already makes today."
         },
         "id": {
-          "description": "The step it is (id); absent for a step the user added, which gets\none.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "description": "Unique across the skeleton. A step reworded keeps its id.",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+          "type": "string"
+        },
+        "steps": {
+          "description": "Its branches (\"If the payment has line items:\" holds 6.1, 6.2): at\nmost 7, nested at most 3 levels deep.",
+          "items": {
+            "$ref": "#/$defs/StepDraft2"
+          },
+          "maxItems": 7,
+          "type": "array"
         },
         "text": {
-          "description": "Its text, one line.",
+          "description": "One line, at most 300 characters.",
+          "maxLength": 300,
+          "minLength": 1,
           "type": "string"
         }
       },
       "required": [
+        "id",
         "text"
       ],
       "type": "object"
@@ -21494,6 +22565,46 @@
       ],
       "type": "object"
     },
+    "SymbolRefDraft": {
+      "additionalProperties": false,
+      "description": "An existing symbol, by its file and name.",
+      "properties": {
+        "line": {
+          "description": "The 1-based first line of its declaration: picks one among\noverloads or same-named definitions.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Its name with its containers, dotted: `RefundService.refund`.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "path": {
+          "description": "The file it is defined in, relative to the root or absolute inside\nthe workspace.",
+          "type": "string"
+        },
+        "root": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RootId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Root id from `editor_context`. Default: the first root, or the root\nan absolute path is in."
+        }
+      },
+      "required": [
+        "path",
+        "name"
+      ],
+      "type": "object"
+    },
     "SymbolSource": {
       "description": "Where a symbol came from.",
       "oneOf": [
@@ -21644,6 +22755,58 @@
           "type": "object"
         }
       ]
+    },
+    "Target2": {
+      "description": "What a feedback item, a delta entry or a drift item is about. Exactly\none shape: `{ box, field? }`, `{ box, step }`, `{ box, part }`,\n`{ link }` or `{ decision }`.",
+      "properties": {
+        "box": {
+          "description": "The box (id).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "decision": {
+          "description": "A decision (id).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "field": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoxField"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "With `box` only: its `note` (the default) or its `signature`."
+        },
+        "link": {
+          "description": "A planned or removed link (id).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "part": {
+          "description": "A part of the box (id).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "step": {
+          "description": "A step of the box (id).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "TermSize": {
       "description": "A terminal's size in cells.",
@@ -22901,6 +24064,21 @@
         "tools"
       ],
       "type": "object"
+    },
+    "TouchChange": {
+      "description": "What happens to a touched symbol.",
+      "oneOf": [
+        {
+          "const": "modify",
+          "description": "It changes (the default).",
+          "type": "string"
+        },
+        {
+          "const": "remove",
+          "description": "It goes away.",
+          "type": "string"
+        }
+      ]
     },
     "TrashedFile": {
       "description": "An untracked file [`Discard`] moved to the trash.",
@@ -25217,29 +26395,6 @@
         "worktreesDir"
       ],
       "type": "object"
-    },
-    "WrittenFile": {
-      "description": "A file approving wrote into the worktree.",
-      "properties": {
-        "change": {
-          "$ref": "#/$defs/ShapeChange",
-          "description": "What was done to it."
-        },
-        "path": {
-          "description": "`/`-separated path relative to the root.",
-          "type": "string"
-        },
-        "root": {
-          "$ref": "#/$defs/RootId",
-          "description": "The root."
-        }
-      },
-      "required": [
-        "root",
-        "path",
-        "change"
-      ],
-      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -25311,7 +26466,6 @@
     "SESSION_IN_TERMINAL": 1111,
     "SETTINGS_FILE_INVALID": 2203,
     "SKELETON_CLOSED": 2303,
-    "SKELETON_CONFLICT": 2305,
     "SKELETON_NOT_REVIEWED": 2304,
     "SPAWN_FAILED": 1302,
     "STALE_SELECTION": 1602,
@@ -27718,7 +28872,7 @@
       }
     },
     "skeletons/approve": {
-      "description": "The user approves a reviewed skeleton: the session leaves plan mode and the stubs are written, all or none, before the agent hears of it.",
+      "description": "The user approves a skeleton whose decisions are answered: the session leaves plan mode before the agent hears of it; nothing is written, the outcome carries the approved record.",
       "direction": "client→server",
       "kind": "request",
       "params": {
@@ -27726,6 +28880,17 @@
       },
       "result": {
         "$ref": "#/$defs/Skeleton"
+      }
+    },
+    "skeletons/approved": {
+      "description": "A session's latest approved skeleton: the agent's instructions (the MCP resource coqo://skeletons/approved).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ApprovedParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ApprovedResult"
       }
     },
     "skeletons/changes": {
@@ -27750,19 +28915,19 @@
         "$ref": "#/$defs/Skeleton"
       }
     },
-    "skeletons/edit": {
-      "description": "The user edits a stub or a flow's steps under review: kept as the revision's draft, never written before approval.",
+    "skeletons/feedback": {
+      "description": "The user comments on, edits or removes a part of a skeleton under review, or changes or discards an item not sent yet.",
       "direction": "client→server",
       "kind": "request",
       "params": {
-        "$ref": "#/$defs/EditSkeletonParams"
+        "$ref": "#/$defs/FeedbackParams"
       },
       "result": {
         "$ref": "#/$defs/Skeleton"
       }
     },
     "skeletons/get": {
-      "description": "One skeleton revision, flow anchors resolved against the files as they are now, the user's draft edits applied.",
+      "description": "One skeleton revision, as stored.",
       "direction": "client→server",
       "kind": "request",
       "params": {
@@ -27781,17 +28946,6 @@
       },
       "result": {
         "$ref": "#/$defs/SkeletonList"
-      }
-    },
-    "skeletons/markSeen": {
-      "description": "The user opened elements of a skeleton under review.",
-      "direction": "client→server",
-      "kind": "request",
-      "params": {
-        "$ref": "#/$defs/MarkSeenParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SkeletonSummary"
       }
     },
     "skeletons/mode": {
@@ -27817,7 +28971,7 @@
       }
     },
     "skeletons/sendBack": {
-      "description": "The user sends a skeleton back with a note, comments and their edits; nothing is written.",
+      "description": "The user sends a skeleton back with a note and its pending feedback items; nothing is written.",
       "direction": "client→server",
       "kind": "request",
       "params": {
@@ -27825,17 +28979,6 @@
       },
       "result": {
         "$ref": "#/$defs/Skeleton"
-      }
-    },
-    "skeletons/unmarkSeen": {
-      "description": "The user marked elements of a skeleton under review as not seen yet.",
-      "direction": "client→server",
-      "kind": "request",
-      "params": {
-        "$ref": "#/$defs/MarkSeenParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SkeletonSummary"
       }
     },
     "skeletons/watch": {

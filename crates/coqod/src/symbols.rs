@@ -1020,9 +1020,16 @@ impl SymbolService {
             .map_or(0, |w| w.parsed.load(Ordering::Relaxed))
     }
 
+    /// While `held`, indexes wait before they compare with the files, so a
+    /// test sees one being built. For tests.
+    #[cfg(test)]
+    pub(crate) fn hold_index(&self, held: bool) {
+        self.held.send_replace(held);
+    }
+
     /// Wait until `workspace`'s index has caught up with its files once, at
-    /// most `timeout`: the index's own ready signal, for tests (its
-    /// results carry `indexing` until then).
+    /// most `timeout`: the index's own ready signal (a skeleton's checks
+    /// wait for it, ADR 0064 §4; its results carry `indexing` until then).
     pub async fn wait_ready(self: &Arc<Self>, workspace: &WorkspaceId, timeout: Duration) -> bool {
         let Ok(ws) = self.index_of(workspace).await else {
             return false;

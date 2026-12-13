@@ -267,19 +267,14 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     let skeletons = SkeletonService::open(
         &ctx.data.global_db(),
         Arc::clone(&workspaces),
-        Arc::clone(&buffers),
         Some(sessions.clone()),
         Some(Arc::clone(&questions)),
     )?;
-    // Approving writes the stubs and switches the session's mode before
-    // the agent hears of it (#275).
-    skeletons.on_resolved(skeletons::Approver::new(
-        Arc::clone(&workspaces),
-        Arc::clone(&buffers),
-        Some(sessions.clone()),
-        Some(signals.clone()),
-        Some(Arc::clone(&moves)),
-    ));
+    // Approving switches the session's mode before the agent hears of it
+    // (#275); it writes nothing (ADR 0064).
+    skeletons.on_resolved(skeletons::Approver::new(Some(sessions.clone())));
+    // Linked to the code graph once it is built, below.
+    let skeletons_for_maps = Arc::clone(&skeletons);
     let router = skeletons::register(router, Arc::clone(&skeletons));
     // The orchestrator's tools (ADR 0057, epic #986): daemon tools scoped
     // by the caller's workspace, so they add no session routes.
@@ -474,10 +469,12 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         Arc::clone(&buffers),
     )));
     // The change map (spike #798): the diff's symbols, callers and callees.
-    let router = change_map::register(
-        router,
-        change_map::ChangeMaps::new(git_service, Arc::clone(&symbol_service), Some(lsp_for_maps)),
-    );
+    let change_maps =
+        change_map::ChangeMaps::new(git_service, Arc::clone(&symbol_service), Some(lsp_for_maps));
+    // A skeleton is checked against the index and its graph computed with it
+    // (ADR 0064).
+    skeletons_for_maps.link_graph(Arc::clone(&change_maps));
+    let router = change_map::register(router, change_maps);
     let router = symbols::register(router, symbol_service);
     let router = buffers::register(router, buffers);
     // One set of terminals: the `terminal/*` routes and ACP agents' commands

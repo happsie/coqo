@@ -1,52 +1,167 @@
 {
   "$comment": "Generated from crates/protocol (SkeletonDraft) by `COQO_BLESS=1 cargo test -p coqo-protocol schema`. Do not edit.",
   "$defs": {
-    "CodeEditDraft": {
+    "BoxDraft": {
       "additionalProperties": false,
-      "description": "One replacement in an existing file.",
+      "description": "One box of the map: give exactly one of `touches` (an existing symbol)\nand `new` (one the change adds).",
       "properties": {
-        "new_text": {
-          "description": "What replaces it.",
+        "change": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TouchChange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "With `touches`: `modify` (the default) or `remove`."
+        },
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DataDraft"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The data it reads and writes, as names (not checked)."
+        },
+        "failures": {
+          "description": "What can go wrong, each at the step where it happens; at most 20.",
+          "items": {
+            "$ref": "#/$defs/FailureDraft"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "id": {
+          "description": "Unique across the skeleton: `b1`, `refund-partial`.",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
           "type": "string"
         },
-        "old_text": {
-          "description": "Text that occurs exactly once in the file: include enough of the\nlines around it to make it unique.",
+        "members": {
+          "description": "A new type's fields or variants, each a name and one line; at most\n40. Only for a new type.",
+          "items": {
+            "$ref": "#/$defs/Member"
+          },
+          "maxItems": 40,
+          "type": "array"
+        },
+        "new": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NewBoxDraft"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A symbol the change adds."
+        },
+        "note": {
+          "description": "One line: what changes in it, or what it is for.",
+          "maxLength": 300,
           "minLength": 1,
           "type": "string"
-        }
-      },
-      "required": [
-        "old_text",
-        "new_text"
-      ],
-      "type": "object"
-    },
-    "DecisionDraft": {
-      "additionalProperties": false,
-      "description": "A choice that is the user's.",
-      "properties": {
-        "at": {
-          "description": "A line of the first element's code as proposed (whitespace around it\nignored), occurring once there: the question sits on it. Default: the\nelement's first change.",
+        },
+        "parts": {
+          "description": "More than seven steps: group them into named parts of at most 7\nsteps each (at most 7 parts).",
+          "items": {
+            "$ref": "#/$defs/PartDraft"
+          },
+          "type": "array"
+        },
+        "signature": {
+          "description": "Its declaration without a body, as code (at most 2 KiB). Required\nfor a new function, method or field; on a touched box only when\nthe signature changes.",
           "type": [
             "string",
             "null"
           ]
         },
-        "element_refs": {
-          "description": "The elements (ids) it is about: at least one. The question is shown\non the first.",
+        "steps": {
+          "description": "What it will do, as numbered steps in plain words: at most 7 at one\nlevel, branches at most 3 deep, 60 in all. Either `steps` or\n`parts`, not both.",
+          "items": {
+            "$ref": "#/$defs/StepDraft"
+          },
+          "type": "array"
+        },
+        "touches": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SymbolRefDraft"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "An existing symbol the change touches. Find it with the graph tool\n(`map_symbols`)."
+        }
+      },
+      "required": [
+        "id",
+        "note"
+      ],
+      "type": "object"
+    },
+    "CallRefDraft": {
+      "anyOf": [
+        {
+          "description": "A planned link of the draft, by id.",
+          "type": "string"
+        },
+        {
+          "description": "A symbol its (touched) box calls today, on Coqo's graph.",
+          "properties": {
+            "symbol": {
+              "$ref": "#/$defs/SymbolRefDraft",
+              "description": "The symbol."
+            }
+          },
+          "required": [
+            "symbol"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "What a step calls."
+    },
+    "DataDraft": {
+      "additionalProperties": false,
+      "description": "The data a box reads and writes, as words.",
+      "properties": {
+        "reads": {
+          "description": "What it reads: `capturedAmount`.",
           "items": {
             "type": "string"
           },
-          "minItems": 1,
           "type": "array"
         },
+        "writes": {
+          "description": "What it writes: `refundedAmount`, `status`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "DecisionDraft": {
+      "additionalProperties": false,
+      "description": "A choice that is the user's, at the box (and step) where it arises.",
+      "properties": {
+        "box": {
+          "description": "The box it is about (id).",
+          "type": "string"
+        },
         "id": {
-          "description": "Unique among the decisions: `d1`, `currency`.",
-          "pattern": "^[A-Za-z0-9._-]{1,32}$",
+          "description": "Unique across the skeleton: `d1`.",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
           "type": "string"
         },
         "options": {
-          "description": "The choices, as short labels: none (a free-text answer) or 2 to 6.\nThe user can also answer in their own words.",
+          "description": "The choices, one line each: none (a free-text answer) or 2 to 6.",
           "items": {
             "type": "string"
           },
@@ -57,57 +172,373 @@
           "description": "The question, in markdown.",
           "minLength": 1,
           "type": "string"
+        },
+        "step": {
+          "description": "The step of that box where it arises (id); absent when it belongs\nto no step.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "id",
         "question",
-        "element_refs"
+        "box"
       ],
       "type": "object"
     },
-    "ElementDraft": {
-      "additionalProperties": false,
-      "description": "One file of a skeleton: what happens to it, and its code.",
-      "properties": {
-        "change": {
-          "$ref": "#/$defs/ShapeChange",
-          "description": "`add` (a new file, with `content`), `modify` (an existing file, with\n`edits`), `remove`, or `move` (from `moved_from`, with `edits` if it\nchanges too)."
-        },
-        "content": {
-          "description": "For `add`: the whole new file.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "edits": {
-          "description": "For `modify` (and a `move` whose file changes): replacements applied\nin order to the file as it is now. Each `old_text` must occur exactly\nonce in the file as the edits before it left it.",
-          "items": {
-            "$ref": "#/$defs/CodeEditDraft"
+    "EndDraft": {
+      "anyOf": [
+        {
+          "description": "A box (id).",
+          "properties": {
+            "box": {
+              "description": "The box id.",
+              "type": "string"
+            }
           },
-          "type": "array"
+          "required": [
+            "box"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An existing symbol.",
+          "properties": {
+            "symbol": {
+              "$ref": "#/$defs/SymbolRefDraft",
+              "description": "The symbol."
+            }
+          },
+          "required": [
+            "symbol"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "An end of a link: a box of the change, or an existing symbol."
+    },
+    "FailureDraft": {
+      "additionalProperties": false,
+      "description": "Something that can go wrong.",
+      "properties": {
+        "id": {
+          "description": "Unique across the skeleton.",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+          "type": "string"
+        },
+        "step": {
+          "description": "The step of this box where it happens (id).",
+          "type": "string"
+        },
+        "then": {
+          "description": "Then: \"the payment is unchanged and the result is Pending\".",
+          "type": "string"
+        },
+        "when": {
+          "description": "When: \"the PSP times out\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "when",
+        "then",
+        "step"
+      ],
+      "type": "object"
+    },
+    "LinkDraft": {
+      "additionalProperties": false,
+      "description": "A planned or removed call.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/EndDraft",
+          "description": "The caller: a box of the change (a removed link's always is)."
         },
         "id": {
-          "description": "Unique within the skeleton (letters, digits, `.`, `_`, `-`; at most\n32): `refund-api`, `e1`.",
-          "pattern": "^[A-Za-z0-9._-]{1,32}$",
+          "description": "Unique across the skeleton: `l1`.",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
           "type": "string"
         },
-        "moved_from": {
-          "description": "The file it moves from (same root); only for `move`.",
+        "kind": {
+          "$ref": "#/$defs/LinkKind",
+          "description": "`planned` (the change adds it) or `removed` (it goes away)."
+        },
+        "to": {
+          "$ref": "#/$defs/EndDraft",
+          "description": "The callee: a box, or an existing symbol."
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "LinkKind": {
+      "description": "A call the change adds or takes away.",
+      "oneOf": [
+        {
+          "const": "planned",
+          "description": "A call the change adds.",
+          "type": "string"
+        },
+        {
+          "const": "removed",
+          "description": "A call the change removes.",
+          "type": "string"
+        }
+      ]
+    },
+    "Member": {
+      "additionalProperties": false,
+      "description": "A member of a new type: a field or a variant.",
+      "properties": {
+        "name": {
+          "description": "Its name: `Rejected`.",
+          "type": "string"
+        },
+        "text": {
+          "description": "One line: what it is (\"the policy's reason\").",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "text"
+      ],
+      "type": "object"
+    },
+    "NewBoxDraft": {
+      "additionalProperties": false,
+      "description": "A symbol the change adds.",
+      "properties": {
+        "container": {
+          "description": "The type or module it goes in, dotted (`RefundService`); absent\nfor a top-level symbol.",
           "type": [
             "string",
             "null"
           ]
         },
-        "path": {
-          "description": "The file, relative to the root or absolute inside the workspace.",
+        "kind": {
+          "$ref": "#/$defs/NewKind",
+          "description": "What it is."
+        },
+        "name": {
+          "description": "Its own name: `refundPartial`.",
+          "minLength": 1,
           "type": "string"
         },
-        "role": {
-          "description": "One line: what this file is for in the change (for `remove`, why it\ngoes).",
+        "path": {
+          "description": "The file it goes in (it may not exist yet), relative to the root or\nabsolute inside the workspace.",
+          "type": "string"
+        },
+        "root": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RootId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Root id from `editor_context`. Default: the first root."
+        }
+      },
+      "required": [
+        "path",
+        "name",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "NewKind": {
+      "description": "What a new box is.",
+      "oneOf": [
+        {
+          "const": "function",
+          "description": "A free function.",
+          "type": "string"
+        },
+        {
+          "const": "method",
+          "description": "A function of a type.",
+          "type": "string"
+        },
+        {
+          "const": "type",
+          "description": "A class, struct, enum, interface, trait or type alias.",
+          "type": "string"
+        },
+        {
+          "const": "field",
+          "description": "A field or property.",
+          "type": "string"
+        },
+        {
+          "const": "constant",
+          "description": "A constant or static.",
+          "type": "string"
+        },
+        {
+          "const": "module",
+          "description": "A module, namespace or package.",
+          "type": "string"
+        }
+      ]
+    },
+    "PartDraft": {
+      "additionalProperties": false,
+      "description": "A named group of at most seven steps.",
+      "properties": {
+        "id": {
+          "description": "Unique across the skeleton.",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+          "type": "string"
+        },
+        "steps": {
+          "description": "Its steps: 1 to 7.",
+          "items": {
+            "$ref": "#/$defs/StepDraft"
+          },
+          "maxItems": 7,
+          "minItems": 1,
+          "type": "array"
+        },
+        "summary": {
+          "description": "One line: what it does.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Its name: \"Check the request\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "summary",
+        "steps"
+      ],
+      "type": "object"
+    },
+    "ResponseDraft": {
+      "additionalProperties": false,
+      "description": "The agent's answer to one feedback item the user sent back.",
+      "properties": {
+        "feedback": {
+          "description": "The feedback item's id (`f3`).",
+          "type": "string"
+        },
+        "note": {
+          "description": "One line: what was done, or why not.",
           "maxLength": 300,
           "minLength": 1,
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ResponseOutcome",
+          "description": "`done`, `done_differently` or `declined`."
+        }
+      },
+      "required": [
+        "feedback",
+        "outcome",
+        "note"
+      ],
+      "type": "object"
+    },
+    "ResponseOutcome": {
+      "description": "How a feedback item was answered.",
+      "oneOf": [
+        {
+          "const": "done",
+          "description": "Done as asked.",
+          "type": "string"
+        },
+        {
+          "const": "done_differently",
+          "description": "Done, in another way (the note says how).",
+          "type": "string"
+        },
+        {
+          "const": "declined",
+          "description": "Not done (the note says why).",
+          "type": "string"
+        }
+      ]
+    },
+    "RootId": {
+      "description": "Identifies a root within its workspace. Stable for the root's lifetime and\nnever reused within the workspace.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "StepDraft": {
+      "additionalProperties": false,
+      "description": "One step in plain words.",
+      "properties": {
+        "call": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CallRefDraft"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "This step is that call: a link id of the draft (`\"l4\"`), or\n`{ \"symbol\": … }` for a call its touched box already makes today."
+        },
+        "id": {
+          "description": "Unique across the skeleton. A step reworded keeps its id.",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+          "type": "string"
+        },
+        "steps": {
+          "description": "Its branches (\"If the payment has line items:\" holds 6.1, 6.2): at\nmost 7, nested at most 3 levels deep.",
+          "items": {
+            "$ref": "#/$defs/StepDraft"
+          },
+          "maxItems": 7,
+          "type": "array"
+        },
+        "text": {
+          "description": "One line, at most 300 characters.",
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text"
+      ],
+      "type": "object"
+    },
+    "SymbolRefDraft": {
+      "additionalProperties": false,
+      "description": "An existing symbol, by its file and name.",
+      "properties": {
+        "line": {
+          "description": "The 1-based first line of its declaration: picks one among\noverloads or same-named definitions.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Its name with its containers, dotted: `RefundService.refund`.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "path": {
+          "description": "The file it is defined in, relative to the root or absolute inside\nthe workspace.",
           "type": "string"
         },
         "root": {
@@ -123,40 +554,22 @@
         }
       },
       "required": [
-        "id",
-        "role",
         "path",
-        "change"
+        "name"
       ],
       "type": "object"
     },
-    "RootId": {
-      "description": "Identifies a root within its workspace. Stable for the root's lifetime and\nnever reused within the workspace.",
-      "format": "uint32",
-      "minimum": 0,
-      "type": "integer"
-    },
-    "ShapeChange": {
-      "description": "What a shape element does to its file.",
+    "TouchChange": {
+      "description": "What happens to a touched symbol.",
       "oneOf": [
         {
-          "const": "add",
-          "description": "A new file (it must not exist yet), given as its `content`.",
-          "type": "string"
-        },
-        {
           "const": "modify",
-          "description": "An existing file changes, given as `edits` to it.",
+          "description": "It changes (the default).",
           "type": "string"
         },
         {
           "const": "remove",
-          "description": "An existing file is deleted.",
-          "type": "string"
-        },
-        {
-          "const": "move",
-          "description": "An existing file (`moved_from`) moves to `path`, which must not\nexist yet; with `edits` if it changes too.",
+          "description": "It goes away.",
           "type": "string"
         }
       ]
@@ -165,32 +578,47 @@
   "$id": "coqo://schemas/skeleton.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "A skeleton as an agent proposes it with `propose_skeleton`: the change's\nstructure as **code**, before its bodies are written (ADR 0054). Every\nelement is one file. Declarations are real (types, fields, signatures,\nimports); a new body is a pseudo-code comment block that starts with\n`TODO(skeleton):`, then the language's not-implemented placeholder\n(`todo!()`, `TODO()`, `throw new UnsupportedOperationException(\"todo\")`);\na change inside an existing body is such a block at the exact spot.\nIt is written to compile. Coqo writes it into the worktree when the user\napproves it, and nothing before. Coqo fills in the id, revision, author\nand time.",
+  "description": "A skeleton as a **map with steps** (ADR 0064): the existing symbols the\nchange touches, the new ones it adds, how they call each other, and the\nlogic of each as numbered steps in plain words. No code except\nsignatures (and a new type's members). Coqo computes who calls the\ntouched symbols and what they call from its code graph; give only what\nthe graph cannot know. Ids (`[a-z0-9][a-z0-9-]{0,31}`) are unique across\nthe whole skeleton, whatever they name, and the same thing keeps its id\nin the next revision. Nothing is written when the user approves it.",
   "properties": {
+    "boxes": {
+      "description": "The change: 1 to 40 boxes, each an existing symbol it touches or a\nnew one it adds.",
+      "items": {
+        "$ref": "#/$defs/BoxDraft"
+      },
+      "maxItems": 40,
+      "minItems": 1,
+      "type": "array"
+    },
     "decisions": {
-      "description": "The choices that are the user's, each about one or more elements:\nat most 20. The user answers every one before approving.",
+      "description": "The choices that are the user's, each at the box (and step) where\nit arises; at most 20. The user answers every one before approving.",
       "items": {
         "$ref": "#/$defs/DecisionDraft"
       },
       "maxItems": 20,
       "type": "array"
     },
-    "elements": {
-      "description": "The files of the change, one element each: 1 to 60.",
+    "links": {
+      "description": "Calls the change adds (`planned`) or takes away (`removed`); at\nmost 120. Calls that exist and stay are Coqo's to compute: leave\nthem out.",
       "items": {
-        "$ref": "#/$defs/ElementDraft"
+        "$ref": "#/$defs/LinkDraft"
       },
-      "maxItems": 60,
-      "minItems": 1,
+      "maxItems": 120,
+      "type": "array"
+    },
+    "responses": {
+      "description": "From revision 2 on: one answer to every feedback item the user sent\nback with the revision before, by its id (`f1`, …).",
+      "items": {
+        "$ref": "#/$defs/ResponseDraft"
+      },
       "type": "array"
     },
     "summary": {
-      "description": "The change and its approach in two to five sentences (markdown).",
+      "description": "The intent: the change and its approach in a few sentences\n(markdown, at most 16 KiB).",
       "minLength": 1,
       "type": "string"
     },
     "title": {
-      "description": "The change, in a few words (\"Partial refunds\").",
+      "description": "The change, in a few words (\"Partial refunds\"); at most 200\ncharacters.",
       "maxLength": 200,
       "minLength": 1,
       "type": "string"
@@ -199,7 +627,7 @@
   "required": [
     "title",
     "summary",
-    "elements"
+    "boxes"
   ],
   "title": "Coqo skeleton",
   "type": "object"
