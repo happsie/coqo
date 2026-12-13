@@ -320,7 +320,7 @@ mod tests {
             "`propose_skeleton` **is** the plan approval",
             "Do not write a plan file and do not call ExitPlanMode",
             // The threshold made fixes drop their tests.
-            "like a regression test for a fix, do not count as a second file",
+            "Its tests (a regression test for a fix) are not a second file",
             "Never leave work out",
             "Speed is never a reason",
             // A skeleton is a map (ADR 0064): no code but signatures, the
@@ -347,10 +347,22 @@ mod tests {
         // Plan mode comes before the steps: P1 followed plan mode's own
         // workflow when the skill did not say so up front.
         assert!(skill.find("## In plan mode") < skill.find("## 1."));
-        // Loaded when used; beside the schema it carries plan mode and the
-        // threshold, so a little more than the walkthrough's.
+        // The build's part (#1275): refs in the walkthrough, drift fixed or
+        // explained, never blocked.
+        for rule in [
+            "call `map_symbols` (the graph tool) first",
+            "Never the name of a symbol already there",
+            "`skeleton_refs`",
+            "starts with `DRIFT:`",
+            "Fix each item, or explain it in one line in `drift_notes`",
+            "nothing is blocked",
+        ] {
+            assert!(skill.contains(rule), "the skill does not say: {rule}");
+        }
+        // Loaded when used; beside the schema it carries plan mode, the
+        // threshold and the build's drift, so more than the walkthrough's.
         let words = skill.split_whitespace().count();
-        assert!(words <= 1000, "{words} words");
+        assert!(words <= 1120, "{words} words");
     }
 
     #[test]

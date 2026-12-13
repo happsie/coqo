@@ -181,7 +181,11 @@ impl SkeletonState {
 /// touched symbols and what they call from its code graph; give only what
 /// the graph cannot know. Ids (`[a-z0-9][a-z0-9-]{0,31}`) are unique across
 /// the whole skeleton, whatever they name, and the same thing keeps its id
-/// in the next revision. Nothing is written when the user approves it.
+/// in the next revision. Call the graph tool (`map_symbols`) first, for
+/// the symbols you touch. Nothing is written when the user approves it;
+/// then build it keeping each box's name, place and signature, and if the
+/// code needs another box, signature or call, propose a new revision
+/// first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[cfg_attr(test, schemars(title = "Coqo skeleton"))]
@@ -353,7 +357,9 @@ pub struct NewBoxDraft {
     /// for a top-level symbol.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container: Option<String>,
-    /// Its own name: `refundPartial`.
+    /// Its own name: `refundPartial`. Not the name of a symbol already in
+    /// that container (file, class or module): to change that one, use
+    /// `touches`.
     #[cfg_attr(test, schemars(length(min = 1)))]
     pub name: String,
     /// What it is.
@@ -484,7 +490,9 @@ pub struct LinkDraft {
     pub id: String,
     /// `planned` (the change adds it) or `removed` (it goes away).
     pub kind: LinkKind,
-    /// The caller: a box of the change (a removed link's always is).
+    /// The caller: always a box of the change (`{ "box": "b1" }`). A
+    /// planned link from a box with steps is named by one of its steps
+    /// (`call`).
     pub from: EndDraft,
     /// The callee: a box, or an existing symbol.
     pub to: EndDraft,

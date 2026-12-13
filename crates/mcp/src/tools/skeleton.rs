@@ -463,23 +463,31 @@ impl Tool for ProposeSkeletonTool {
                  is up for review, without waiting for it: then end your turn. When the user \
                  approves it, sends it back or abandons it, the outcome, with their answers \
                  and feedback, comes to you as their next message. A skeleton is a map \
-                 on Coqo's code graph, with no code but signatures. `boxes`: each existing \
-                 symbol you change (`touches`: `path`, dotted `name`, `line` if the name is \
-                 defined more than once; `change`: modify or remove) or each new one \
-                 (`new`: `path`, `container`, `name`, `kind`, and a `signature` for a \
-                 function, method or field; `members` for a type). Find symbols with the \
-                 graph tool. Coqo computes who calls a touched symbol and what it calls: do \
-                 not list those. `links`: only calls the change adds (`planned`) or removes \
-                 (`removed`), from a box to a box or an existing `symbol`. A box's logic is \
-                 `steps` (one line each, at most 7 at a level, branches nested at most 3 \
-                 deep) or `parts` (at most 7, each with a title, a one-line summary and at \
-                 most 7 steps); a step that makes a call names it (`call`: a link id, or \
-                 `{{ \"symbol\": … }}` for a call its box already makes). `failures` sit at \
-                 a step of their box. Add `decisions` that are the user's, each on a `box` \
-                 (and a `step`), with no options or 2 to 6. Ids (`b1`, `s4`, `l2`, `d1`) are \
-                 unique across the skeleton; keep an id when its thing stays the same in the \
-                 next revision. After feedback was sent back, answer every item in \
-                 `responses`. Proposing writes nothing, and neither does approving. The \
+                 on Coqo's code graph, with no code but signatures. Call map_symbols first, \
+                 on the code you will change: name symbols as it does. `boxes`: each \
+                 existing symbol you change (`touches`: `path`, dotted `name`, `line` if the \
+                 name is defined more than once; `change`: modify or remove; a `signature` \
+                 only if it changes) or each new one (`new`: `path`, `container`, `name`, \
+                 `kind`, and a `signature` for a function, method or field; `members` for a \
+                 type; never the name of a symbol already in that container). Coqo computes \
+                 who calls a touched symbol and what it calls: do not list those. `links`: \
+                 only calls the change adds (`planned`) or removes (`removed`), from a box to \
+                 a box or an existing `symbol`. A box's logic is `steps` (one line each, at \
+                 most 7 at a level, branches nested at most 3 deep) or `parts` (at most 7, \
+                 each with a title, a one-line summary and at most 7 steps); a step that \
+                 makes a call names it (`call`: a link id, or `{{ \"symbol\": … }}` for a \
+                 call its box already makes), and every planned link from a box with steps \
+                 is named by one of them. `failures` sit at a step of their box. Add \
+                 `decisions` that are the user's, each on a `box` (and a `step`), with no \
+                 options or 2 to 6. Ids (`b1`, `s4`, `l2`, `d1`: lowercase letters, digits \
+                 and `-`) are unique across the skeleton; keep an id when its thing stays \
+                 the same in the next revision. After feedback was sent back, answer every \
+                 item in `responses` (done, done_differently or declined, with a line). \
+                 Proposing writes nothing, and neither does approving: once approved, write \
+                 the code keeping each box's name, place and signature, and if it needs \
+                 another box, signature or call, propose a new revision first. When it is \
+                 built, publish_walkthrough names the skeleton's ids in `skeleton_refs`, and \
+                 its result lists the drift from the skeleton: fix or explain each item. The \
                  whole skeleton is checked: if anything is wrong, nothing is proposed and \
                  every problem is listed with its JSON path, so fix them all and call it \
                  again. Proposing again (after changes were requested, or while one is under \
@@ -605,11 +613,30 @@ mod tests {
         for map in [
             "A skeleton is a map",
             "no code but signatures",
+            "Call map_symbols first",
             "at most 7 at a level",
-            "`responses`",
+            "never the name of a symbol already in that container",
+            "every planned link from a box with steps is named by one of them",
+            "lowercase letters, digits and `-`",
+            "keep an id when its thing stays the same",
+            "answer every item in `responses`",
             "neither does approving",
+            "keeping each box's name, place and signature",
+            "propose a new revision first",
+            "`skeleton_refs`",
+            "fix or explain each item",
         ] {
             assert!(def.description.contains(map), "{map}");
+        }
+        // Codex has no skill and no guide (ADR 0060): the server's
+        // instructions carry the form's rules too.
+        for rule in [
+            "Call map_symbols first",
+            "keeping each box's name, place and signature, or propose a new revision first",
+            "skeleton_refs",
+            "fix or explain each drift item",
+        ] {
+            assert!(crate::server::INSTRUCTIONS.contains(rule), "{rule}");
         }
         assert!(
             !def.description.contains("TODO(skeleton)"),

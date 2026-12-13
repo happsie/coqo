@@ -3237,7 +3237,7 @@ export type LineSelection = {
 
 /** A planned or removed call. */
 export type LinkDraft = {
-  /** The caller: a box of the change (a removed link's always is). */
+  /** The caller: always a box of the change (`{ "box": "b1" }`). A planned link from a box with steps is named by one of its steps (`call`). */
   from: EndDraft;
   /** Unique across the skeleton: `l1`. */
   id: string;
@@ -4217,7 +4217,7 @@ export type NewBoxDraft = {
   container?: string | null;
   /** What it is. */
   kind: NewKind;
-  /** Its own name: `refundPartial`. */
+  /** Its own name: `refundPartial`. Not the name of a symbol already in that container (file, class or module): to change that one, use `touches`. */
   name: string;
   /** The file it goes in (it may not exist yet), relative to the root or absolute inside the workspace. */
   path: string;
@@ -6956,7 +6956,7 @@ export type SkeletonChangesParams = {
   workspace?: WorkspaceId | null;
 };
 
-/** A skeleton as a **map with steps** (ADR 0064): the existing symbols the change touches, the new ones it adds, how they call each other, and the logic of each as numbered steps in plain words. No code except signatures (and a new type's members). Coqo computes who calls the touched symbols and what they call from its code graph; give only what the graph cannot know. Ids (`[a-z0-9][a-z0-9-]{0,31}`) are unique across the whole skeleton, whatever they name, and the same thing keeps its id in the next revision. Nothing is written when the user approves it. */
+/** A skeleton as a **map with steps** (ADR 0064): the existing symbols the change touches, the new ones it adds, how they call each other, and the logic of each as numbered steps in plain words. No code except signatures (and a new type's members). Coqo computes who calls the touched symbols and what they call from its code graph; give only what the graph cannot know. Ids (`[a-z0-9][a-z0-9-]{0,31}`) are unique across the whole skeleton, whatever they name, and the same thing keeps its id in the next revision. Call the graph tool (`map_symbols`) first, for the symbols you touch. Nothing is written when the user approves it; then build it keeping each box's name, place and signature, and if the code needs another box, signature or call, propose a new revision first. */
 export type SkeletonDraft = {
   /** The change: 1 to 40 boxes, each an existing symbol it touches or a new one it adds. */
   boxes: Array<BoxDraft>;

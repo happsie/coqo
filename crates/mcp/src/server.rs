@@ -34,7 +34,10 @@ pub(crate) const INSTRUCTIONS: &str = "Coqo is the desktop editor the user works
      public symbols, changes a signature or adds logic with more than one decision point, \
      propose its skeleton with propose_skeleton and end your turn: the user's review comes back \
      as their next message (not for a fix inside one function, a rename or formatting; their tests are not a second file); in plan \
-     mode, call this instead of writing a plan or calling ExitPlanMode. Also: \
+     mode, call this instead of writing a plan or calling ExitPlanMode. Call map_symbols \
+     first; once the skeleton is approved, build it keeping each box's name, place and \
+     signature, or propose a new revision first; then publish_walkthrough names its ids in \
+     skeleton_refs, and you fix or explain each drift item its result lists. Also: \
      editor_context first when the user says \"this\", \"here\", \"the selection\" or \"the \
      open file\"; editor_reveal to show the user code you are talking about or just changed; \
      ask_question for any other question about specific code; annotate to pin a non-blocking \

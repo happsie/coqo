@@ -9633,7 +9633,7 @@
       "properties": {
         "from": {
           "$ref": "#/$defs/EndDraft",
-          "description": "The caller: a box of the change (a removed link's always is)."
+          "description": "The caller: always a box of the change (`{ \"box\": \"b1\" }`). A\nplanned link from a box with steps is named by one of its steps\n(`call`)."
         },
         "id": {
           "description": "Unique across the skeleton: `l1`.",
@@ -12746,7 +12746,7 @@
           "description": "What it is."
         },
         "name": {
-          "description": "Its own name: `refundPartial`.",
+          "description": "Its own name: `refundPartial`. Not the name of a symbol already in\nthat container (file, class or module): to change that one, use\n`touches`.",
           "minLength": 1,
           "type": "string"
         },
@@ -21171,7 +21171,7 @@
     },
     "SkeletonDraft": {
       "additionalProperties": false,
-      "description": "A skeleton as a **map with steps** (ADR 0064): the existing symbols the\nchange touches, the new ones it adds, how they call each other, and the\nlogic of each as numbered steps in plain words. No code except\nsignatures (and a new type's members). Coqo computes who calls the\ntouched symbols and what they call from its code graph; give only what\nthe graph cannot know. Ids (`[a-z0-9][a-z0-9-]{0,31}`) are unique across\nthe whole skeleton, whatever they name, and the same thing keeps its id\nin the next revision. Nothing is written when the user approves it.",
+      "description": "A skeleton as a **map with steps** (ADR 0064): the existing symbols the\nchange touches, the new ones it adds, how they call each other, and the\nlogic of each as numbered steps in plain words. No code except\nsignatures (and a new type's members). Coqo computes who calls the\ntouched symbols and what they call from its code graph; give only what\nthe graph cannot know. Ids (`[a-z0-9][a-z0-9-]{0,31}`) are unique across\nthe whole skeleton, whatever they name, and the same thing keeps its id\nin the next revision. Call the graph tool (`map_symbols`) first, for\nthe symbols you touch. Nothing is written when the user approves it;\nthen build it keeping each box's name, place and signature, and if the\ncode needs another box, signature or call, propose a new revision\nfirst.",
       "properties": {
         "boxes": {
           "description": "The change: 1 to 40 boxes, each an existing symbol it touches or a\nnew one it adds.",
