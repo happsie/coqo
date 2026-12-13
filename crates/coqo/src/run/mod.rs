@@ -10,6 +10,7 @@
 //! **Stop run** act on it, and so does the strip's Run button.
 
 pub mod activity;
+pub mod strip;
 pub mod tab;
 
 #[cfg(test)]
@@ -31,6 +32,7 @@ use coqo_ui::{
 };
 
 pub use activity::RunActivity;
+pub use strip::RunButton;
 pub use tab::RunTab;
 
 use crate::{shell::Shell, workspace::Workspaces};
@@ -47,6 +49,8 @@ pub const SELECTED_KEY: &str = "run.selected";
 coqo_ui::gpui::actions!(
     run,
     [
+        /// Open the worktree strip's Run dropdown.
+        RunMenu,
         /// Run the chosen configuration again (restart it while it runs).
         Rerun,
         /// Stop the chosen configuration's run.
@@ -97,6 +101,7 @@ pub fn init(cx: &mut App) {
     crate::commands::register(
         cx,
         [
+            crate::commands::Command::new("run.menu", "Run…", "Run", RunMenu),
             crate::commands::Command::new("run.rerun", "Rerun", "Run", Rerun),
             crate::commands::Command::new("run.stop", "Stop run", "Run", StopRun),
             crate::commands::Command::new(
@@ -117,7 +122,12 @@ pub fn init(cx: &mut App) {
 }
 
 fn window_actions(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stateful<Div> {
-    el.on_action(cx.listener(|shell, _: &Rerun, window, cx| {
+    el.on_action(cx.listener(|shell, _: &RunMenu, _, cx| {
+        if let Some(button) = shell.switcher().read(cx).run_button().cloned() {
+            button.update(cx, |b, cx| b.open_menu(cx));
+        }
+    }))
+    .on_action(cx.listener(|shell, _: &Rerun, window, cx| {
         let Some((workspace, config)) = chosen(shell.workspaces(), cx) else {
             return;
         };

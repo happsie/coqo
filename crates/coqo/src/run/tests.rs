@@ -45,10 +45,19 @@ struct Ui {
 }
 
 fn open_ui(fixture: &Fixture, store: MemoryLayoutStore) -> Ui {
+    open_ui_at(fixture, fixture.project.clone(), store, (1440., 900.))
+}
+
+/// [`open_ui`] on `folder`, in a window of `(width, height)`.
+fn open_ui_at(
+    fixture: &Fixture,
+    folder: std::path::PathBuf,
+    store: MemoryLayoutStore,
+    (width, height): (f32, f32),
+) -> Ui {
     let cx = TestAppContext::single();
     cx.executor().allow_parking();
     let paths = fixture.daemon.paths.clone();
-    let folder = fixture.project.clone();
     let (window, shell) = cx.update(|cx| {
         coqo_ui::init(Appearance::Dark, cx);
         let mut config = DaemonConfig::at(paths);
@@ -61,7 +70,7 @@ fn open_ui(fixture: &Fixture, store: MemoryLayoutStore) -> Ui {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: Point::default(),
-                size: size(px(1440.), px(900.)),
+                size: size(px(width), px(height)),
             })),
             ..Default::default()
         };
@@ -109,7 +118,8 @@ impl Ui {
         self.settle();
     }
 
-    fn has(&mut self, id: &'static str) -> bool {
+    fn has(&mut self, id: impl Into<coqo_ui::gpui::ElementId>) -> bool {
+        let id = id.into();
         self.frame(|window, _| window.try_find(id).is_some())
     }
 
@@ -380,4 +390,155 @@ fn edit_creates_the_files_from_templates_and_excludes_the_personal_one() {
     super::ensure_file(&info, true).unwrap();
     let exclude = std::fs::read_to_string(common.join("info/exclude")).unwrap();
     assert_eq!(exclude, "/.coqo/run.local.toml\n", "listed once");
+}
+
+// ---- the strip's Run button (#1317) -----------------------------------------
+
+impl Ui {
+    fn button(&mut self) -> Entity<super::RunButton> {
+        self.cx.read(|cx| {
+            self.shell
+                .read(cx)
+                .switcher()
+                .read(cx)
+                .run_button()
+                .cloned()
+                .expect("the run button")
+        })
+    }
+
+    fn chosen(&mut self) -> Option<String> {
+        let button = self.button();
+        self.cx.read(|cx| button.read(cx).chosen(cx))
+    }
+
+    fn menu_open(&mut self) -> bool {
+        let button = self.button();
+        self.cx.read(|cx| button.read(cx).is_open())
+    }
+
+    /// Open the dropdown and wait for its rows.
+    fn open_menu(&mut self) {
+        self.click("run-menu");
+        self.wait_for("the configurations", |ui| {
+            let button = ui.button();
+            ui.cx.read(|cx| button.read(cx).configs(cx).is_some())
+        });
+    }
+
+    fn bounds(&mut self, id: &'static str) -> Bounds<coqo_ui::gpui::Pixels> {
+        self.frame(|window, _| window.find(id).bounds())
+    }
+
+    fn inside_window(&mut self, id: &'static str) {
+        let b = self.bounds(id);
+        let view = self.frame(|window, _| window.viewport_size());
+        assert!(
+            b.left() >= px(0.) && b.right() <= view.width && b.bottom() <= view.height,
+            "{id} {b:?} in {view:?}"
+        );
+    }
+}
+
+#[test]
+fn the_strip_button_runs_the_chosen_configuration_and_its_dropdown_lists_them() {
+    let fixture = Fixture::new();
+    write(
+        &fixture.project,
+        ".coqo/run.local.toml",
+        format!("{ECHO}[[config]]\nname = \"Broken\"\n"),
+    );
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    // A folder in no repository has it too, after the folder's name.
+    ui.wait_for("the run button", |ui| ui.has("run-button"));
+    assert!(ui.has("folder-header"));
+    assert!(ui.has("run-menu"));
+    assert_eq!(ui.chosen(), None);
+
+    // With none chosen, the button opens the dropdown.
+    ui.click("run-button");
+    assert!(ui.menu_open());
+    ui.wait_for("the rows", |ui| ui.has("run-menu-row-Echo"));
+    // The file's problem shows, in words.
+    assert!(
+        ui.has(("run-menu-problem", 0usize)),
+        "the bad configuration's problem"
+    );
+    assert!(ui.has("run-menu-edit") && ui.has("run-menu-edit-personal"));
+    ui.inside_window("run-menu-card");
+
+    // A row chooses its configuration, runs it and shows its tab.
+    ui.click("run-menu-row-Echo");
+    assert!(!ui.menu_open());
+    ui.wait_for("its tab", |ui| ui.run_tabs().len() == 1);
+    let tab = ui.run_tabs().remove(0);
+    let run = ui.wait_running(&tab);
+    ui.wait_for("the button names it", |ui| {
+        ui.chosen().as_deref() == Some("Echo")
+    });
+
+    // The row shows it running, with its port and Stop.
+    ui.open_menu();
+    assert!(ui.has("run-menu-stop-Echo"));
+    ui.click("run-menu-stop-Echo");
+    ui.wait_for("stopped", |ui| {
+        ui.run(&tab).is_some_and(|r| r.state == RunState::Stopped)
+    });
+    assert!(ui.menu_open(), "Stop leaves the dropdown open");
+    assert!(!ui.has("run-menu-stop-Echo"));
+    ui.click("run-menu");
+    assert!(!ui.menu_open());
+
+    // The button runs the chosen one again...
+    ui.click("run-button");
+    ui.wait_for("running again", |ui| {
+        ui.run(&tab)
+            .is_some_and(|r| r.terminal != run.terminal && r.state == RunState::Running)
+    });
+    let again = ui.run(&tab).unwrap();
+    // ...and while it runs, shows it without starting another.
+    ui.click("run-button");
+    ui.settle();
+    assert_eq!(ui.run(&tab).unwrap().terminal, again.terminal);
+    assert_eq!(ui.run_tabs().len(), 1);
+
+    // The palette's Run… opens the dropdown.
+    ui.frame(|window, cx| window.dispatch_action(Box::new(super::RunMenu), cx));
+    ui.settle();
+    assert!(ui.menu_open());
+}
+
+#[test]
+fn the_strip_button_fits_a_small_window_and_a_shared_file_asks_for_trust() {
+    let fixture = Fixture::new();
+    let repo = coqo_git::testing::Fixture::init(&fixture.tmp.path().join("shop"));
+    repo.write("README.md", "# Shop\n");
+    repo.write(".coqo/run.toml", ECHO);
+    repo.commit_all("feat: run the shop");
+    let mut ui = open_ui_at(
+        &fixture,
+        repo.path().to_owned(),
+        MemoryLayoutStore::default(),
+        (900., 600.),
+    );
+    ui.wait_for("the strip with the run button", |ui| {
+        ui.has(("worktree-item", 0usize)) && ui.has("run-button")
+    });
+    // After the pills and the all-worktrees chevron, inside the window.
+    let chevron = ui.bounds("worktree-switcher");
+    let button = ui.bounds("run-button");
+    assert!(button.left() > chevron.right(), "{chevron:?} {button:?}");
+    ui.inside_window("run-button");
+    ui.inside_window("run-menu");
+
+    ui.open_menu();
+    ui.wait_for("the shared row", |ui| ui.has("run-menu-row-Echo"));
+    ui.inside_window("run-menu-card");
+    ui.click("run-menu-row-Echo");
+    ui.wait_for("the trust card in its tab", |ui| ui.has("run-tab-trust"));
+    let tab = ui.run_tabs().remove(0);
+    assert!(ui.run(&tab).is_none());
+    ui.click("run-tab-trust-accept");
+    ui.wait_running(&tab);
+    ui.wait_output(&tab, "hello from");
 }
