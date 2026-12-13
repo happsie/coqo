@@ -58,6 +58,10 @@ use coqo_ui::gpui; // The action derive spells its paths `gpui::…`.
 /// The tab kind. Persisted: never change it.
 pub const KIND: &str = "pull-request";
 
+/// The most the Conversation's reading column is wide, centred in the tab:
+/// the chat transcript's width (#1299).
+pub const COLUMN: f32 = 960.;
+
 /// Open the PR view of change request `id`, or show its tab.
 #[derive(Clone, Debug, PartialEq, Eq, Action)]
 #[action(namespace = pr_view, no_json)]

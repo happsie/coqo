@@ -102,6 +102,15 @@ fn fetch_pull_and_push_from_the_git_pane() {
 
     ui.click("git-pull");
     ui.wait_for("the pull", |ui| ui.notice_is("Pulled 2 commits"));
+    // What worked shows as a toast at the window's bottom right, not in
+    // the Git pane (#1299).
+    ui.wait_for("the toast", |ui| ui.shows("git-toast"));
+    assert!(!ui.shows("git-remote-notice"));
+    let (toast, window) = ui.frame(|w, _| (w.find("git-toast").bounds(), w.viewport_size()));
+    assert!(
+        toast.right() > window.width * 0.75 && toast.bottom() > window.height * 0.75,
+        "{toast:?} in {window:?}"
+    );
     ui.wait_for("the counts", |ui| ui.counts() == Some((0, 0)));
     assert_eq!(r.us.read("theirs-2.txt"), "x\n");
 
@@ -111,10 +120,7 @@ fn fetch_pull_and_push_from_the_git_pane() {
     ui.click("git-push");
     ui.wait_for("the push", |ui| ui.notice_is("Pushed main to origin"));
     ui.wait_for("the counts", |ui| ui.counts() == Some((0, 0)));
-
-    // The notice closes.
-    ui.click("git-remote-notice-close");
-    ui.wait_for("no notice", |ui| ui.remote_notice().is_none());
+    assert!(!ui.shows("git-remote-notice"));
 }
 
 #[test]
@@ -131,6 +137,8 @@ fn a_diverged_pull_offers_rebase_and_merge() {
         ui.remote_notice()
             .is_some_and(|n| n.failed && n.text == "main has diverged from origin/main (↑1 ↓1)")
     });
+    // A failure stays in the pane, with its offers.
+    assert!(ui.shows("git-remote-notice"));
     assert!(ui.frame(|w, _| w.try_find(("git-remote-offer", 0usize)).is_some()));
     // "Pull with rebase", once.
     ui.click(("git-remote-offer", 0usize));

@@ -155,6 +155,7 @@ mod system {
     use futures::channel::mpsc;
 
     use super::{Notice, Notifier, Shown};
+    use crate::alerts::diagnose::TARGET;
 
     type Clicks = Arc<Mutex<HashMap<SharedString, Box<dyn FnOnce() + Send>>>>;
 
@@ -172,6 +173,7 @@ mod system {
 
     impl System {
         pub(super) fn new(cx: &App) -> Self {
+            crate::alerts::diagnose::log_start();
             let clicks: Clicks = Arc::default();
             let clicked = clicks.clone();
             cx.on_system_notification_response(move |response, _| {
@@ -205,6 +207,11 @@ mod system {
         fn notify(&self, notice: Notice, on_click: Box<dyn FnOnce() + Send>) -> Shown {
             let n = self.next.fetch_add(1, Ordering::Relaxed);
             let tag = SharedString::from(format!("coqo-alert-{n}"));
+            log::info!(
+                target: TARGET,
+                "posting {tag} through UNUserNotificationCenter: {:?}",
+                notice.title
+            );
             self.clicks
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -234,6 +241,11 @@ mod system {
 
     impl Drop for Dismiss {
         fn drop(&mut self) {
+            log::info!(
+                target: TARGET,
+                "removing {}: its alert was read or dismissed",
+                self.tag
+            );
             self.clicks
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -382,7 +394,10 @@ impl Notifier for Desktop {
                             }
                         });
                     }
-                    Err(err) => eprintln!("coqo: couldn't show a notification: {err}"),
+                    Err(err) => log::warn!(
+                        target: crate::alerts::diagnose::TARGET,
+                        "couldn't show a notification: {err}"
+                    ),
                 }
             });
         if let Err(err) = spawned {

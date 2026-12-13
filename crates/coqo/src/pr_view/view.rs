@@ -1142,13 +1142,20 @@ impl PrView {
             .min_h_0()
             .overflow_y_scroll()
             .p(px(14.))
+            // A reading column in the middle of the tab, as the chat's
+            // (#1299).
             .child(
-                div()
-                    .max_w(px(860.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .children(entries),
+                div().w_full().flex().justify_center().child(
+                    div()
+                        .id("pr-conversation-column")
+                        .test_support()
+                        .w_full()
+                        .max_w(px(super::COLUMN))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .children(entries),
+                ),
             )
             .into_any_element()
     }

@@ -39,6 +39,7 @@ mod skeleton_status;
 mod terminal;
 mod themes;
 mod threads;
+mod ui_log;
 mod update;
 mod walkthrough;
 mod welcome;
@@ -67,7 +68,7 @@ use std::{path::PathBuf, process::ExitCode, rc::Rc};
 
 use coqo_ui::{dock::store::JsonFileLayoutStore, gpui::QuitMode};
 
-const USAGE: &str = "usage: coqo [<folder>] | --version";
+const USAGE: &str = "usage: coqo [<folder>] | --version | --test-notification";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -80,6 +81,15 @@ fn main() -> ExitCode {
         ["--version" | "-V"] => {
             println!("coqo {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
+        }
+        // Sends one OS notification step by step and prints what happened
+        // (#1299).
+        ["--test-notification"] => {
+            if alerts::diagnose::test_notification() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
         }
         ["--help" | "-h"] => {
             println!("{USAGE}");
@@ -143,6 +153,7 @@ fn layout_dir() -> PathBuf {
 }
 
 fn run(folder: Option<PathBuf>) {
+    ui_log::init(&ui_dir().join("coqo.log"));
     let app = coqo_ui::application().with_quit_mode(QuitMode::LastWindowClosed);
     app.run(move |cx| {
         // The theme from the user's file, before the daemon answers.

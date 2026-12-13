@@ -8,7 +8,8 @@
 //! Push, which stays open to show "Pulling…" and then what happened. While
 //! one runs the status bar says so, and its result shows there for a few
 //! seconds too, so a fetch started from the palette is seen without the Git
-//! pane.
+//! pane. For as long, the result shows as a toast at the window's bottom
+//! right (#1299); the Git pane itself keeps only a failure, with its offers.
 //!
 //! Both describe the root the Git pane shows ([`GitModel::shown_root`]).
 //! Each is a small view kept per window over the window's [`GitModel`], so
@@ -21,12 +22,12 @@ use std::time::{Duration, Instant};
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
-        AnyElement, AnyWindowHandle, App, AppContext as _, Context, Empty, Entity, FontWeight,
-        Global, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-        StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, deferred, div,
-        px,
+        Anchor, AnyElement, AnyWindowHandle, App, AppContext as _, Context, Empty, Entity,
+        FontWeight, Global, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+        StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, anchored,
+        deferred, div, point, px,
     },
-    widgets::{FluentBuilder as _, Glyph, Icon, TestSupportExt as _, glyph, icon},
+    widgets::{FluentBuilder as _, Glyph, Icon, TestSupportExt as _, glyph, icon, popover},
 };
 
 use super::model::{GitModel, GitModelEvent, RemoteOp};
@@ -224,7 +225,7 @@ impl GitChrome {
 }
 
 impl Render for GitChrome {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.tokens().palette.clone();
         match self.part {
             ChromePart::Badge => match self.changed_files(cx) {
@@ -282,10 +283,12 @@ impl Render for GitChrome {
                     )
                     .with_priority(3)
                 });
+                let toast = self.render_toast(window, cx);
                 div()
                     .relative()
                     .child(item)
                     .children(menu)
+                    .children(toast)
                     .into_any_element()
             }
         }
@@ -293,6 +296,76 @@ impl Render for GitChrome {
 }
 
 impl GitChrome {
+    /// The last fetch, pull or push's result as a toast at the window's
+    /// bottom right, while it flashes (#1299). Its × ends the flash.
+    fn render_toast(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.menu_open || !self.flash_until.is_some_and(|t| Instant::now() < t) {
+            return None;
+        }
+        let model = self.model.read(cx);
+        if model.remote_run().is_some_and(|r| !r.quiet) {
+            return None;
+        }
+        let notice = model.remote_notice()?.clone();
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let card = popover(cx)
+            .id("git-toast")
+            .occlude()
+            .test_support()
+            .w(px(340.))
+            .px(px(12.))
+            .py(px(10.))
+            .flex_row()
+            .items_start()
+            .gap(px(8.))
+            .text_size(m.text_sm)
+            .text_color(p.text.hsla())
+            .child(icon(
+                if notice.failed {
+                    Icon::CircleAlert
+                } else {
+                    Icon::Check
+                },
+                px(14.),
+                if notice.failed { p.rose } else { p.green }.hsla(),
+            ))
+            .child(
+                div()
+                    .id("git-toast-text")
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .child(notice.text),
+            )
+            .child(
+                div()
+                    .id("git-toast-close")
+                    .test_support()
+                    .flex_none()
+                    .cursor_pointer()
+                    .child(icon(Icon::X, px(12.), p.text_subtle.hsla()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.flash_until = None;
+                        this._flash = None;
+                        cx.notify();
+                    })),
+            );
+        // Where the alerts' toast sits: 18 px from the right, above the
+        // status bar.
+        let size = window.viewport_size();
+        Some(
+            deferred(
+                anchored()
+                    .anchor(Anchor::BottomRight)
+                    .position(point(size.width - px(18.), size.height - px(40.)))
+                    .child(card),
+            )
+            .with_priority(4)
+            .into_any_element(),
+        )
+    }
+
     /// The branch's menu: what the last operation did, then Fetch, Pull
     /// and Push.
     fn render_menu(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -356,7 +429,7 @@ impl GitChrome {
                     .into_any_element()
             })
             .collect();
-        let notice = network::notice(&self.model, "status-git", false, cx)
+        let notice = network::notice(&self.model, "status-git", false, true, cx)
             .map(|n| div().px(px(8.)).pb(px(4.)).child(n));
         popup("status-git-menu", cx)
             .when_some(coqo_ui::popup::room(48., cx), |d, h| d.max_h(h))
