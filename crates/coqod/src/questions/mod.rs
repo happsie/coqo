@@ -62,8 +62,8 @@ use coqo_protocol::methods::questions::{
     self as qm, AnchorResolution, AnchorStatus, AnswerParams, AskParams, ChangesParams,
     CreateParams, ListParams, MAX_ANCHOR_LINES, MAX_ANCHORS, MAX_ANSWER, MAX_BODY, MAX_OPTIONS,
     Question, QuestionAnchor, QuestionAnswer, QuestionAuthor, QuestionId, QuestionKind,
-    QuestionList, QuestionOption, QuestionParams, QuestionStatus, ReplyParams, ThreadMessage,
-    WatchParams,
+    QuestionList, QuestionOption, QuestionParams, QuestionStatus, ReplyParams, SkeletonPlace,
+    ThreadMessage, WatchParams,
 };
 use coqo_protocol::methods::workspace::{RootId, WorkspaceId};
 use coqo_protocol::modapi::{CreateQuestionParams, MAX_MOD_QUESTIONS};
@@ -152,6 +152,15 @@ pub trait ModQuestions: Send + Sync + std::fmt::Debug {
     fn closed(&self, question: &Question);
 }
 
+/// Where a thread on a skeleton meets the skeletons (ADR 0064 §7, #1277).
+pub trait SkeletonPlaces: Send + Sync + std::fmt::Debug {
+    /// The box or step `p` names, in its current words
+    /// ([`qm::ThreadPrompt::place_on_skeleton`]), or why it can't be asked
+    /// about. `asking`: a new thread, which needs the revision to be under
+    /// review; a follow-up may come after it ended.
+    fn place(&self, p: &SkeletonPlace, asking: bool) -> Result<String, String>;
+}
+
 /// The daemon's question store and anchors service.
 #[derive(Debug)]
 pub struct QuestionService {
@@ -165,6 +174,8 @@ pub struct QuestionService {
     hold: OnceLock<Weak<dyn InputHold>>,
     /// The mods' side of their questions.
     mods: OnceLock<Weak<dyn ModQuestions>>,
+    /// The skeletons, for threads on a box or step.
+    skeletons: OnceLock<Weak<dyn SkeletonPlaces>>,
     /// Mods' questions are made one at a time, so the limit holds.
     mod_creates: tokio::sync::Mutex<()>,
 }
@@ -207,6 +218,7 @@ impl QuestionService {
             live: Mutex::default(),
             hold: OnceLock::new(),
             mods: OnceLock::new(),
+            skeletons: OnceLock::new(),
             mod_creates: tokio::sync::Mutex::new(()),
         }))
     }
@@ -217,6 +229,24 @@ impl QuestionService {
         if self.mods.set(mods).is_err() {
             tracing::warn!("the questions' mods are set already");
         }
+    }
+
+    /// Name the boxes and steps of threads on a skeleton through
+    /// `skeletons`. Set once, at startup.
+    pub fn skeletons_with(&self, skeletons: Weak<dyn SkeletonPlaces>) {
+        if self.skeletons.set(skeletons).is_err() {
+            tracing::warn!("the questions' skeletons are set already");
+        }
+    }
+
+    /// `p` in words, for a prompt.
+    fn skeleton_place(&self, p: &SkeletonPlace, asking: bool) -> Result<String, ErrorObject> {
+        let skeletons = self
+            .skeletons
+            .get()
+            .and_then(Weak::upgrade)
+            .ok_or_else(|| ErrorObject::internal("this daemon has no skeletons"))?;
+        skeletons.place(p, asking).map_err(invalid)
     }
 
     fn mods(&self) -> Option<Arc<dyn ModQuestions>> {
@@ -441,6 +471,7 @@ impl QuestionService {
             created_at: record.created_at,
             closed_at: record.closed_at,
             origin: record.origin,
+            skeleton: record.skeleton.clone(),
             seq: record.seq,
         }
     }
@@ -745,8 +776,15 @@ impl QuestionService {
             )));
         }
         let body = p.body.trim().to_owned();
+        // On a skeleton: no code, and the box or step must be there.
+        if let Some(on) = &p.skeleton {
+            if !p.anchors.is_empty() {
+                return Err(invalid("ask about code or about a skeleton, not both"));
+            }
+            self.skeleton_place(on, true)?;
+        }
         let question = self
-            .pin(
+            .pin_on(
                 CreateParams {
                     workspace: p.workspace,
                     session: p.session.0,
@@ -758,9 +796,16 @@ impl QuestionService {
                     anchors: p.anchors,
                 },
                 QuestionAuthor::User,
+                p.skeleton,
             )
             .await?;
-        let content = self.prompt_for(&question, &body, true).await;
+        let content = match self.prompt_for(&question, &body, true).await {
+            Ok(content) => content,
+            Err(e) => {
+                self.drop_thread(&question);
+                return Err(e);
+            }
+        };
         match sessions.prompt(&question.session, content).await {
             Ok(started) => {
                 let question = self.add_message(question.id, body, started.turn).await?;
@@ -768,19 +813,23 @@ impl QuestionService {
                 Ok(question)
             }
             Err(e) => {
-                // Leave no thread nobody was asked about behind.
-                let id = question.id;
-                let resolutions = question.anchors.iter().map(|a| a.resolution).collect();
-                let dropped = self.publish(id, resolutions, |r| {
-                    r.status = QuestionStatus::Dismissed;
-                    r.closed_at = Some(Timestamp::now().0);
-                    Ok(())
-                });
-                if let Err(drop) = dropped {
-                    tracing::warn!(question = %id, error = %drop.message, "cannot drop a thread");
-                }
+                self.drop_thread(&question);
                 Err(e.into())
             }
+        }
+    }
+
+    /// Leave no thread nobody was asked about behind.
+    fn drop_thread(&self, question: &Question) {
+        let id = question.id;
+        let resolutions = question.anchors.iter().map(|a| a.resolution).collect();
+        let dropped = self.publish(id, resolutions, |r| {
+            r.status = QuestionStatus::Dismissed;
+            r.closed_at = Some(Timestamp::now().0);
+            Ok(())
+        });
+        if let Err(drop) = dropped {
+            tracing::warn!(question = %id, error = %drop.message, "cannot drop a thread");
         }
     }
 
@@ -807,7 +856,7 @@ impl QuestionService {
             )));
         }
         let question = self.questions(vec![record]).await.remove(0);
-        let content = self.prompt_for(&question, &body, false).await;
+        let content = self.prompt_for(&question, &body, false).await?;
         let started = sessions
             .prompt(&question.session, content)
             .await
@@ -822,13 +871,25 @@ impl QuestionService {
     }
 
     /// The prompt of a thread's message: the text, then the code as
-    /// embedded resources (as the composer embeds a selection).
-    async fn prompt_for(&self, q: &Question, text: &str, first: bool) -> Vec<ContentBlock> {
+    /// embedded resources (as the composer embeds a selection). On a
+    /// skeleton: the box and step in their current words, and nothing
+    /// attached.
+    async fn prompt_for(
+        &self,
+        q: &Question,
+        text: &str,
+        first: bool,
+    ) -> Result<Vec<ContentBlock>, ErrorObject> {
+        let places = match &q.skeleton {
+            Some(on) => vec![self.skeleton_place(on, false)?],
+            None => q.anchors.iter().map(|a| anchor_place(&a.anchor)).collect(),
+        };
         let prompt = qm::ThreadPrompt {
             thread: q.id,
-            places: q.anchors.iter().map(|a| anchor_place(&a.anchor)).collect(),
+            places,
             first,
             body: text.to_owned(),
+            on_skeleton: q.skeleton.is_some(),
         };
         let mut content = vec![ContentBlock::text(prompt.to_text())];
         if first {
@@ -850,7 +911,7 @@ impl QuestionService {
                 });
             }
         }
-        content
+        Ok(content)
     }
 
     /// Add the user's `text`, answered by `turn`, to thread `id`.
@@ -880,6 +941,17 @@ impl QuestionService {
         p: CreateParams,
         author: QuestionAuthor,
     ) -> Result<Question, ErrorObject> {
+        self.pin_on(p, author, None).await
+    }
+
+    /// [`Self::pin`], or on a skeleton's box or step (`skeleton`, no
+    /// anchors; checked by the caller).
+    async fn pin_on(
+        self: &Arc<Self>,
+        p: CreateParams,
+        author: QuestionAuthor,
+        skeleton: Option<SkeletonPlace>,
+    ) -> Result<Question, ErrorObject> {
         let body = p.body.trim();
         if body.is_empty() {
             return Err(invalid("the question is empty"));
@@ -890,7 +962,7 @@ impl QuestionService {
             )));
         }
         let options = options(p.kind, p.options)?;
-        if p.anchors.is_empty() || p.anchors.len() > MAX_ANCHORS {
+        if skeleton.is_none() && (p.anchors.is_empty() || p.anchors.len() > MAX_ANCHORS) {
             return Err(invalid(format!(
                 "pin it to 1 to {MAX_ANCHORS} code locations"
             )));
@@ -966,6 +1038,7 @@ impl QuestionService {
             anchors: anchors.iter().map(|(a, ..)| a.clone()).collect(),
             created_at: Timestamp::now().0,
             origin: p.origin.filter(|_| p.kind == QuestionKind::Annotation),
+            skeleton,
         };
         let resolutions: Vec<_> = anchors.iter().map(|(.., r)| *r).collect();
         let question = {

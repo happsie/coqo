@@ -62,7 +62,7 @@ pub(crate) struct Changed {
 impl Changed {
     /// The new-file lines an anchor must touch to cover it, 0-based,
     /// inclusive; `None` when no anchor can (a deleted or binary file).
-    fn touch(&self) -> Option<(u32, u32)> {
+    pub(crate) fn touch(&self) -> Option<(u32, u32)> {
         match self.whole_file {
             Some(WholeFile::Deleted | WholeFile::Binary) => None,
             _ if self.new_lines == 0 => Some((self.new_start.saturating_sub(1), self.new_start)),

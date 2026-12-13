@@ -76,6 +76,7 @@ fn the_client_keeps_as_many_closed_questions_as_the_daemon_lists() {
         closed_at: None,
         origin: None,
         seq: 1,
+        skeleton: None,
     };
     let mut all: HashMap<QuestionId, Question> = (1..=300)
         .map(|i| (QuestionId(i), question(i, QuestionStatus::Dismissed)))

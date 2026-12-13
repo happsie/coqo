@@ -7,6 +7,7 @@
 //! |---|---|
 //! | `coqo://schemas/walkthrough.json` | JSON Schema of what `publish_walkthrough` takes |
 //! | `coqo://schemas/skeleton.json` | JSON Schema of what `propose_skeleton` takes |
+//! | `coqo://skeletons/approved` | The session's latest approved skeleton (served by the server, not here) |
 //! | `coqo://mods/guide.md` | The mod authoring guide (`docs/mods/README.md`) |
 //! | `coqo://mods/protocol.md` | The mod protocol in brief (`protocol/md/coqo-mod.md`) |
 //!
@@ -46,8 +47,9 @@ const ALL: &[StaticResource] = &[
         uri: skeletons::SCHEMA_URI,
         name: "skeleton.schema.json",
         title: "Skeleton schema",
-        description: "JSON Schema of a skeleton as propose_skeleton takes it: code, one element \
-                      per file (a new file's content, or edits to an existing one), and the \
+        description: "JSON Schema of a skeleton as propose_skeleton takes it: a map on Coqo's \
+                      code graph, with the symbols the change touches and adds, their \
+                      signatures, their logic as steps, the calls it adds or removes, and the \
                       decisions that are the user's.",
         mime_type: "application/schema+json",
         text: skeletons::SCHEMA_JSON,

@@ -1,29 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Checking a skeleton draft: every problem at once, each with its JSON
-//! path and what to do about it, for the agent to fix in one go (as the
-//! walkthrough's checks, ADR 0020, whose helpers this uses).
+//! Checking a skeleton draft (ADR 0064 §4): every problem at once, each with
+//! its JSON path and a message the agent can act on, for the agent to fix in
+//! one go (as the walkthrough's checks, ADR 0020, whose helpers this uses).
 //!
 //! Two passes here, both pure:
 //!
 //! 1. [`parse`]: the draft's shape (`skeleton.schema.json`) from raw JSON,
 //!    so one bad field does not hide the rest. Unknown fields are named
-//!    with the field they probably meant, fields Coqo fills in are refused
+//!    with the field they probably meant; fields Coqo fills in are refused
 //!    as such.
-//! 2. [`check`]: what the schema cannot say: unique and well-formed ids,
-//!    what each change needs (`content`, `edits`, `moved_from`), decisions'
-//!    options and `element_refs`.
+//! 2. [`check`]: what the schema cannot say: ids well formed, box, link
+//!    and decision ids unique across the skeleton and part, step and
+//!    failure ids unique within their box, `touches` or `new`, signatures and members,
+//!    steps or parts, at most seven a level and three levels deep, calls
+//!    naming links of their own box, every planned link named by a step,
+//!    failures and decisions in their box, options, and a response to every
+//!    feedback item the revision before was sent back with.
 //!
-//! The service adds what needs the workspace: paths inside it, targets
-//! that exist (or do not, for `add` and a move's destination), each edit's
-//! `old_text` found once in the file as it is now ([`apply_edits`]), and a
-//! decision's `at` in its element's proposed text (ADR 0054).
+//! The service adds what needs the workspace and the symbol index
+//! ([`super::graph`]): paths inside the workspace, touched symbols and link
+//! ends that exist, new boxes that don't, today's signatures and the
+//! computed graph.
 
 use std::collections::{HashMap, HashSet};
 
 use coqo_protocol::methods::skeletons::{
-    CodeEditDraft, DecisionDraft, ElementDraft, MAX_DECISIONS, MAX_ELEMENTS, MAX_ID, MAX_LINE,
-    MAX_OPTIONS, MAX_STUB, MAX_TEXT, MAX_TITLE, ShapeChange, SkeletonDraft, SkeletonProblem,
+    BoxDraft, CallRefDraft, DataDraft, DecisionDraft, EndDraft, FailureDraft, FeedbackItem,
+    LinkDraft, LinkKind, MAX_BOX_STEPS, MAX_BOXES, MAX_DECISIONS, MAX_DEPTH, MAX_FAILURES, MAX_ID,
+    MAX_LEVEL_STEPS, MAX_LINE, MAX_LINKS, MAX_MEMBERS, MAX_OPTIONS, MAX_SIGNATURE, MAX_TEXT,
+    MAX_TITLE, Member, NewBoxDraft, NewKind, PartDraft, ResponseDraft, ResponseOutcome,
+    SkeletonDraft, SkeletonProblem, StepDraft, SymbolRefDraft, TouchChange,
 };
 use serde_json::Value;
 
@@ -38,29 +45,22 @@ const FILLED: &[&str] = &[
     "workspace",
     "created_by",
     "created_at",
-    "review",
     "outcome",
     "session_mode",
+    "feedback",
+    "delta",
+    "graph",
+    "proposed_graph",
 ];
 
-/// The top-level fields of a draft.
-const FIELDS: &[&str] = &["title", "summary", "elements", "decisions"];
-
-/// The fields of the text form (ADR 0035, 0051) that an element no longer
-/// has: a skeleton is code (ADR 0054).
-const TEXT_FORM: &[&str] = &["kind", "shape", "flow", "stub", "steps"];
-
-/// What a refused text-form field is told.
-const IS_CODE: &str = "a skeleton is code now (ADR 0054), not text steps: give the element `path` and `change`, and `content` (a new file) or `edits` (`old_text` / `new_text` replacements in an existing file), with real declarations and `// TODO(skeleton):` pseudo-code blocks where the logic goes";
-
-/// What parsing could not make sense of, so the later passes do not
-/// report it again.
-#[derive(Debug, Default)]
-pub(crate) struct Broken {
-    /// Elements whose file fields (`path`, `change`, `moved_from`,
-    /// `content`, `edits`) have problems of their own.
-    pub file: HashSet<usize>,
-}
+const FIELDS: &[&str] = &[
+    "title",
+    "summary",
+    "boxes",
+    "links",
+    "decisions",
+    "responses",
+];
 
 /// The draft's problems as the protocol reports them.
 pub(crate) fn problems(pr: Problems) -> Vec<SkeletonProblem> {
@@ -72,18 +72,64 @@ pub(crate) fn problems(pr: Problems) -> Vec<SkeletonProblem> {
         .collect()
 }
 
-fn changes() -> Vec<(&'static str, ShapeChange)> {
-    ShapeChange::ALL.iter().map(|c| (c.as_str(), *c)).collect()
+/// What parsing could not make sense of, so the later passes do not report
+/// it again.
+#[derive(Debug, Default)]
+pub(crate) struct Broken {
+    /// Boxes whose `touches` or `new` has problems of its own.
+    pub symbol: HashSet<usize>,
+    /// Links whose ends have problems of their own.
+    pub link: HashSet<usize>,
 }
 
-/// Pass 1: the draft's shape. Fields that are wrong get placeholders so
-/// the other passes can go on; [`Broken`] says which.
+/// An id is `[a-z0-9][a-z0-9-]{0,31}` (ADR 0064 §3).
+pub(crate) fn valid_id(id: &str) -> bool {
+    let b = id.as_bytes();
+    !b.is_empty()
+        && b.len() <= MAX_ID
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+fn kinds() -> Vec<(&'static str, NewKind)> {
+    [
+        NewKind::Function,
+        NewKind::Method,
+        NewKind::Type,
+        NewKind::Field,
+        NewKind::Constant,
+        NewKind::Module,
+    ]
+    .iter()
+    .map(|k| (k.as_str(), *k))
+    .collect()
+}
+
+/// The draft itself: an agent that wraps it in a sole top-level
+/// `skeleton` object (`{ "skeleton": { "title": … } }`, the first real
+/// eval run's java and php proposals) meant the inner object.
+fn unwrapped(v: &Value) -> &Value {
+    match v {
+        Value::Object(map) if map.len() == 1 => match map.get("skeleton") {
+            Some(inner @ Value::Object(_)) => inner,
+            _ => v,
+        },
+        _ => v,
+    }
+}
+
+/// Pass 1: the draft's shape. Fields that are wrong get placeholders so the
+/// other passes can go on; [`Broken`] says which.
 pub(crate) fn parse(v: &Value, pr: &mut Problems) -> (SkeletonDraft, Broken) {
+    let v = unwrapped(v);
     let mut draft = SkeletonDraft {
         title: String::new(),
         summary: String::new(),
-        elements: Vec::new(),
+        boxes: Vec::new(),
+        links: Vec::new(),
         decisions: Vec::new(),
+        responses: Vec::new(),
     };
     let mut broken = Broken::default();
     let allowed: Vec<&str> = FIELDS.iter().chain(FILLED).copied().collect();
@@ -102,26 +148,43 @@ pub(crate) fn parse(v: &Value, pr: &mut Problems) -> (SkeletonDraft, Broken) {
     }
     draft.title = top.text("title", MAX_TITLE, true, pr);
     draft.summary = top.text("summary", MAX_TEXT, false, pr);
-    if let Some(items) = top.array("elements", true, pr) {
+    if let Some(items) = top.array("boxes", true, pr) {
         if items.is_empty() {
             pr.add(
-                "elements",
-                "is empty; a skeleton needs at least one element (a file it adds, changes, removes or moves)",
+                "boxes",
+                "is empty; a skeleton needs at least one box: an existing symbol it `touches`, or a `new` one",
             );
         }
-        if items.len() > MAX_ELEMENTS {
+        if items.len() > MAX_BOXES {
             pr.add(
-                "elements",
+                "boxes",
                 format!(
-                    "has {} elements; at most {MAX_ELEMENTS}: a skeleton this large is a reason to split the task",
+                    "has {} boxes; at most {MAX_BOXES}: a change this large is a reason to split the task",
                     items.len()
                 ),
             );
         }
         for (i, v) in items.iter().enumerate() {
-            draft
-                .elements
-                .push(parse_element(v, i, &index("elements", i), &mut broken, pr));
+            let b = parse_box(v, &index("boxes", i), pr);
+            if b.1 {
+                broken.symbol.insert(i);
+            }
+            draft.boxes.push(b.0);
+        }
+    }
+    if let Some(items) = top.array("links", false, pr) {
+        if items.len() > MAX_LINKS {
+            pr.add(
+                "links",
+                format!("has {} links; at most {MAX_LINKS}", items.len()),
+            );
+        }
+        for (i, v) in items.iter().enumerate() {
+            let (l, bad) = parse_link(v, &index("links", i), pr);
+            if bad {
+                broken.link.insert(i);
+            }
+            draft.links.push(l);
         }
     }
     if let Some(items) = top.array("decisions", false, pr) {
@@ -137,7 +200,20 @@ pub(crate) fn parse(v: &Value, pr: &mut Problems) -> (SkeletonDraft, Broken) {
             .map(|(i, v)| parse_decision(v, &index("decisions", i), pr))
             .collect();
     }
+    if let Some(items) = top.array("responses", false, pr) {
+        draft.responses = items
+            .iter()
+            .enumerate()
+            .map(|(i, v)| parse_response(v, &index("responses", i), pr))
+            .collect();
+    }
     (draft, broken)
+}
+
+fn id_of(o: &Obj<'_>, pr: &mut Problems) -> String {
+    o.string("id", true, pr)
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default()
 }
 
 /// A one-line text: trimmed, not empty, one line, at most [`MAX_LINE`]
@@ -150,57 +226,18 @@ fn line(o: &Obj<'_>, name: &str, pr: &mut Problems) -> String {
     text
 }
 
-fn parse_element(
-    v: &Value,
-    i: usize,
-    path: &str,
-    broken: &mut Broken,
-    pr: &mut Problems,
-) -> ElementDraft {
-    let mut element = ElementDraft {
-        id: String::new(),
-        role: String::new(),
-        path: String::new(),
-        root: None,
-        change: ShapeChange::Modify,
-        moved_from: None,
-        content: None,
-        edits: Vec::new(),
-    };
-    let fields: Vec<&str> = [
-        "id",
-        "role",
-        "path",
-        "root",
-        "change",
-        "moved_from",
-        "content",
-        "edits",
-    ]
-    .iter()
-    .chain(TEXT_FORM)
-    .copied()
-    .collect();
-    let Some(o) = Obj::new(v, path, "an element", &fields, &[], pr) else {
-        broken.file.insert(i);
-        return element;
-    };
+/// A symbol named by its file and dotted name. `None` (with a problem) when
+/// it is not one.
+pub(crate) fn parse_symbol(v: &Value, path: &str, pr: &mut Problems) -> Option<SymbolRefDraft> {
     let before = pr.0.len();
-    if TEXT_FORM.iter().any(|f| o.get(f).is_some()) {
-        let field = TEXT_FORM.iter().find(|f| o.get(f).is_some()).expect("one");
-        pr.add(o.at(field), IS_CODE);
-    }
-    element.id = o
-        .string("id", true, pr)
-        .map(|s| s.trim().to_owned())
-        .unwrap_or_default();
-    element.role = line(&o, "role", pr);
-    // The rest only matters once the text form is gone.
-    if pr.0.len() > before && TEXT_FORM.iter().any(|f| o.get(f).is_some()) {
-        broken.file.insert(i);
-        return element;
-    }
-    let file_before = pr.0.len();
+    let o = Obj::new(
+        v,
+        path,
+        "a symbol",
+        &["path", "root", "name", "line"],
+        &[],
+        pr,
+    )?;
     let file = o
         .string("path", true, pr)
         .map(str::trim)
@@ -208,193 +245,644 @@ fn parse_element(
     if o.get("path").is_some() && file.is_empty() {
         pr.add(o.at("path"), "is empty");
     }
-    element.path = file.to_owned();
-    element.root = o.root(pr);
-    match choice(o.get("change"), &o.at("change"), "a change", &changes(), pr) {
-        Some(change) => element.change = change,
-        None => {
-            broken.file.insert(i);
-        }
+    let name = o
+        .string("name", true, pr)
+        .map(str::trim)
+        .unwrap_or_default();
+    if o.get("name").is_some() && name.is_empty() {
+        pr.add(o.at("name"), "is empty");
     }
-    let moved_from = o
-        .string("moved_from", false, pr)
-        .map(|s| s.trim().to_owned());
-    if moved_from.as_deref() == Some("") {
-        pr.add(o.at("moved_from"), "is empty");
+    let root = o.root(pr);
+    let line = o.integer("line", 1, pr);
+    (pr.0.len() == before).then(|| SymbolRefDraft {
+        path: file.to_owned(),
+        root,
+        name: name.to_owned(),
+        line,
+    })
+}
+
+/// A box, and whether its `touches` or `new` is broken.
+fn parse_box(v: &Value, path: &str, pr: &mut Problems) -> (BoxDraft, bool) {
+    let mut b = BoxDraft {
+        id: String::new(),
+        touches: None,
+        change: None,
+        new: None,
+        note: String::new(),
+        signature: None,
+        members: Vec::new(),
+        steps: Vec::new(),
+        parts: Vec::new(),
+        failures: Vec::new(),
+        data: None,
+    };
+    let fields = [
+        "id",
+        "touches",
+        "change",
+        "new",
+        "note",
+        "signature",
+        "members",
+        "steps",
+        "parts",
+        "failures",
+        "data",
+    ];
+    let Some(o) = Obj::new(v, path, "a box", &fields, &[], pr) else {
+        return (b, true);
+    };
+    let mut bad = false;
+    // A `signature` given inside `new` (the first real eval run's rust and
+    // kotlin proposals) is the box's.
+    let mut new_signature: Option<String> = None;
+    b.id = id_of(&o, pr);
+    if let Some(t) = o.get("touches") {
+        b.touches = parse_symbol(t, &o.at("touches"), pr);
+        bad |= b.touches.is_none();
     }
-    element.moved_from = moved_from.filter(|m| !m.is_empty());
-    let content = o.string("content", false, pr).map(str::to_owned);
-    if let Some(content) = &content {
-        if content.trim().is_empty() {
-            pr.add(
-                o.at("content"),
-                "is empty; give the new file's code, or leave it out",
-            );
+    if let Some(c) = o.get("change") {
+        b.change = choice(
+            Some(c),
+            &o.at("change"),
+            "a change of a touched box",
+            &[
+                ("modify", TouchChange::Modify),
+                ("remove", TouchChange::Remove),
+            ],
+            pr,
+        );
+    }
+    if let Some(n) = o.get("new") {
+        let at = o.at("new");
+        let before = pr.0.len();
+        if let Some(no) = Obj::new(
+            n,
+            &at,
+            "a new symbol",
+            &["path", "root", "container", "name", "kind", "signature"],
+            &[],
+            pr,
+        ) {
+            new_signature = no
+                .string("signature", false, pr)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let file = no
+                .string("path", true, pr)
+                .map(str::trim)
+                .unwrap_or_default();
+            let name = no
+                .string("name", true, pr)
+                .map(str::trim)
+                .unwrap_or_default();
+            if no.get("name").is_some() && name.is_empty() {
+                pr.add(no.at("name"), "is empty");
+            }
+            let container = no
+                .string("container", false, pr)
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .map(str::to_owned);
+            let root = no.root(pr);
+            let kind = choice(no.get("kind"), &no.at("kind"), "a kind", &kinds(), pr);
+            if let Some(kind) = kind
+                && pr.0.len() == before
+            {
+                b.new = Some(NewBoxDraft {
+                    path: file.to_owned(),
+                    root,
+                    container,
+                    name: name.to_owned(),
+                    kind,
+                    signature: None,
+                });
+            }
         }
-        if content.len() > MAX_STUB {
+        bad |= b.new.is_none();
+    }
+    b.note = line(&o, "note", pr);
+    if let Some(sig) = o.string("signature", false, pr) {
+        let sig = sig.trim();
+        if sig.is_empty() {
+            pr.add(o.at("signature"), "is empty; leave it out");
+        } else if sig.len() > MAX_SIGNATURE {
             pr.add(
-                o.at("content"),
+                o.at("signature"),
                 format!(
-                    "is {} bytes; at most {MAX_STUB}: a file this large is a reason to split the change",
-                    content.len()
+                    "is {} bytes; a signature is at most {MAX_SIGNATURE}: only the declaration, no body",
+                    sig.len()
                 ),
             );
         }
+        b.signature = Some(sig.to_owned()).filter(|s| !s.is_empty());
     }
-    element.content = content.filter(|c| !c.trim().is_empty());
-    if let Some(items) = o.array("edits", false, pr) {
-        let at = o.at("edits");
+    if let Some(sig) = new_signature {
+        if sig.len() > MAX_SIGNATURE {
+            pr.add(
+                key(&o.at("new"), "signature"),
+                format!(
+                    "is {} bytes; a signature is at most {MAX_SIGNATURE}: only the declaration, no body",
+                    sig.len()
+                ),
+            );
+        }
+        match &b.signature {
+            None => b.signature = Some(sig),
+            Some(on_box) if *on_box == sig => {}
+            Some(_) => pr.add(
+                key(&o.at("new"), "signature"),
+                "differs from the box's `signature`: give the signature once, as the box's `signature`.",
+            ),
+        }
+    }
+    if let Some(items) = o.array("members", false, pr) {
+        if items.len() > MAX_MEMBERS {
+            pr.add(
+                o.at("members"),
+                format!("has {} members; at most {MAX_MEMBERS}", items.len()),
+            );
+        }
         for (k, v) in items.iter().enumerate() {
-            let path = index(&at, k);
-            let Some(e) = Obj::new(v, &path, "an edit", &["old_text", "new_text"], &[], pr) else {
+            let at = index(&o.at("members"), k);
+            if let Some(m) = Obj::new(v, &at, "a member", &["name", "text"], &[], pr) {
+                b.members.push(Member {
+                    name: m.text("name", MAX_LINE, true, pr),
+                    text: line(&m, "text", pr),
+                });
+            }
+        }
+    }
+    if let Some(items) = o.array("steps", false, pr) {
+        b.steps = parse_steps(items, &o.at("steps"), pr);
+    }
+    if let Some(items) = o.array("parts", false, pr) {
+        for (k, v) in items.iter().enumerate() {
+            let at = index(&o.at("parts"), k);
+            let Some(p) = Obj::new(
+                v,
+                &at,
+                "a part",
+                &["id", "title", "summary", "steps"],
+                &[],
+                pr,
+            ) else {
                 continue;
             };
-            let old = e.string("old_text", true, pr).unwrap_or_default();
-            if e.get("old_text").is_some() && old.is_empty() {
-                pr.add(
-                    e.at("old_text"),
-                    "is empty; quote the existing text the edit replaces",
-                );
-            }
-            let new = e.string("new_text", true, pr).unwrap_or_default();
-            if !old.is_empty() && old == new {
-                pr.add(&path, "changes nothing: `new_text` is `old_text`");
-            }
-            element.edits.push(CodeEditDraft {
-                old_text: old.to_owned(),
-                new_text: new.to_owned(),
+            let steps = match p.array("steps", true, pr) {
+                Some(items) => parse_steps(items, &p.at("steps"), pr),
+                None => Vec::new(),
+            };
+            b.parts.push(PartDraft {
+                id: id_of(&p, pr),
+                title: line(&p, "title", pr),
+                summary: line(&p, "summary", pr),
+                steps,
             });
         }
     }
-    if pr.0.len() > file_before {
-        broken.file.insert(i);
+    if let Some(items) = o.array("failures", false, pr) {
+        if items.len() > MAX_FAILURES {
+            pr.add(
+                o.at("failures"),
+                format!("has {} failures; at most {MAX_FAILURES}", items.len()),
+            );
+        }
+        for (k, v) in items.iter().enumerate() {
+            let at = index(&o.at("failures"), k);
+            let Some(f) = Obj::new(
+                v,
+                &at,
+                "a failure",
+                &["id", "when", "then", "step"],
+                &[],
+                pr,
+            ) else {
+                continue;
+            };
+            b.failures.push(FailureDraft {
+                id: id_of(&f, pr),
+                when: line(&f, "when", pr),
+                then: line(&f, "then", pr),
+                step: f
+                    .string("step", true, pr)
+                    .map(|s| s.trim().to_owned())
+                    .unwrap_or_default(),
+            });
+        }
     }
-    element
+    if let Some(d) = o.get("data") {
+        let at = o.at("data");
+        if let Some(d) = Obj::new(d, &at, "the data", &["reads", "writes"], &[], pr) {
+            b.data = Some(DataDraft {
+                reads: d.strings("reads", pr),
+                writes: d.strings("writes", pr),
+            });
+        }
+    }
+    (b, bad)
+}
+
+fn parse_steps(items: &[Value], at: &str, pr: &mut Problems) -> Vec<StepDraft> {
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(k, v)| {
+            let path = index(at, k);
+            let o = Obj::new(v, &path, "a step", &["id", "text", "call", "steps"], &[], pr)?;
+            let text = o
+                .string("text", true, pr)
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_default();
+            if o.get("text").is_some() && text.is_empty() {
+                pr.add(o.at("text"), "is empty");
+            }
+            let call = match o.get("call") {
+                None => None,
+                Some(Value::String(l)) => Some(CallRefDraft::Link(l.trim().to_owned())),
+                Some(v @ Value::Object(_)) => {
+                    let at = o.at("call");
+                    Obj::new(v, &at, "a call", &["symbol"], &[], pr).and_then(|c| match c
+                        .get("symbol")
+                    {
+                        Some(s) => parse_symbol(s, &c.at("symbol"), pr)
+                            .map(|symbol| CallRefDraft::Symbol { symbol }),
+                        None => {
+                            pr.add(c.at("symbol"), "is required");
+                            None
+                        }
+                    })
+                }
+                Some(_) => {
+                    pr.add(
+                        o.at("call"),
+                        "must be a link id (`\"l4\"`) or `{ \"symbol\": … }` for a call its box makes today",
+                    );
+                    None
+                }
+            };
+            let steps = match o.array("steps", false, pr) {
+                Some(items) => parse_steps(items, &o.at("steps"), pr),
+                None => Vec::new(),
+            };
+            Some(StepDraft {
+                id: id_of(&o, pr),
+                text,
+                call,
+                steps,
+            })
+        })
+        .collect()
+}
+
+/// An end of a link, or `None` (with a problem).
+fn parse_end(v: Option<&Value>, path: &str, pr: &mut Problems) -> Option<EndDraft> {
+    let Some(v) = v else {
+        pr.add(
+            path,
+            "is required: `{ \"box\": id }` or `{ \"symbol\": … }`",
+        );
+        return None;
+    };
+    let o = Obj::new(v, path, "a link end", &["box", "symbol"], &[], pr)?;
+    match (o.get("box"), o.get("symbol")) {
+        (Some(Value::String(b)), None) => Some(EndDraft::Box {
+            id: b.trim().to_owned(),
+        }),
+        (None, Some(s)) => {
+            parse_symbol(s, &o.at("symbol"), pr).map(|symbol| EndDraft::Symbol { symbol })
+        }
+        (Some(_), None) => {
+            pr.add(o.at("box"), "must be a box id");
+            None
+        }
+        _ => {
+            pr.add(
+                path,
+                "give `box` (a box of the change) or `symbol` (an existing one), not both",
+            );
+            None
+        }
+    }
+}
+
+fn parse_link(v: &Value, path: &str, pr: &mut Problems) -> (LinkDraft, bool) {
+    let mut l = LinkDraft {
+        id: String::new(),
+        kind: LinkKind::Planned,
+        from: EndDraft::Box { id: String::new() },
+        to: EndDraft::Box { id: String::new() },
+    };
+    let Some(o) = Obj::new(v, path, "a link", &["id", "kind", "from", "to"], &[], pr) else {
+        return (l, true);
+    };
+    l.id = id_of(&o, pr);
+    if let Some(k) = choice(
+        o.get("kind"),
+        &o.at("kind"),
+        "a link kind",
+        &[
+            ("planned", LinkKind::Planned),
+            ("removed", LinkKind::Removed),
+        ],
+        pr,
+    ) {
+        l.kind = k;
+    }
+    let from = parse_end(o.get("from"), &o.at("from"), pr);
+    let to = parse_end(o.get("to"), &o.at("to"), pr);
+    let bad = from.is_none() || to.is_none();
+    if let Some(f) = from {
+        l.from = f;
+    }
+    if let Some(t) = to {
+        l.to = t;
+    }
+    (l, bad)
 }
 
 fn parse_decision(v: &Value, path: &str, pr: &mut Problems) -> DecisionDraft {
-    let mut decision = DecisionDraft {
+    let mut d = DecisionDraft {
         id: String::new(),
         question: String::new(),
         options: Vec::new(),
-        element_refs: Vec::new(),
-        at: None,
+        box_id: String::new(),
+        step: None,
     };
     let Some(o) = Obj::new(
         v,
         path,
         "a decision",
-        &["id", "question", "options", "element_refs", "at"],
+        &["id", "question", "options", "box", "step"],
         &[],
         pr,
     ) else {
-        return decision;
+        return d;
     };
-    decision.id = o
-        .string("id", true, pr)
+    d.id = id_of(&o, pr);
+    d.question = o.text("question", MAX_TEXT, false, pr);
+    d.options = o.strings("options", pr);
+    d.box_id = o
+        .string("box", true, pr)
         .map(|s| s.trim().to_owned())
         .unwrap_or_default();
-    decision.question = o.text("question", MAX_TEXT, false, pr);
-    decision.options = o.strings("options", pr);
-    if o.get("element_refs").is_none() {
-        pr.add(
-            o.at("element_refs"),
-            "is required: the elements (ids) the decision is about",
-        );
-    }
-    decision.element_refs = o.strings("element_refs", pr);
-    let at = o.string("at", false, pr).map(str::trim);
-    if at == Some("") {
-        pr.add(
-            o.at("at"),
-            "is empty; quote a line of the element's code, or leave it out",
-        );
-    } else if at.is_some_and(|a| a.contains('\n')) {
-        pr.add(o.at("at"), "must be one line of the element's code");
-    }
-    decision.at = at.filter(|a| !a.is_empty()).map(str::to_owned);
-    decision
+    d.step = o
+        .string("step", false, pr)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    d
 }
 
-pub(crate) fn valid_id(id: &str) -> bool {
-    (1..=MAX_ID).contains(&id.chars().count())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+fn parse_response(v: &Value, path: &str, pr: &mut Problems) -> ResponseDraft {
+    let mut r = ResponseDraft {
+        feedback: String::new(),
+        outcome: ResponseOutcome::Done,
+        note: String::new(),
+    };
+    let Some(o) = Obj::new(
+        v,
+        path,
+        "a response",
+        &["feedback", "outcome", "note"],
+        &[],
+        pr,
+    ) else {
+        return r;
+    };
+    r.feedback = o
+        .string("feedback", true, pr)
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default();
+    if let Some(outcome) = choice(
+        o.get("outcome"),
+        &o.at("outcome"),
+        "an outcome",
+        &[
+            ("done", ResponseOutcome::Done),
+            ("done_differently", ResponseOutcome::DoneDifferently),
+            ("declined", ResponseOutcome::Declined),
+        ],
+        pr,
+    ) {
+        r.outcome = outcome;
+    }
+    r.note = line(&o, "note", pr);
+    r
 }
 
-/// Checks `id` at `path` is well formed and not taken in `ids`.
-fn unique<'a>(
-    ids: &mut HashMap<&'a str, String>,
-    id: &'a str,
-    path: String,
-    what: &str,
-    example: &str,
+/// A box's name as the agent gave it: `RefundService.refund`.
+pub(crate) fn box_name(b: &BoxDraft) -> String {
+    if let Some(t) = &b.touches {
+        return t.name.clone();
+    }
+    match &b.new {
+        Some(n) => match &n.container {
+            Some(c) => format!("{c}.{}", n.name),
+            None => n.name.clone(),
+        },
+        None => b.id.clone(),
+    }
+}
+
+/// An end's name as the agent gave it.
+pub(crate) fn end_name(e: &EndDraft, draft: &SkeletonDraft) -> String {
+    match e {
+        EndDraft::Box { id } => draft
+            .boxes
+            .iter()
+            .find(|b| &b.id == id)
+            .map_or_else(|| id.clone(), box_name),
+        EndDraft::Symbol { symbol } => symbol.name.clone(),
+    }
+}
+
+/// Every step of `steps` with its depth (1 at the top) and path, depth
+/// first.
+fn walk<'a>(
+    steps: &'a [StepDraft],
+    at: &str,
+    depth: usize,
+    out: &mut Vec<(&'a StepDraft, usize, String)>,
+) {
+    for (k, s) in steps.iter().enumerate() {
+        let path = index(at, k);
+        out.push((s, depth, path.clone()));
+        walk(&s.steps, &key(&path, "steps"), depth + 1, out);
+    }
+}
+
+/// A box's steps, with their depth and path, depth first.
+pub(crate) fn steps_of<'a>(b: &'a BoxDraft, at: &str) -> Vec<(&'a StepDraft, usize, String)> {
+    let mut out = Vec::new();
+    walk(&b.steps, &key(at, "steps"), 1, &mut out);
+    for (k, p) in b.parts.iter().enumerate() {
+        walk(
+            &p.steps,
+            &key(&index(&key(at, "parts"), k), "steps"),
+            1,
+            &mut out,
+        );
+    }
+    out
+}
+
+/// Pass 2: what the schema cannot say. `sent` are the feedback items the
+/// revision before was sent back with (`sent_with`, its number), which
+/// this revision's `responses` must answer, each once.
+pub(crate) fn check(
+    draft: &SkeletonDraft,
+    broken: &Broken,
+    sent: &[FeedbackItem],
+    sent_with: Option<u32>,
     pr: &mut Problems,
 ) {
-    if id.is_empty() {
-        return;
-    }
-    if !valid_id(id) {
-        pr.add(
-            path,
-            format!(
-                "`{id}` is not a valid {what} id: use 1 to {MAX_ID} letters, digits, `.`, `_` or `-` (e.g. `{example}`)"
+    check_ids(draft, pr);
+    let box_ids: Vec<&str> = draft.boxes.iter().map(|b| b.id.as_str()).collect();
+    let link_by_id: HashMap<&str, &LinkDraft> =
+        draft.links.iter().map(|l| (l.id.as_str(), l)).collect();
+
+    // Boxes.
+    // By file, root and name (and line, or container): the box first naming it.
+    let mut seen_touches: HashMap<String, &str> = HashMap::new();
+    let mut seen_new: HashMap<String, &str> = HashMap::new();
+    for (i, b) in draft.boxes.iter().enumerate() {
+        let at = index("boxes", i);
+        match (&b.touches, &b.new) {
+            (Some(_), Some(_)) => pr.add(
+                &at,
+                "Give either `touches` (an existing symbol) or `new` (one the change adds), not both.",
             ),
-        );
-        return;
+            (None, None) if !broken.symbol.contains(&i) => pr.add(
+                &at,
+                "Give either `touches` (an existing symbol) or `new` (one the change adds), not both.",
+            ),
+            _ => {}
+        }
+        if b.new.is_some() && b.change.is_some() {
+            pr.add(
+                key(&at, "change"),
+                "`change` goes with `touches`: a new box is added. Leave it out.",
+            );
+        }
+        if let Some(t) = &b.touches {
+            let k = format!(
+                "{:?}\u{0}{}\u{0}{}\u{0}{:?}",
+                t.root.map(|r| r.0),
+                t.path.trim_start_matches("./"),
+                t.name,
+                t.line
+            );
+            if let Some(first) = seen_touches.get(&k) {
+                pr.add(
+                    key(&at, "touches"),
+                    format!(
+                        "`{}` is already box `{first}`: put everything about it in one box.",
+                        t.name
+                    ),
+                );
+            } else {
+                seen_touches.insert(k, &b.id);
+            }
+        }
+        if let Some(n) = &b.new {
+            let k = format!(
+                "{:?}\u{0}{}\u{0}{:?}\u{0}{}",
+                n.root.map(|r| r.0),
+                n.path.trim_start_matches("./"),
+                n.container,
+                n.name
+            );
+            if let Some(first) = seen_new.get(&k) {
+                pr.add(
+                    key(&at, "new"),
+                    format!(
+                        "`{}` is already box `{first}`: put everything about it in one box.",
+                        box_name(b)
+                    ),
+                );
+            } else {
+                seen_new.insert(k, &b.id);
+            }
+            if n.kind.needs_signature() && b.signature.is_none() {
+                pr.add(
+                    key(&at, "signature"),
+                    format!("A new {} needs its `signature`.", n.kind.as_str()),
+                );
+            }
+        }
+        let new_type = b.new.as_ref().is_some_and(|n| n.kind == NewKind::Type);
+        if !b.members.is_empty() && !new_type && !broken.symbol.contains(&i) {
+            pr.add(key(&at, "members"), "Only a new type lists `members`.");
+        }
+        check_body(b, &at, &link_by_id, pr);
     }
-    if let Some(first) = ids.get(id) {
-        pr.add(
-            path,
-            format!("`{id}` is also the id of {first}; {what} ids must be unique"),
-        );
-        return;
-    }
-    ids.insert(id, path.trim_end_matches(".id").to_owned());
-}
 
-/// Pass 2: what the schema cannot say.
-pub(crate) fn check(draft: &SkeletonDraft, broken: &Broken, pr: &mut Problems) {
-    // Ids: elements and decisions.
-    let mut elements = HashMap::new();
-    for (i, e) in draft.elements.iter().enumerate() {
-        let at = index("elements", i);
-        unique(
-            &mut elements,
-            &e.id,
-            key(&at, "id"),
-            "element",
-            &format!("e{}", i + 1),
-            pr,
-        );
-    }
-    let mut decisions = HashMap::new();
-    for (i, d) in draft.decisions.iter().enumerate() {
-        unique(
-            &mut decisions,
-            &d.id,
-            key(&index("decisions", i), "id"),
-            "decision",
-            &format!("d{}", i + 1),
-            pr,
-        );
-    }
-
-    for (i, e) in draft.elements.iter().enumerate() {
-        if !broken.file.contains(&i) {
-            check_change(e, &index("elements", i), pr);
+    // Links: a box's calls start at a box of the change.
+    for (i, l) in draft.links.iter().enumerate() {
+        if broken.link.contains(&i) {
+            continue;
+        }
+        let at = index("links", i);
+        match &l.from {
+            EndDraft::Symbol { symbol } => {
+                let what = match l.kind {
+                    LinkKind::Removed => "removes",
+                    LinkKind::Planned => "adds",
+                };
+                pr.add(
+                    key(&at, "from"),
+                    format!(
+                        "Link `{}` {what} a call from `{}`, which is not a box of the change: add it as a touched box, or drop the link.",
+                        l.id, symbol.name
+                    ),
+                );
+            }
+            EndDraft::Box { id } if !box_ids.contains(&id.as_str()) => pr.add(
+                key(&at, "from"),
+                format!(
+                    "Link `{}` comes from `{id}`, which is not a box of the change. The box ids are {}.",
+                    l.id,
+                    box_ids.join(", ")
+                ),
+            ),
+            EndDraft::Box { .. } => {}
+        }
+        if let EndDraft::Box { id } = &l.to
+            && !box_ids.contains(&id.as_str())
+        {
+            pr.add(
+                key(&at, "to"),
+                format!(
+                    "Link `{}` goes to `{id}`, which is neither a box nor a known symbol. Name an existing symbol as `{{ \"symbol\": … }}`.",
+                    l.id
+                ),
+            );
+        }
+        // A planned link from a box with steps is named by one of them.
+        if l.kind == LinkKind::Planned
+            && let EndDraft::Box { id } = &l.from
+            && let Some((bi, b)) = draft.boxes.iter().enumerate().find(|(_, b)| &b.id == id)
+            && !(b.steps.is_empty() && b.parts.is_empty())
+            && !steps_of(b, &index("boxes", bi))
+                .iter()
+                .any(|(s, ..)| matches!(&s.call, Some(CallRefDraft::Link(x)) if *x == l.id))
+        {
+            pr.add(
+                &at,
+                format!(
+                    "Link `{}` ({} → {}) is not named by any step of `{id}`: add `call: \"{}\"` to the step that makes the call, or drop the link.",
+                    l.id,
+                    end_name(&l.from, draft),
+                    end_name(&l.to, draft),
+                    l.id
+                ),
+            );
         }
     }
 
     // Decisions.
-    // The valid ids, each once, in element order.
-    let mut element_ids: Vec<&str> = Vec::new();
-    for e in &draft.elements {
-        if elements.contains_key(e.id.as_str()) && !element_ids.contains(&e.id.as_str()) {
-            element_ids.push(&e.id);
-        }
-    }
     for (i, d) in draft.decisions.iter().enumerate() {
         let at = index("decisions", i);
         let n = d.options.len();
@@ -421,376 +909,332 @@ pub(crate) fn check(draft: &SkeletonDraft, broken: &Broken, pr: &mut Problems) {
                 pr.add(path, format!("`{o}` is offered twice"));
             }
         }
-        let refs_at = key(&at, "element_refs");
-        if d.element_refs.is_empty() {
-            pr.add(
-                &refs_at,
-                "is empty; name the element (id) the decision is about, so it is asked there",
-            );
-        }
-        let mut seen = HashSet::new();
-        for (k, r) in d.element_refs.iter().enumerate() {
-            let path = index(&refs_at, k);
-            if !seen.insert(r.as_str()) {
-                pr.add(path, format!("`{r}` is listed twice"));
-            } else if !element_ids.contains(&r.as_str()) {
-                pr.add(
-                    path,
-                    format!(
-                        "no element has id `{r}`; the element ids are {}",
-                        element_ids.join(", ")
-                    ),
-                );
-            }
-        }
-    }
-}
-
-/// What each change needs.
-fn check_change(e: &ElementDraft, at: &str, pr: &mut Problems) {
-    let change = e.change.as_str();
-    if e.change != ShapeChange::Move && e.moved_from.is_some() {
-        pr.add(
-            key(at, "moved_from"),
-            format!("only a `move` has moved_from; this change is `{change}`"),
-        );
-    }
-    if e.change != ShapeChange::Add && e.content.is_some() {
-        let hint = match e.change {
-            ShapeChange::Remove => "a removed file has no code; leave it out",
-            _ => "only an `add` has content; change an existing file with `edits`",
-        };
-        pr.add(key(at, "content"), hint);
-    }
-    match e.change {
-        ShapeChange::Add => {
-            if e.content.is_none() {
-                pr.add(
-                    key(at, "content"),
-                    "is required for `add`: the whole new file, its declarations real and each body a `// TODO(skeleton):` pseudo-code block with a not-implemented placeholder",
-                );
-            }
-            if !e.edits.is_empty() {
-                pr.add(
-                    key(at, "edits"),
-                    "a new file has no edits; give the whole file as `content`",
-                );
-            }
-        }
-        ShapeChange::Modify if e.edits.is_empty() => pr.add(
-            key(at, "edits"),
-            "is required for `modify`: `old_text` / `new_text` replacements in the file as it is now",
-        ),
-        ShapeChange::Remove if !e.edits.is_empty() => pr.add(
-            key(at, "edits"),
-            "a removed file has no edits; leave them out",
-        ),
-        ShapeChange::Move => match &e.moved_from {
-            None => pr.add(
-                key(at, "moved_from"),
-                "is required for `move`: the file it moves from",
-            ),
-            Some(from) if from.trim_start_matches("./") == e.path.trim_start_matches("./") => {
-                pr.add(
-                    key(at, "moved_from"),
-                    "is the same as path; a file that stays where it is is `modify`",
-                );
-            }
-            Some(_) => {}
-        },
-        _ => {}
-    }
-}
-
-/// `text` with `edits` applied in order, each `old_text` found exactly once
-/// in the text the edits before it left. Every edit that cannot be applied
-/// is a problem at `at.edits[k]`; `None` then.
-pub(crate) fn apply_edits(
-    text: &str,
-    edits: &[CodeEditDraft],
-    at: &str,
-    file: &str,
-    pr: &mut Problems,
-) -> Option<String> {
-    let mut out = text.to_owned();
-    let mut ok = true;
-    for (k, e) in edits.iter().enumerate() {
-        if e.old_text.is_empty() {
-            ok = false;
+        if d.box_id.is_empty() {
             continue;
         }
-        let path = key(&index(&key(at, "edits"), k), "old_text");
-        let found = out.match_indices(e.old_text.as_str()).count();
-        match found {
-            1 => out = out.replacen(e.old_text.as_str(), &e.new_text, 1),
-            0 => {
-                ok = false;
-                let hint = if k == 0 {
-                    "quote it exactly as it is now, whitespace included".to_owned()
-                } else {
-                    "quote it as it is after the edits before this one, whitespace included"
-                        .to_owned()
-                };
-                pr.add(path, format!("is not in {file}; {hint}"));
-            }
-            n => {
-                ok = false;
-                pr.add(
-                    path,
-                    format!(
-                        "occurs {n} times in {file}; include enough of the lines around it to make it unique"
-                    ),
-                );
-            }
-        }
-    }
-    if ok && out == text {
-        pr.add(
-            key(at, "edits"),
-            format!("leave {file} as it is; drop the element, or change the file"),
-        );
-        return None;
-    }
-    if ok && out.len() > MAX_STUB {
-        pr.add(
-            key(at, "edits"),
-            format!(
-                "make {file} {} bytes; at most {MAX_STUB}: a file this large is a reason to split the change",
-                out.len()
-            ),
-        );
-        return None;
-    }
-    ok.then_some(out)
-}
-
-/// The line of `text` a decision's `at` names: the 0-based line that is
-/// `at` (whitespace around it ignored), else the line that contains it,
-/// when exactly one does; otherwise how many did.
-pub(crate) fn find_at(text: &str, at: &str) -> Result<u32, usize> {
-    let want = at.trim();
-    let lines: Vec<&str> = text.lines().collect();
-    let find = |hit: &dyn Fn(&str) -> bool| -> Vec<usize> {
-        (0..lines.len()).filter(|&i| hit(lines[i])).collect()
-    };
-    let mut hits = find(&|l| l.trim() == want);
-    if hits.is_empty() {
-        hits = find(&|l| l.contains(want));
-    }
-    match hits.as_slice() {
-        [one] => Ok(*one as u32),
-        _ => Err(hits.len()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    fn draft() -> Value {
-        json!({
-            "title": "Partial refunds",
-            "summary": "Refunds may be partial.",
-            "elements": [{
-                "id": "api", "role": "The entry point",
-                "path": "src/refund.rs", "change": "add",
-                "content": "pub fn refund() {\n    // TODO(skeleton): check, then pay back\n    todo!()\n}\n",
-            }, {
-                "id": "checks", "role": "Guard the amount",
-                "path": "src/orders.rs", "change": "modify",
-                "edits": [{ "old_text": "let order = load(id)?;", "new_text": "let order = load(id)?;\n    // TODO(skeleton): reject over-refunds" }],
-            }],
-            "decisions": [{ "id": "d1", "question": "Allow late refunds?", "options": ["Yes", "No"], "element_refs": ["checks"], "at": "// TODO(skeleton): reject over-refunds" }],
-        })
-    }
-
-    fn run(v: &Value) -> (SkeletonDraft, Vec<String>) {
-        let mut pr = Problems::default();
-        let (draft, broken) = parse(v, &mut pr);
-        check(&draft, &broken, &mut pr);
-        (draft, pr.0.iter().map(ToString::to_string).collect())
-    }
-
-    #[test]
-    fn a_good_draft_parses_as_serde_would() {
-        let v = draft();
-        let (draft, problems) = run(&v);
-        assert!(problems.is_empty(), "{problems:?}");
-        let serde: SkeletonDraft = serde_json::from_value(v).unwrap();
-        assert_eq!(draft, serde);
-    }
-
-    #[test]
-    fn every_problem_is_reported_with_its_path() {
-        let mut v = draft();
-        v["id"] = json!("x");
-        v["title"] = json!(" ");
-        v["elements"][0]["change"] = json!("remove");
-        v["elements"][1]["id"] = json!("api");
-        v["elements"][1]["edits"][0]["new_text"] = json!("let order = load(id)?;");
-        v["elements"].as_array_mut().unwrap().push(json!({
-            "id": "bad id!", "role": "two\nlines", "path": "a.rs", "change": "modify",
-        }));
-        v["decisions"][0]["options"] = json!(["Only"]);
-        v["decisions"][0]["element_refs"] = json!(["nope"]);
-        let (_, problems) = run(&v);
-        let want = [
-            "id: is filled in by Coqo; leave it out (each proposal in this session is the next revision of its skeleton)",
-            "title: is empty",
-            "elements[1].edits[0]: changes nothing: `new_text` is `old_text`",
-            "elements[2].role: must be one line",
-            "elements[1].id: `api` is also the id of elements[0]; element ids must be unique",
-            "elements[2].id: `bad id!` is not a valid element id",
-            "elements[0].content: a removed file has no code; leave it out",
-            "elements[2].edits: is required for `modify`",
-            "decisions[0].options: has 1 option; give none (a free-text answer) or 2 to 6",
-            "decisions[0].element_refs[0]: no element has id `nope`; the element ids are api",
-        ];
-        for w in want {
-            assert!(
-                problems.iter().any(|p| p.starts_with(w)),
-                "{w:?} not in {problems:#?}"
+        let Some((bi, b)) = draft
+            .boxes
+            .iter()
+            .enumerate()
+            .find(|(_, b)| b.id == d.box_id)
+        else {
+            pr.add(
+                key(&at, "box"),
+                format!(
+                    "Decision `{}` is about box `{}`, which does not exist. The box ids are {}.",
+                    d.id,
+                    d.box_id,
+                    box_ids.join(", ")
+                ),
+            );
+            continue;
+        };
+        if let Some(step) = &d.step
+            && !steps_of(b, &index("boxes", bi))
+                .iter()
+                .any(|(s, ..)| &s.id == step)
+        {
+            pr.add(
+                key(&at, "step"),
+                format!(
+                    "Decision `{}` is at step `{step}`, which is not in box `{}`.",
+                    d.id, b.id
+                ),
             );
         }
-        assert_eq!(problems.len(), want.len(), "{problems:#?}");
     }
 
-    #[test]
-    fn the_text_form_is_refused_as_such() {
-        let mut v = draft();
-        v["elements"][0] = json!({
-            "id": "api", "role": "The entry point", "kind": "shape",
-            "shape": { "path": "src/refund.rs", "change": "add", "steps": [{ "id": "s1", "text": "A type" }] },
-        });
-        let (_, problems) = run(&v);
-        assert_eq!(problems.len(), 1, "{problems:#?}");
-        assert!(
-            problems[0].starts_with("elements[0].kind: a skeleton is code now (ADR 0054)"),
-            "{problems:#?}"
-        );
+    // Responses: one to every item sent back, none to anything else.
+    let mut answered: HashMap<&str, usize> = HashMap::new();
+    for (i, r) in draft.responses.iter().enumerate() {
+        let at = index("responses", i);
+        if r.feedback.is_empty() {
+            continue;
+        }
+        if !sent.iter().any(|f| f.id == r.feedback) {
+            let was = match (sent_with, sent.is_empty()) {
+                (Some(rev), false) => format!(
+                    "the items sent back with revision {rev} are {}",
+                    sent.iter()
+                        .map(|f| f.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                _ => "no feedback was sent back with the revision before; leave `responses` out"
+                    .to_owned(),
+            };
+            pr.add(
+                key(&at, "feedback"),
+                format!(
+                    "`{}` is not a feedback item the user sent back: {was}.",
+                    r.feedback
+                ),
+            );
+            continue;
+        }
+        if answered.insert(&r.feedback, i).is_some() {
+            pr.add(
+                key(&at, "feedback"),
+                format!(
+                    "The user's feedback `{}` has another response already: give one per item.",
+                    r.feedback
+                ),
+            );
+        }
     }
-
-    #[test]
-    fn each_change_needs_its_fields() {
-        let element = |e: Value| {
-            let mut v = draft();
-            let mut base = json!({ "id": "api", "role": "A file" });
-            for (k, x) in e.as_object().unwrap() {
-                base[k] = x.clone();
-            }
-            v["elements"][0] = base;
-            run(&v).1
+    for f in sent {
+        if answered.contains_key(f.id.as_str()) {
+            continue;
+        }
+        let said = match f.action.text() {
+            Some(t) => format!(": \u{201c}{}\u{201d}", short(t)),
+            None => String::new(),
         };
-        assert_eq!(
-            element(json!({ "path": "a.rs", "change": "add" })),
-            [
-                "elements[0].content: is required for `add`: the whole new file, its declarations real and each body a `// TODO(skeleton):` pseudo-code block with a not-implemented placeholder"
-            ]
-        );
-        assert_eq!(
-            element(json!({ "path": "a.rs", "change": "modify", "content": "x" })),
-            [
-                "elements[0].content: only an `add` has content; change an existing file with `edits`",
-                "elements[0].edits: is required for `modify`: `old_text` / `new_text` replacements in the file as it is now",
-            ]
-        );
-        assert_eq!(
-            element(json!({ "path": "a.rs", "change": "move" })),
-            ["elements[0].moved_from: is required for `move`: the file it moves from"]
-        );
-        assert_eq!(
-            element(json!({ "path": "a.rs", "change": "move", "moved_from": "./a.rs" })),
-            [
-                "elements[0].moved_from: is the same as path; a file that stays where it is is `modify`"
-            ]
-        );
-        assert_eq!(
-            element(
-                json!({ "path": "a.rs", "change": "add", "content": "x", "moved_from": "b.rs" })
+        pr.add(
+            "responses",
+            format!(
+                "The user's feedback `{}` ({} on {}{said}) has no response: add one to `responses` with done, done_differently or declined and a one-line note.",
+                f.id,
+                f.action.as_str(),
+                f.target.describe()
             ),
-            ["elements[0].moved_from: only a `move` has moved_from; this change is `add`"]
-        );
-        assert!(
-            element(json!({ "path": "a.rs", "change": "move", "moved_from": "b.rs" })).is_empty()
-        );
-        assert!(
-            element(json!({ "path": "a.rs", "change": "move", "moved_from": "b.rs", "edits": [{ "old_text": "a", "new_text": "b" }] })).is_empty()
-        );
-        assert!(element(json!({ "path": "a.rs", "change": "remove" })).is_empty());
-        // A bad change is said once, not again as missing code.
-        assert_eq!(
-            element(json!({ "path": "a.rs", "change": "edit" })),
-            ["elements[0].change: `edit` is not a change; use one of add, modify, remove, move"]
         );
     }
+}
 
-    #[test]
-    fn edits_apply_in_order_each_found_once() {
-        let edit = |old: &str, new: &str| CodeEditDraft {
-            old_text: old.into(),
-            new_text: new.into(),
-        };
-        let text = "fn a() {\n    one();\n}\nfn b() {\n    one();\n}\n";
-        let mut pr = Problems::default();
-        let out = apply_edits(
-            text,
-            &[
-                edit(
-                    "fn a() {\n    one();",
-                    "fn a() {\n    one();\n    // TODO(skeleton): two",
+/// `text`'s first line, cut to 80 characters.
+pub(crate) fn short(text: &str) -> String {
+    let first = text.lines().next().unwrap_or("");
+    if first.chars().count() > 80 || text.contains('\n') {
+        let cut: String = first.chars().take(80).collect();
+        format!("{cut}…")
+    } else {
+        first.to_owned()
+    }
+}
+
+/// Ids: well formed; box, link and decision ids unique across the
+/// skeleton; part, step and failure ids unique within their box (every box
+/// may number its steps `s1`, `s2`, …).
+fn check_ids(draft: &SkeletonDraft, pr: &mut Problems) {
+    // (id, what it is, its path)
+    type Inside<'a> = Vec<(&'a str, &'static str, String)>;
+    let mut global: Vec<(&str, String, String)> = Vec::new();
+    let mut scoped: Vec<(&str, Inside<'_>)> = Vec::new();
+    for (i, b) in draft.boxes.iter().enumerate() {
+        let at = index("boxes", i);
+        global.push((&b.id, format!("box `{}`", b.id), key(&at, "id")));
+        let mut inside: Inside<'_> = Vec::new();
+        for (k, p) in b.parts.iter().enumerate() {
+            inside.push((&p.id, "a part", key(&index(&key(&at, "parts"), k), "id")));
+        }
+        for (s, _, path) in steps_of(b, &at) {
+            inside.push((&s.id, "a step", key(&path, "id")));
+        }
+        for (k, f) in b.failures.iter().enumerate() {
+            inside.push((
+                &f.id,
+                "a failure",
+                key(&index(&key(&at, "failures"), k), "id"),
+            ));
+        }
+        scoped.push((&b.id, inside));
+    }
+    for (i, l) in draft.links.iter().enumerate() {
+        global.push((
+            &l.id,
+            format!("link `{}`", l.id),
+            key(&index("links", i), "id"),
+        ));
+    }
+    for (i, d) in draft.decisions.iter().enumerate() {
+        global.push((
+            &d.id,
+            format!("decision `{}`", d.id),
+            key(&index("decisions", i), "id"),
+        ));
+    }
+    let mut first: HashMap<&str, &str> = HashMap::new();
+    for (id, what, path) in &global {
+        if !well_formed(id, path, pr) {
+            continue;
+        }
+        match first.get(id) {
+            Some(before) => pr.add(
+                path,
+                format!(
+                    "Id `{id}` is used twice ({before} and {what}): box, link and decision ids are unique across the skeleton."
                 ),
-                // Sees the first edit's result.
-                edit(
-                    "// TODO(skeleton): two",
-                    "// TODO(skeleton): two, then three",
+            ),
+            None => {
+                first.insert(id, what);
+            }
+        }
+    }
+    for (box_id, inside) in &scoped {
+        let mut first: HashMap<&str, &str> = HashMap::new();
+        for (id, what, path) in inside {
+            if !well_formed(id, path, pr) {
+                continue;
+            }
+            match first.get(id) {
+                Some(before) => pr.add(
+                    path,
+                    format!(
+                        "Id `{id}` is used twice in box `{box_id}` ({before} and {what}): part, step and failure ids are unique within their box."
+                    ),
                 ),
-            ],
-            "elements[0]",
-            "a.rs",
-            &mut pr,
-        );
-        assert!(pr.is_empty(), "{:?}", pr.0);
-        assert_eq!(
-            out.unwrap(),
-            "fn a() {\n    one();\n    // TODO(skeleton): two, then three\n}\nfn b() {\n    one();\n}\n"
-        );
+                None => {
+                    first.insert(id, what);
+                }
+            }
+        }
+    }
+}
 
-        let mut pr = Problems::default();
-        let out = apply_edits(
-            text,
-            &[edit("one();", "x"), edit("missing", "y")],
-            "elements[0]",
-            "a.rs",
-            &mut pr,
+/// Whether `id` is empty (reported by the shape pass) or well formed;
+/// reports it when it is neither.
+fn well_formed(id: &str, path: &str, pr: &mut Problems) -> bool {
+    if id.is_empty() {
+        return false;
+    }
+    if !valid_id(id) {
+        pr.add(
+            path,
+            format!(
+                "Id `{id}` is not valid: use 1 to {MAX_ID} lowercase letters, digits and `-`, starting with a letter or digit (`s5`, `refund-partial`)."
+            ),
         );
-        assert!(out.is_none());
-        let problems: Vec<String> = pr.0.iter().map(ToString::to_string).collect();
-        assert_eq!(
-            problems,
-            [
-                "elements[0].edits[0].old_text: occurs 2 times in a.rs; include enough of the lines around it to make it unique",
-                "elements[0].edits[1].old_text: is not in a.rs; quote it as it is after the edits before this one, whitespace included",
-            ]
-        );
+        return false;
+    }
+    true
+}
 
-        let mut pr = Problems::default();
-        assert!(apply_edits(text, &[edit("fn a", "fn a")], "e", "a.rs", &mut pr).is_none());
-        assert_eq!(
-            pr.0[0].to_string(),
-            "e.edits: leave a.rs as it is; drop the element, or change the file"
+/// A box's steps or parts: at most seven a level, three levels deep, 60 in
+/// all, one line each; calls naming links of this box; failures at its
+/// steps.
+fn check_body(b: &BoxDraft, at: &str, links: &HashMap<&str, &LinkDraft>, pr: &mut Problems) {
+    if !b.steps.is_empty() && !b.parts.is_empty() {
+        pr.add(at, "Give `steps` or `parts`, not both.");
+    }
+    if b.steps.len() > MAX_LEVEL_STEPS {
+        pr.add(
+            key(at, "steps"),
+            format!(
+                "Box `{}` has {} steps at its top level: group them into `parts` of at most {MAX_LEVEL_STEPS}, each with a title and a one-line summary.",
+                b.id,
+                b.steps.len()
+            ),
         );
     }
-
-    #[test]
-    fn a_decision_sits_on_a_line_found_once() {
-        let text =
-            "fn a() {\n    // TODO(skeleton): check it\n    todo!()\n}\nfn b() {\n    todo!()\n}\n";
-        assert_eq!(find_at(text, "  // TODO(skeleton): check it "), Ok(1));
-        // Part of a line is enough when one line has it.
-        assert_eq!(find_at(text, "check it"), Ok(1));
-        assert_eq!(find_at(text, "todo!()"), Err(2));
-        assert_eq!(find_at(text, "nowhere"), Err(0));
+    if b.parts.len() > MAX_LEVEL_STEPS {
+        pr.add(
+            key(at, "parts"),
+            format!(
+                "Box `{}` has {} parts: at most {MAX_LEVEL_STEPS}. Split the box into boxes of their own.",
+                b.id,
+                b.parts.len()
+            ),
+        );
+    }
+    for (k, p) in b.parts.iter().enumerate() {
+        let path = index(&key(at, "parts"), k);
+        if p.steps.is_empty() {
+            pr.add(
+                key(&path, "steps"),
+                format!("Part `{}` has no steps.", p.id),
+            );
+        }
+        if p.steps.len() > MAX_LEVEL_STEPS {
+            pr.add(
+                key(&path, "steps"),
+                format!(
+                    "Part `{}` of box `{}` has {} steps: at most {MAX_LEVEL_STEPS}. Split it into two parts.",
+                    p.id,
+                    b.id,
+                    p.steps.len()
+                ),
+            );
+        }
+    }
+    let steps = steps_of(b, at);
+    if steps.len() > MAX_BOX_STEPS {
+        pr.add(
+            at,
+            format!(
+                "Box `{}` has {} steps: at most {MAX_BOX_STEPS}. Split it into boxes of their own.",
+                b.id,
+                steps.len()
+            ),
+        );
+    }
+    let mut too_deep = false;
+    for (s, depth, path) in &steps {
+        if s.steps.len() > MAX_LEVEL_STEPS {
+            pr.add(
+                key(path, "steps"),
+                format!(
+                    "Step `{}` has {} branches: at most {MAX_LEVEL_STEPS}. Group them, or make the inner logic a part.",
+                    s.id,
+                    s.steps.len()
+                ),
+            );
+        }
+        if *depth > MAX_DEPTH && !too_deep {
+            too_deep = true;
+            pr.add(
+                path,
+                format!(
+                    "Step `{}` nests {depth} levels deep: at most {MAX_DEPTH}. Make the inner logic a part, or a box of its own.",
+                    s.id
+                ),
+            );
+        }
+        if s.text.contains('\n') || s.text.chars().count() > MAX_LINE {
+            pr.add(
+                key(path, "text"),
+                format!(
+                    "Step `{}` is longer than one line: split it, or nest the detail as branches.",
+                    s.id
+                ),
+            );
+        }
+        if let Some(CallRefDraft::Link(l)) = &s.call {
+            match links.get(l.as_str()) {
+                None => pr.add(
+                    key(path, "call"),
+                    format!("Step `{}` calls `{l}`, which does not exist.", s.id),
+                ),
+                Some(link) => match &link.from {
+                    EndDraft::Box { id } if *id != b.id => pr.add(
+                        key(path, "call"),
+                        format!(
+                            "Step `{}` is in box `{}` but link `{l}` starts at `{id}`.",
+                            s.id, b.id
+                        ),
+                    ),
+                    _ if link.kind == LinkKind::Removed => pr.add(
+                        key(path, "call"),
+                        format!(
+                            "Step `{}` calls `{l}`, a link the change removes: a step names the calls it makes.",
+                            s.id
+                        ),
+                    ),
+                    _ => {}
+                },
+            }
+        }
+    }
+    for (k, f) in b.failures.iter().enumerate() {
+        if f.step.is_empty() || steps.iter().any(|(s, ..)| s.id == f.step) {
+            continue;
+        }
+        pr.add(
+            key(&index(&key(at, "failures"), k), "step"),
+            format!(
+                "Failure `{}` is at step `{}`, which is not in box `{}`.",
+                f.id, f.step, b.id
+            ),
+        );
     }
 }

@@ -12,6 +12,7 @@ cargo run -p coqo-evals -- --without-guide # the same with the guide off (COQO_C
 cargo run -p coqo-evals -- --only show-where --keep
 cargo run -p coqo-evals -- --list
 ANTHROPIC_MODEL=sonnet cargo run -p coqo-evals -- --only orchestrate-fan-out  # on Sonnet
+cargo run -p coqo-evals -- --skeleton-map --results /tmp/skelmap   # the skeleton-map evals (below)
 ```
 
 Claude Code takes its model from `ANTHROPIC_MODEL` before its settings, and the eval daemon passes its environment on to the agent. Home scenarios print the model they ran on.
@@ -146,3 +147,58 @@ None of the runs had any of #281's failure conditions: no ExitPlanMode or plan f
 | **Passed** | **3/3** | | |
 
 Over-use to watch: `orchestrate-merge-done` removed the merged child's worktree unasked. The skill allows it once the work is merged, and `remove_worktree` refuses while work is at risk, but the user didn't ask for it.
+
+## Skeleton map (#1276, ADR 0064)
+
+`cargo run -p coqo-evals -- --skeleton-map [--only skelmap-go] [--results <dir>]`. Not in the default run: each language takes minutes (a proposal, an approval and a build), and nothing in it passes or fails. **It is reported, not gated**: it prints tables and never exits on a count.
+
+One scenario per language the index maps, each a small change on a fixture project (the repository's own `fixtures/`, and `evals/fixtures/tasks-js` for JavaScript), asked as "I want a skeleton to review before you build anything. The change: …": `skelmap-rust` (`rust-workspace`), `skelmap-typescript` and `skelmap-tsx` (`web-storefront`), `skelmap-javascript` (`tasks-js`), `skelmap-java` and `skelmap-kotlin` (`checkout-service`), `skelmap-go` (`go-service`), `skelmap-php` (`php-app`). The copy is a git repository with one commit; build output (`target/`, `node_modules/`, ...) is ignored through `.git/info/exclude`, so the agent's own builds are not drift.
+
+What a run does and records (`crates/evals/src/skelmap.rs` and `skelmap_run.rs`):
+
+1. **Proposal.** Every `propose_skeleton` call is a *try*. A try is accepted, refused, or failed some other way. Each problem of a refusal is classified by **rule** (`Rule`): the daemon's refusals have a JSON path and a sentence and no code, so the classifier reads both, grouped by what the agent broke: `schema`, `limit`, `touches_or_new`, `duplicate_box`, `id`, `width` (more than seven at a level), `depth`, `one_line`, `step_call`, `link_end`, `link_unnamed`, `decision`, `feedback`, `failure`, `symbol_unknown`, `new_exists`, `path`, `signature_same`, `index_building`, `other`. Also: on which try it was accepted, and whether `map_symbols` was called before the first `propose_skeleton`.
+2. **Approval.** The eval plays the user: it answers each decision with the first option (or "your call"), approves, and the daemon starts the build turn.
+3. **Build.** The agent writes the code and calls `publish_walkthrough`. The eval records what each publish result told the agent about drift, then reads the `DriftReport` stored with the newest walkthrough (else `skeletons/drift` on the work tree): items per kind and certainty (`differs` against `cant_confirm`), uncovered approved steps, and how many items got a `drift_notes` explanation.
+
+The report has a table of proposals, a table of drift, and totals (first-try problems by rule, drift by kind and certainty). `--results <dir>` writes it as `skeleton-map.md`, with every refused try's problems, and each scenario's raw tool results as `<name>-tools.txt`. Tests (`skelmap::tests`) run the classification, the parsing and the report on recorded refusals and drift reports; no agent is involved.
+
+Reading the numbers: the eval daemon has no language servers installed, so links come from the index alone and a missing call is `cant_confirm`, not `differs`. The agent runs on whatever model `ANTHROPIC_MODEL` names.
+
+### Baseline (2026-12-13, one run per language)
+
+Haiku (`ANTHROPIC_MODEL=haiku`), Claude Code with Coqo's `coqo-skeleton` skill, no language servers in the eval daemon (links from the index only), `skeleton-map` branch. Each language took 57–105 s (proposal, approval and build). One run each: a smoke test, not a score. Two java/php rows were first read as `feedback` problems because the "unknown field" message lists the field names; the classifier now reads them as `schema` (the table shows the fixed numbers).
+
+| Language | Accepted on try | Try 1 refused by | `map_symbols` first | Boxes, steps, decisions | Drift (differs / can't confirm) | Uncovered | Explained |
+|---|---|---|---|---|---|---|---|
+| rust | 2 | schema x4, id x4 | yes | 5, 6, 1 | 0 / 1 (`link_missing`) | 0 | 1 of 1 |
+| typescript | 1 | none | yes | 2, 5, 2 | 0 / 0 | 0 | - |
+| tsx | 1 | none | yes | 2, 6, 2 | 0 / 0 | 0 | - |
+| javascript | 2 | id x9 | yes | 4, 14, 2 | 0 / 0 | 0 | - |
+| java | 3 | schema x4 | yes | 5, 9, 1 | 1 / 0 (`signature_changed`) | 0 | 1 of 1 |
+| kotlin | 3 | id x5 | yes | 3, 9, 1 | 1 / 0 (`box_missing`) | 2 | 1 of 1 |
+| go | 1 | none | yes | 4, 6, 2 | 0 / 1 (`link_unplanned`) | 0 | 1 of 1 |
+| php | 3 | schema x4 | yes | 3, 8, 1 | 0 / 1 (`link_missing`) | 0 | 1 of 1 |
+
+- Accepted on the first try: 3 of 8. First-try problems: `id` x18 (a step id reused across boxes), `schema` x12 (`signature` put on a `new` symbol instead of the box: rust and kotlin; the java and php first calls were missing `title`, `summary` and `boxes` with an unknown top-level field, which looks like a wrapped skeleton).
+- `map_symbols` came before the first proposal in 8 of 8.
+- Drift: 5 items over 8 builds (`box_missing` 1, `signature_changed` 1 differ; `link_missing` 2 and `link_unplanned` 1 can't be confirmed), every one explained in `drift_notes`; 2 approved steps uncovered (kotlin).
+
+### Second run (2026-12-13, after the id rule and the two leniencies)
+
+The same setup as the baseline, on the branch with part, step and failure ids unique only within their box, a draft wrapped in a sole `skeleton` key accepted, and `signature` inside `new` taken as the box's (ADR 0064, As built 48–51; plugin 0.12.0). Each language took 46–97 s. Nothing was tuned to these numbers. The tool results the eval keeps don't show the arguments, so this run doesn't say whether a leniency was used.
+
+| Language | Accepted on try | Try 1 refused by | `map_symbols` first | Boxes, steps, decisions | Drift (differs / can't confirm) | Uncovered | Explained |
+|---|---|---|---|---|---|---|---|
+| rust | 1 | none | yes | 5, 7, 1 | 0 / 1 (`link_missing`) | 0 | 1 of 1 |
+| typescript | 1 | none | yes | 2, 6, 2 | 0 / 0 | 0 | - |
+| tsx | 1 | none | yes | 2, 6, 2 | 0 / 0 | 0 | - |
+| javascript | 1 | none | yes | 3, 10, 1 | 0 / 0 | 0 | - |
+| java | 1 | none | yes | 4, 9, 1 | 1 / 0 (`signature_changed`) | 0 | 1 of 1 |
+| kotlin | 1 | none | yes | 2, 6, 1 | 0 / 0 | 0 | - |
+| go | 1 | none | yes | 4, 6, 2 | 0 / 1 (`link_unplanned`) | 0 | 1 of 1 |
+| php | 1 | none | yes | 3, 7, 2 | 0 / 1 (`link_unplanned`) | 0 | 1 of 1 |
+
+- Accepted on the first try: 8 of 8 (baseline 3 of 8). First-try problems: none (baseline `id` x18, `schema` x12).
+- `map_symbols` came before the first proposal in 8 of 8.
+- Drift: 4 items over 8 builds (`signature_changed` 1 differs; `link_missing` 1 and `link_unplanned` 2 can't be confirmed), every one explained in `drift_notes`; no approved step uncovered.
+- One run each, so a smoke test, not a score.

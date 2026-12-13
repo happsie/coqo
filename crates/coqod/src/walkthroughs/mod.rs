@@ -55,6 +55,7 @@ use coqo_protocol::methods::fs::{MAX_READ_LIMIT, ReadParams};
 use coqo_protocol::methods::inbox::ChangeRef;
 use coqo_protocol::methods::pr_worktree::PrWorktree;
 use coqo_protocol::methods::questions::AnchorSpan;
+use coqo_protocol::methods::skeletons::{DriftNote, Skeleton};
 use coqo_protocol::methods::walkthroughs::{
     self as wtm, AttachParams, COMMITTED_DIR, ChangeKind, ChangesParams, CreateParams,
     DeleteParams, PR_CONFIRMED_STATE_KEY, STORAGE_STATE_KEY, SUMMARY_UNCOVERED, ScopeKind,
@@ -77,6 +78,7 @@ use self::validate::{Problems, index, key};
 use crate::buffers::BufferService;
 use crate::git::GitService;
 use crate::questions::anchoring::{self, Job, Text};
+use crate::skeletons::{SkeletonService, drift};
 use crate::workspace::WorkspaceService;
 
 /// Changes kept for slow subscribers.
@@ -170,7 +172,7 @@ fn root_path(ws: &WorkspaceInfo, root: RootId) -> Option<PathBuf> {
 }
 
 /// The lines a whole-line anchor covers: 0-based, `end` inclusive.
-fn anchor_lines(a: &wtm::StepAnchor) -> LineRange {
+pub(crate) fn anchor_lines(a: &wtm::StepAnchor) -> LineRange {
     span_lines(a.anchor.range)
 }
 
@@ -217,6 +219,7 @@ pub(crate) fn summary(w: &Walkthrough) -> WalkthroughSummary {
         coverage: w.coverage.as_ref().map(|c| c.truncated(SUMMARY_UNCOVERED)),
         created_at: w.created_at,
         revision: w.revision,
+        drift: w.drift.as_ref().map(|d| d.counts()),
     }
 }
 
@@ -299,6 +302,85 @@ fn resolved_anchor_lines(w: &Walkthrough) -> Vec<AnchorLines> {
             Some((a.anchor.root, a.anchor.path.clone(), lines))
         })
         .collect()
+}
+
+/// What `w` brings to the drift check: each step's `skeleton_refs` and its
+/// anchors where they are now, and the agent's notes.
+pub(crate) fn walk_of(w: &Walkthrough) -> drift::Walk {
+    drift::Walk {
+        id: w.id.clone(),
+        steps: w
+            .steps
+            .iter()
+            .map(|s| {
+                let anchors = s
+                    .anchors
+                    .iter()
+                    .filter_map(|a| {
+                        let lines = match &a.resolution {
+                            Some(r) => span_lines(r.range?),
+                            None => anchor_lines(a),
+                        };
+                        Some((a.anchor.root, a.anchor.path.clone(), lines))
+                    })
+                    .collect();
+                (s.skeleton_refs.clone(), anchors)
+            })
+            .collect(),
+        notes: w.drift_notes.clone(),
+    }
+}
+
+/// `skeleton_refs` and `drift_notes` against the session's approved
+/// skeleton: refs that name no box, part or step of it (a part or step is
+/// named with its box, `b1/s2`), and either one without an approved
+/// skeleton, are problems.
+fn check_skeleton_refs(draft: &WalkthroughDraft, approved: Option<&Skeleton>, pr: &mut Problems) {
+    let record = approved.and_then(|s| Some((s, s.outcome.as_ref()?.approved.as_deref()?)));
+    let Some((s, record)) = record else {
+        for (i, step) in draft.steps.iter().enumerate() {
+            if !step.skeleton_refs.is_empty() {
+                pr.add(
+                    key(&index("steps", i), "skeleton_refs"),
+                    "this session has no approved skeleton; leave out skeleton_refs",
+                );
+            }
+        }
+        if !draft.drift_notes.is_empty() {
+            pr.add(
+                "drift_notes",
+                "this session has no approved skeleton, so there is no drift to explain; leave out drift_notes",
+            );
+        }
+        return;
+    };
+    for (i, step) in draft.steps.iter().enumerate() {
+        for (k, r) in step.skeleton_refs.iter().enumerate() {
+            if let Err(why) = drift::resolve_ref(record, r) {
+                pr.add(
+                    index(&key(&index("steps", i), "skeleton_refs"), k),
+                    format!(
+                        "{why} (approved skeleton `{}`, revision {})",
+                        s.id, s.revision
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// The notes of a walkthrough published again: `new`, and `old`'s for the
+/// items `new` does not explain.
+fn merged_notes(new: &[DriftNote], old: Option<&Walkthrough>) -> Vec<DriftNote> {
+    let mut notes = new.to_vec();
+    if let Some(old) = old {
+        for n in &old.drift_notes {
+            if !notes.iter().any(|m| m.item == n.item) {
+                notes.push(n.clone());
+            }
+        }
+    }
+    notes
 }
 
 /// A refused `require_coverage` draft's problems: each uncovered hunk.
@@ -482,6 +564,45 @@ pub trait PrAttach: Send + Sync + std::fmt::Debug {
     ) -> BoxFuture<'a, Result<String, String>>;
 }
 
+/// The two sides of `scope`'s diff, and whether untracked files count:
+/// the base commit against the work tree, or base against head (a pull
+/// request's from their merge base). `Err` says why there is no diff.
+pub(crate) async fn scope_sides(
+    ws: &WorkspaceInfo,
+    scope: &WalkthroughScope,
+) -> Result<(Side, Side, bool), String> {
+    let Some(dir) = root_path(ws, scope.root) else {
+        return Err(format!("the workspace has no root {}", scope.root.0));
+    };
+    let rev = |c: &String| Side::Rev(c.clone());
+    match (scope.kind, &scope.base_commit, &scope.head_commit) {
+        (ScopeKind::Worktree, Some(base), _) => Ok((rev(base), Side::Worktree, true)),
+        (ScopeKind::Worktree, None, _) => {
+            let repo = tokio::task::spawn_blocking(move || git::is_repo(&dir)).await;
+            Err(match repo {
+                Ok(Ok(true)) => {
+                    "the repository has no commits yet, so there is no diff to check".to_owned()
+                }
+                _ => format!(
+                    "{} is not a git repository, so there is no diff to check",
+                    root_name(ws, scope.root)
+                ),
+            })
+        }
+        (ScopeKind::Commits, Some(base), Some(head)) => Ok((rev(base), rev(head), false)),
+        (ScopeKind::Pr, Some(base), Some(head)) => {
+            let (b, h) = (base.clone(), head.clone());
+            let merge_base = tokio::task::spawn_blocking(move || git::merge_base(&dir, &b, &h))
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| base.clone());
+            Ok((Side::Rev(merge_base), rev(head), false))
+        }
+        _ => Err("the scope's revisions did not resolve".to_owned()),
+    }
+}
+
 /// The daemon's walkthroughs.
 #[derive(Debug)]
 pub struct WalkthroughService {
@@ -495,6 +616,9 @@ pub struct WalkthroughService {
     prs: std::sync::OnceLock<Arc<dyn PrIndex>>,
     /// Posts walkthroughs to their change requests (opt-in), once up.
     attach: std::sync::OnceLock<Arc<dyn PrAttach>>,
+    /// The skeletons, for the drift check against an approved one (ADR
+    /// 0064 §8), once linked.
+    skeletons: std::sync::OnceLock<Arc<SkeletonService>>,
 }
 
 /// One anchor of a draft to check and make: `(step, anchor)` indexes and
@@ -522,6 +646,7 @@ impl WalkthroughService {
             git,
             prs: std::sync::OnceLock::new(),
             attach: std::sync::OnceLock::new(),
+            skeletons: std::sync::OnceLock::new(),
         }))
     }
 
@@ -531,6 +656,30 @@ impl WalkthroughService {
         if self.prs.set(index).is_err() {
             tracing::warn!("the walkthroughs' PR index was set twice");
         }
+    }
+
+    /// Check each walkthrough of a session with an approved skeleton
+    /// against it (drift, ADR 0064 §8), from now on. Set once.
+    pub fn link_skeletons(&self, skeletons: Arc<SkeletonService>) {
+        if self.skeletons.set(skeletons).is_err() {
+            tracing::warn!("the walkthroughs' skeletons were set twice");
+        }
+    }
+
+    /// `session`'s latest walkthrough published at `since` or later, with
+    /// its anchors resolved as they are now.
+    pub(crate) async fn latest_since(
+        &self,
+        workspace: &WorkspaceId,
+        session: &SessionId,
+        since: i64,
+    ) -> Option<Walkthrough> {
+        let latest = lock(&self.store)
+            .list(workspace, Some(session))
+            .ok()?
+            .into_iter()
+            .find(|w| w.created_at >= since)?;
+        self.get(WalkthroughParams { id: latest.id }).await.ok()
     }
 
     /// Post walkthroughs to their change requests when a workspace opts in
@@ -566,40 +715,9 @@ impl WalkthroughService {
         let Some(service) = &self.git else {
             return WalkthroughCoverage::unavailable("git is not available in this daemon");
         };
-        let Some(dir) = root_path(ws, scope.root) else {
-            return WalkthroughCoverage::unavailable(format!(
-                "the workspace has no root {}",
-                scope.root.0
-            ));
-        };
-        let rev = |c: &String| Side::Rev(c.clone());
-        let (base, head, untracked) = match (scope.kind, &scope.base_commit, &scope.head_commit) {
-            (ScopeKind::Worktree, Some(base), _) => (rev(base), Side::Worktree, true),
-            (ScopeKind::Worktree, None, _) => {
-                let repo = tokio::task::spawn_blocking(move || git::is_repo(&dir)).await;
-                return WalkthroughCoverage::unavailable(match repo {
-                    Ok(Ok(true)) => {
-                        "the repository has no commits yet, so there is no diff to check".to_owned()
-                    }
-                    _ => format!(
-                        "{} is not a git repository, so there is no diff to check",
-                        root_name(ws, scope.root)
-                    ),
-                });
-            }
-            (ScopeKind::Commits, Some(base), Some(head)) => (rev(base), rev(head), false),
-            (ScopeKind::Pr, Some(base), Some(head)) => {
-                let (b, h) = (base.clone(), head.clone());
-                let merge_base = tokio::task::spawn_blocking(move || git::merge_base(&dir, &b, &h))
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| base.clone());
-                (Side::Rev(merge_base), rev(head), false)
-            }
-            _ => {
-                return WalkthroughCoverage::unavailable("the scope's revisions did not resolve");
-            }
+        let (base, head, untracked) = match scope_sides(ws, scope).await {
+            Ok(sides) => sides,
+            Err(why) => return WalkthroughCoverage::unavailable(why),
         };
         let hunks = service
             .with_repo(&ws.id, scope.root, move |repo| {
@@ -1038,6 +1156,12 @@ impl WalkthroughService {
         let draft = validate::parse(&p.walkthrough, &mut pr);
         let agent = self.session_agent(&p.session);
         validate::check(&draft, &mut pr);
+        // The session's approved skeleton: what the drift check compares with.
+        let approved = match self.skeletons.get() {
+            Some(sk) => sk.approved_of(&p.workspace, &p.session)?,
+            None => None,
+        };
+        check_skeleton_refs(&draft, approved.as_ref(), &mut pr);
 
         let Some(first) = ws.roots.first() else {
             return Err(ErrorObject::invalid_params(
@@ -1096,6 +1220,7 @@ impl WalkthroughService {
                 why: s.why,
                 risks: s.risks,
                 depends_on: s.depends_on,
+                skeleton_refs: s.skeleton_refs,
             })
             .collect();
         // Published again: the same walkthrough, in place.
@@ -1125,7 +1250,18 @@ impl WalkthroughService {
             storage: WalkthroughStorage::default(),
             step_states,
             pr: None,
+            drift_notes: merged_notes(&draft.drift_notes, previous.as_ref()),
+            drift: None,
         };
+        // Built from an approved skeleton: how the code compares with it.
+        if let (Some(sk), Some(approved)) = (self.skeletons.get(), &approved) {
+            let sides = scope_sides(&ws, &walkthrough.scope).await;
+            let walk = walk_of(&walkthrough);
+            walkthrough.drift = Some(
+                sk.drift_for(&ws, approved, walkthrough.scope.clone(), sides, Some(walk))
+                    .await,
+            );
+        }
         // Published in a change request's worktree: it is that change
         // request's walkthrough (#109).
         walkthrough.pr = self.pr_link(&ws, &walkthrough.scope);

@@ -21,6 +21,8 @@ use coqo_workspace_hack as _;
 
 mod home;
 mod scenarios;
+mod skelmap;
+mod skelmap_run;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -49,6 +51,7 @@ use coqo_protocol::{Client, ClientConfig};
 use futures_util::StreamExt as _;
 
 use crate::scenarios::{Act, Coverage, Outcome, SCENARIOS, Scenario, parse_hunks};
+use crate::skelmap::{MAP_SCENARIOS, MapScenario};
 
 /// The Claude provider's id.
 const PROVIDER: &str = "claude-acp";
@@ -65,6 +68,11 @@ Options:
                     for an A/B against the default.
   --only <name>     Run only this scenario (repeatable).
   --list            List the scenarios and exit.
+  --skeleton-map    Run the skeleton-map evals (one per mapped language, #1276)
+                    instead of the others; `--only skelmap-go` runs one. They
+                    approve the skeleton and let the agent build it, so each
+                    takes minutes. Reported, never gated.
+  --results <dir>   Write the skeleton-map report and the raw tool results there.
   --coqod <path>    Use this coqod binary instead of building one.
   --keep            Keep the temporary directory (logs, fixture copies).
 ";
@@ -76,6 +84,8 @@ struct Args {
     list: bool,
     coqod: Option<PathBuf>,
     keep: bool,
+    skeleton_map: bool,
+    results: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args> {
@@ -88,6 +98,8 @@ fn parse_args() -> Result<Args> {
             "--list" => args.list = true,
             "--coqod" => args.coqod = Some(it.next().context("--coqod needs a path")?.into()),
             "--keep" => args.keep = true,
+            "--skeleton-map" => args.skeleton_map = true,
+            "--results" => args.results = Some(it.next().context("--results needs a path")?.into()),
             "-h" | "--help" => {
                 print!("{USAGE}");
                 std::process::exit(0);
@@ -659,7 +671,7 @@ async fn run(
             .skeletons
             .iter()
             .find(|s| s.state == skm::SkeletonState::Proposed)
-            .map(|s| (s.shapes, s.flows, s.decisions));
+            .map(|s| (s.boxes, s.steps, s.decisions));
     }
     let snapshot = client
         .request::<agm::Get>(SessionParams {
@@ -670,7 +682,7 @@ async fn run(
     outcome.changed = changed_since(&before, &dir)?;
     if outcome.proposed() || !outcome.changed.is_empty() {
         eprintln!(
-            "  proposals (files changed at each): {:?}; stored (shapes, flows, decisions): {:?}; changed at the end: {:?}",
+            "  proposals (files changed at each): {:?}; stored (boxes, steps, decisions): {:?}; changed at the end: {:?}",
             outcome.proposals, outcome.stored, outcome.changed
         );
     }
@@ -814,17 +826,31 @@ fn print_table(results: &[(&Scenario, Result<Outcome>)], without_guide: bool) {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = parse_args()?;
+    let named = |name: &str| args.only.iter().any(|o| o == name);
     let selected: Vec<&Scenario> = SCENARIOS
         .iter()
-        .filter(|s| args.only.is_empty() || args.only.iter().any(|o| o == s.name))
+        .filter(|s| {
+            if args.skeleton_map {
+                named(s.name)
+            } else {
+                args.only.is_empty() || named(s.name)
+            }
+        })
+        .collect();
+    let selected_maps: Vec<&MapScenario> = MAP_SCENARIOS
+        .iter()
+        .filter(|s| named(s.name) || (args.skeleton_map && args.only.is_empty()))
         .collect();
     if args.list {
         for s in SCENARIOS {
             println!("{:<20} {}", s.name, s.prompt);
         }
+        for s in MAP_SCENARIOS {
+            println!("{:<20} {}", s.name, s.prompt);
+        }
         return Ok(());
     }
-    if selected.is_empty() {
+    if selected.is_empty() && selected_maps.is_empty() {
         bail!("no scenario matches --only");
     }
     let coqod = match args.coqod.clone() {
@@ -861,7 +887,41 @@ async fn main() -> Result<()> {
         }
         results.push((scenario, result));
     }
-    print_table(&results, args.without_guide);
+    if !results.is_empty() {
+        print_table(&results, args.without_guide);
+    }
+    if !selected_maps.is_empty() {
+        let mut runs = Vec::new();
+        let mut raws = Vec::new();
+        for scenario in selected_maps {
+            eprintln!("running {} ...", scenario.name);
+            let started = Instant::now();
+            let result = skelmap_run::run(&client, &daemon, scenario).await;
+            eprintln!("  took {}s", started.elapsed().as_secs());
+            match result {
+                Ok((run, raw)) => {
+                    eprintln!("{}", skelmap::details(&run));
+                    runs.push(run);
+                    raws.push((scenario.name, raw));
+                }
+                Err(e) => eprintln!("  {e:#} (log: {})", daemon.log().display()),
+            }
+        }
+        let report = skelmap::report(&runs);
+        println!("{report}");
+        if let Some(dir) = &args.results {
+            std::fs::create_dir_all(dir)?;
+            let details: String = runs
+                .iter()
+                .map(skelmap::details)
+                .collect::<Vec<_>>()
+                .join("\n");
+            std::fs::write(dir.join("skeleton-map.md"), format!("{report}\n{details}"))?;
+            for (name, raw) in raws {
+                std::fs::write(dir.join(format!("{name}-tools.txt")), raw)?;
+            }
+        }
+    }
     drop(client);
     drop(daemon);
     Ok(())

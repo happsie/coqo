@@ -72,7 +72,6 @@ export const ErrorCodes = {
   SESSION_IN_TERMINAL: 1111,
   SETTINGS_FILE_INVALID: 2203,
   SKELETON_CLOSED: 2303,
-  SKELETON_CONFLICT: 2305,
   SKELETON_NOT_REVIEWED: 2304,
   SPAWN_FAILED: 1302,
   STALE_SELECTION: 1602,
@@ -501,6 +500,40 @@ export type ApproveSkeletonParams = {
   note?: string | null;
   /** The revision under review. */
   revision: number;
+  /** Approve with the feedback items not sent yet ("Approve · 2 notes"): their edits and removals are applied to the approved record and their comments go with it as notes. A revision with pending items is not approved without it, so no item the user did not see counted goes along. */
+  with_notes?: boolean;
+};
+
+/** Params of [`Approved`]. */
+export type ApprovedParams = {
+  /** The agent session. */
+  session: string;
+  /** The session's workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Result of [`Approved`]. */
+export type ApprovedResult = {
+  /** The session's latest approved revision (its outcome carries the approved record); absent when none was approved. */
+  skeleton?: Skeleton | null;
+};
+
+/** What an approval of a map records: the contract the drift check compares the build with (ADR 0064 §6). */
+export type ApprovedSkeleton = {
+  /** The boxes, with the user's edits applied and removals dropped. */
+  boxes: Array<MapBox>;
+  /** Every decision, answered. */
+  decisions?: Array<Decision>;
+  /** What the user rewrote, so the agent knows whose words they are. */
+  edited?: Array<Target>;
+  /** The graph as the user reviewed it. */
+  graph: ComputedGraph;
+  /** The planned and removed links, the same. */
+  links?: Array<PlannedLink>;
+  /** The comments approved with: the agent follows or answers them. */
+  notes?: Array<FeedbackItem>;
+  /** The revision approved. */
+  revision: number;
 };
 
 /** A question a server's row asks, answered with one click (#687). Only the daemon knows the answer's effect: a client says "answer the row's question" (`intellisense/answer`), never what to write. */
@@ -517,12 +550,14 @@ export type Ask = {
 
 /** Params of [`Ask`]. */
 export type AskParams = {
-  /** The code it is about: 1 to [`MAX_ANCHORS`] locations, as for [`Create`]. */
-  anchors: Array<NewAnchor>;
+  /** The code it is about: 1 to [`MAX_ANCHORS`] locations, as for [`Create`]; none when it is about a skeleton (`skeleton`). */
+  anchors?: Array<NewAnchor>;
   /** The question, markdown. */
   body: string;
   /** The agent session to ask; it must not be running a turn. */
   session: SessionId;
+  /** Instead of code: a box or step of a skeleton revision under review (ADR 0064 §7). The prompt names the box and the step in their current words; nothing is written. */
+  skeleton?: SkeletonPlace | null;
   /** The workspace. */
   workspace: WorkspaceId;
 };
@@ -640,6 +675,68 @@ export type BlameResult = {
   text?: Array<string> | null;
 };
 
+/** What a box will do: steps, or parts of steps. */
+export type Body = {
+  steps: Array<Step2>;
+} | {
+  parts: Array<Part>;
+};
+
+/** What the change does to a box. */
+export type BoxChange = "add" | "modify" | "remove";
+
+/** One box of the map: give exactly one of `touches` (an existing symbol) and `new` (one the change adds). */
+export type BoxDraft = {
+  /** With `touches`: `modify` (the default) or `remove`. */
+  change?: TouchChange | null;
+  /** The data it reads and writes, as names (not checked). */
+  data?: DataDraft | null;
+  /** What can go wrong, each at the step where it happens; at most 20. */
+  failures?: Array<FailureDraft>;
+  /** Unique across the skeleton (with link and decision ids): `b1`, `refund-partial`. */
+  id: string;
+  /** A new type's fields or variants, each a name and one line; at most 40. Only for a new type. */
+  members?: Array<Member>;
+  /** A symbol the change adds. */
+  new?: NewBoxDraft | null;
+  /** One line: what changes in it, or what it is for. */
+  note: string;
+  /** More than seven steps: group them into named parts of at most 7 steps each (at most 7 parts). */
+  parts?: Array<PartDraft>;
+  /** Its declaration without a body, as code (at most 2 KiB). Required for a new function, method or field; on a touched box only when the signature changes. */
+  signature?: string | null;
+  /** What it will do, as numbered steps in plain words: at most 7 at one level, branches at most 3 deep, 60 in all. Either `steps` or `parts`, not both. */
+  steps?: Array<StepDraft2>;
+  /** An existing symbol the change touches. Find it with the graph tool (`map_symbols`). */
+  touches?: SymbolRefDraft | null;
+};
+
+/** Which words of a box a feedback item is about. */
+export type BoxField = "note" | "signature";
+
+/** Where a box comes from. */
+export type BoxOrigin = {
+  existing: {
+  /** The symbol as it is today. */
+  symbol: GraphSymbol;
+};
+} | {
+  new: {
+  /** Its containers, outermost first (empty: top level). */
+  container?: Array<string>;
+  /** What it is. */
+  kind: NewKind;
+  /** Its name. */
+  name: string;
+  /** The file does not exist yet. */
+  newFile?: boolean;
+  /** The file, relative to the root. */
+  path: string;
+  /** The root. */
+  root: RootId;
+};
+};
+
 /** A branch, in [`BranchesResult`]. */
 export type Branch = {
   /** `HEAD` is on it. */
@@ -701,6 +798,12 @@ export type CallParams = {
   session: string;
   /** The calling session's workspace. */
   workspace: WorkspaceId;
+};
+
+/** What a step calls. */
+export type CallRefDraft = string | {
+  /** The symbol. */
+  symbol: SymbolRefDraft;
 };
 
 /** Result of [`Call`]: what the agent gets back. */
@@ -1014,14 +1117,6 @@ export type CodeAnchor = {
   textHash: string;
 };
 
-/** One replacement in an existing file. */
-export type CodeEditDraft = {
-  /** What replaces it. */
-  new_text: string;
-  /** Text that occurs exactly once in the file: include enough of the lines around it to make it unique. */
-  old_text: string;
-};
-
 /** One event of `codehosts/changes`. */
 export type CodeHostsChanged = {
   /** Goes up with each change. */
@@ -1216,6 +1311,28 @@ export type CompletionResult = {
   problems?: Array<ServerProblem>;
   /** The revision. */
   rev: number;
+};
+
+/** Coqo's graph around the touched boxes: computed, never the agent's. */
+export type ComputedGraph = {
+  /** Calls that only matched several definitions by name: left out. */
+  ambiguousCalls?: number;
+  /** Callers of a touched box left off the map, by box id. */
+  boxMoreCallers?: Record<string, unknown>;
+  /** When, Unix milliseconds. */
+  computedAt?: number;
+  /** The computed calls between boxes and nodes. */
+  edges?: Array<GraphEdge2>;
+  /** How long it took. */
+  elapsedMs?: number;
+  /** A refresh only (`skeletons/refreshGraph`): the touched boxes whose symbol, and the links whose existing end, are no longer in the code. */
+  gone?: Array<Target>;
+  /** Callers and callees of the touched boxes, and every existing symbol a planned or removed link ends at. */
+  nodes?: Array<GraphNode>;
+  /** Per language, where the links came from (#1264). */
+  sources?: Array<LanguageSource>;
+  /** The time budget ran out: callers may be missing. */
+  truncated?: boolean;
 };
 
 /** How a definition was found, most certain first. None involves a compiler: the resolver reads names, scopes, imports and the types the source writes down. */
@@ -1453,20 +1570,28 @@ export type DaemonStatus = {
   version: string;
 };
 
+/** The data a box reads and writes, as words. */
+export type DataDraft = {
+  /** What it reads: `capturedAmount`. */
+  reads?: Array<string>;
+  /** What it writes: `refundedAmount`, `status`. */
+  writes?: Array<string>;
+};
+
 /** A choice that is the user's, and their answer. */
 export type Decision = {
   /** The user's answer; absent until they give one. Approving waits for every decision's. */
   answer?: DecisionAnswer | null;
-  /** The line of the first element's proposed text the question sits on (ADR 0054); absent: the element's first change. */
-  at?: string | null;
-  /** The elements it is about (ids), at least one. */
-  elementRefs: Array<string>;
-  /** Unique among the decisions. */
+  /** The box it is about (id). Absent only in a row stored by an older Coqo. */
+  box?: string | null;
+  /** Unique across the skeleton (with box and link ids). */
   id: string;
   /** The choices; empty for a free-text answer. */
   options?: Array<string>;
   /** The question (markdown). */
   question: string;
+  /** The step of that box where it arises (id); absent when it belongs to the box as a whole. */
+  step?: string | null;
 };
 
 /** The user's answer to a decision: one of its options, their own words, or both. */
@@ -1479,18 +1604,18 @@ export type DecisionAnswer = {
   text?: string | null;
 };
 
-/** A choice that is the user's. */
+/** A choice that is the user's, at the box (and step) where it arises. */
 export type DecisionDraft = {
-  /** A line of the first element's code as proposed (whitespace around it ignored), occurring once there: the question sits on it. Default: the element's first change. */
-  at?: string | null;
-  /** The elements (ids) it is about: at least one. The question is shown on the first. */
-  element_refs: Array<string>;
-  /** Unique among the decisions: `d1`, `currency`. */
+  /** The box it is about (id). */
+  box: string;
+  /** Unique across the skeleton: `d1`. */
   id: string;
-  /** The choices, as short labels: none (a free-text answer) or 2 to 6. The user can also answer in their own words. */
+  /** The choices, one line each: none (a free-text answer) or 2 to 6. */
   options?: Array<string>;
   /** The question, in markdown. */
   question: string;
+  /** The step of that box where it arises (id); absent when it belongs to no step. */
+  step?: string | null;
 };
 
 /** A definition [`DefinitionAt`] found. */
@@ -1762,6 +1887,101 @@ export type DownloadResult = {
   text: string;
 };
 
+/** How sure the drift check is of an item. */
+export type DriftCertainty = "differs" | "cant_confirm";
+
+/** A drift report in numbers, for the places that list walkthroughs (the session panel's stage line, #1274). */
+export type DriftCounts = {
+  /** Items that can't be confirmed. */
+  cantConfirm?: number;
+  /** Items that are facts. */
+  differs?: number;
+  /** Items the agent explained. */
+  explained?: number;
+  /** The approved revision compared with. */
+  revision: number;
+  /** The skeleton. */
+  skeleton: SkeletonId;
+  /** The report could not be computed. */
+  unavailable?: boolean;
+  /** Approved steps no walkthrough step covers. */
+  uncovered?: number;
+};
+
+/** One difference between the code and the approved map. */
+export type DriftItem = {
+  /** What the code has. */
+  actual?: string | null;
+  /** A fact, or can't confirm. */
+  certainty: DriftCertainty;
+  /** What the map says: a signature, a link's ends. */
+  expected?: string | null;
+  /** The agent's one-line explanation (`drift_notes` of its walkthrough). */
+  explanation?: string | null;
+  /** Stable across checks: a hash of its kind and what it is about (not of line numbers), so an explanation sticks. `d` and 8 hex digits. */
+  id: string;
+  /** What differs. */
+  kind: DriftKind;
+  /** The lines, 0-based, `end` inclusive. */
+  lines?: LineRange | null;
+  /** Where to look, relative to the root. */
+  path?: string | null;
+  /** `cant_confirm` only: why not. */
+  reason?: string | null;
+  /** The root of `path`. */
+  root?: RootId | null;
+  /** The real symbol, when there is one (its lines as they are now). */
+  symbol?: GraphSymbol | null;
+  /** The approved box or link it is about; absent for `box_extra` and `change_outside`. */
+  target?: Target | null;
+  /** The item in one sentence, for the agent and the user. */
+  text: string;
+};
+
+/** What a drift item says about the code against the approved map. */
+export type DriftKind = "box_missing" | "box_extra" | "box_not_removed" | "signature_changed" | "link_missing" | "link_unplanned" | "link_not_removed" | "change_outside";
+
+/** The agent's one-line explanation of a drift item, in its walkthrough (`drift_notes`). */
+export type DriftNote = {
+  /** The drift item's id (`d1a2b3c4d`), from `publish_walkthrough`'s result. */
+  item: string;
+  /** One line: why the code differs from the approved skeleton. */
+  text: string;
+};
+
+/** Params of [`Drift`]. */
+export type DriftParams = {
+  /** The skeleton. */
+  id: SkeletonId;
+  /** An approved revision. Default: the latest approved one. */
+  revision?: number | null;
+};
+
+/** How a build compares with its approved skeleton (ADR 0064 §8): what differs, what can't be confirmed, and the approved steps no walkthrough step covers. A report, never a gate: nothing is refused or rewritten. */
+export type DriftReport = {
+  /** When, Unix milliseconds. */
+  computedAt: number;
+  /** What differs, boxes first, then links, then changes outside. */
+  items?: Array<DriftItem>;
+  /** The approved revision compared with. */
+  revision: number;
+  /** The change compared: the walkthrough's scope, else the work tree of the first box's root against `HEAD`. */
+  scope: WalkthroughScope;
+  /** The skeleton. */
+  skeleton: SkeletonId;
+  /** Per language, where the code's links came from (the index, a ready language server). */
+  sources?: Array<LanguageSource>;
+  /** Why it could not be computed (no diff, no index); then there are no items. */
+  unavailable?: string | null;
+  /** Approved steps (`{ box, step }`) that no walkthrough step covers with an anchor inside the definition its box became. */
+  uncovered?: Array<Target>;
+  /** The walkthrough whose steps cover the approved steps and whose `drift_notes` explain items; absent when the session has published none since the approval (then `uncovered` is empty: not checked). */
+  walkthrough?: WalkthroughId | null;
+};
+
+/** Whether an edge of a change map is a fact or a likely match. */
+export type EdgeConfidence = "certain" | "likely";
+
 /** How a graph line meets a row. */
 export type EdgeKind = "through" | "in" | "out";
 
@@ -1809,20 +2029,6 @@ export type EditResult = {
   problems?: Array<ServerProblem>;
 };
 
-/** Params of [`Edit`]: the user's edit of one element, which replaces their earlier edit of it. `stub` for a shape, `steps` for a flow; neither drops the element's edit (back to the proposal). */
-export type EditSkeletonParams = {
-  /** The element (id). */
-  element: string;
-  /** The skeleton. */
-  id: SkeletonId;
-  /** The revision under review. */
-  revision: number;
-  /** A flow's steps, all of them, in the order the code runs: reworded, reordered, added or deleted. */
-  steps?: Array<StepEdit> | null;
-  /** A shape's new stub: the whole file as it will be. */
-  stub?: string | null;
-};
-
 /** Result of [`GetContext`]. */
 export type EditorContext = {
   /** The windows that show it: the focused one first, then the most recently updated. Empty when no UI shows the workspace. */
@@ -1850,43 +2056,6 @@ export type EditorTab = {
 /** Whether a session's `coqo-editor` tools reach the daemon ([`SessionInfo::editor_tools`], #201). */
 export type EditorTools = "connected" | "disconnected" | "failed" | "off";
 
-/** One piece of a stored skeleton. */
-export type Element = {
-  /** For `flow`. */
-  flow?: Flow | null;
-  /** Unique within the skeleton. */
-  id: string;
-  /** Shape or flow. */
-  kind: ElementKind;
-  /** What this piece is for, one line. */
-  role: string;
-  /** For `shape`. */
-  shape?: Shape | null;
-};
-
-/** One file of a skeleton: what happens to it, and its code. */
-export type ElementDraft = {
-  /** `add` (a new file, with `content`), `modify` (an existing file, with `edits`), `remove`, or `move` (from `moved_from`, with `edits` if it changes too). */
-  change: ShapeChange;
-  /** For `add`: the whole new file. */
-  content?: string | null;
-  /** For `modify` (and a `move` whose file changes): replacements applied in order to the file as it is now. Each `old_text` must occur exactly once in the file as the edits before it left it. */
-  edits?: Array<CodeEditDraft>;
-  /** Unique within the skeleton (letters, digits, `.`, `_`, `-`; at most 32): `refund-api`, `e1`. */
-  id: string;
-  /** The file it moves from (same root); only for `move`. */
-  moved_from?: string | null;
-  /** The file, relative to the root or absolute inside the workspace. */
-  path: string;
-  /** One line: what this file is for in the change (for `remove`, why it goes). */
-  role: string;
-  /** Root id from `editor_context`. Default: the first root, or the root an absolute path is in. */
-  root?: RootId | null;
-};
-
-/** The two kinds of stored element. Every element proposed since ADR 0054 is a `shape`. */
-export type ElementKind = "shape" | "flow";
-
 /** Params of `mods/enable`. */
 export type EnableParams = {
   /** The consent hash the dialog showed. */
@@ -1897,6 +2066,15 @@ export type EnableParams = {
 
 /** How a frame's payload is encoded.  JSON is mandatory and is always used for the handshake. MessagePack is optional and is switched on for the rest of the connection when both sides list it in the handshake; it is intended for hot paths (buffer ops, trace streams). */
 export type Encoding = "json" | "msgpack";
+
+/** An end of a link: a box of the change, or an existing symbol. */
+export type EndDraft = {
+  /** The box id. */
+  box: string;
+} | {
+  /** The symbol. */
+  symbol: SymbolRefDraft;
+};
 
 /** What a path points at. */
 export type EntryKind = "file" | "dir" | "other";
@@ -1938,6 +2116,81 @@ export type EventsParams2 = {
   /** The workspace. */
   workspace: WorkspaceId;
 };
+
+/** Something that can go wrong in a box. */
+export type Failure = {
+  /** Unique within its box. */
+  id: string;
+  /** The step (id) where it happens. */
+  step: string;
+  /** Then. */
+  then: string;
+  /** When. */
+  when: string;
+};
+
+/** Something that can go wrong. */
+export type FailureDraft = {
+  /** Unique within its box (with its parts and steps). */
+  id: string;
+  /** The step of this box where it happens (id). */
+  step: string;
+  /** Then: "the payment is unchanged and the result is Pending". */
+  then: string;
+  /** When: "the PSP times out". */
+  when: string;
+};
+
+/** What a feedback item asks. */
+export type FeedbackAction = {
+  kind: "comment";
+  /** What the user says. */
+  text: string;
+} | {
+  kind: "edit";
+  /** The new words. */
+  text: string;
+} | {
+  kind: "remove";
+};
+
+/** One thing the user said about a revision of a map (ADR 0064 §5). */
+export type FeedbackItem = {
+  /** Comment, edit or remove. */
+  action: FeedbackAction;
+  /** Written, Unix milliseconds. */
+  createdAt: number;
+  /** Coqo's: `f1`, `f2`, … unique in the skeleton across revisions. */
+  id: string;
+  /** The revision it was written on. */
+  revision: number;
+  /** Pending, sent or applied. */
+  state: FeedbackState;
+  /** What it is about. */
+  target: Target;
+};
+
+/** What [`Feedback`] does. */
+export type FeedbackOp = "add" | "update" | "discard";
+
+/** Params of [`Feedback`]. */
+export type FeedbackParams = {
+  /** What it says, for `add` and `update`. */
+  action?: FeedbackAction | null;
+  /** The skeleton. */
+  id: SkeletonId;
+  /** The item (`f3`), for `update` and `discard`. */
+  item?: string | null;
+  /** Add, update or discard. */
+  op: FeedbackOp;
+  /** The revision under review. */
+  revision: number;
+  /** What it is about, for `add`: a box (and its `note` or `signature`), a step or part of a box, a planned or removed link, or a decision (comments only). */
+  target?: Target | null;
+};
+
+/** Where a feedback item is. */
+export type FeedbackState = "pending" | "sent" | "applied";
 
 /** Params of [`Fetch`]. */
 export type FetchParams = {
@@ -1995,7 +2248,7 @@ export type FileDiagnostics = {
   /** The server. */
   server: string;
   /** The file. */
-  target: Target;
+  target: Target2;
   /** The server's URI for it. */
   uri: string;
 };
@@ -2025,7 +2278,7 @@ export type FileEdits = {
   /** The edits, in the file's coordinates before any of them. */
   edits: Array<RangeEdit>;
   /** The file. */
-  target: Target;
+  target: Target2;
   /** The server's URI for it. */
   uri: string;
 };
@@ -2158,24 +2411,6 @@ export type FindResult2 = {
 
 /** How strongly a finding written as text is worded (ADR 0030): the severity words of its line or heading. It sets the note's colour. */
 export type FindingLevel = "critical" | "warning" | "note";
-
-/** A flow element's place and steps, as stored. */
-export type Flow = {
-  /** The existing code the logic goes into. */
-  anchor: SkeletonAnchor;
-  /** The steps, in the order the code runs. */
-  steps: Array<FlowStep>;
-};
-
-/** One intent step, as stored. */
-export type FlowStep = {
-  /** The line its code goes after, pinned as a one-line anchor (shown as a ghost line under it). */
-  after: SkeletonAnchor;
-  /** Unique within the skeleton. */
-  id: string;
-  /** The intent, one line. */
-  text: string;
-};
 
 /** Params of [`Focus`]. */
 export type FocusParams = {
@@ -2323,6 +2558,30 @@ export type GitSource = {
   url: string;
 };
 
+/** How a graph computed again differs from the one the review shows (ADR 0064 §3, "The graph over time"). Empty: nothing to announce. */
+export type GraphChanges = {
+  /** Callees and link ends added. */
+  calleesAdded?: number;
+  /** Callees and link ends gone. */
+  calleesGone?: number;
+  /** Callers added (by key). */
+  callersAdded?: number;
+  /** Callers gone. */
+  callersGone?: number;
+  /** Likely calls that are certain now. */
+  confirmed?: number;
+  /** Calls added between boxes and nodes that were there. */
+  edgesAdded?: number;
+  /** Calls gone between boxes and nodes still there. */
+  edgesGone?: number;
+  /** Touched boxes and links no longer in the code (the new graph's `gone`). */
+  gone?: Array<Target>;
+  /** Languages whose language server answers now and didn't, by name. */
+  serversReady?: Array<string>;
+  /** Certain calls that are only likely now. */
+  weakened?: number;
+};
+
 /** A graph line within one row. */
 export type GraphEdge = {
   /** The lane it starts in. */
@@ -2333,12 +2592,82 @@ export type GraphEdge = {
   to: number;
 };
 
+/** A computed call or use. */
+export type GraphEdge2 = {
+  /** A fact, or likely (matched by name). */
+  confidence: EdgeConfidence;
+  /** The index says certain and a language server didn't list it. */
+  disputed?: boolean;
+  /** The caller. */
+  from: GraphEnd;
+  /** Call or use sites. */
+  sites: number;
+  /** The index, a language server, or both. */
+  source?: LinkSource;
+  /** The callee. */
+  to: GraphEnd;
+};
+
+/** An end of a computed edge or a planned link. */
+export type GraphEnd = {
+  box: string;
+} | {
+  node: string;
+};
+
+/** An existing symbol on the map that is not a box. */
+export type GraphNode = {
+  /** `<root>:<path>:<Container.name>:<startLine>`. */
+  key: string;
+  /** Callers left off the map. */
+  moreCallers?: number;
+  /** Caller, callee, or a link's target. */
+  role: GraphRole;
+  /** The symbol. */
+  symbol: GraphSymbol;
+  /** It is a test. */
+  test?: boolean;
+};
+
+/** Result of [`RefreshGraph`]. */
+export type GraphRefresh = {
+  /** How the graph computed now differs from the one the review shows. */
+  changes: GraphChanges;
+  /** The revision with the new graph stored, when `apply`. */
+  skeleton?: Skeleton | null;
+};
+
+/** What a node is to the change. */
+export type GraphRole = "caller" | "callee" | "target";
+
 /** The graph at one commit's row. Rows are the same whatever the page. */
 export type GraphRow = {
   /** The commit's lane (0 is leftmost). */
   column: number;
   /** The lines crossing the row. */
   edges: Array<GraphEdge>;
+};
+
+/** An existing symbol, as Coqo's index has it. */
+export type GraphSymbol = {
+  /** Its containers, outermost first. */
+  container?: Array<string>;
+  /** Its last line, 0-based, inclusive. */
+  endLine: number;
+  /** What it is; absent for a symbol in a file the index does not map. */
+  kind?: SymbolKind | null;
+  /** The file's language id (`kotlin`); empty when unknown. */
+  language?: string;
+  /** Its own name. */
+  name: string;
+  /** `/`-separated path relative to the root. */
+  path: string;
+  /** The root `path` is relative to. */
+  root: RootId;
+  /** Its declaration without the body, whitespace normalised, as it is today; absent for languages without signature rules (Python, data files), which compare names only. */
+  signature?: string | null;
+  /** Its first and last line, 0-based, inclusive. */
+  startLine: number;
 };
 
 /** A move between the chat and the agent's own CLI ([`SessionUpdate::Handoff`]). */
@@ -2407,7 +2736,7 @@ export type HierarchyItem = {
   /** The server that made it. */
   server: string;
   /** Where it is. */
-  target: Target;
+  target: Target2;
   /** The server's URI for it. */
   uri: string;
 };
@@ -2917,6 +3246,16 @@ export type LanguageInfo = {
   wokenByAgent: boolean;
 };
 
+/** Per language at the map's centre: its server, and where its links came from. */
+export type LanguageSource = {
+  /** The language id (`rust`, `typescript`). */
+  language: string;
+  /** A ready server didn't answer every question before the deadline. */
+  partial?: boolean;
+  server: ServerReadiness;
+  used: LinksFrom;
+};
+
 /** What a language's server is doing. */
 export type LanguageState = "sleeping" | "starting" | "indexing" | "ready" | "failed" | "missing" | "installing";
 
@@ -2956,6 +3295,27 @@ export type LineSelection = {
   /** Old-side numbers of removed lines. */
   removed?: Array<number>;
 };
+
+/** A planned or removed call. */
+export type LinkDraft = {
+  /** The caller: always a box of the change (`{ "box": "b1" }`). A planned link from a box with steps is named by one of its steps (`call`). */
+  from: EndDraft;
+  /** Unique across the skeleton: `l1`. */
+  id: string;
+  /** `planned` (the change adds it) or `removed` (it goes away). */
+  kind: LinkKind;
+  /** The callee: a box, or an existing symbol. */
+  to: EndDraft;
+};
+
+/** A call the change adds or takes away. */
+export type LinkKind = "planned" | "removed";
+
+/** Where a link of a change map comes from (#1264). */
+export type LinkSource = "index" | "server" | "both";
+
+/** What a map's links of one language came from. */
+export type LinksFrom = "index" | "indexAndServer";
 
 /** Result of [`ListDir`]. */
 export type ListDirResult = {
@@ -3121,7 +3481,7 @@ export type Location = {
   /** The id of the server that answered. */
   server: string;
   /** Where. */
-  target: Target;
+  target: Target2;
   /** The server's URI for it, verbatim (for [`VirtualDocument`] and for stitching results of several servers). */
   uri: string;
 };
@@ -3261,6 +3621,30 @@ export type ManagedServer = {
   update?: string | null;
 };
 
+/** One box of a stored map. */
+export type MapBox = {
+  /** Its steps or parts. */
+  body?: Body;
+  /** `add` (new), `modify` or `remove`. */
+  change: BoxChange;
+  /** What it reads and writes. */
+  data?: DataDraft | null;
+  /** What can go wrong. */
+  failures?: Array<Failure>;
+  /** Unique across the skeleton (with link and decision ids). */
+  id: string;
+  /** A new type's members. */
+  members?: Array<Member>;
+  /** One line: what changes in it, or what it is for. */
+  note: string;
+  /** An existing symbol, or a new one. */
+  origin: BoxOrigin;
+  /** The signature the change gives it: a new box's, or a touched box's new one; absent when a touched box keeps today's (`origin.existing.symbol.signature`). */
+  signature?: string | null;
+  /** Why the index could not check it (its file's language is not mapped): no computed links. Absent when checked. */
+  unchecked?: string | null;
+};
+
 /** Params of [`MarkRead`]. */
 export type MarkReadParams = {
   /** These alerts. */
@@ -3273,16 +3657,6 @@ export type MarkReadParams = {
 export type MarkReadParams2 = {
   /** The change request the user opened. */
   id: ChangeRef;
-};
-
-/** Params of [`MarkSeen`]. */
-export type MarkSeenParams = {
-  /** The elements (ids) the user has now seen (every changed line of each on screen, ADR 0035, or marked by hand, #752). Added to those seen before; for [`UnmarkSeen`], taken out of them. */
-  elements: Array<string>;
-  /** The skeleton. */
-  id: SkeletonId;
-  /** The revision under review. */
-  revision: number;
 };
 
 /** Documentation text. */
@@ -3349,6 +3723,14 @@ export type McpToolRef = {
   server: string;
   /** The tool's name on that server (`start_agent`). */
   tool: string;
+};
+
+/** A member of a new type: a field or a variant. */
+export type Member = {
+  /** Its name: `Rejected`. */
+  name: string;
+  /** One line: what it is ("the policy's reason"). */
+  text: string;
 };
 
 /** The memory of the daemon and its child processes (`daemon/status`). */
@@ -3890,6 +4272,25 @@ export type NewAnchor = {
   root: RootId;
 };
 
+/** A symbol the change adds. */
+export type NewBoxDraft = {
+  /** The type or module it goes in, dotted (`RefundService`); absent for a top-level symbol. */
+  container?: string | null;
+  /** What it is. */
+  kind: NewKind;
+  /** Its own name: `refundPartial`. Not the name of a symbol already in that container (file, class or module): to change that one, use `touches`. */
+  name: string;
+  /** The file it goes in (it may not exist yet), relative to the root or absolute inside the workspace. */
+  path: string;
+  /** Root id from `editor_context`. Default: the first root. */
+  root?: RootId | null;
+  /** Accepted here too as the box's `signature` (its place is on the box); if both are given they must be the same. */
+  signature?: string | null;
+};
+
+/** What a new box is. */
+export type NewKind = "function" | "method" | "type" | "field" | "constant" | "module";
+
 /** An option as the agent offers it; the daemon numbers them. */
 export type NewOption = {
   /** More detail, if any. */
@@ -4015,6 +4416,30 @@ export type OutsideAtParams = {
   what: NavWhat;
   /** The workspace. */
   workspace: WorkspaceId;
+};
+
+/** A named group of steps. */
+export type Part = {
+  /** Unique within its box. */
+  id: string;
+  /** Its steps. */
+  steps: Array<Step2>;
+  /** One line. */
+  summary: string;
+  /** Its name. */
+  title: string;
+};
+
+/** A named group of at most seven steps. */
+export type PartDraft = {
+  /** Unique within its box (with its steps and failures). */
+  id: string;
+  /** Its steps: 1 to 7. */
+  steps: Array<StepDraft2>;
+  /** One line: what it does. */
+  summary: string;
+  /** Its name: "Check the request". */
+  title: string;
 };
 
 /** Params naming a path in a workspace. */
@@ -4161,6 +4586,20 @@ export type PlanEntryStatus = "pending" | "in_progress" | "completed";
 
 /** Priority of a plan entry. */
 export type PlanPriority = "high" | "medium" | "low";
+
+/** A planned or removed link, as stored. */
+export type PlannedLink = {
+  /** The caller. */
+  from: GraphEnd;
+  /** Unique across the skeleton (with box and decision ids). */
+  id: string;
+  /** Planned or removed. */
+  kind: LinkKind;
+  /** A removed link: how the graph knows the call today; absent when it doesn't ("not on the graph"). Always absent for a planned link. */
+  onGraph?: EdgeConfidence | null;
+  /** The callee. */
+  to: GraphEnd;
+};
 
 /** One of an agent's plugins, as its provider reports it. */
 export type PluginRow = {
@@ -4911,8 +5350,8 @@ export type PutScratchParams = {
 
 /** A question or note, as the daemon keeps it. */
 export type Question = {
-  /** The code it is about, at least one. */
-  anchors: Array<QuestionAnchor>;
+  /** The code it is about: at least one, unless it is about a skeleton under review ([`skeleton`](Self::skeleton)), which has no code yet. */
+  anchors?: Array<QuestionAnchor>;
   /** The answer, once answered. */
   answer?: QuestionAnswer2 | null;
   /** Who asked: an agent, the user ([`Ask`]) or a mod. */
@@ -4939,6 +5378,8 @@ export type Question = {
   session: SessionId;
   /** How important a note is (annotations only). */
   severity?: Severity | null;
+  /** A thread the user started on a skeleton's box or step (ADR 0064 §7, #1277): the map, not the code. */
+  skeleton?: SkeletonPlace | null;
   /** Open, answered or dismissed. */
   status: QuestionStatus;
   /** A thread the user started: their messages, oldest first, each with the turn that answers it. Empty for an agent's question. */
@@ -5158,6 +5599,16 @@ export type ReferencesResult = {
   truncated?: boolean;
 };
 
+/** Params of [`RefreshGraph`]. */
+export type RefreshGraphParams = {
+  /** Store the new graph as the revision's `graph`; without it the graph is only computed and compared (whether to announce a change). */
+  apply?: boolean;
+  /** The skeleton. */
+  id: SkeletonId;
+  /** A revision under review. */
+  revision: number;
+};
+
 /** Params of [`Refresh`]: one account, or every one. */
 export type RefreshParams = {
   /** Only this host. */
@@ -5173,7 +5624,7 @@ export type RelatedInfo = {
   /** The range. */
   range: TextRange;
   /** Where. */
-  target: Target;
+  target: Target2;
   /** The server's URI. */
   uri: string;
 };
@@ -5405,6 +5856,19 @@ export type RespondPermissionParams = {
   session: SessionId;
 };
 
+/** The agent's answer to one feedback item the user sent back. */
+export type ResponseDraft = {
+  /** The feedback item's id (`f3`). */
+  feedback: string;
+  /** One line: what was done, or why not. */
+  note: string;
+  /** `done`, `done_differently` or `declined`. */
+  outcome: ResponseOutcome;
+};
+
+/** How a feedback item was answered. */
+export type ResponseOutcome = "done" | "done_differently" | "declined";
+
 /** Params of `daemon/restartWhenIdle`. */
 export type RestartParams = {
   /** Restart now, stopping running agent turns (the UI warns first). */
@@ -5502,12 +5966,10 @@ export type RevertResult = {
 /** The reviews' verdict so far, where the repository requires reviews. */
 export type ReviewDecision = "approved" | "changes_requested" | "review_required";
 
-/** What stands between a revision and its approval. */
+/** What stands between a revision and its approval: open decisions only (ADR 0064 §6). */
 export type ReviewGaps = {
   /** Decisions (ids) without an answer. */
   unanswered?: Array<string>;
-  /** Elements (ids) not seen yet. */
-  unseen?: Array<string>;
 };
 
 /** Params of [`Pending`] and [`Discard`]. */
@@ -5529,6 +5991,18 @@ export type ReviewRequest = {
   org: string;
   /** The team's slug. */
   slug: string;
+};
+
+/** What changed between a revision and the one before, by id. */
+export type RevisionDelta = {
+  /** Boxes, parts, steps, links and decisions new in this revision. */
+  added?: Array<Target>;
+  /** The revision before. */
+  against: number;
+  /** Those whose words, call, signature, members, place (box, part, parent step), or a decision's question or options, changed. */
+  changed?: Array<Target>;
+  /** Those of the revision before that are gone. */
+  removed?: Array<Target>;
 };
 
 /** Something that could go wrong with a step's code. */
@@ -6012,11 +6486,9 @@ export type SemanticTokensResult = {
 
 /** Params of [`SendBack`]. */
 export type SendBackSkeletonParams = {
-  /** The user's comments, each on its element, step or lines. */
-  comments?: Array<SkeletonComment>;
   /** The skeleton. */
   id: SkeletonId;
-  /** What to change, about the skeleton as a whole (markdown). */
+  /** What to change, about the skeleton as a whole (markdown). The pending feedback items go with it. */
   note?: string | null;
   /** The revision under review. */
   revision: number;
@@ -6083,6 +6555,9 @@ export type ServerProblem = {
   /** The server's id. */
   server: string;
 };
+
+/** How far a language's server was when a map was made (#1264). */
+export type ServerReadiness = "ready" | "loading" | "off" | "notInstalled" | "none";
 
 /** The state of one running (or wanted) server. */
 export type ServerState = "missing" | "starting" | "indexing" | "ready" | "restarting" | "failed" | "stopped";
@@ -6528,25 +7003,6 @@ export type Severity = "info" | "warning";
 /** How bad a diagnostic is. */
 export type Severity2 = "error" | "warning" | "information" | "hint";
 
-/** A shape element's file and stub, as stored. */
-export type Shape = {
-  /** The `text_hash` (ADR 0013) of the existing file (`moved_from` for a move) as Coqo saw it when proposed (the open buffer, else the disk), so approving can tell that it changed since; absent for `add`. */
-  baseHash?: string | null;
-  /** What happens to the file. */
-  change: ShapeChange;
-  /** The file it moves from (same root), for `move`. */
-  movedFrom?: string | null;
-  /** `/`-separated path relative to the root. */
-  path: string;
-  /** The root `path` is relative to. */
-  root: RootId;
-  /** The whole file as proposed: an `add`'s content, or the file with the draft's edits applied (ADR 0054). Absent for `remove`, for a `move` that does not change the file, and in some revisions stored before ADR 0054. */
-  stub?: string | null;
-};
-
-/** What a shape element does to its file. */
-export type ShapeChange = "add" | "modify" | "remove" | "move";
-
 /** Params of `daemon/shutdown`. */
 export type ShutdownParams = {
   /** Stop even if work is busy. */
@@ -6605,42 +7061,46 @@ export type SignatureParameter = {
   span?: [number, number] | null;
 };
 
-/** One revision of a proposed skeleton. */
+/** One revision of a proposed skeleton: a map with steps (ADR 0064). */
 export type Skeleton = {
+  /** The boxes of the change, in the agent's order. Empty only in a row stored by an older Coqo (the code form), which cannot be approved. */
+  boxes?: Array<MapBox>;
   /** Proposed, Unix milliseconds. */
   createdAt: number;
   /** Who proposed it. */
   createdBy: SkeletonAuthor;
   /** The user's choices, with their answers. */
   decisions?: Array<Decision>;
-  /** The pieces, in the agent's order. */
-  elements: Array<Element>;
+  /** What changed against the revision before, by id; absent for revision 1. */
+  delta?: RevisionDelta | null;
+  /** What the user said about this revision (`skeletons/feedback`), pending until sent back or approved with. */
+  feedback?: Array<FeedbackItem>;
+  /** A refresh of the graph the user took (`skeletons/refreshGraph`, #1268); absent: the review shows [`proposed_graph`](Self::proposed_graph). */
+  graph?: ComputedGraph | null;
   /** The skeleton, the same for every revision. */
   id: SkeletonId;
+  /** The agent's planned and removed links. */
+  links?: Array<PlannedLink>;
   /** How it ended; absent while it is proposed. */
   outcome?: SkeletonOutcome | null;
-  /** The user's progress through the review. */
-  review?: SkeletonReview;
+  /** Coqo's graph around the touched boxes as computed when the revision was stored and checked against. It never changes; the drift check (#1272) works from the approved record. */
+  proposedGraph?: ComputedGraph | null;
+  /** The agent's answers to the feedback the revision before was sent back with, one per item. */
+  responses?: Array<ResponseDraft>;
   /** This revision, from 1. */
   revision: number;
   /** The session's mode (its ACP mode id, e.g. `plan`) when this revision was proposed, so approving knows what the session ran in; absent for a provider without modes. */
   sessionMode?: string | null;
   /** Where it is. */
   state: SkeletonState;
-  /** The change and its approach (markdown). */
+  /** The intent: the change and its approach (markdown). */
   summary: string;
   /** The change, in a few words. */
   title: string;
+  /** What the checks noticed without refusing the draft (the tool result lists them after "Proposed"). */
+  warnings?: Array<string>;
   /** The workspace. */
   workspace: WorkspaceId;
-};
-
-/** Code a skeleton is pinned to, and where it is now. */
-export type SkeletonAnchor = {
-  /** The code as proposed (ADR 0013). */
-  anchor: CodeAnchor;
-  /** Where it is now: set by [`Get`], absent elsewhere. */
-  resolution?: AnchorResolution | null;
 };
 
 /** Who proposed a skeleton. */
@@ -6668,52 +7128,20 @@ export type SkeletonChangesParams = {
   workspace?: WorkspaceId | null;
 };
 
-/** A comment the user left in the review, on an element, a step or lines. */
-export type SkeletonComment = {
-  /** The element it is on (id); absent for the skeleton as a whole. */
-  element?: string | null;
-  /** The lines it is on, 0-based, `end` inclusive: of the element's stub (shape) or of its file (flow). */
-  lines?: LineRange | null;
-  /** The flow step it is on (id). */
-  step?: string | null;
-  /** What the user wrote (markdown). */
-  text: string;
-};
-
-/** A file an approval could not write as approved. */
-export type SkeletonConflict = {
-  /** `/`-separated path relative to the root. */
-  path: string;
-  /** What is in the way: it changed since the proposal, it is there now (or gone), or it has unsaved changes in an editor. */
-  reason: string;
-  /** The root. */
-  root: RootId;
-};
-
-/** The `data` of [`SKELETON_CONFLICT`](super::codes::SKELETON_CONFLICT). */
-export type SkeletonConflicts = {
-  /** Every file in the way. */
-  files: Array<SkeletonConflict>;
-};
-
-/** A skeleton as an agent proposes it with `propose_skeleton`: the change's structure as **code**, before its bodies are written (ADR 0054). Every element is one file. Declarations are real (types, fields, signatures, imports); a new body is a pseudo-code comment block that starts with `TODO(skeleton):`, then the language's not-implemented placeholder (`todo!()`, `TODO()`, `throw new UnsupportedOperationException("todo")`); a change inside an existing body is such a block at the exact spot. It is written to compile. Coqo writes it into the worktree when the user approves it, and nothing before. Coqo fills in the id, revision, author and time. */
+/** A skeleton as a **map with steps** (ADR 0064): the existing symbols the change touches, the new ones it adds, how they call each other, and the logic of each as numbered steps in plain words. No code except signatures (and a new type's members). Coqo computes who calls the touched symbols and what they call from its code graph; give only what the graph cannot know. Ids are `[a-z0-9][a-z0-9-]{0,31}`: box, link and decision ids are unique across the skeleton; part, step and failure ids are unique within their box (every box may have its `s1`). The same thing keeps its id in the next revision. Call the graph tool (`map_symbols`) first, for the symbols you touch. Nothing is written when the user approves it; then build it keeping each box's name, place and signature, and if the code needs another box, signature or call, propose a new revision first. */
 export type SkeletonDraft = {
-  /** The choices that are the user's, each about one or more elements: at most 20. The user answers every one before approving. */
+  /** The change: 1 to 40 boxes, each an existing symbol it touches or a new one it adds. */
+  boxes: Array<BoxDraft>;
+  /** The choices that are the user's, each at the box (and step) where it arises; at most 20. The user answers every one before approving. */
   decisions?: Array<DecisionDraft>;
-  /** The files of the change, one element each: 1 to 60. */
-  elements: Array<ElementDraft>;
-  /** The change and its approach in two to five sentences (markdown). */
+  /** Calls the change adds (`planned`) or takes away (`removed`); at most 120. Calls that exist and stay are Coqo's to compute: leave them out. */
+  links?: Array<LinkDraft>;
+  /** From revision 2 on: one answer to every feedback item the user sent back with the revision before, by its id (`f1`, …). */
+  responses?: Array<ResponseDraft>;
+  /** The intent: the change and its approach in a few sentences (markdown, at most 16 KiB). */
   summary: string;
-  /** The change, in a few words ("Partial refunds"). */
+  /** The change, in a few words ("Partial refunds"); at most 200 characters. */
   title: string;
-};
-
-/** What the user changed in one element during the review. */
-export type SkeletonEdit = {
-  /** The change as a unified diff against the proposal: of the stub (shape), or of the steps one per line (flow). */
-  diff: string;
-  /** The element (id). */
-  element: string;
 };
 
 /** Identifies a skeleton across its revisions: a slug of its first title and a random suffix, e.g. `refund-limits-3f2a9c1b`. Assigned by the daemon. */
@@ -6753,14 +7181,14 @@ export type SkeletonModeResult = {
   mode: SkeletonMode;
 };
 
-/** How a proposal ended, and what the user said: what the agent hears with the session's next prompt. Approving and sending back (#275) produce it; the daemon also makes one when a revision is superseded. The decisions' answers are on the skeleton itself. */
+/** How a proposal ended, and what the user said: what the agent hears with the session's next prompt. Approving and sending back produce it; the daemon also makes one when a revision is superseded or abandoned. The decisions' answers are on the skeleton itself. */
 export type SkeletonOutcome = {
+  /** Approved: the record the agent builds from and the drift check compares the build with. Nothing is written. */
+  approved?: ApprovedSkeleton | null;
   /** When, Unix milliseconds. */
   at: number;
-  /** The user's comments, each on its element, step or lines. */
-  comments?: Array<SkeletonComment>;
-  /** What the user changed, per element (approved: these are part of the contract; sent back: what the next revision should take on). */
-  edits?: Array<SkeletonEdit>;
+  /** The feedback items it ended with: sent back (state `sent`; the next revision answers each in `responses`), or approved with (state `applied`: edits and removals applied to [`approved`](Self::approved), comments its `notes`). */
+  feedback?: Array<FeedbackItem>;
   /** Approved: the mode the session goes on in (its ACP mode id), set with `session/set_mode` before the agent heard of the approval; absent when the mode was left as it was. */
   mode?: string | null;
   /** What the user said about the skeleton as a whole (sending it back: what to change). */
@@ -6769,8 +7197,6 @@ export type SkeletonOutcome = {
   supersededBy?: number | null;
   /** How it ended. */
   verdict: SkeletonVerdict;
-  /** Approved: the files written into the worktree. */
-  written?: Array<WrittenFile>;
 };
 
 /** Params of [`Get`]. */
@@ -6781,11 +7207,21 @@ export type SkeletonParams = {
   revision?: number | null;
 };
 
+/** Where on a skeleton a user's thread is (ADR 0064 §7): a box, or a step of a box, of one revision. */
+export type SkeletonPlace = {
+  /** The revision asked about. */
+  revision: number;
+  /** The skeleton. */
+  skeleton: SkeletonId;
+  /** The box (and step). */
+  target: Target;
+};
+
 /** One thing wrong with a draft. */
 export type SkeletonProblem = {
   /** What is wrong and how to fix it. */
   message: string;
-  /** Where, as a JSON path into the draft: `elements[2].flow.steps[0].after_line` (empty for the whole draft). */
+  /** Where, as a JSON path into the draft: `boxes[2].steps[0].text` (empty for the whole draft). */
   path: string;
 };
 
@@ -6795,16 +7231,6 @@ export type SkeletonProblems = {
   problems: Array<SkeletonProblem>;
 };
 
-/** The user's progress through a revision's review. */
-export type SkeletonReview = {
-  /** The elements (ids) that are new or changed since the previous revision ([`Element::unchanged_from`]), in element order; empty for revision 1. A changed element is to be seen again and the decisions on it answered again; an unchanged one keeps both. */
-  changed?: Array<string>;
-  /** The elements (ids) the user edited in this revision's review ([`Edit`]), in element order. [`Get`] returns them with the edits applied; the stored proposal stays as the agent sent it. */
-  edited?: Array<string>;
-  /** The elements (ids) the user has seen, in element order. The UI decides when an element counts as seen (once every changed line of it has been on screen in the review, ADR 0035; opening it from the outline only navigates) and reports it with `skeletons/markSeen`; the daemon records it. Approving waits for every element. */
-  seen?: Array<string>;
-};
-
 /** Where a skeleton revision is. */
 export type SkeletonState = "proposed" | "changes_requested" | "approved" | "superseded" | "abandoned";
 
@@ -6812,34 +7238,32 @@ export type SkeletonState = "proposed" | "changes_requested" | "approved" | "sup
 export type SkeletonSummary = {
   /** How many of them are answered. */
   answered?: number;
+  /** How many boxes ("4 boxes · 16 steps · 2 decisions"). */
+  boxes?: number;
   /** Proposed, Unix milliseconds. */
   createdAt: number;
   /** How many decisions. */
   decisions?: number;
-  /** How many flow elements. */
-  flows: number;
+  /** Feedback items not sent yet ("Send back · n", "Approve · n notes"). */
+  feedback?: number;
   /** The skeleton. */
   id: SkeletonId;
   /** When it ended, Unix milliseconds. */
   resolvedAt?: number | null;
   /** The revision, from 1. */
   revision: number;
-  /** How many elements are seen. */
-  seen?: number;
   /** The proposing session. */
   session: SessionId;
-  /** How many shape elements. */
-  shapes: number;
   /** Where it is. */
   state: SkeletonState;
+  /** How many steps, in every box at every level. */
+  steps?: number;
   /** Title. */
   title: string;
   /** How it ended, once it has. */
   verdict?: SkeletonVerdict | null;
   /** The workspace. */
   workspace: WorkspaceId;
-  /** Approved: how many files its approval wrote into the worktree. */
-  written?: number;
 };
 
 /** How a proposal ended. */
@@ -7014,6 +7438,8 @@ export type Step = {
   kind: StepKind;
   /** What could go wrong. */
   risks?: Array<Risk>;
+  /** The approved skeleton's boxes, parts or steps it explains (`b1`, `b1/p1`, `b1/s2`). */
+  skeletonRefs?: Array<string>;
   /** The step in a few words. */
   title: string;
   /** What the code does (markdown). */
@@ -7022,12 +7448,31 @@ export type Step = {
   why: string;
 };
 
+/** One step, as stored. Its number (5, 6.1) is computed from the order. */
+export type Step2 = {
+  /** The call this step makes. */
+  call?: StepCall | null;
+  /** Unique within its box. */
+  id: string;
+  /** Its branches. */
+  steps?: Array<Step2>;
+  /** One line. */
+  text: string;
+};
+
 /** One code location of a step. */
 export type StepAnchor = {
   /** The code as published (ADR 0013). */
   anchor: CodeAnchor;
   /** Where it is now: set by [`Get`], absent elsewhere (and in committed files). */
   resolution?: AnchorResolution | null;
+};
+
+/** The call a step makes. */
+export type StepCall = {
+  link: string;
+} | {
+  computed: string;
 };
 
 /** One step of a walkthrough: code to read, and what, why and the risks. */
@@ -7042,6 +7487,8 @@ export type StepDraft = {
   kind: StepKind;
   /** What could go wrong here. */
   risks?: Array<Risk>;
+  /** After building an approved skeleton: the boxes, parts or steps this step explains, a box by its id (`b1`, all its steps) and a part or step with its box (`b1/p1`, `b1/s2`; a step covers its branches too): step ids repeat across boxes. Anchor the step inside the definition the box became: every approved step must be covered so. */
+  skeleton_refs?: Array<string>;
   /** The step in a few words. */
   title: string;
   /** What this code does (markdown). */
@@ -7050,13 +7497,15 @@ export type StepDraft = {
   why: string;
 };
 
-/** One flow step as the user edited it. */
-export type StepEdit = {
-  /** The 1-based line of the file as it is now that the step's code goes after, inside the flow's anchored code. Default: where the step goes now (an existing step), else where the step before it goes (for the first, where the proposal's first step goes). */
-  afterLine?: number | null;
-  /** The step it is (id); absent for a step the user added, which gets one. */
-  id?: string | null;
-  /** Its text, one line. */
+/** One step in plain words. */
+export type StepDraft2 = {
+  /** This step is that call: a link id of the draft (`"l4"`), or `{ "symbol": … }` for a call its touched box already makes today. */
+  call?: CallRefDraft | null;
+  /** Unique within its box (`s1`, `s2`, … in every box). A step reworded keeps its id. */
+  id: string;
+  /** Its branches ("If the payment has line items:" holds 6.1, 6.2): at most 7, nested at most 3 levels deep. */
+  steps?: Array<StepDraft2>;
+  /** One line, at most 300 characters. */
   text: string;
 };
 
@@ -7180,6 +7629,18 @@ export type SymbolMatch = {
   startLine: number;
 };
 
+/** An existing symbol, by its file and name. */
+export type SymbolRefDraft = {
+  /** The 1-based first line of its declaration: picks one among overloads or same-named definitions. */
+  line?: number | null;
+  /** Its name with its containers, dotted: `RefundService.refund`. */
+  name: string;
+  /** The file it is defined in, relative to the root or absolute inside the workspace. */
+  path: string;
+  /** Root id from `editor_context`. Default: the first root, or the root an absolute path is in. */
+  root?: RootId | null;
+};
+
 /** Where a symbol came from. */
 export type SymbolSource = "index" | "buffer" | "lsp";
 
@@ -7199,8 +7660,24 @@ export type SyntaxParams = {
   buffer: BufferId;
 };
 
-/** Where a location is. */
+/** What a feedback item, a delta entry or a drift item is about. Exactly one shape: `{ box, field? }`, `{ box, step }`, `{ box, part }`, `{ link }` or `{ decision }`. */
 export type Target = {
+  /** The box (id). */
+  box?: string | null;
+  /** A decision (id). */
+  decision?: string | null;
+  /** With `box` only: its `note` (the default) or its `signature`. */
+  field?: BoxField | null;
+  /** A planned or removed link (id). */
+  link?: string | null;
+  /** A part of the box (id; unique within the box only). */
+  part?: string | null;
+  /** A step of the box (id; step ids are unique within their box only). */
+  step?: string | null;
+};
+
+/** Where a location is. */
+export type Target2 = {
   kind: "workspace";
   /** `/`-separated path relative to the root. */
   path: string;
@@ -7590,6 +8067,9 @@ export type ToolsResult = {
   tools: Array<ToolInfo>;
 };
 
+/** What happens to a touched symbol. */
+export type TouchChange = "modify" | "remove";
+
 /** An untracked file [`Discard`] moved to the trash. */
 export type TrashedFile = {
   /** Why it can't be restored, for the user. */
@@ -7899,6 +8379,10 @@ export type Walkthrough = {
   createdAt: number;
   /** Who published it. */
   createdBy: WalkthroughAuthor;
+  /** How the change compares with the session's approved skeleton, as computed when published (ADR 0064 §8); absent when the session has no approved skeleton. `skeletons/drift` computes it again. */
+  drift?: DriftReport | null;
+  /** The agent's explanations of drift items, by item id: the ones it gave, and those it gave before (published again) that it did not give again. */
+  driftNotes?: Array<DriftNote>;
   /** Id. */
   id: WalkthroughId;
   /** The change request it walks through, when it was published in that change request's local worktree or imported from it (#109). */
@@ -7959,6 +8443,8 @@ export type WalkthroughCoverage = {
 
 /** A code walkthrough as an agent publishes it with `publish_walkthrough`: the change in the order a reader should follow it (entry point → flow → data → logic → edge cases → tests), every step anchored to code. Coqo fills in the id, the author and the time. Lines are 1-based. */
 export type WalkthroughDraft = {
+  /** After building an approved skeleton: one line per drift item (`publish_walkthrough`'s result lists them, `DRIFT: n items`) that you leave as it is, saying why the code differs from the skeleton. Kept by item id when you publish again; fix the code instead where the skeleton was right. */
+  drift_notes?: Array<DriftNote>;
   /** The id of this session's walkthrough this one replaces (publishing it again after a fix). Default: the session's latest walkthrough with the same title and scope is replaced, if there is one; otherwise this is a new walkthrough. */
   replaces?: string | null;
   /** Refuse to publish while a changed hunk of the scope is neither in a step's anchors nor in `trivial_hunks` (each is listed). Default: publish, and list the uncovered hunks in the result and to the reader. */
@@ -8074,6 +8560,8 @@ export type WalkthroughSummary = {
   coverage?: WalkthroughCoverage | null;
   /** Published (last published again), Unix milliseconds. */
   createdAt: number;
+  /** Its drift report in numbers, when the session has an approved skeleton (ADR 0064 §8). */
+  drift?: DriftCounts | null;
   /** Id. */
   id: WalkthroughId;
   /** How many are marked with a question. */
@@ -8285,7 +8773,7 @@ export type WorkspaceSymbol = {
   /** The server that found it. */
   server: string;
   /** Where it is. */
-  target: Target;
+  target: Target2;
   /** The server's URI for it. */
   uri: string;
 };
@@ -8354,16 +8842,6 @@ export type WorktreesResult = {
   worktrees: Array<Worktree>;
   /** Where [`AddWorktree`] puts new ones: `<parent>/<repo>-worktrees` beside the main worktree. */
   worktreesDir: string;
-};
-
-/** A file approving wrote into the worktree. */
-export type WrittenFile = {
-  /** What was done to it. */
-  change: ShapeChange;
-  /** `/`-separated path relative to the root. */
-  path: string;
-  /** The root. */
-  root: RootId;
 };
 
 /** Requests: method name → params and result. */
@@ -8846,18 +9324,20 @@ export interface Requests {
   "settings/set": { params: SetParams3; result: SetResult };
   /** A workspace's skeletons, newest first: each one's latest revision, or every revision. (client→server) */
   "skeletons/list": { params: SkeletonListParams; result: SkeletonList };
-  /** One skeleton revision, flow anchors resolved against the files as they are now, the user's draft edits applied. (client→server) */
+  /** One skeleton revision, as stored. (client→server) */
   "skeletons/get": { params: SkeletonParams; result: Skeleton };
-  /** The user edits a stub or a flow's steps under review: kept as the revision's draft, never written before approval. (client→server) */
-  "skeletons/edit": { params: EditSkeletonParams; result: Skeleton };
-  /** The user approves a reviewed skeleton: the session leaves plan mode and the stubs are written, all or none, before the agent hears of it. (client→server) */
+  /** The user approves a skeleton whose decisions are answered: the session leaves plan mode before the agent hears of it; nothing is written, the outcome carries the approved record. (client→server) */
   "skeletons/approve": { params: ApproveSkeletonParams; result: Skeleton };
-  /** The user sends a skeleton back with a note, comments and their edits; nothing is written. (client→server) */
+  /** The user sends a skeleton back with a note and its pending feedback items; nothing is written. (client→server) */
   "skeletons/sendBack": { params: SendBackSkeletonParams; result: Skeleton };
-  /** The user opened elements of a skeleton under review. (client→server) */
-  "skeletons/markSeen": { params: MarkSeenParams; result: SkeletonSummary };
-  /** The user marked elements of a skeleton under review as not seen yet. (client→server) */
-  "skeletons/unmarkSeen": { params: MarkSeenParams; result: SkeletonSummary };
+  /** The user comments on, edits or removes a part of a skeleton under review, or changes or discards an item not sent yet. (client→server) */
+  "skeletons/feedback": { params: FeedbackParams; result: Skeleton };
+  /** A session's latest approved skeleton: the agent's instructions (the MCP resource coqo://skeletons/approved). (client→server) */
+  "skeletons/approved": { params: ApprovedParams; result: ApprovedResult };
+  /** Compute a skeleton revision's code graph again and say how it differs from the one shown; with apply, store it (the proposed graph stays). (client→server) */
+  "skeletons/refreshGraph": { params: RefreshGraphParams; result: GraphRefresh };
+  /** How the code compares with an approved skeleton: what differs, what can't be confirmed, and the steps no walkthrough step covers. A report, never a gate. (client→server) */
+  "skeletons/drift": { params: DriftParams; result: DriftReport };
   /** The user answered a decision of a skeleton under review. (client→server) */
   "skeletons/answer": { params: AnswerDecisionParams; result: SkeletonSummary };
   /** An agent proposes a skeleton (its next revision); every problem of a bad draft is reported at once. (client→server) */

@@ -4,7 +4,7 @@ This page covers how a proposed skeleton is reviewed: the **skeleton map** of [A
 
 The boards' example is invented: partial refunds in a Kotlin payments service. One existing method changes (`RefundService.refund`, which hands over to the new one), and three boxes are new: `refundPartial`, `RefundPolicy.check` in a new file, and the field `Payment.refundedAmount`. Three callers and four callees are computed; there are two decisions.
 
-> **As built today.** The map is designed, not built: the shipped review is still ADR 0054's code skeleton in the diff view, described under [As built today (ADR 0054)](#as-built-today-adr-0054) at the end. The sections before it describe the map review that the sub-issues of #1256 build. Until they land, this page does not claim it exists.
+> **As built.** The map is the only skeleton form (#1266 to #1278): there is no switch and no setting, and the code skeleton's review is gone. The review tab shows the map (#1268): header, side panel, the three columns and the footer below, and the compact mode for many boxes; a box opens in its 500 px panel with parts, filters and Focus (#1269). Opening a box folds the side panel to its strip; the open decision's card sits under its step in the box, the box's other decisions are one-line rows there. Feedback (#1270): hovering a step, a part's header or the box panel's header shows comment, edit and remove; a planned link takes them on its card, opened by clicking the link's middle on the map. Approve with items waiting reads "Approve · 3 notes" and sends them with the approval. From r2 on, the revision's marks ("new in r2", "r2" with the words before in its tooltip) sit after the words, what the box lost shows struck through under "Gone since r1" at the end of the box, and each note of the revision before shows its outcome and the agent's line under its target and in the side panel ("Your notes on r1"). A revision stored by an older Coqo has no boxes: a banner says "Proposed by an older Coqo", the footer's reason reads "From an older Coqo: send it back", and only Send back is available. After the build, drift is marked on the map, in the walkthrough player and in the session panel (#1274, below). When the code moves on during the review, a one-line notice under the header says "The code graph changed since this was proposed · Refresh" in `text_muted` (a refresh icon), what changed in its tooltip ("Kotlin's language server answers now · 2 more callers · 1 likely link confirmed"); it turns `rose` (an alert icon) when a touched symbol or a planned link's end is gone. **Refresh** stores the graph as it is now; a box whose symbol is gone then carries a `rose` "no longer in the code" mark on its second line and a `rose` hairline, and a link whose end is gone the same mark over its middle. After a refresh the notice reads "… since the last refresh". Neither ever gates Approve (#1268).
 
 ## Colours
 
@@ -23,6 +23,10 @@ The map adds no tokens. It uses these, with the meanings they have elsewhere ([t
 Link strokes are 1.5 px with a small open arrowhead at the target.
 
 ## The map (board SkelMap-Map)
+
+![The map on a 1440×900 screen: the side panel, callers, the change by file and what it calls](screenshots/skeleton-map-dark.png)
+
+The screenshots come from `skeleton::shots` (`COQO_SHOT_DIR=<dir> cargo test -p coqo --bin coqo skeleton::shots -- --ignored`, the boards' example from `skeleton/fixture.rs`).
 
 The review is a workbench tab, "Skeleton · <title>", with the skeleton's icon. Top to bottom: one header row, the body (side panel and map), the footer.
 
@@ -56,11 +60,24 @@ The map is the change map's layered layout (ADR 0052), not a force graph:
 - **Right, "Is called · computed":** callees, and every existing symbol a planned link ends at, as on the left ("likely · matched by an import").
 - **Links:** grey links from the computed graph, blue planned links, rose dotted removed links; links between boxes of the change arc out to the right of the middle column. Hovering a box brings out its links and dims the rest. A computed link's tooltip says its confidence and source ("certain · language server", "likely · matched by name, index"); a link the index calls certain but the server did not list (#1264) carries a small `sand` "disputed" mark.
 
+### Many boxes (boards SkelMap-Many, SkelMap-ManySel)
+
+Above eight boxes the map goes compact (decided in #1279):
+
+- **One row per box,** 32 px: the name, `new` and the decision mark. What is inside moves to the box's tooltip. Callers and callees are one-line rows too.
+- **A file folds to one line** (its header has a chevron): "3 boxes · 2 new", and a `sand` `◆` while a decision inside is open. Files start open; the user folds them.
+- **Nothing selected:** links are drawn per file, one plain grey line between a file and each symbol or file it is linked to, with no kind and no count. The middle caption reads "The change · 14 boxes in 7 files".
+- **A box selected or hovered:** its own links are drawn in full, in their real kinds; every card and file it does not touch is dimmed (cards to 38 %, folded files to 45 %) and the per-file lines go. The selected box has a 1.5 px `blue` ring.
+
+Up to eight boxes, every link is drawn, as on SkelMap-Map.
+
 ### Footer
 
 One action bar behind a hairline: on the left "No code is written until you approve." in `text_muted`; on the right the reason in `sand` 12.5 px ("1 decision open"; with feedback pending, "3 changes to send · 1 decision open"), then **Send back** (raised, always enabled) and **Approve** (primary `sage`, disabled at 45 % while a decision is open). Nothing else gates Approve: there is no seen or read state anywhere (ADR 0064 §6).
 
 ## A box opened (board SkelMap-Box)
+
+![A box open beside the map: its signature, its parts and the open decision under its step](screenshots/skeleton-box-dark.png)
 
 A click on a box opens a **500 px panel** at the right of the map; the map narrows (cards shrink, names ellipsise) and the side panel folds to its strip. The panel scrolls on its own.
 
@@ -101,7 +118,7 @@ A box with parts shows them as folds:
 
 ### Not on a board yet (ADR 0064)
 
-- **Asking about a step** without sending back: a fourth hover action, ask, opens a user thread under the step (ADR 0016); the agent's answer streams into it. It never blocks Approve and does not go with the send-back.
+- **Asking about a step** without sending back (built, #1277): a fourth hover action on a step row, a sparkles icon ("Ask Claude about this step"), in the box panel and in Focus (not on the box header, parts or links). It opens the same field as a comment, with **Ask Claude**. The thread is a card under the step, after the comments: `blue` 6 % fill, `blue` 30 % hairline, radius 10; "You asked Claude · 3 min ago" with **Resolve** (ghost, compact) on the right, then each message and the reply under it behind a `blue` 50 % left rule headed "Claude" in `blue`, the reply in `text_muted` as it streams and "answering…" in `text_subtle` until the turn ends. Resolve closes the thread (it stays in the questions list, where its place reads "skeleton r2 · step b1/s5"). It never blocks Approve and does not go with the send-back.
 - **Approving with notes:** with feedback pending, Approve reads "Approve · 2 notes" and sends them as the agent's instructions with the approval.
 - **A free-text answer** to a decision when no option fits (the decision card's own-words field).
 
@@ -110,13 +127,9 @@ A box with parts shows them as folds:
 - **Ready to approve:** every decision `sage`; the footer reads "Every decision answered" with a `sage` check, Approve enabled.
 - **A large skeleton:** above 12 boxes in the change or 80 steps, a `sand` banner under the header: "A large skeleton: 14 boxes · 96 steps", "Smaller skeletons are easier to review well. You can still approve this one.", **Suggest a split**.
 - **A closed revision:** no actions; its state stays in the footer ("Approved. …", "Sent back. …", "A newer revision replaced this one.", "This skeleton was abandoned.").
-- **An older revision** (code, ADR 0054; text, ADR 0051): read only, with a banner "Written as code by an older Coqo" (or "as text") and "It can't be approved. Send it back, and the agent proposes it as a map."
+- **An older revision** (code, ADR 0054; text, ADR 0051): the map replaces those forms outright (the maintainer, 2026-12-13). A row stored by an older Coqo loads with no boxes; it can't be approved, only sent back, and the agent proposes it again as a map. There is no read-only review for it.
 - **A refusal** (`rose` banner): what the daemon said.
 - **Unchecked box:** a box in a language the index doesn't map shows "not checked" in `text_subtle` and has no computed links.
-
-## Open
-
-- **Many boxes (10 to 20) in the middle column** crowd the links. Needs a board; the options are in ADR 0064's open questions.
 
 ## Rules
 
@@ -136,27 +149,24 @@ Unchanged by ADR 0064. A chip in the composer's settings row after the mode chip
 
 **As built (#280).** `skeleton.mode` (`always`, `auto`, `never`; default `auto`) in settings, with a per-repo override; a pick in the chip is stored on the session (`sessions/setSkeletonMode`). `never` takes `propose_skeleton` out of the session's tools. `always` starts ACP chats in the agent's plan mode and refuses file edits until a skeleton is approved. A terminal chat keeps its own mode.
 
-## Later
+## Drift after the build (#1274)
 
-Drawn as sketches on board 9, to be redrawn for the map:
+No board was drawn for it; it follows board 9's "Later" sketches in the map's visual language. Drift is a report, never a gate: nothing is blocked or rewritten. `differs` is a fact and reads `sand`; `cant_confirm` reads visibly weaker, an outline in `text_subtle` with no fill, and says why in its tooltip ("Can't confirm: the index matches it by name only…"). The agent's explanation (`drift_notes`) goes with its item, as "Claude: …" under the row and in the tooltip.
 
-- **Session stage line:** Skeleton → Build → Walkthrough pills, with "Approved r2 · 12 min ago · 2 drifts".
-- **Drift banner** (`sand`, flagged not blocked) in the walkthrough player and the diff review: "n differences from the skeleton you approved (r2).", one line per item (box missing, extra, signature changed, planned link missing, unplanned call, change outside; "can't confirm" items folded under their own line), each with the agent's explanation when it gave one; and "n approved steps no walkthrough step covers".
-- **Walkthrough grouped by box:** the player's steps grouped under the boxes they implement (`skeleton_refs`).
+- **On the map of an approved revision** (asked from `skeletons/drift` when it opens, and again when the proposing session publishes a walkthrough):
+  - a box with an item carries a mark at the start of its second line, the item in a few words ("not written", "another signature", "not removed", "unplanned call") or "3 drifts"; a box with a fact gets a `sand` 70 % hairline. A compact row carries the mark on its one line. The box's tooltip adds the items in full;
+  - a planned or removed link with an item has a short mark centred over its middle: "missing", "still called";
+  - the open box lists its items at the top of its panel, under "AFTER THE BUILD · 1 DRIFT", on a `sand` 6 % card; a planned link's card lists its own;
+  - a step no walkthrough step covers has a "no walkthrough step" outline mark at its end.
+- **The header** has one chip: "4 differ · 1 can't confirm · 1 uncovered" (`sand` while a fact differs, an outline otherwise), "No drift" (`sage` outline) or "Drift not checked"; the headline is its tooltip, and a click unfolds the side panel.
+- **The side panel's "Drift" section** (after Intent; approved revisions only), with **Check again** on the caption's right: the headline ending "Flagged, not blocked.", "3 items are marked on the map.", one row per item with no place on the map (a changed symbol that is no box, a file changed outside every box), the ones that can't be confirmed folded under "n can't confirm", and the approved steps no walkthrough step covers as "13 Publish the refund event…" rows that open the box at the step.
+- **A row** is one line: the marker (`sand` alert icon, or an empty `text_subtle` ring), the kind in a few words, and what it is about in mono; a click opens its place in the code (the `Navigator`).
+- **Plain states:** "No drift: the code matches the skeleton you approved (r2)." with a `sage` check; "Drift not checked: <why>"; and before the first walkthrough since the approval, "Not checked yet: the code is compared with this map when Claude publishes its walkthrough." with **Check now** (against the work tree). Nothing is marked until there is a report.
+- **The walkthrough player** has the same chip in its header row, beside the coverage chip, and works as that one does: a click opens a floating list with the headline, one row per fact, "n can't confirm" folded, "1 approved step no walkthrough step covers: s13" and **Open the skeleton (r2)**.
+- **The session panel's Skeleton card**, for an approved revision, adds the stage line: "✓ Skeleton → ○ Build → ○ Walkthrough" (`sage` when done) and "Approved r2 · 12 min ago · building", which becomes "… · 2 drifts · 1 can't confirm" (`sand`) or "… · no drift" once a walkthrough compared with that revision is published (`WalkthroughSummary.drift`, the report's counts).
 
-## As built today (ADR 0054)
+Not built from the sketches: the walkthrough's steps grouped by box (`skeleton_refs`), and a drift banner in the diff review.
 
-Until the map lands, the review is ADR 0054's code skeleton on the shared diff view (#851):
+## Before the map
 
-![The review on a 1440×900 screen: the side panel folded, a decision open at its line](screenshots/skeleton-review-dark.png)
-
-![The same in the light appearance](screenshots/skeleton-review-light.png)
-
-- **Header:** title, "skeleton r1" and state; the diff's "3 files +14 −2", file stepper and layout toggle; the plan-mode chip, "2 questions", and from r2 on **r2 vs r1** | **r2 vs working tree**.
-- **Banners:** a large skeleton (above 400 changed lines or 8 files) with **Suggest a split**; the older text form; refusals.
-- **Side panel** (280 px, folds below 1200 px): Intent, Decisions ("n of m answered"), the session's open questions, and for a text revision its steps.
-- **The code:** one file at a time in unified mode; the file list is the outline, its viewed tick the seen mark ("n of m seen"); `TODO(skeleton):` blocks tinted `blue` 8 %; decisions as `◆` gutter marks opening the decision card (options, own words, Clear answer, Open in chat, Done); comments on lines as PENDING thread cards; per file "edited by you", **Revert to proposal** and **Edit** (the proposed text in a code editor, Cancel / Save).
-- **Footer:** the reason ("2 decisions to answer · 1 file not seen yet"), **Next unseen**, **Send back** (with a note field), **Approve and build →**.
-- **Seen:** every changed line of a file on screen for about a second, or the tick. Approve waits for every decision and every file seen; approving writes the files (`SKELETON_CONFLICT` if one is in the way).
-
-ADR 0064 replaces all of it except what its §11 keeps. Offscreen renders: `skeleton_screenshots` (ignored; needs a GPU).
+ADR 0054's code skeleton (#851) was reviewed as stub code on the shared diff view, one file at a time, with seen marks, an editor for the proposed code and file writes on approval. ADR 0064 replaced it outright; its §11 lists what the map kept. It has no screenshots any more.

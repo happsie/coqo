@@ -396,6 +396,154 @@ impl ChangeMaps {
     }
 }
 
+/// A definition of a file, as the skeleton's checks look it up (ADR 0064
+/// §4): from the file's current text, with its signature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Definition {
+    pub name: String,
+    pub container: Vec<String>,
+    pub kind: coqo_syntax::SymbolKind,
+    /// Its first and last line, 0-based, inclusive.
+    pub start_line: u32,
+    pub end_line: u32,
+    /// Its declaration without the body, whitespace normalised; `None` for
+    /// a language without signature rules.
+    pub signature: Option<String>,
+}
+
+/// A file as the skeleton's checks see it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FileDefinitions {
+    /// There is a file (or an open buffer) with text.
+    pub exists: bool,
+    /// Its language's name (`Kotlin`), if Coqo knows it.
+    pub language: Option<&'static str>,
+    /// Its language's id (`kotlin`), if Coqo knows it.
+    pub language_id: Option<&'static str>,
+    /// The symbol index maps its language: its definitions are below.
+    pub mapped: bool,
+    pub definitions: Vec<Definition>,
+    /// Its text, when [`ChangeMaps::lookup`] was asked to keep it.
+    pub text: Option<String>,
+}
+
+/// What [`ChangeMaps::lookup`] found.
+#[derive(Debug, Default)]
+pub(crate) struct Lookup {
+    pub files: HashMap<FileKey, FileDefinitions>,
+    /// Per name asked about, the files that define it.
+    pub defined_in: HashMap<String, Vec<FileKey>>,
+}
+
+impl ChangeMaps {
+    /// Wait up to `timeout` for `workspace`'s symbol index to be built;
+    /// whether it is.
+    pub(crate) async fn index_ready(&self, workspace: &WorkspaceId, timeout: Duration) -> bool {
+        self.symbols.wait_ready(workspace, timeout).await
+    }
+
+    /// The definitions of `files` as they are now (an open buffer's text,
+    /// else the disk's), and which files define each of `names`.
+    pub(crate) async fn lookup(
+        &self,
+        workspace: &WorkspaceId,
+        files: Vec<FileKey>,
+        names: Vec<String>,
+    ) -> Result<Lookup, ErrorObject> {
+        self.lookup_with(workspace, files, names, false).await
+    }
+
+    /// The changed hunks between `base` and `head` in `root` (untracked
+    /// files too, when `untracked`), as the coverage guard computes them;
+    /// `Err` says why not.
+    pub(crate) async fn hunks(
+        &self,
+        workspace: &WorkspaceId,
+        root: RootId,
+        base: Side,
+        head: Side,
+        untracked: bool,
+    ) -> Result<Vec<coverage::Changed>, String> {
+        let hunks = self
+            .git
+            .with_repo(workspace, root, move |repo| {
+                Ok(coverage::scope_hunks(repo, &base, &head, untracked))
+            })
+            .await;
+        match hunks {
+            Ok(Ok(h)) => Ok(h),
+            Ok(Err(HunksError::TooMany(n))) => Err(format!(
+                "{n} files changed; more than {} are not checked",
+                coverage::MAX_FILES
+            )),
+            Ok(Err(HunksError::Git(e))) => {
+                Err(format!("the diff could not be computed: {}", e.message))
+            }
+            Err(e) => Err(format!("git: {}", e.message)),
+        }
+    }
+
+    /// [`Self::lookup`], keeping each file's text when `keep_text`.
+    pub(crate) async fn lookup_with(
+        &self,
+        workspace: &WorkspaceId,
+        files: Vec<FileKey>,
+        names: Vec<String>,
+        keep_text: bool,
+    ) -> Result<Lookup, ErrorObject> {
+        let (found, _) = self
+            .symbols
+            .with_index(workspace, move |_, read, index| {
+                let mut out = Lookup::default();
+                for key in files {
+                    let path: &str = &key.path;
+                    let language = coqo_syntax::Language::for_path(path);
+                    let text = read(&key);
+                    let mut f = FileDefinitions {
+                        exists: text.is_some(),
+                        language: language.map(|l| l.name()),
+                        language_id: language.map(|l| l.id()),
+                        mapped: coqo_symbols::indexed_language(path).is_some(),
+                        definitions: Vec::new(),
+                        text: None,
+                    };
+                    if keep_text {
+                        f.text.clone_from(&text);
+                    }
+                    if let (Some(text), Some(language), true) = (text, language, f.mapped) {
+                        let doc = coqo_syntax::Document::new(language, text);
+                        f.definitions = coqo_symbols::signatures(&doc)
+                            .into_iter()
+                            .filter(|(s, _)| s.kind != coqo_syntax::SymbolKind::Impl)
+                            .map(|(s, signature)| Definition {
+                                name: s.name,
+                                container: s.container,
+                                kind: s.kind,
+                                start_line: u32::try_from(s.start_line).unwrap_or(u32::MAX),
+                                end_line: u32::try_from(s.end_line).unwrap_or(u32::MAX),
+                                signature,
+                            })
+                            .collect();
+                    }
+                    out.files.insert(key, f);
+                }
+                for name in names {
+                    let mut keys: Vec<FileKey> =
+                        coqo_symbols::exact(index.snapshot, index.overlay, &name, 50)
+                            .into_iter()
+                            .map(|(k, _, _)| k)
+                            .collect();
+                    keys.sort();
+                    keys.dedup();
+                    out.defined_in.insert(name, keys);
+                }
+                out
+            })
+            .await?;
+        Ok(found)
+    }
+}
+
 /// What the language servers said, and how far each language's server was.
 #[derive(Debug, Default)]
 struct Asked {

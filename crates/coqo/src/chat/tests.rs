@@ -3910,6 +3910,7 @@ fn walkthrough_summary(
         coverage: None,
         created_at: 1,
         revision: 0,
+        drift: None,
     }
 }
 
@@ -4339,6 +4340,7 @@ fn a_thread_message_is_summed_up_in_its_first_line() {
         places: vec!["src/cart-v2.rs:16-17".into()],
         first,
         body: body.into(),
+        on_skeleton: false,
     };
     assert_eq!(
         asked_summary(&prompt(true, "Why cap it?")),

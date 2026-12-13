@@ -1230,15 +1230,15 @@ async fn publish_walkthrough_lists_uncovered_hunks() {
 
 /// `propose_skeleton` end to end: a refused draft with every problem, a
 /// proposal that returns at once (the turn is not held while the user
-/// reviews), an approval that writes the stubs, and a next revision that
-/// returns at once too, even when the agent still asks to wait. The
-/// user's side is the daemon token. How the outcome reaches the agent is
-/// `skeletons::tests`'.
+/// reviews), an approval that writes nothing and is the resource
+/// `coqo://skeletons/approved`, and a next revision that returns at once
+/// too, even when the agent still asks to wait. The user's side is the
+/// daemon token. How the outcome reaches the agent is `skeletons::tests`'.
 #[tokio::test]
 async fn propose_a_skeleton_end_to_end() {
     use coqo_protocol::methods::skeletons::{
-        self as skm, AnswerDecisionParams, MarkSeenParams, SkeletonId, SkeletonListParams,
-        SkeletonState, SkeletonVerdict,
+        self as skm, AnswerDecisionParams, SkeletonId, SkeletonListParams, SkeletonState,
+        SkeletonVerdict,
     };
 
     let h = Harness::start();
@@ -1264,42 +1264,59 @@ async fn propose_a_skeleton_end_to_end() {
         .unwrap();
     let mut agent = Agent::start_as(h.connect(token).await, &a, &session.0).await;
 
-    // The schema as a resource.
+    // The schema as a resource, and the approved skeleton listed.
     let read = agent
         .request("resources/read", json!({ "uri": skm::SCHEMA_URI }))
         .await;
     let schema: Value =
         serde_json::from_str(read["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(schema["$id"], skm::SCHEMA_URI);
+    let listed = agent.request("resources/list", json!({})).await;
+    assert!(
+        listed["result"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["uri"] == skm::APPROVED_URI),
+        "{listed}"
+    );
+    let read = agent
+        .request("resources/read", json!({ "uri": skm::APPROVED_URI }))
+        .await;
+    assert_eq!(
+        read["result"]["contents"][0]["text"],
+        "This session has no approved skeleton."
+    );
 
     let draft = json!({
         "title": "Squares",
         "summary": "Squares next to circles.",
-        "elements": [{
-            "id": "area", "role": "Circle area",
-            "path": "src/main.rs", "change": "modify",
-            "edits": [{
-                "old_text": "        3.14 * self.r * self.r\n",
-                "new_text": "        // TODO(skeleton): use PI, not 3.14\n        3.14 * self.r * self.r\n",
-            }],
+        "boxes": [{
+            "id": "b1",
+            "touches": { "path": "src/main.rs", "name": "Circle.area" },
+            "note": "Use PI",
+            "steps": [{ "id": "s1", "text": "Multiply PI by r squared" }],
         }, {
-            "id": "square", "role": "The square",
-            "path": "src/square.rs", "change": "add", "content": "/// A square.\npub struct Square;\n",
+            "id": "b2",
+            "new": { "path": "src/square.rs", "name": "Square", "kind": "type" },
+            "note": "A square",
+            "members": [{ "name": "side", "text": "f64, in metres" }],
         }],
-        "decisions": [{ "id": "d1", "question": "f32 or f64?", "options": ["f32", "f64"], "element_refs": ["area"], "at": "// TODO(skeleton): use PI, not 3.14" }],
+        "decisions": [{ "id": "d1", "question": "f32 or f64?", "options": ["f32", "f64"], "box": "b1", "step": "s1" }],
     });
 
     // A bad draft: every problem at once, nothing proposed. The bridge
     // does not cut the list short with its own schema check.
     let mut bad = draft.clone();
-    bad["elements"][0]["edits"][0]["old_text"] = json!("fn perimeter");
-    bad["elements"][1]["change"] = json!("create");
-    bad["decisions"][0]["element_refs"] = json!(["nope"]);
+    bad["boxes"][0]["touches"]["name"] = json!("Circle.aera");
+    bad["boxes"][1]["new"]["kind"] = json!("create");
+    bad["decisions"][0]["box"] = json!("nope");
     let e = agent.error("propose_skeleton", bad).await;
     assert!(
         e.starts_with("the skeleton was not proposed: 3 problems."),
         "{e}"
     );
+    assert!(e.contains("Did you mean `Circle.area` (line 4)?"), "{e}");
     let list = |all_revisions| SkeletonListParams {
         workspace: a.id.clone(),
         session: Some(session.clone()),
@@ -1318,6 +1335,7 @@ async fn propose_a_skeleton_end_to_end() {
     let r = agent.ok("propose_skeleton", draft.clone()).await;
     let t = text(&r);
     assert!(t.starts_with("Proposed skeleton `squares-"), "{r}");
+    assert!(t.contains("2 boxes, 1 step, 1 decision."), "{t}");
     assert!(t.contains("End your turn now"), "{t}");
     assert_eq!(r["structuredContent"]["revision"], 1);
     assert_eq!(r["structuredContent"]["state"], "proposed");
@@ -1332,16 +1350,7 @@ async fn propose_a_skeleton_end_to_end() {
         .state;
     assert_eq!(state, AgentState::NeedsInput);
 
-    // The user reviews and approves; the skeleton is written.
-    for element in ["area", "square"] {
-        ui.request::<skm::MarkSeen>(MarkSeenParams {
-            id: id.clone(),
-            revision: 1,
-            elements: vec![element.into()],
-        })
-        .await
-        .unwrap();
-    }
+    // The user answers and approves; nothing is written.
     ui.request::<skm::Answer>(AnswerDecisionParams {
         id: id.clone(),
         revision: 1,
@@ -1357,33 +1366,34 @@ async fn propose_a_skeleton_end_to_end() {
             revision: 1,
             mode: None,
             note: Some("Derive Debug".into()),
+            with_notes: false,
         })
         .await
         .unwrap();
     assert_eq!(approved.state, SkeletonState::Approved);
-    assert_eq!(
-        std::fs::read_to_string(a_dir.path().join("src/square.rs")).unwrap(),
-        "/// A square.\npub struct Square;\n",
+    assert!(!a_dir.path().join("src/square.rs").exists());
+    // The approved skeleton as the agent's resource.
+    let read = agent
+        .request("resources/read", json!({ "uri": skm::APPROVED_URI }))
+        .await;
+    let approved_text = read["result"]["contents"][0]["text"].as_str().unwrap();
+    assert!(
+        approved_text.contains("## Box `b2`: `Square` in "),
+        "{approved_text}"
     );
     assert!(
-        std::fs::read_to_string(a_dir.path().join("src/main.rs"))
-            .unwrap()
-            .contains("        // TODO(skeleton): use PI, not 3.14\n        3.14 * self.r"),
+        approved_text.contains("- member `side`: f64, in metres"),
+        "{approved_text}"
+    );
+    assert!(
+        approved_text.ends_with(coqo_mcp::tools::skeleton::APPROVED_END),
+        "{approved_text}"
     );
 
     // The next revision returns at once too, though the agent asks to
-    // wait as the tool once let it. Both files are as approved now, so it
-    // changes them further.
+    // wait as the tool once let it.
     let mut args = draft;
-    args["elements"][0]["edits"] = json!([{
-        "old_text": "        3.14 * self.r * self.r\n",
-        "new_text": "        std::f64::consts::PI * self.r * self.r\n",
-    }]);
-    args["elements"][1] = json!({
-        "id": "square", "role": "The square", "path": "src/square.rs", "change": "modify",
-        "edits": [{ "old_text": "pub struct Square;", "new_text": "pub struct Square {\n    // TODO(skeleton): the side, in metres\n}" }],
-    });
-    args["decisions"][0]["at"] = json!("std::f64::consts::PI * self.r * self.r");
+    args["boxes"][0]["steps"][0]["text"] = json!("Multiply std PI by r squared");
     args["wait"] = json!(true);
     args["timeout_s"] = json!(600);
     let r = agent.ok("propose_skeleton", args).await;

@@ -59,6 +59,7 @@ const SESSION_ROUTES: &[(&str, AccessKind)] = &[
     ("questions/watch", AccessKind::Check),
     ("review/reply", AccessKind::Check),
     ("sessions/setStatus", AccessKind::Session),
+    ("skeletons/approved", AccessKind::Check),
     ("skeletons/create", AccessKind::Check),
     ("skeletons/mode", AccessKind::Check),
     ("skeletons/modeChanged", AccessKind::Check),
@@ -435,6 +436,11 @@ fn probes(
             json!({ "workspace": ws.id, "session": session, "id": skeleton }),
         ),
         (
+            "skeletons/approved",
+            RouteKind::Method,
+            json!({ "workspace": ws.id, "session": session }),
+        ),
+        (
             "skeletons/mode",
             RouteKind::Method,
             json!({ "session": session }),
@@ -492,14 +498,15 @@ fn probes(
     ]
 }
 
-/// A skeleton that checks out in any workspace: it adds a file.
+/// A skeleton that checks out in any workspace: it adds a constant in a
+/// new file.
 fn probe_skeleton() -> Value {
     json!({
         "title": "Probe",
         "summary": "A probe.",
-        "elements": [{
-            "id": "e1", "role": "A probe",
-            "path": "probe.txt", "change": "add", "content": "probe\n",
+        "boxes": [{
+            "id": "b1", "note": "A probe",
+            "new": { "path": "probe.rs", "name": "PROBE", "kind": "constant" },
         }],
     })
 }

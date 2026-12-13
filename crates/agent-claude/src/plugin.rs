@@ -256,6 +256,9 @@ mod tests {
             }
         }
         assert!(skill.contains(coqo_protocol::methods::walkthroughs::SCHEMA_URI));
+        // A skeleton's part or step is named with its box: step ids repeat
+        // across boxes.
+        assert!(skill.contains("(`b1/p1`, `b1/s2`)"));
         // It is loaded into context when used: keep it tight.
         let words = skill.split_whitespace().count();
         assert!(words <= 900, "{words} words");
@@ -288,7 +291,19 @@ mod tests {
             .keys()
             .cloned()
             .collect();
-        for def in ["ElementDraft", "CodeEditDraft", "DecisionDraft"] {
+        for def in [
+            "BoxDraft",
+            "SymbolRefDraft",
+            "NewBoxDraft",
+            "Member",
+            "PartDraft",
+            "StepDraft",
+            "FailureDraft",
+            "DataDraft",
+            "LinkDraft",
+            "DecisionDraft",
+            "ResponseDraft",
+        ] {
             let props = schema["$defs"][def]["properties"].as_object();
             fields.extend(props.unwrap_or_else(|| panic!("{def}")).keys().cloned());
         }
@@ -298,7 +313,7 @@ mod tests {
                 assert!(skill.contains(&f), "the skill does not name `{f}`");
             }
         }
-        for kind in ["`add`", "`modify`", "`remove`", "`move`"] {
+        for kind in ["`planned`", "`removed`", "`remove`"] {
             assert!(skill.contains(kind), "{kind}");
         }
         assert!(skill.contains(coqo_protocol::methods::skeletons::SCHEMA_URI));
@@ -308,26 +323,23 @@ mod tests {
             "`propose_skeleton` **is** the plan approval",
             "Do not write a plan file and do not call ExitPlanMode",
             // The threshold made fixes drop their tests.
-            "like a regression test for a fix, do not count as a second file",
+            "Its tests (a regression test for a fix) are not a second file",
             "Never leave work out",
             "Speed is never a reason",
-            // A skeleton is code (ADR 0054): real declarations, pseudo-code
-            // where the logic goes, a placeholder that fails loudly.
-            "Declarations are real",
-            "starts with `TODO(skeleton):`",
-            "Never a silent default return",
-            "at the exact spot it goes",
-            "Write it to compile",
-            "A file has one element",
-            "Coqo wrote the skeleton",
-            // Pseudo-code says what the user could disagree with.
+            // A skeleton is a map (ADR 0064): no code but signatures, the
+            // graph is Coqo's, steps are short and few.
+            "map with steps",
+            "no code except signatures",
+            "Coqo computes them",
+            "at most 7 steps at one level",
             "what the user could disagree with",
+            "nothing was written",
+            "Keep each box's name, place and signature",
             // Decisions gate Approve.
             "Approve waits until the user has answered every entry",
             "Never filler",
-            // A revision applies what the user sent back, and says so.
-            "keeps their edits as they are, and applies every comment",
-            "what changed since the last revision",
+            // A revision keeps the ids and answers every item.
+            "keeps the ids, applies every item and answers each one in `responses`",
             "ask_question",
             // The call returns at once, so the chat is free while the
             // user reviews.
@@ -338,10 +350,32 @@ mod tests {
         // Plan mode comes before the steps: P1 followed plan mode's own
         // workflow when the skill did not say so up front.
         assert!(skill.find("## In plan mode") < skill.find("## 1."));
-        // Loaded when used; beside the schema it carries plan mode and the
-        // threshold, so a little more than the walkthrough's.
+        // The build's part (#1275): refs in the walkthrough, drift fixed or
+        // explained, never blocked.
+        for rule in [
+            "call `map_symbols` (the graph tool) first",
+            "Never the name of a symbol already there",
+            "`skeleton_refs`",
+            "starts with `DRIFT:`",
+            "Fix each item, or explain it in one line in `drift_notes`",
+            "nothing is blocked",
+        ] {
+            assert!(skill.contains(rule), "the skill does not say: {rule}");
+        }
+        // Ids per box, and the ref spelling a walkthrough uses for them
+        // (the first real eval run tripped on both).
+        for rule in [
+            "part, step and failure ids only within their box",
+            "`b1/s2`",
+            "never a bare step id",
+        ] {
+            assert!(skill.contains(rule), "the skill does not say: {rule}");
+        }
+        // Loaded when used; beside the schema it carries plan mode, the
+        // threshold, the build's drift and the id rules, so more than the
+        // walkthrough's.
         let words = skill.split_whitespace().count();
-        assert!(words <= 1000, "{words} words");
+        assert!(words <= 1160, "{words} words");
     }
 
     #[test]

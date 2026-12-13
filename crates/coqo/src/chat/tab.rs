@@ -25,7 +25,7 @@ mod permission;
 mod question;
 mod queue;
 mod resize;
-mod skeletons;
+pub(crate) mod skeletons;
 mod status;
 mod summary;
 mod team;
@@ -1600,9 +1600,7 @@ impl ChatTab {
         let t = cx.tokens();
         let (p, m) = (&t.palette, &t.metrics);
         let color = questions::kind_color(q, cx);
-        let place = questions::primary_anchor(q)
-            .map(questions::location)
-            .unwrap_or_default();
+        let place = questions::place_of(q);
         let user = q.author.is_user();
         let verb = if user {
             "about"

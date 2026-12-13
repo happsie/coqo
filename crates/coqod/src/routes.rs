@@ -267,19 +267,14 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     let skeletons = SkeletonService::open(
         &ctx.data.global_db(),
         Arc::clone(&workspaces),
-        Arc::clone(&buffers),
         Some(sessions.clone()),
         Some(Arc::clone(&questions)),
     )?;
-    // Approving writes the stubs and switches the session's mode before
-    // the agent hears of it (#275).
-    skeletons.on_resolved(skeletons::Approver::new(
-        Arc::clone(&workspaces),
-        Arc::clone(&buffers),
-        Some(sessions.clone()),
-        Some(signals.clone()),
-        Some(Arc::clone(&moves)),
-    ));
+    // Approving switches the session's mode before the agent hears of it
+    // (#275); it writes nothing (ADR 0064).
+    skeletons.on_resolved(skeletons::Approver::new(Some(sessions.clone())));
+    // Linked to the code graph once it is built, below.
+    let skeletons_for_maps = Arc::clone(&skeletons);
     let router = skeletons::register(router, Arc::clone(&skeletons));
     // The orchestrator's tools (ADR 0057, epic #986): daemon tools scoped
     // by the caller's workspace, so they add no session routes.
@@ -294,7 +289,12 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     orchestrator::register(&mcp_tool_service, &orchestrator_cx);
     // Parents hear when their children are done or waiting (#992).
     orchestrator::wake::spawn(Arc::clone(&orchestrator_cx), ctx.shutdown.clone());
-    let alert_service = alerts::open(ctx, sessions.clone(), Arc::clone(&questions), skeletons)?;
+    let alert_service = alerts::open(
+        ctx,
+        sessions.clone(),
+        Arc::clone(&questions),
+        Arc::clone(&skeletons),
+    )?;
     let router = alerts::register(router, Arc::clone(&alert_service));
     questions
         .mods_with(Arc::downgrade(&mod_writes) as std::sync::Weak<dyn questions::ModQuestions>);
@@ -361,6 +361,11 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         Some(Arc::clone(&git_service)),
     )?;
     moves.follow(Arc::clone(&walkthrough_service) as Arc<dyn FollowsMoves>);
+    // The drift check (ADR 0064 §8): a walkthrough of a session with an
+    // approved skeleton is compared with it, and `skeletons/drift` reads
+    // the session's latest walkthrough.
+    walkthrough_service.link_skeletons(Arc::clone(&skeletons));
+    skeletons.link_walkthroughs(&walkthrough_service);
     // PR walkthroughs (#109): published in a PR's worktree, linked to it.
     walkthrough_service.link_prs(Arc::clone(&pr_worktrees) as Arc<dyn walkthroughs::PrIndex>);
     // Attached to the PR (#234): only for workspaces that opted in.
@@ -475,10 +480,12 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         Arc::clone(&buffers),
     )));
     // The change map (spike #798): the diff's symbols, callers and callees.
-    let router = change_map::register(
-        router,
-        change_map::ChangeMaps::new(git_service, Arc::clone(&symbol_service), Some(lsp_for_maps)),
-    );
+    let change_maps =
+        change_map::ChangeMaps::new(git_service, Arc::clone(&symbol_service), Some(lsp_for_maps));
+    // A skeleton is checked against the index and its graph computed with it
+    // (ADR 0064).
+    skeletons_for_maps.link_graph(Arc::clone(&change_maps));
+    let router = change_map::register(router, change_maps);
     let router = symbols::register(router, symbol_service);
     let router = buffers::register(router, buffers);
     // One set of terminals: the `terminal/*` routes and ACP agents' commands

@@ -277,15 +277,11 @@ pub mod codes {
     /// sent back, superseded or abandoned (the message says which).
     pub const SKELETON_CLOSED: i64 = 2303;
     /// The skeleton revision cannot be approved yet: a decision is not
-    /// answered or an element not seen. `data` is
+    /// answered (the only gate, ADR 0064). `data` is
     /// [`ReviewGaps`](super::skeletons::ReviewGaps).
     pub const SKELETON_NOT_REVIEWED: i64 = 2304;
-    /// The skeleton cannot be written as approved: a file it changes
-    /// changed since the proposal (or one it adds is there now), or has
-    /// unsaved changes in an editor. Nothing was written and the revision
-    /// is still under review; `data` is
-    /// [`SkeletonConflicts`](super::skeletons::SkeletonConflicts).
-    pub const SKELETON_CONFLICT: i64 = 2305;
+    // 2305 (`SKELETON_CONFLICT`, a code skeleton's files in the way of its
+    // approval) is retired with the code form (ADR 0064): never reuse it.
 
     /// There is no keychain to keep secrets in: no Secret Service on Linux
     /// (GNOME Keyring, KWallet, KeePassXC), or an unsupported platform.

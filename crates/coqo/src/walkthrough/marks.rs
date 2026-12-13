@@ -529,6 +529,7 @@ mod tests {
             coverage: None,
             created_at: 0,
             revision: 0,
+            drift: None,
         }
     }
 

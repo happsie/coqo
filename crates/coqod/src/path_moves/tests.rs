@@ -322,6 +322,7 @@ async fn every_anchored_item_follows_a_rename_and_keeps_it_across_a_restart() {
         session: session.clone(),
         body: "Why a quarter?".into(),
         anchors: vec![anchor("src/util/tax.rs", 1, 1)],
+        skeleton: None,
     })
     .await
     .unwrap();

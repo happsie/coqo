@@ -10,7 +10,8 @@
 //! - `protocol/schema/walkthrough.schema.json`: JSON Schema of a walkthrough
 //!   draft, what agents publish (`publish_walkthrough`, PLAN §7.6).
 //! - `protocol/schema/skeleton.schema.json`: JSON Schema of a skeleton draft,
-//!   what agents propose (`propose_skeleton`, PLAN §7.11).
+//!   what agents propose (`propose_skeleton`, PLAN §7.11): the map of ADR
+//!   0064.
 //! - `protocol/schema/coqo-mod.schema.json`, `protocol/ts/coqo-mod.ts`: what
 //!   a mod sends and receives (ADR 0055).
 //! - `protocol/md/coqo-mod.md`: the same in brief, served to agents as
@@ -104,7 +105,6 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
     g.subschema_for::<walkthroughs::WalkthroughProblems>();
     g.subschema_for::<skeletons::SkeletonProblems>();
     g.subschema_for::<skeletons::ReviewGaps>();
-    g.subschema_for::<skeletons::SkeletonConflicts>();
     g.subschema_for::<mods::ModProblems>();
     vec![
         request::<builtin::Hello>(
@@ -1275,35 +1275,36 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "A workspace's skeletons, newest first: each one's latest revision, or every revision.",
         ),
-        request::<skeletons::Get>(
-            g,
-            "client→server",
-            "One skeleton revision, flow anchors resolved against the files as they are now, the user's draft edits applied.",
-        ),
-        request::<skeletons::Edit>(
-            g,
-            "client→server",
-            "The user edits a stub or a flow's steps under review: kept as the revision's draft, never written before approval.",
-        ),
+        request::<skeletons::Get>(g, "client→server", "One skeleton revision, as stored."),
         request::<skeletons::Approve>(
             g,
             "client→server",
-            "The user approves a reviewed skeleton: the session leaves plan mode and the stubs are written, all or none, before the agent hears of it.",
+            "The user approves a skeleton whose decisions are answered: the session leaves plan mode before the agent hears of it; nothing is written, the outcome carries the approved record.",
         ),
         request::<skeletons::SendBack>(
             g,
             "client→server",
-            "The user sends a skeleton back with a note, comments and their edits; nothing is written.",
+            "The user sends a skeleton back with a note and its pending feedback items; nothing is written.",
         ),
-        request::<skeletons::MarkSeen>(
+        request::<skeletons::Feedback>(
             g,
             "client→server",
-            "The user opened elements of a skeleton under review.",
+            "The user comments on, edits or removes a part of a skeleton under review, or changes or discards an item not sent yet.",
         ),
-        request::<skeletons::UnmarkSeen>(
+        request::<skeletons::Approved>(
             g,
             "client→server",
-            "The user marked elements of a skeleton under review as not seen yet.",
+            "A session's latest approved skeleton: the agent's instructions (the MCP resource coqo://skeletons/approved).",
+        ),
+        request::<skeletons::RefreshGraph>(
+            g,
+            "client→server",
+            "Compute a skeleton revision's code graph again and say how it differs from the one shown; with apply, store it (the proposed graph stays).",
+        ),
+        request::<skeletons::Drift>(
+            g,
+            "client→server",
+            "How the code compares with an approved skeleton: what differs, what can't be confirmed, and the steps no walkthrough step covers. A report, never a gate.",
         ),
         request::<skeletons::Answer>(
             g,
@@ -1414,7 +1415,6 @@ fn error_codes() -> Value {
             "SKELETON_NOT_REVIEWED",
             methods::codes::SKELETON_NOT_REVIEWED,
         ),
-        ("SKELETON_CONFLICT", methods::codes::SKELETON_CONFLICT),
         ("SECRETS_UNAVAILABLE", methods::codes::SECRETS_UNAVAILABLE),
         ("SECRETS_LOCKED", methods::codes::SECRETS_LOCKED),
         ("INVALID_SECRET_KEY", methods::codes::INVALID_SECRET_KEY),
@@ -2379,27 +2379,29 @@ fn the_skeleton_schema_describes_the_draft() {
     assert_eq!(schema["type"], "object");
     assert_eq!(schema["additionalProperties"], false);
     let required = schema["required"].as_array().unwrap();
-    for field in ["title", "summary", "elements"] {
+    for field in ["title", "summary", "boxes"] {
         assert!(required.contains(&json!(field)), "{field}");
     }
-    let element = &schema["$defs"]["ElementDraft"];
-    for field in ["path", "change", "content", "edits"] {
-        assert!(
-            element["properties"][field].is_object(),
-            "{field}: {element}"
-        );
+    let b = &schema["$defs"]["BoxDraft"];
+    for field in [
+        "touches",
+        "new",
+        "note",
+        "signature",
+        "steps",
+        "parts",
+        "failures",
+    ] {
+        assert!(b["properties"][field].is_object(), "{field}: {b}");
     }
-    // A skeleton is code (ADR 0054): no text steps, no flows.
-    for field in ["kind", "shape", "flow", "steps", "stub"] {
-        assert!(element["properties"][field].is_null(), "{field}: {element}");
+    assert_eq!(b["additionalProperties"], false);
+    // No code but signatures (ADR 0064), no acceptance criteria (ADR 0065).
+    for field in ["content", "edits", "stub", "criteria_refs", "elements"] {
+        assert!(b["properties"][field].is_null(), "{field}: {b}");
+        assert!(schema["properties"][field].is_null(), "{field}");
     }
-    assert_eq!(element["additionalProperties"], false);
     let decision = &schema["$defs"]["DecisionDraft"];
-    assert!(
-        decision["properties"]["element_refs"].is_object(),
-        "{decision}"
-    );
-    assert!(decision["properties"]["at"].is_object(), "{decision}");
+    assert!(decision["properties"]["box"].is_object(), "{decision}");
     // The committed copy the bridge serves is this schema.
     let committed: Value = serde_json::from_str(skeletons::SCHEMA_JSON).unwrap();
     assert_eq!(

@@ -1413,6 +1413,7 @@ mod tests {
             closed_at: None,
             origin: None,
             seq: 1,
+            skeleton: None,
         };
         let answered = Question {
             status: QuestionStatus::Answered,
@@ -1470,6 +1471,7 @@ mod tests {
             coverage: None,
             created_at: 1,
             revision: 0,
+            drift: None,
         };
         let again = WalkthroughSummary {
             steps: 3,
@@ -1506,13 +1508,12 @@ mod tests {
             session: SessionId("s".into()),
             title: "Refunds".into(),
             state: SkeletonState::Proposed,
-            shapes: 2,
-            flows: 1,
+            boxes: 2,
+            steps: 1,
+            feedback: 0,
             decisions: 1,
             answered: 0,
-            seen: 0,
             verdict: None,
-            written: 0,
             created_at: 1,
             resolved_at: None,
         };
@@ -1556,13 +1557,12 @@ mod tests {
             session: SessionId("s".into()),
             title: "Refunds".into(),
             state: SkeletonState::Proposed,
-            shapes: 1,
-            flows: 0,
+            boxes: 1,
+            steps: 0,
+            feedback: 0,
             decisions: 0,
             answered: 0,
-            seen: 0,
             verdict: None,
-            written: 0,
             created_at: 1,
             resolved_at: None,
         };

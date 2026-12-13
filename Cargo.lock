@@ -1399,6 +1399,7 @@ dependencies = [
  "coqo-protocol",
  "coqo-workspace-hack",
  "futures-util",
+ "serde_json",
  "tokio",
 ]
 

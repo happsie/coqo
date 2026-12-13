@@ -1245,6 +1245,7 @@ fn agents_screenshots() {
         coverage: None,
         created_at: now - 60 * MIN,
         revision: 0,
+        drift: None,
     };
     // Up 3 days, 2.1 GB with its language servers (#265).
     const MB: u64 = 1024 * 1024;

@@ -413,7 +413,7 @@ Blocking calls send MCP progress notifications so they don't time out. Agents wi
 
 **Idea:** before the agent writes a change, it proposes the change's **skeleton**: a **map with steps** on Coqo's own code graph, with no proposed code ([ADR 0064](adr/0064-skeleton-map.md)). The map is the change map's ([ADR 0052](adr/0052-change-map.md)): the code that calls the change on the left, the change in the middle grouped by file, what it calls on the right. Coqo computes what exists, deterministically, from the symbol index; the agent adds only what is new. Each box opens into numbered steps in plain words. The user reads the shape, answers the decisions, comments on, edits or removes steps, and approves. The agent then writes the code, and Coqo checks the result against the map. This is Coqo's plan mode. A plan in chat is prose that gets skimmed; a skeleton is the structure itself, and a user who chose the boxes, the calls and the order of the steps still knows them afterwards. It also catches a wrong direction before forty files exist.
 
-The skeleton has had three earlier forms (stubs and flows, ADR 0035/0036; text steps, 0051; code with pseudo-code, 0054). Each was dropped for a reason ADR 0064 records: the map keeps the structure that text steps lacked, and drops the per-file code that made 0054 hard to review.
+The skeleton has had three earlier forms (stubs and flows, ADR 0035/0036; text steps, 0051; code with pseudo-code, 0054). Each was dropped for a reason ADR 0064 records: the map keeps the structure that text steps lacked, and drops the per-file code that made 0054 hard to review. The map replaces them outright, with no switch-on step and no setting: a revision an older Coqo stored loads with no boxes, can't be approved, and can only be sent back for a map.
 
 **What the agent proposes** ([ADR 0064](adr/0064-skeleton-map.md)):
 - **Touched boxes:** the existing symbols the change touches, by path and name, each with a one-line note, a signature if it changes, or marked removed. Coqo finds each one in the index and computes its callers and callees (certain or likely) with the map from named symbols (#1258). The agent has the same graph as an editor-MCP tool, so it plans from what the user will see. The index is the base; where a language server is ready, its call hierarchy is merged in, and every computed link says its source (#1264). The proposal keeps the graph it was validated against; if the graph changes later, the review says so and offers a refresh.
@@ -421,7 +421,7 @@ The skeleton has had three earlier forms (stubs and flows, ADR 0035/0036; text s
 - **Steps:** what a box will do, in order, one line each. A step that is a call names its link; the others are just steps. More than seven steps at one level are grouped into named **parts**; branches nest (6, 6.1, 6.2), numbered through the whole function. **Failure cases** name their step, and the **data** read and written is listed.
 - **Links:** planned (the agent's, blue) and removed (a call the change removes, rose dotted), beside Coqo's computed certain (solid grey) and likely (dashed grey) links.
 - **Decisions** at the step where they arise: real choices only (a product rule, data the agent can't know, a public name, a trade-off).
-- **Ids** for every box, part, step, link and decision, unique in the skeleton and kept across revisions: feedback, "what changed in r2", the drift report and the walkthrough's `skeleton_refs` hang on them.
+- **Ids** for every box, part, step, link and decision, kept across revisions: feedback, "what changed in r2", the drift report and the walkthrough's `skeleton_refs` hang on them. Box, link and decision ids are unique across the skeleton; part, step and failure ids within their box, so a reference to a step names its box (`b1/s2`).
 
 **`propose_skeleton` accepts only that form and refuses what doesn't hold**, every problem at once with its JSON path and a message the agent can act on: a touched symbol the index doesn't know (with the nearest names), a planned link that ends at nothing, a step marked as a call with no link or a planned link no step names, more than seven steps at one level without parts, a new box named like an existing symbol in its container, a revision that leaves part of the user's feedback unanswered. Nothing is stored until it holds.
 
@@ -443,7 +443,7 @@ The skeleton has had three earlier forms (stubs and flows, ADR 0035/0036; text s
 ```
 Draft:    { title, summary, boxes[], links[], decisions[], responses[] }
 Box:      { id, touches?: { path, name, line? }, change?: modify|remove,
-            new?: { path, container?, name, kind }, note, signature?, members[],
+            new?: { path, container?, name, kind, signature? }, note, signature?, members[],
             steps[] | parts[], failures[], data? }
 Part:     { id, title, summary, steps[] }      Step: { id, text, call?, steps[] (branches) }
 Link:     { id, kind: planned|removed, from, to }   (a box id or an existing symbol)
@@ -452,7 +452,7 @@ Response: { feedback, outcome: done|done_differently|declined, note }   (revisio
 Stored:   Skeleton { id, revision, ..., boxes[], links[], graph (Coqo's, a snapshot),
             decisions[], feedback[], responses[], delta?, state, outcome?, ... }
 ```
-A session has one skeleton, and each proposal is its next revision; a new one supersedes the open one. The user's feedback and answers are stored with the revision, so the daemon refuses an approval with a decision open. A session closed while a revision is under review abandons it. A stopped turn does not: the revision stays under review, and an outcome no tool call waited for reaches the agent with the session's next turn ([ADR 0036](adr/0036-skeletons.md)). Revisions in the older code and text forms still load, read only; they can be sent back but not approved.
+A session has one skeleton, and each proposal is its next revision; a new one supersedes the open one. The user's feedback and answers are stored with the revision, so the daemon refuses an approval with a decision open. A session closed while a revision is under review abandons it. A stopped turn does not: the revision stays under review, and an outcome no tool call waited for reaches the agent with the session's next turn ([ADR 0036](adr/0036-skeletons.md)). Revisions in the older code and text forms load with no boxes; they can be sent back but not approved.
 
 **Flow:**
 1. **Propose:** the agent explores (with the graph tool), then calls `propose_skeleton`, which returns at once, and ends its turn: the chat stays free while the user reviews. The session is `needs_input`, an alert is raised (§7.9, source `agents.skeleton`), and the proposal is a transcript update, shown as the skeleton's card. The outcome reaches the agent as its next prompt ([ADR 0036](adr/0036-skeletons.md)).
@@ -460,7 +460,7 @@ A session has one skeleton, and each proposal is its next revision; a new one su
 3. **Contract:** on approval Coqo records the approved revision with the user's changes, and sends it to the agent.
 4. **Build:** the agent writes the code from it. If a box, signature or call turns out wrong, it proposes a new revision instead of drifting.
 5. **Drift check:** at `publish_walkthrough` and `request_review`, Coqo computes the real change map of the diff, with the best source available then (the index, and a ready language server), and compares it with the approved one: boxes missing, extra or with a changed signature, removed boxes still there, planned links that never appeared, calls never planned, removed calls still there, changes outside every box. It is deterministic; a mismatch that rests on a link the index only guessed is "can't confirm", not wrong. Steps that are not calls can't be proven from the graph, so each approved step must be referenced by a walkthrough step anchored inside its box; the rest are listed as uncovered. The agent sees the list first and fixes or explains each item; the user sees all of it, with the explanations. **Flagged, not blocked**, like the coverage guard (§7.6). The map review and the drift check ship together.
-6. **Walkthrough:** steps name the boxes, parts and steps they implement (`skeleton_refs`), and the player groups them that way: "you approved this; here is how it was built".
+6. **Walkthrough:** steps name the boxes, parts and steps they implement (`skeleton_refs`: `b1`, `b1/p1`, `b1/s2`), and the player groups them that way: "you approved this; here is how it was built".
 
 **When** (`skeleton.mode`: a global default, a per-repo default in `.coqo/settings.toml`, and a per-session choice beside the composer's mode chip):
 - `always`: every task that changes code starts with a skeleton, and the session starts in the provider's read-only mode where it has one.

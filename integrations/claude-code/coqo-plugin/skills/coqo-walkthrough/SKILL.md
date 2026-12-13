@@ -34,6 +34,7 @@ Put `config` and `migration` steps right before the step that needs them. One id
 - `why`: the reason for this design, the constraint it meets, the alternative you turned down.
 - `risks`: concrete things that could break and how they would show (`{ "severity": "low" | "med" | "high", "text": ... }`). Leave it empty only if there really are none.
 - `anchors`: `{ path, start_line, end_line, text }` with 1-based lines of the file as it is now, as tight as the code the step explains. Set `text` to one distinctive line from that range, so a stale line number is caught.
+- `skeleton_refs`: only after the user approved a skeleton in this session: what this step explains: a box by its id (`b1`), a part or step with its box (`b1/p1`, `b1/s2`), since step ids repeat across boxes. Every approved step needs a walkthrough step that names it and is anchored inside its box.
 
 ## 4. Cover every hunk
 
@@ -41,6 +42,6 @@ Every hunk must overlap a step's anchor or be listed in `trivial_hunks` as `{ pa
 
 ## 5. Publish, then fix
 
-Call `publish_walkthrough` with `title`, `summary` (two to five sentences: what changed and why), `scope`, `steps` and `trivial_hunks`. If it refuses, it lists every problem with its JSON path: fix them all (re-read the file for a wrong line or `text`) and call it again. Never drop a step or a hunk just to get it accepted. If the result starts with `COVERAGE INCOMPLETE`, it lists the changed hunks no step or trivial entry covers: add each to a step's anchors (or to `trivial_hunks` with a reason) and publish again with the same `title` and `scope`: that replaces the walkthrough in place, so the user sees one (if you change the title, pass `replaces` with the id the result gave). Set `require_coverage: true` to have an incomplete walkthrough refused instead.
+Call `publish_walkthrough` with `title`, `summary` (two to five sentences: what changed and why), `scope`, `steps` and `trivial_hunks`. If it refuses, it lists every problem with its JSON path: fix them all (re-read the file for a wrong line or `text`) and call it again. Never drop a step or a hunk just to get it accepted. If the result starts with `COVERAGE INCOMPLETE`, it lists the changed hunks no step or trivial entry covers: add each to a step's anchors (or to `trivial_hunks` with a reason) and publish again with the same `title` and `scope`: that replaces the walkthrough in place, so the user sees one (if you change the title, pass `replaces` with the id the result gave). Set `require_coverage: true` to have an incomplete walkthrough refused instead. If it then says `DRIFT:`, the code differs from the approved skeleton: fix each item, or explain it in one line in `drift_notes` (`{ "item": "<id>", "text": … }`), and publish again the same way. Uncovered approved steps need a step's `skeleton_refs`.
 
 When it is published, tell the user in one or two sentences; Coqo shows the walkthrough, so do not repeat it in the chat. If `publish_walkthrough` is not available, you are not in Coqo: give the same steps in the chat instead.

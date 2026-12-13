@@ -49,6 +49,27 @@
       ],
       "type": "object"
     },
+    "DriftNote": {
+      "additionalProperties": false,
+      "description": "The agent's one-line explanation of a drift item, in its walkthrough\n(`drift_notes`).",
+      "properties": {
+        "item": {
+          "description": "The drift item's id (`d1a2b3c4d`), from `publish_walkthrough`'s\nresult.",
+          "type": "string"
+        },
+        "text": {
+          "description": "One line: why the code differs from the approved skeleton.",
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "text"
+      ],
+      "type": "object"
+    },
     "Risk": {
       "additionalProperties": false,
       "description": "Something that could go wrong with a step's code.",
@@ -192,6 +213,13 @@
           "maxItems": 16,
           "type": "array"
         },
+        "skeleton_refs": {
+          "description": "After building an approved skeleton: the boxes, parts or steps this\nstep explains, a box by its id (`b1`, all its steps) and a part or\nstep with its box (`b1/p1`, `b1/s2`; a step covers its branches\ntoo): step ids repeat across boxes. Anchor the step inside the\ndefinition the box became: every approved step must be covered so.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "title": {
           "description": "The step in a few words.",
           "maxLength": 200,
@@ -320,6 +348,14 @@
   "additionalProperties": false,
   "description": "A code walkthrough as an agent publishes it with `publish_walkthrough`:\nthe change in the order a reader should follow it (entry point → flow →\ndata → logic → edge cases → tests), every step anchored to code. Coqo\nfills in the id, the author and the time. Lines are 1-based.",
   "properties": {
+    "drift_notes": {
+      "description": "After building an approved skeleton: one line per drift item\n(`publish_walkthrough`'s result lists them, `DRIFT: n items`) that\nyou leave as it is, saying why the code differs from the skeleton.\nKept by item id when you publish again; fix the code instead where\nthe skeleton was right.",
+      "items": {
+        "$ref": "#/$defs/DriftNote"
+      },
+      "maxItems": 100,
+      "type": "array"
+    },
     "replaces": {
       "description": "The id of this session's walkthrough this one replaces (publishing\nit again after a fix). Default: the session's latest walkthrough with\nthe same title and scope is replaced, if there is one; otherwise this\nis a new walkthrough.",
       "type": [

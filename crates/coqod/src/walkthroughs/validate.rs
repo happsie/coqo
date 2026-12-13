@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::RangeInclusive;
 
 use coqo_protocol::methods::questions::MAX_ANCHOR_LINES;
+use coqo_protocol::methods::skeletons::DriftNote;
 use coqo_protocol::methods::walkthroughs::{
     AnchorDraft, MAX_NOTE, MAX_RISKS, MAX_STEP_ANCHORS, MAX_STEP_ID, MAX_STEPS, MAX_TEXT,
     MAX_TITLE, MAX_TRIVIAL_HUNKS, Risk, RiskSeverity, ScopeDraft, ScopeKind, StepDraft, StepKind,
@@ -29,6 +30,11 @@ use coqo_protocol::methods::walkthroughs::{
 };
 use coqo_protocol::methods::workspace::RootId;
 use serde_json::{Map, Value};
+
+/// Most `drift_notes` in one walkthrough.
+pub(crate) const MAX_DRIFT_NOTES: usize = 100;
+/// Longest drift note, in characters.
+pub(crate) const MAX_DRIFT_NOTE: usize = 300;
 
 /// Problems found so far, in the order found.
 #[derive(Debug, Default)]
@@ -351,6 +357,7 @@ pub(crate) fn parse(v: &Value, pr: &mut Problems) -> WalkthroughDraft {
         trivial_hunks: Vec::new(),
         require_coverage: false,
         replaces: None,
+        drift_notes: Vec::new(),
     };
     let Some(top) = Obj::new(
         v,
@@ -364,6 +371,7 @@ pub(crate) fn parse(v: &Value, pr: &mut Problems) -> WalkthroughDraft {
             "trivial_hunks",
             "require_coverage",
             "replaces",
+            "drift_notes",
         ],
         FILLED,
         pr,
@@ -427,6 +435,45 @@ pub(crate) fn parse(v: &Value, pr: &mut Problems) -> WalkthroughDraft {
             "is empty; name the id of the walkthrough to replace, or leave it out",
         );
     }
+    if let Some(items) = top.array("drift_notes", false, pr) {
+        if items.len() > MAX_DRIFT_NOTES {
+            pr.add(
+                "drift_notes",
+                format!(
+                    "has {} notes; at most {MAX_DRIFT_NOTES} (fix the code where the skeleton was right)",
+                    items.len()
+                ),
+            );
+        }
+        let mut seen = HashSet::new();
+        for (i, v) in items.iter().enumerate() {
+            let path = index("drift_notes", i);
+            let Some(n) = Obj::new(v, &path, "a drift note", &["item", "text"], &[], pr) else {
+                continue;
+            };
+            let item = n
+                .string("item", true, pr)
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_default();
+            let text = n.text("text", MAX_DRIFT_NOTE, true, pr);
+            if text.contains('\n') {
+                pr.add(
+                    n.at("text"),
+                    "is longer than one line: say in one line why the code differs from the skeleton",
+                );
+            }
+            if !item.is_empty() && !seen.insert(item.clone()) {
+                pr.add(
+                    n.at("item"),
+                    format!("`{item}` has a note already: one note per drift item"),
+                );
+                continue;
+            }
+            if !item.is_empty() {
+                draft.drift_notes.push(DriftNote { item, text });
+            }
+        }
+    }
     draft
 }
 
@@ -470,6 +517,7 @@ fn parse_step(v: &Value, path: &str, pr: &mut Problems) -> StepDraft {
         why: String::new(),
         risks: Vec::new(),
         depends_on: Vec::new(),
+        skeleton_refs: Vec::new(),
     };
     let Some(o) = Obj::new(
         v,
@@ -484,6 +532,7 @@ fn parse_step(v: &Value, path: &str, pr: &mut Problems) -> StepDraft {
             "why",
             "risks",
             "depends_on",
+            "skeleton_refs",
         ],
         &[],
         pr,
@@ -559,6 +608,7 @@ fn parse_step(v: &Value, path: &str, pr: &mut Problems) -> StepDraft {
         }
     }
     step.depends_on = o.strings("depends_on", pr);
+    step.skeleton_refs = o.strings("skeleton_refs", pr);
     step
 }
 

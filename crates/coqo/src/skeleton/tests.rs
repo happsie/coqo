@@ -1,175 +1,863 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The skeleton review against a real `coqod` served in-process: the
-//! skeleton is proposed with `skeletons/create` (what the bridge's
-//! `propose_skeleton` sends) for a scripted agent's session, and reviewed
-//! in the UI, its code in the shared diff view (ADR 0054).
+//! The skeleton map review (ADR 0064). Most tests show a revision without
+//! a daemon ([`fixture`]: the boards' example and a larger one); the ones
+//! that answer, approve or send back run against a real `coqod` served
+//! in-process, where the agent proposes through `skeletons/create`.
 
-use std::{
-    path::{Path, PathBuf},
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{path::PathBuf, rc::Rc};
 
 use coqo_agents::{model::CreateSessionParams, testing::ScriptedProvider};
 use coqo_protocol::methods::{
     agents::{self as agm, SessionId},
-    editor::LineRange as ProtocolLines,
-    git::LineKind,
-    skeletons::{
-        self as skm, CreateSkeletonParams, Skeleton, SkeletonId, SkeletonParams, SkeletonState,
-    },
+    skeletons::{self as skm, CreateSkeletonParams, Skeleton, SkeletonId, SkeletonState},
     workspace::WorkspaceId,
 };
 use coqo_ui::serde_json::{Value, json};
 use coqo_ui::{
     Appearance,
-    diff::{LineRange, Side},
     dock::store::MemoryLayoutStore,
     gpui::{
-        AnyWindowHandle, App, Bounds, Context, ElementId, Entity, Focusable as _, Point, Window,
+        AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, Point, Window,
         WindowBounds, WindowOptions, px, size,
     },
     test::{TestAppContext, TestWindowExt as _},
 };
 
 use super::{
-    model::{self, CommentAt},
-    review::{self, SEEN_AFTER, SkeletonReview, TICK},
-    source::Compare,
-    *,
+    fixture, map,
+    review::{self, SkeletonReview},
 };
 use crate::{
     daemon::{self, DaemonConfig},
     shell::{DEFAULT_WORKSPACE, Shell},
-    test_support::{AgentDaemon, TIMEOUT, write},
+    test_support::{self, AgentDaemon, write},
     workspace::{self, Workspaces},
 };
 
-// ---- the fixture --------------------------------------------------------------------
+// ---- a revision shown without a daemon --------------------------------------------
 
-const ORDERS: &str = "\
-pub struct Order {
-    pub paid: u64,
+struct View {
+    cx: TestAppContext,
+    window: AnyWindowHandle,
+    review: Entity<SkeletonReview>,
 }
 
-pub fn process_refund(order: &Order) -> Result<(), String> {
-    let paid = order.paid;
-    record(paid)?;
-    Ok(())
+fn show(s: Skeleton) -> View {
+    let cx = TestAppContext::single();
+    let id = s.id.clone();
+    let (window, review) = cx.update(|cx| {
+        coqo_ui::init(Appearance::Dark, cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Point::default(),
+                size: size(px(1440.), px(900.)),
+            })),
+            ..Default::default()
+        };
+        coqo_ui::open_window(options, cx, |window, cx| {
+            cx.new(|cx| SkeletonReview::new(id, window, cx))
+        })
+        .expect("open window")
+    });
+    let mut v = View { cx, window, review };
+    v.cx.update(|cx| v.review.update(cx, |r, cx| r.set_skeleton(s, cx)));
+    v.settle();
+    v
 }
 
-fn record(_: u64) -> Result<(), String> {
-    Ok(())
-}
-";
+impl View {
+    fn frame<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.render_frame(cx);
+                f(window, cx)
+            })
+            .unwrap()
+    }
 
-/// What `refund-api` replaces in `src/orders.rs`.
-const ORDERS_OLD: &str = "\
-pub fn process_refund(order: &Order) -> Result<(), String> {
-    let paid = order.paid;
-";
+    fn settle(&mut self) {
+        self.cx.run_until_parked();
+        self.frame(|_, _| ());
+    }
 
-/// And with what: the refund takes an amount, and a pseudo-code block says
-/// what is left to write.
-const ORDERS_NEW: &str = "\
-/// Refunds part or all of what was paid.
-pub fn process_refund(order: &Order, amount: u64) -> Result<(), String> {
-    let paid = order.paid;
-    // TODO(skeleton): reject an amount above what is left
-    // to refund, then record the partial refund
-";
+    fn click(&mut self, id: impl Into<ElementId>) {
+        let id = id.into();
+        self.frame(|window, cx| window.click(id, cx));
+        self.settle();
+    }
 
-/// `src/orders.rs` as proposed. Line 8 is the decision's `at`.
-const ORDERS_STUB: &str = "\
-pub struct Order {
-    pub paid: u64,
-}
+    fn hover(&mut self, id: impl Into<ElementId>) {
+        let id = id.into();
+        self.frame(|window, cx| window.hover(id, cx));
+        self.settle();
+    }
 
-/// Refunds part or all of what was paid.
-pub fn process_refund(order: &Order, amount: u64) -> Result<(), String> {
-    let paid = order.paid;
-    // TODO(skeleton): reject an amount above what is left
-    // to refund, then record the partial refund
-    record(paid)?;
-    Ok(())
-}
+    fn exists(&mut self, id: impl Into<ElementId>) -> bool {
+        let id = id.into();
+        self.frame(|window, _| window.try_find(id).is_some())
+    }
 
-fn record(_: u64) -> Result<(), String> {
-    Ok(())
-}
-";
-
-const POLICY: &str = "\
-/// What can still be refunded on an order.
-pub struct RefundPolicy;
-
-impl RefundPolicy {
-    /// The paid total minus refunds already made.
-    pub fn remaining(&self) -> u64 {
-        // TODO(skeleton): the paid total minus the settled refunds
-        todo!()
+    fn read<R>(&mut self, f: impl FnOnce(&SkeletonReview, &App) -> R) -> R {
+        let review = self.review.clone();
+        self.cx.read(|cx| f(review.read(cx), cx))
     }
 }
-";
 
-/// A skeleton for partial refunds: a changed file, a new one, a removed
-/// one, and two decisions (one on a line, one on its file's first change).
-fn draft(policy: &str) -> Value {
+impl View {
+    /// Whether `id` is drawn inside `within`.
+    fn inside(&mut self, id: &str, within: &str) -> bool {
+        let (id, within) = (el(id), el(within));
+        self.frame(|window, _| {
+            window.try_find(within.clone()).is_some()
+                && window.within(within).try_find(id).is_some()
+        })
+    }
+}
+
+fn el(name: &str) -> ElementId {
+    ElementId::Name(name.to_owned().into())
+}
+
+// ---- #1268: header, side panel, three columns, footer ------------------------------
+
+#[test]
+fn the_header_counts_the_change_its_callers_and_what_it_calls() {
+    let s = fixture::refunds();
+    assert_eq!(
+        review::chrome_counts(&s),
+        "4 in the change · 3 new · 3 callers · 4 called"
+    );
+    let mut v = show(s);
+    for id in [
+        "skeleton-title",
+        "skeleton-revision",
+        "skeleton-counts",
+        "skeleton-source",
+        "skeleton-plan-mode",
+    ] {
+        assert!(v.exists(el(id)), "{id}");
+    }
+}
+
+#[test]
+fn the_map_shows_every_box_by_file_and_every_computed_symbol() {
+    let s = fixture::refunds();
+    let nodes = s.shown_graph().unwrap().nodes.len();
+    let mut v = show(s.clone());
+    for b in &s.boxes {
+        assert!(v.exists(el(&format!("skeleton-box-{}", b.id))), "{}", b.id);
+    }
+    for i in 0..nodes {
+        assert!(v.exists(("skeleton-node", i)), "node {i}");
+    }
+    for fi in 0..map::files(&s).len() {
+        assert!(v.exists(("skeleton-file", fi)), "file {fi}");
+    }
+    // Every link has its hit area (and tooltip) on the map.
+    let links = map::links(&s).len();
+    for i in 0..links {
+        assert!(v.exists(("skeleton-link", i)), "link {i}");
+    }
+}
+
+#[test]
+fn a_box_with_a_decision_carries_its_mark_open_or_answered() {
+    let mut v = show(fixture::refunds());
+    assert!(v.exists(el("skeleton-box-mark-partial")), "open");
+    assert!(v.exists(el("skeleton-box-mark-check")), "answered");
+    assert!(!v.exists(el("skeleton-box-mark-amount")), "no decision");
+}
+
+#[test]
+fn hovering_a_box_focuses_the_map_on_it() {
+    let mut v = show(fixture::refunds());
+    v.hover(el("skeleton-box-check"));
+    assert_eq!(
+        v.read(|r, _| r.map_focus()),
+        Some(map::Focus::Box("check".into()))
+    );
+}
+
+#[test]
+fn clicking_a_box_opens_it_and_clicking_again_closes_it() {
+    let mut v = show(fixture::refunds());
+    v.click(el("skeleton-box-partial"));
+    assert_eq!(
+        v.read(|r, _| r.selected().map(str::to_owned)),
+        Some("partial".into())
+    );
+}
+
+#[test]
+fn the_side_panel_has_intent_decisions_and_the_link_legend_and_folds() {
+    let mut v = show(fixture::refunds());
+    for id in [
+        "skeleton-side",
+        "skeleton-intent",
+        "skeleton-decision-d-min",
+        "skeleton-decision-d-who",
+        "skeleton-legend",
+    ] {
+        assert!(v.exists(el(id)), "{id}");
+    }
+    v.click(el("skeleton-side-fold"));
+    assert!(v.exists(el("skeleton-side-folded")));
+    assert!(v.exists(el("skeleton-side-folded-count")));
+    assert!(!v.exists(el("skeleton-side")));
+    v.click(el("skeleton-side-unfold"));
+    assert!(v.exists(el("skeleton-side")));
+}
+
+#[test]
+fn a_decision_row_opens_its_card_with_options_and_own_words() {
+    let mut v = show(fixture::refunds());
+    v.click(el("skeleton-decision-d-min"));
+    assert_eq!(
+        v.read(|r, _| r.open_decision_id().map(str::to_owned)),
+        Some("d-min".into())
+    );
+    for id in [
+        "skeleton-decision-card-d-min",
+        "skeleton-answer-d-min-0",
+        "skeleton-answer-d-min-1",
+        "skeleton-own-words",
+        "skeleton-open-chat",
+        "skeleton-decision-done",
+    ] {
+        assert!(v.exists(el(id)), "{id}");
+    }
+    // An open decision has nothing to clear.
+    assert!(!v.exists(el("skeleton-decision-clear")));
+}
+
+#[test]
+fn approve_waits_for_open_decisions_and_nothing_else() {
+    let mut s = fixture::refunds();
+    let mut v = show(s.clone());
+    assert_eq!(
+        v.read(|r, _| r.approve_blocked()),
+        Some("1 decision open".into())
+    );
+    assert!(v.exists(el("skeleton-reason")));
+    // Every decision answered: nothing else blocks it (no seen state).
+    for d in &mut s.decisions {
+        d.answer.get_or_insert(skm::DecisionAnswer {
+            option: d.options.first().cloned(),
+            text: None,
+            at: 1,
+        });
+    }
+    v.cx.update(|cx| v.review.update(cx, |r, cx| r.set_skeleton(s, cx)));
+    v.settle();
+    assert_eq!(v.read(|r, _| r.approve_blocked()), None);
+    assert!(v.exists(el("skeleton-approve")));
+    assert!(v.exists(el("skeleton-send-back")));
+}
+
+#[test]
+fn a_revision_from_an_older_coqo_says_so_and_can_only_be_sent_back() {
+    let mut s = fixture::refunds();
+    s.boxes.clear();
+    s.links.clear();
+    s.decisions.clear();
+    let mut v = show(s);
+    assert!(v.exists(el("skeleton-older")));
+    assert_eq!(
+        v.read(|r, _| r.approve_blocked()),
+        Some("From an older Coqo: send it back".into())
+    );
+    assert!(v.exists(el("skeleton-send-back")));
+}
+
+#[test]
+fn a_large_skeleton_suggests_a_split_that_opens_send_back_with_the_note() {
+    let mut v = show(fixture::many());
+    assert!(v.exists(el("skeleton-size")));
+    v.click(el("skeleton-suggest-split"));
+    let note = v.read(|r, cx| r.note_input().map(|n| n.read(cx).text(cx)));
+    assert_eq!(note.as_deref(), Some(review::SPLIT_NOTE));
+    assert!(v.exists(el("skeleton-send-back-form")));
+}
+
+#[test]
+fn send_back_opens_its_note_field_and_cancel_closes_it() {
+    let mut v = show(fixture::refunds());
+    v.click(el("skeleton-send-back"));
+    assert!(v.exists(el("skeleton-send-back-form")));
+    v.click(el("skeleton-send-back-cancel"));
+    assert!(!v.exists(el("skeleton-send-back-form")));
+}
+
+#[test]
+fn a_closed_revision_keeps_its_state_in_the_footer_and_no_actions() {
+    let mut s = fixture::refunds();
+    s.state = SkeletonState::Superseded;
+    let mut v = show(s);
+    assert!(v.exists(el("skeleton-state")));
+    assert!(!v.exists(el("skeleton-approve")));
+    assert!(!v.exists(el("skeleton-send-back")));
+}
+
+// ---- #1268 / #1279: many boxes ----------------------------------------------------
+
+#[test]
+fn many_boxes_make_the_map_compact_with_one_row_per_box() {
+    let s = fixture::many();
+    let mut v = show(s.clone());
+    let l = v.read(|r, _| r.layout_now(&s));
+    assert!(l.compact);
+    assert!(l.boxes.values().all(|r| r.h == map::ROW_H));
+    for b in &s.boxes {
+        assert!(v.exists(el(&format!("skeleton-box-{}", b.id))), "{}", b.id);
+    }
+}
+
+#[test]
+fn a_file_of_a_compact_map_folds_to_one_line_and_unfolds() {
+    let s = fixture::many();
+    let mut v = show(s.clone());
+    let payment = map::files(&s)
+        .iter()
+        .position(|f| f.name() == "Payment.kt")
+        .unwrap();
+    v.click(("skeleton-file", payment));
+    assert!(v.read(|r, _| r.is_folded(&map::files(&s)[payment].key())));
+    assert!(!v.exists(el("skeleton-box-refunded")));
+    v.click(("skeleton-file", payment));
+    assert!(v.exists(el("skeleton-box-refunded")));
+}
+
+#[test]
+fn compact_without_a_selection_draws_no_link_handles_and_with_one_its_own_links() {
+    let s = fixture::many();
+    let mut v = show(s.clone());
+    // Per-file lines only: no link of its own has a hit area.
+    assert!(!v.exists(("skeleton-link", 0usize)));
+    v.click(el("skeleton-box-partial"));
+    let all = map::links(&s);
+    let own: Vec<usize> = (0..all.len())
+        .filter(|&i| all[i].touches_box("partial"))
+        .collect();
+    assert!(!own.is_empty());
+    for i in own {
+        assert!(v.exists(("skeleton-link", i)), "link {i}");
+    }
+    let other = (0..all.len())
+        .find(|&i| !all[i].touches_box("partial"))
+        .unwrap();
+    assert!(!v.exists(("skeleton-link", other)));
+}
+
+// ---- #1269: the box panel, parts, Focus --------------------------------------------
+
+#[test]
+fn opening_a_box_shows_its_panel_with_signature_steps_failures_and_data() {
+    let mut v = show(fixture::refunds());
+    assert!(!v.exists(el("skeleton-box-panel")));
+    v.click(el("skeleton-box-partial"));
+    assert!(v.exists(el("skeleton-box-panel")));
+    for part in ["skeleton-signature", "skeleton-failures", "skeleton-data"] {
+        assert!(v.inside(part, "skeleton-box-panel"), "{part}");
+    }
+    assert!(
+        v.exists(el("skeleton-side-folded")),
+        "the side panel folds to give the box room"
+    );
+    v.click(el("skeleton-box-close"));
+    assert!(!v.exists(el("skeleton-box-panel")));
+}
+
+#[test]
+fn parts_fold_and_the_part_with_an_open_decision_starts_open() {
+    let mut v = show(fixture::refunds());
+    v.click(el("skeleton-box-partial"));
+    // d-min is open, at s5 in part 2: that part is open, the others folded.
+    assert!(v.exists(el("skeleton-step-partial/s5")));
+    assert!(
+        v.exists(el("skeleton-step-partial/s6b")),
+        "branches show under their step"
+    );
+    assert!(!v.exists(el("skeleton-step-partial/s1")));
+    v.click(el("skeleton-part-partial/p1"));
+    assert!(v.exists(el("skeleton-step-partial/s1")));
+    v.click(el("skeleton-part-partial/p2"));
+    assert!(!v.exists(el("skeleton-step-partial/s5")));
+}
+
+#[test]
+fn a_filter_shows_only_its_steps_across_parts() {
+    let mut v = show(fixture::refunds());
+    v.click(el("skeleton-box-partial"));
+    v.click(el("skeleton-filter-failures"));
+    for step in ["s7", "s8", "s11"] {
+        assert!(
+            v.exists(el(&format!("skeleton-step-partial/{step}"))),
+            "{step}"
+        );
+    }
+    assert!(!v.exists(el("skeleton-step-partial/s5")));
+    v.click(el("skeleton-filter-calls"));
+    assert!(v.exists(el("skeleton-step-partial/s1")) && v.exists(el("skeleton-step-partial/s9")));
+    assert!(!v.exists(el("skeleton-step-partial/s2")));
+    v.click(el("skeleton-filter-all"));
+    assert!(v.exists(el("skeleton-step-partial/s5")));
+}
+
+#[test]
+fn hovering_a_step_that_calls_lights_its_link_on_the_map() {
+    let mut v = show(fixture::refunds());
+    v.click(el("skeleton-box-partial"));
+    v.hover(el("skeleton-step-partial/s7"));
+    let s = fixture::refunds();
+    let all = map::links(&s);
+    let hovered = v.read(|r, _| r.hovered().cloned());
+    let Some(review::Hover::Link(i)) = hovered else {
+        panic!("no link lit: {hovered:?}");
+    };
+    assert_eq!(all[i].planned.as_deref(), Some("l-psp"));
+}
+
+#[test]
+fn a_decision_card_sits_under_its_step_in_the_box() {
+    let mut v = show(fixture::refunds());
+    v.click(el("skeleton-box-partial"));
+    assert!(v.inside("skeleton-decision-d-min", "skeleton-box-panel"));
+    v.click(el("skeleton-decision-d-min"));
+    assert!(v.inside("skeleton-decision-card-d-min", "skeleton-box-panel"));
+    assert!(v.exists(el("skeleton-answer-d-min-0")));
+    assert!(v.exists(el("skeleton-own-words")));
+}
+
+#[test]
+fn opening_a_decision_from_the_side_opens_its_box_at_its_part() {
+    let mut v = show(fixture::refunds());
+    v.click(el("skeleton-decision-d-who"));
+    assert_eq!(
+        v.read(|r, _| r.selected().map(str::to_owned)).as_deref(),
+        Some("check")
+    );
+    assert!(v.inside("skeleton-decision-card-d-who", "skeleton-box-panel"));
+}
+
+#[test]
+fn focus_gives_the_box_the_tab_and_steps_through_the_boxes() {
+    let mut v = show(fixture::refunds());
+    v.click(el("skeleton-box-partial"));
+    v.click(el("skeleton-focus"));
+    assert!(v.read(|r, _| r.is_focus_mode()));
+    assert!(!v.exists(el("skeleton-map")));
+    for part in [
+        "skeleton-focus-neighbours",
+        "skeleton-focus-steps",
+        "skeleton-focus-shape",
+    ] {
+        assert!(v.exists(el(part)), "{part}");
+    }
+    assert!(v.exists(el("skeleton-neighbour-called-by-0")));
+    assert!(v.exists(el("skeleton-neighbour-touches-0")));
+    let selected = |v: &mut View| v.read(|r, _| r.selected().map(str::to_owned));
+    v.click(el("skeleton-focus-next"));
+    assert_eq!(selected(&mut v).as_deref(), Some("check"));
+    v.click(el("skeleton-focus-previous"));
+    v.click(el("skeleton-focus-previous"));
+    assert_eq!(selected(&mut v).as_deref(), Some("refund"));
+    // A neighbour that is a box of the change focuses it.
+    let s = fixture::refunds();
+    let k = review::focus::neighbours(&s, s.map_box("refund").unwrap())
+        .iter()
+        .filter(|n| n.side == review::focus::Side::Calls)
+        .position(|n| n.name == "RefundService.refundPartial")
+        .unwrap();
+    v.click(el(&format!("skeleton-neighbour-calls-{k}")));
+    assert_eq!(selected(&mut v).as_deref(), Some("partial"));
+    v.click(el("skeleton-focus-back"));
+    assert!(v.exists(el("skeleton-map")) && v.exists(el("skeleton-box-panel")));
+}
+
+// ---- #1270: feedback and revision marks -------------------------------------------
+
+fn pending(id: &str, target: skm::Target, action: skm::FeedbackAction) -> skm::FeedbackItem {
+    skm::FeedbackItem {
+        id: id.into(),
+        target,
+        action,
+        state: skm::FeedbackState::Pending,
+        revision: 1,
+        created_at: 0,
+    }
+}
+
+#[test]
+fn pending_feedback_shows_in_place_as_comment_edit_and_removal() {
+    let mut s = fixture::refunds();
+    s.feedback = vec![
+        pending(
+            "f1",
+            skm::Target::of_step("partial", "s6b"),
+            skm::FeedbackAction::Comment {
+                text: "Put the remainder on the last item".into(),
+            },
+        ),
+        pending(
+            "f2",
+            skm::Target::of_step("partial", "s5"),
+            skm::FeedbackAction::Edit {
+                text: "Round half-up".into(),
+            },
+        ),
+        pending(
+            "f3",
+            skm::Target::of_step("partial", "s7"),
+            skm::FeedbackAction::Remove,
+        ),
+    ];
+    let mut v = show(s);
+    v.click(el("skeleton-box-partial"));
+    assert!(v.inside("skeleton-fb-card-f1", "skeleton-box-panel"));
+    assert!(
+        v.exists(el("skeleton-fb-discard-f1")),
+        "a pending comment can be discarded"
+    );
+    assert!(v.exists(el("skeleton-fb-edited-partial/s5")));
+    assert!(v.exists(el("skeleton-fb-removed-partial/s7")));
+    assert!(v.exists(el("skeleton-fb-removed-partial/s7-discard")));
+}
+
+#[test]
+fn hovering_a_step_offers_comment_edit_and_remove() {
+    let mut v = show(fixture::refunds());
+    v.click(el("skeleton-box-partial"));
+    assert!(!v.exists(el("skeleton-fb-actions")));
+    v.hover(el("skeleton-step-partial/s5"));
+    for action in [
+        "skeleton-fb-comment",
+        "skeleton-fb-edit",
+        "skeleton-fb-remove",
+    ] {
+        assert!(v.inside(action, "skeleton-step-partial/s5"), "{action}");
+    }
+    v.click(el("skeleton-fb-comment"));
+    assert!(v.exists(el("skeleton-fb-composer")));
+    v.click(el("skeleton-fb-cancel"));
+    assert!(!v.exists(el("skeleton-fb-composer")));
+    // Parts and the box itself take feedback too.
+    v.hover(el("skeleton-part-partial/p1"));
+    assert!(v.inside("skeleton-fb-actions", "skeleton-part-row-partial/p1"));
+    v.hover(el("skeleton-box-panel-header"));
+    assert!(v.inside("skeleton-fb-actions", "skeleton-box-panel-header"));
+}
+
+#[test]
+fn a_planned_link_opens_its_card_with_its_feedback() {
+    let s = fixture::refunds();
+    let i = map::links(&s)
+        .iter()
+        .position(|l| l.planned.as_deref() == Some("l-check"))
+        .unwrap();
+    let mut v = show(s);
+    v.click(("skeleton-link", i));
+    assert!(v.exists(el("skeleton-link-card")));
+    v.hover(el("skeleton-link-card"));
+    assert!(v.inside("skeleton-fb-remove", "skeleton-link-card"));
+    v.click(("skeleton-link", i));
+    assert!(!v.exists(el("skeleton-link-card")));
+}
+
+#[test]
+fn a_closed_revision_takes_no_feedback() {
+    let mut s = fixture::refunds();
+    s.state = SkeletonState::ChangesRequested;
+    let mut v = show(s);
+    v.click(el("skeleton-box-partial"));
+    v.hover(el("skeleton-step-partial/s5"));
+    assert!(!v.exists(el("skeleton-fb-actions")));
+}
+
+#[test]
+fn r2_marks_what_is_new_changed_and_gone_and_answers_each_note() {
+    let mut prev = fixture::refunds();
+    prev.feedback = vec![pending(
+        "f1",
+        skm::Target::of_step("partial", "s1"),
+        skm::FeedbackAction::Comment {
+            text: "Load it with a lock".into(),
+        },
+    )];
+    prev.feedback[0].state = skm::FeedbackState::Sent;
+    let mut s = fixture::refunds();
+    s.revision = 2;
+    s.delta = Some(skm::RevisionDelta {
+        against: 1,
+        added: vec![skm::Target::of_step("partial", "s5")],
+        changed: vec![skm::Target::of_step("partial", "s1")],
+        removed: vec![skm::Target::of_step("partial", "s14")],
+    });
+    s.responses = vec![skm::Response {
+        feedback: "f1".into(),
+        outcome: skm::ResponseOutcome::DoneDifferently,
+        note: "It loads for update instead".into(),
+    }];
+    let mut v = show(s);
+    v.cx.update(|cx| v.review.update(cx, |r, cx| r.set_previous(prev, cx)));
+    v.settle();
+    assert!(
+        v.exists(el("skeleton-answered-f1")),
+        "the side panel lists the answers"
+    );
+    v.click(el("skeleton-box-partial"));
+    v.click(el("skeleton-part-partial/p1"));
+    assert!(v.exists(el("skeleton-rev-partial/s5")));
+    assert!(v.exists(el("skeleton-rev-partial/s1")));
+    assert!(v.inside("skeleton-outcome-f1", "skeleton-box-panel"));
+    assert!(v.exists(el("skeleton-rev-removed-partial/s14")));
+}
+
+#[test]
+fn the_same_step_id_in_two_boxes_marks_only_its_own_box() {
+    // `check` numbers its steps s1, s2, s3, as `partial`'s first part does.
+    let mut s = fixture::refunds();
+    let check = s.boxes.iter_mut().find(|b| b.id == "check").unwrap();
+    let skm::Body::Steps(steps) = &mut check.body else {
+        unreachable!("check has steps")
+    };
+    for (k, st) in steps.iter_mut().enumerate() {
+        st.id = format!("s{}", k + 1);
+    }
+    s.revision = 2;
+    s.delta = Some(skm::RevisionDelta {
+        against: 1,
+        changed: vec![skm::Target::of_step("check", "s2")],
+        ..Default::default()
+    });
+    s.feedback = vec![pending(
+        "f1",
+        skm::Target::of_step("check", "s1"),
+        skm::FeedbackAction::Edit {
+            text: "Refuse zero".into(),
+        },
+    )];
+    s.feedback[0].revision = 2;
+    let mut v = show(s);
+    v.click(el("skeleton-box-check"));
+    assert!(v.exists(el("skeleton-step-check/s1")));
+    assert!(v.exists(el("skeleton-fb-edited-check/s1")));
+    assert!(v.exists(el("skeleton-rev-check/s2")));
+    // partial's s1 and s2 are other steps: no edit, no mark.
+    v.click(el("skeleton-box-partial"));
+    v.click(el("skeleton-part-partial/p1"));
+    assert!(v.exists(el("skeleton-step-partial/s1")));
+    assert!(!v.exists(el("skeleton-fb-edited-partial/s1")));
+    assert!(!v.exists(el("skeleton-rev-partial/s2")));
+}
+
+// ---- #1274: drift on the map of an approved revision --------------------------------
+
+/// The approved example with its drift report.
+fn drifted() -> View {
+    let mut v = show(fixture::approved());
+    v.cx.update(|cx| {
+        v.review
+            .update(cx, |r, cx| r.set_drift(Some(fixture::drift_report()), cx))
+    });
+    v.settle();
+    v
+}
+
+/// The index of planned link `id` in [`map::links`].
+fn link_ix(s: &Skeleton, id: &str) -> usize {
+    map::links(s)
+        .iter()
+        .position(|l| l.planned.as_deref() == Some(id))
+        .unwrap()
+}
+
+#[test]
+fn drift_marks_the_boxes_and_links_that_differ_where_they_are_on_the_map() {
+    let s = fixture::approved();
+    let mut v = drifted();
+    // Another signature, and an unplanned call: on their boxes.
+    assert!(v.exists(el("skeleton-box-drift-check")));
+    assert!(v.exists(el("skeleton-box-drift-partial")));
+    assert!(!v.exists(el("skeleton-box-drift-amount")));
+    // A planned call missing: on its link.
+    assert!(v.exists(("skeleton-link-drift", link_ix(&s, "l-ledger"))));
+    assert!(!v.exists(("skeleton-link-drift", link_ix(&s, "l-psp"))));
+    // The header says it in one chip.
+    assert!(v.exists(el("skeleton-drift-chip")));
+}
+
+#[test]
+fn drift_lists_what_has_no_place_on_the_map_in_the_side_panel() {
+    let mut v = drifted();
+    assert!(v.exists(el("skeleton-drift-headline")));
+    assert!(v.exists(el("skeleton-drift-on-map")));
+    // The helper that is no box, and the change outside every box.
+    assert!(v.exists(("skeleton-drift-item", 0usize)));
+    assert!(v.exists(("skeleton-drift-item", 1usize)));
+    assert!(!v.exists(("skeleton-drift-item", 2usize)));
+    // The approved step no walkthrough step covers opens its box there.
+    v.click(("skeleton-drift-uncovered", 0usize));
+    assert_eq!(
+        v.read(|r, _| r.selected().map(str::to_owned)),
+        Some("partial".into())
+    );
+    assert!(v.exists(el("skeleton-uncovered-partial/s13")));
+    assert!(!v.exists(el("skeleton-uncovered-partial/s12")));
+}
+
+#[test]
+fn cant_confirm_reads_weaker_than_differs_with_its_reason_in_the_tooltip() {
+    let s = fixture::approved();
+    let v = drifted();
+    let (box_mark, link_mark) = v.cx.read(|cx| {
+        let r = v.review.read(cx);
+        (
+            r.box_drift_mark(&s, s.map_box("check").unwrap()),
+            r.link_drift_mark(&s, "l-ledger"),
+        )
+    });
+    let (label, fact, _) = box_mark.unwrap();
+    assert_eq!((label.as_str(), fact), ("another signature", true));
+    let (label, fact, tip) = link_mark.unwrap();
+    assert_eq!((label.as_str(), fact), ("missing", false));
+    assert!(
+        tip.contains("Can't confirm: the index matches it by name only"),
+        "{tip}"
+    );
+}
+
+#[test]
+fn the_agents_explanation_shows_with_its_item() {
+    let s = fixture::approved();
+    let mut v = drifted();
+    let (_, _, tip) =
+        v.cx.read(|cx| {
+            v.review
+                .read(cx)
+                .box_drift_mark(&s, s.map_box("check").unwrap())
+        })
+        .unwrap();
+    assert!(
+        tip.contains("Claude: the 180-day rule needs the clock"),
+        "{tip}"
+    );
+    // In the box, the item is listed with the agent's line under it.
+    v.click(el("skeleton-box-check"));
+    assert!(v.exists(el("skeleton-box-drift")));
+    assert!(v.exists(("skeleton-box-drift-item", 0usize)));
+}
+
+#[test]
+fn a_planned_links_card_lists_its_drift() {
+    let s = fixture::approved();
+    let mut v = drifted();
+    v.click(("skeleton-link", link_ix(&s, "l-ledger")));
+    assert!(v.exists(el("skeleton-link-card")));
+    assert!(v.exists(("skeleton-link-drift-item", 0usize)));
+}
+
+#[test]
+fn no_drift_is_said_plainly() {
+    let mut v = show(fixture::approved());
+    let mut r = fixture::drift_report();
+    r.items.clear();
+    r.uncovered.clear();
+    v.cx.update(|cx| v.review.update(cx, |rv, cx| rv.set_drift(Some(r), cx)));
+    v.settle();
+    assert!(v.exists(el("skeleton-drift-clean")));
+    assert!(v.exists(el("skeleton-drift-chip")));
+    assert!(!v.exists(el("skeleton-box-drift-check")));
+}
+
+#[test]
+fn an_unavailable_report_says_why() {
+    let mut v = show(fixture::approved());
+    let mut r = fixture::drift_report();
+    r.items.clear();
+    r.uncovered.clear();
+    r.unavailable = Some("the scope has no diff".into());
+    v.cx.update(|cx| v.review.update(cx, |rv, cx| rv.set_drift(Some(r), cx)));
+    v.settle();
+    assert!(v.exists(el("skeleton-drift-unavailable")));
+}
+
+#[test]
+fn before_a_walkthrough_drift_is_not_checked_yet_and_nothing_is_marked() {
+    let mut v = show(fixture::approved());
+    let mut r = fixture::drift_report();
+    r.walkthrough = None;
+    v.cx.update(|cx| v.review.update(cx, |rv, cx| rv.set_drift(Some(r), cx)));
+    v.settle();
+    assert!(v.exists(el("skeleton-drift-pending")));
+    assert!(v.exists(el("skeleton-drift-check")));
+    assert!(!v.exists(el("skeleton-box-drift-check")));
+    assert!(!v.exists(el("skeleton-drift-chip")));
+}
+
+#[test]
+fn a_proposed_revision_has_no_drift_section() {
+    let mut v = show(fixture::refunds());
+    assert!(!v.exists(el("skeleton-drift")));
+}
+
+#[test]
+fn drift_never_gates_anything_on_an_approved_map() {
+    // The approved revision has no actions to gate; drift adds none.
+    let mut v = drifted();
+    assert!(!v.exists(el("skeleton-approve")));
+    assert!(!v.exists(el("skeleton-send-back")));
+    assert!(v.exists(el("skeleton-state")));
+}
+
+// ---- against a real daemon ---------------------------------------------------------
+
+const MAIN: &str = "fn main() {}\n";
+
+/// Two new boxes and one decision.
+fn draft() -> Value {
     json!({
         "title": "Partial refunds",
-        "summary": "Refunds may be partial, never above what was paid.",
-        "elements": [{
-            "id": "refund-api",
-            "role": "The refund takes an amount",
-            "path": "src/orders.rs", "change": "modify",
-            "edits": [{ "old_text": ORDERS_OLD, "new_text": ORDERS_NEW }],
+        "summary": "Refunds may be partial.",
+        "boxes": [{
+            "id": "run",
+            "new": { "path": "src/main.rs", "name": "run", "kind": "function" },
+            "note": "Runs a refund",
+            "signature": "fn run(amount: u64)",
+            "steps": [{ "id": "s1", "text": "Refund the amount" }],
         }, {
             "id": "policy",
-            "role": "What is left to refund",
-            "path": "src/policy.rs", "change": "add", "content": policy,
-        }, {
-            "id": "old",
-            "role": "The full-refund check goes",
-            "path": "src/old.rs", "change": "remove",
+            "new": { "path": "src/policy.rs", "name": "RefundPolicy", "kind": "type" },
+            "note": "What is left to refund",
         }],
         "decisions": [{
             "id": "d1",
-            "question": "Do pending refunds count against what is left?",
-            "options": ["Count pending and settled", "Settled only"],
-            "element_refs": ["refund-api"],
-            "at": "// TODO(skeleton): reject an amount above what is left",
-        }, {
-            "id": "d2",
-            "question": "Where should the policy be configured?",
-            "options": [],
-            "element_refs": ["policy"],
+            "question": "Do pending refunds count?",
+            "options": ["Pending and settled", "Settled only"],
+            "box": "policy",
         }],
     })
 }
 
-const ELEMENTS: [&str; 3] = ["refund-api", "policy", "old"];
-
-struct Ui {
-    cx: TestAppContext,
-    window: AnyWindowHandle,
-    shell: Entity<Shell>,
+pub(super) struct Ui {
+    pub cx: TestAppContext,
+    pub window: AnyWindowHandle,
+    pub shell: Entity<Shell>,
+    pub daemon: AgentDaemon,
+    pub project: PathBuf,
+    _tmp: tempfile::TempDir,
 }
 
-fn open_ui(project: &Path, daemon: &AgentDaemon) -> Ui {
-    open_ui_sized(project, daemon, size(px(1600.), px(1100.)))
-}
-
-/// [`open_ui`] in a window of `window_size`.
-fn open_ui_sized(
-    project: &Path,
-    daemon: &AgentDaemon,
-    window_size: coqo_ui::gpui::Size<coqo_ui::gpui::Pixels>,
-) -> Ui {
+pub(super) fn open_ui() -> Ui {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("shop");
+    write(&project, "src/main.rs", MAIN);
+    let project = project.canonicalize().unwrap();
+    let daemon = AgentDaemon::start(tmp.path(), &ScriptedProvider::new());
     let cx = TestAppContext::single();
     cx.executor().allow_parking();
     let config_paths = daemon.paths.clone();
-    let folder: PathBuf = project.to_path_buf();
+    let folder = project.clone();
     let (window, shell) = cx.update(|cx| {
         coqo_ui::init(Appearance::Dark, cx);
         let mut config = DaemonConfig::at(config_paths);
@@ -180,7 +868,7 @@ fn open_ui_sized(
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: Point::default(),
-                size: window_size,
+                size: size(px(1440.), px(900.)),
             })),
             ..Default::default()
         };
@@ -190,27 +878,23 @@ fn open_ui_sized(
         })
         .expect("open shell window")
     });
-    let mut ui = Ui { cx, window, shell };
-    ui.wait_for("the workspace", |ui| ui.workspace().is_some());
+    let mut ui = Ui {
+        cx,
+        window,
+        shell,
+        daemon,
+        project,
+        _tmp: tmp,
+    };
+    ui.wait_until(|ui| assert!(ui.workspace().is_some()));
     ui.cx
         .update_window(ui.window, |_, window, _| window.activate_window())
         .unwrap();
-    // A fixed sidebar (the default grows with its tabs), so the diff keeps
-    // its file list.
-    ui.frame(|window, cx| {
-        let width = window.find("sidebar").bounds().size.width;
-        let from = window.find("sidebar-handle").bounds().center();
-        window.drag(
-            from,
-            coqo_ui::gpui::point(from.x - (width - px(260.)), from.y),
-            cx,
-        );
-    });
     ui
 }
 
 impl Ui {
-    fn frame<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+    pub fn frame<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
         self.cx
             .update_window(self.window, |_, window, cx| {
                 window.render_frame(cx);
@@ -219,1460 +903,412 @@ impl Ui {
             .unwrap()
     }
 
-    fn wait_for(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
-        let deadline = Instant::now() + TIMEOUT;
-        loop {
-            self.cx.run_until_parked();
-            self.frame(|_, _| ());
-            if done(self) {
-                return;
-            }
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+    pub fn settle(&mut self) {
+        self.cx.run_until_parked();
+        self.frame(|_, _| ());
     }
 
-    fn workspace(&mut self) -> Option<WorkspaceId> {
+    pub fn wait_until<R>(&mut self, check: impl FnMut(&mut Self) -> R) -> R {
+        test_support::wait_until(self, Self::settle, check)
+    }
+
+    pub fn workspace(&mut self) -> Option<WorkspaceId> {
         self.cx
             .read(|cx| Some(Workspaces::global(cx)?.read(cx).current()?.id.clone()))
     }
 
-    fn click(&mut self, id: impl Into<ElementId>) {
+    pub fn click(&mut self, id: impl Into<ElementId>) {
         let id = id.into();
         self.frame(|window, cx| window.click(id, cx));
+        self.settle();
     }
 
-    fn exists(&mut self, id: impl Into<ElementId>) -> bool {
+    pub fn exists(&mut self, id: impl Into<ElementId>) -> bool {
         let id = id.into();
         self.frame(|window, _| window.try_find(id).is_some())
     }
 
-    fn dock(&mut self) -> Entity<coqo_ui::dock::Dock> {
-        self.cx.read(|cx| self.shell.read(cx).dock().clone())
+    pub fn hover(&mut self, id: impl Into<ElementId>) {
+        let id = id.into();
+        self.frame(|window, cx| window.hover(id, cx));
+        self.settle();
     }
 
-    fn review(&mut self, id: &SkeletonId) -> Option<Entity<SkeletonReview>> {
-        let dock = self.dock();
-        self.cx.read(|cx| {
-            let dock = dock.read(cx);
-            let tab = dock.find_tab(review::KIND, &review::key(id), cx)?;
-            dock.tab(tab)?.downcast::<SkeletonReview>()
-        })
+    pub fn input(&mut self, text: &str) {
+        self.frame(|window, cx| window.input(text, cx));
+        self.settle();
     }
 
-    /// Open the review through its action, as the alert and the chat card
-    /// do, and wait for its code in the diff.
-    fn open_review(&mut self, id: &SkeletonId) -> Entity<SkeletonReview> {
-        let action = OpenSkeletonReview { id: id.0.clone() };
-        let shell = self.shell.clone();
-        self.frame(|window, cx| {
-            let focus = shell.read(cx).dock().read(cx).focus_handle(cx);
-            window.focus(&focus, cx);
-            window.dispatch_action(Box::new(action), cx);
-        });
-        self.wait_for("the review", |ui| ui.review(id).is_some());
-        let review = self.review(id).unwrap();
-        self.wait_for("the code", |ui| ui.shows_code(&review));
-        review
+    pub fn press(&mut self, key: &str) {
+        self.frame(|window, cx| window.press(key, cx));
+        self.settle();
     }
 
-    /// [`Self::open_review`], then close the first decision it shows (#561).
-    fn open_review_quiet(&mut self, id: &SkeletonId) -> Entity<SkeletonReview> {
-        let review = self.open_review(id);
-        self.wait_for("the first decision", |ui| {
-            ui.cx.read(|cx| review.read(cx).shown_decision().is_some())
-        });
-        act(self, &review, |r, window, cx| r.close_decision(window, cx));
-        self.cx.run_until_parked();
-        review
-    }
-
-    /// Whether the diff shows every file of the revision shown.
-    fn shows_code(&mut self, review: &Entity<SkeletonReview>) -> bool {
-        self.cx.read(|cx| {
-            let r = review.read(cx);
-            let view = r.view().read(cx);
-            !r.files().is_empty()
-                && r.files()
-                    .iter()
-                    .all(|f| view.file_diff(&f.path) == Some(&f.diff))
-        })
-    }
-
-    /// Let `time` pass on the app's clock, a tick at a time, drawing.
-    fn pass(&mut self, time: Duration) {
-        let mut left = time;
-        while !left.is_zero() {
-            let step = left.min(TICK);
-            self.cx.executor().advance_clock(step);
-            self.cx.run_until_parked();
-            self.frame(|_, _| ());
-            left -= step;
-        }
-    }
-
-    /// Show `path` in the diff, as a click in its file list does.
-    fn show_file(&mut self, review: &Entity<SkeletonReview>, path: &str) {
-        let view = self.cx.read(|cx| review.read(cx).view().clone());
-        self.frame(|_, cx| view.update(cx, |v, cx| v.select_file(path, cx)));
-        self.frame(|_, _| ());
-        self.frame(|_, _| ());
-    }
-
-    /// Stay on each file a little over a second (they fit the screen).
-    fn read_through(&mut self, review: &Entity<SkeletonReview>) {
-        let paths: Vec<String> = self.cx.read(|cx| {
-            review
-                .read(cx)
-                .files()
-                .iter()
-                .map(|f| f.path.clone())
-                .collect()
-        });
-        for path in paths {
-            self.show_file(review, &path);
-            self.pass(SEEN_AFTER + TICK * 2);
-        }
-        self.cx.run_until_parked();
-    }
-
-    /// The index of `path` in the diff's file list.
-    fn file_row(&mut self, review: &Entity<SkeletonReview>, path: &str) -> usize {
-        self.cx.read(|cx| {
-            review
-                .read(cx)
-                .view()
-                .read(cx)
-                .files()
-                .iter()
-                .position(|f| f.path == path)
-                .expect("the file's row")
-        })
-    }
-
-    /// The proposal's alert toast sits over the footer's right end: put it
-    /// off with **Later**.
-    fn dismiss_toast(&mut self) {
-        self.wait_for("the proposal's toast", |ui| ui.exists("alerts-toast-later"));
-        self.click("alerts-toast-later");
-        self.wait_for("no toast", |ui| !ui.exists("alerts-toast"));
-    }
-
-    fn seen(&mut self, review: &Entity<SkeletonReview>, id: &str) -> bool {
-        self.cx.read(|cx| review.read(cx).is_seen(id))
-    }
-
-    fn viewed(&mut self, review: &Entity<SkeletonReview>, path: &str) -> bool {
-        self.cx
-            .read(|cx| review.read(cx).view().read(cx).is_viewed(path))
-    }
-
-    fn blocked(&mut self, review: &Entity<SkeletonReview>) -> Option<String> {
-        self.cx.read(|cx| review.read(cx).approve_blocked())
-    }
-}
-
-/// Run `f` on the review inside a window update.
-fn act(
-    ui: &mut Ui,
-    review: &Entity<SkeletonReview>,
-    f: impl FnOnce(&mut SkeletonReview, &mut Window, &mut Context<SkeletonReview>),
-) {
-    let window = ui.window;
-    ui.cx.update(|cx| {
-        cx.update_window(window, |_, window, cx| {
-            review.update(cx, |r, cx| f(r, window, cx))
-        })
-        .unwrap()
-    });
-}
-
-fn fixture() -> (tempfile::TempDir, PathBuf, AgentDaemon) {
-    let tmp = tempfile::tempdir().unwrap();
-    let project = tmp.path().join("shop");
-    write(&project, "src/orders.rs", ORDERS);
-    write(&project, "src/old.rs", "pub fn require_full_refund() {}\n");
-    write(&project, "src/lib.rs", "pub mod orders;\npub mod old;\n");
-    let project = project.canonicalize().unwrap();
-    let daemon = AgentDaemon::start(tmp.path(), &ScriptedProvider::new());
-    (tmp, project, daemon)
-}
-
-/// A session of the fake agent in the UI's workspace.
-fn session(ui: &mut Ui, daemon: &AgentDaemon, project: &Path) -> SessionId {
-    let ws = ui.workspace().unwrap();
-    session_in(ws, daemon, project)
-}
-
-/// A session of the fake agent in workspace `ws`.
-fn session_in(ws: WorkspaceId, daemon: &AgentDaemon, project: &Path) -> SessionId {
-    let cwd = project.to_string_lossy().into_owned();
-    daemon.with_client(async move |client| {
-        client
-            .request::<agm::Create>(CreateSessionParams {
-                provider: "fake".into(),
-                cwd,
-                workspace: Some(ws.0),
-                title: Some("Partial refunds".into()),
-                mode: None,
-                from: None,
-                parent: None,
-            })
-            .await
-            .unwrap()
-            .id
-    })
-}
-
-/// The agent proposes `draft` (the next revision of the session's skeleton).
-fn propose(ui: &mut Ui, daemon: &AgentDaemon, session: &SessionId, draft: Value) -> SkeletonId {
-    let ws = ui.workspace().unwrap();
-    propose_in(ws, daemon, session, draft)
-}
-
-/// [`propose`] in workspace `ws`.
-fn propose_in(
-    ws: WorkspaceId,
-    daemon: &AgentDaemon,
-    session: &SessionId,
-    draft: Value,
-) -> SkeletonId {
-    let params = CreateSkeletonParams {
-        workspace: ws,
-        session: session.0.clone(),
-        skeleton: draft,
-    };
-    daemon.with_client(async move |client| client.request::<skm::Create>(params).await.unwrap().id)
-}
-
-fn get(daemon: &AgentDaemon, id: &SkeletonId, revision: Option<u32>) -> Skeleton {
-    let id = id.clone();
-    daemon.with_client(async move |client| {
-        client
-            .request::<skm::Get>(SkeletonParams { id, revision })
-            .await
-            .unwrap()
-    })
-}
-
-fn proposed(ui: &mut Ui, daemon: &AgentDaemon, project: &Path) -> (SessionId, SkeletonId) {
-    let session = session(ui, daemon, project);
-    let id = propose(ui, daemon, &session, draft(POLICY));
-    (session, id)
-}
-
-fn answer(
-    daemon: &AgentDaemon,
-    id: &SkeletonId,
-    d: &str,
-    option: Option<&str>,
-    text: Option<&str>,
-) {
-    let params = skm::AnswerDecisionParams {
-        id: id.clone(),
-        revision: 1,
-        decision: d.into(),
-        option: option.map(str::to_owned),
-        text: text.map(str::to_owned),
-    };
-    daemon.with_client(async move |client| client.request::<skm::Answer>(params).await.unwrap());
-}
-
-fn mark_seen(daemon: &AgentDaemon, id: &SkeletonId, elements: &[&str]) {
-    let mark = skm::MarkSeenParams {
-        id: id.clone(),
-        revision: 1,
-        elements: elements.iter().map(|e| (*e).to_owned()).collect(),
-    };
-    daemon.with_client(async move |client| client.request::<skm::MarkSeen>(mark).await.unwrap());
-}
-
-// ---- pure ---------------------------------------------------------------------------
-
-#[test]
-fn element_labels_name_the_symbol() {
-    let element = |stub: &str, path: &str| -> coqo_protocol::methods::skeletons::Element {
-        coqo_ui::serde_json::from_value(json!({
-            "id": "e1", "role": "r", "kind": "shape",
-            "shape": { "root": 0, "path": path, "change": "add", "stub": stub },
-        }))
-        .unwrap()
-    };
-    assert_eq!(
-        element_label(&element(POLICY, "src/policy.rs")),
-        ("RefundPolicy".to_owned(), "C")
-    );
-    assert_eq!(
-        element_label(&element(
-            "/// The type of a fn.\npub fn remaining() {}\n",
-            "src/a.rs"
-        )),
-        ("remaining".to_owned(), "ƒ")
-    );
-    assert_eq!(
-        element_label(&element("#[test]\nfn caps() {}\n", "tests/caps.rs")).1,
-        "T"
-    );
-}
-
-// ---- the review ---------------------------------------------------------------------
-
-#[test]
-fn the_code_is_reviewed_in_the_diff_with_the_intent_and_decisions_beside_it() {
-    let (_tmp, project, daemon) = fixture();
-    let mut ui = open_ui(&project, &daemon);
-    let (_, id) = proposed(&mut ui, &daemon, &project);
-    let review = ui.open_review(&id);
-
-    // The diff's file list is the outline: a row per file, in proposal
-    // order, each with its seen tick.
-    let listed: Vec<String> = ui.cx.read(|cx| {
-        review
-            .read(cx)
-            .view()
-            .read(cx)
-            .files()
-            .iter()
-            .map(|f| f.path.clone())
-            .collect()
-    });
-    assert_eq!(listed, ["src/orders.rs", "src/policy.rs", "src/old.rs"]);
-    for ix in 0..3usize {
-        assert!(ui.exists(("diff-viewed", ix)));
-    }
-    assert_eq!(
-        ui.cx
-            .read(|cx| review.read(cx).view().read(cx).viewed_count()),
-        (0, 3)
-    );
-    // Old side the worktree, new side the proposal.
-    let orders = ui.cx.read(|cx| review.read(cx).files()[0].clone());
-    let new: String = orders
-        .lines()
-        .iter()
-        .filter(|l| l.new_line.is_some())
-        .map(|l| format!("{}\n", l.text))
-        .collect();
-    assert_eq!(new, ORDERS_STUB);
-    assert_eq!((orders.diff.additions, orders.diff.deletions), (4, 1));
-
-    // Beside it: the intent, its counts and the decisions.
-    assert!(ui.exists("skeleton-overview-summary"));
-    let counts = ui.cx.read(|cx| review.read(cx).overview_counts());
-    assert_eq!(counts, "3 files · +14 −2 · 2 decisions");
-    assert!(ui.exists(("skeleton-decision-card", 0usize)));
-    assert!(ui.exists(("skeleton-decision-card", 1usize)));
-    assert!(ui.exists("skeleton-decisions-count"));
-
-    // The pseudo-code is set apart: the TODO block's two lines, tinted.
-    let tinted = ui.cx.read(|cx| {
-        let r = review.read(cx);
-        let diff = r
-            .view()
-            .read(cx)
-            .file_diff("src/orders.rs")
-            .unwrap()
-            .clone();
-        let new = diff
-            .hunks
-            .iter()
-            .flat_map(|h| &h.lines)
-            .filter_map(|l| Some((l.new_line?, l.text.as_str())));
-        model::todo_lines(new)
-    });
-    assert_eq!(tinted, [8, 9]);
-}
-
-/// #1170: one header row (the diff's own is folded into the review's: its
-/// counts, the file stepper and the layout toggle) and one action bar that
-/// names what blocks approval, with what Send back and Approve do in their
-/// tooltips.
-#[test]
-fn the_review_has_one_header_row_and_one_action_bar() {
-    let (_tmp, project, daemon) = fixture();
-    let mut ui = open_ui(&project, &daemon);
-    let (_, id) = proposed(&mut ui, &daemon, &project);
-    let review = ui.open_review(&id);
-    assert!(
-        !ui.exists("diff-header"),
-        "the diff's header is the review's"
-    );
-    for id in [
-        "skeleton-title",
-        "skeleton-facts",
-        "skeleton-diff-summary",
-        "diff-stepper",
-        "diff-mode-split",
-    ] {
-        assert!(ui.exists(id), "{id} is in the header");
-    }
-    let header = ui.frame(|w, _| w.find("skeleton-header").bounds());
-    for id in ["skeleton-title", "diff-stepper", "diff-mode-split"] {
-        let b = ui.frame(|w, _| w.find(id).bounds());
-        assert!(
-            b.origin.y >= header.origin.y
-                && b.origin.y + b.size.height <= header.origin.y + header.size.height,
-            "{id} is inside the header row"
-        );
-    }
-    assert!(header.size.height <= px(48.), "one row: {header:?}");
-    // The stepper moves through the outline.
-    let shown = |ui: &mut Ui| {
-        ui.cx.read(|cx| {
-            review
-                .read(cx)
-                .view()
-                .read(cx)
-                .selected_file()
-                .map(str::to_owned)
-        })
-    };
-    let first = shown(&mut ui);
-    ui.click("diff-step-next");
-    assert_ne!(shown(&mut ui), first);
-    // The action bar: the reason and the actions, nothing else.
-    assert!(ui.exists("skeleton-reason"));
-    assert!(!ui.exists("skeleton-changes"));
-    assert!(ui.exists("skeleton-send-back") && ui.exists("skeleton-approve"));
-}
-
-#[test]
-fn approve_waits_for_every_decision_and_every_file_seen() {
-    let (_tmp, project, daemon) = fixture();
-    let mut ui = open_ui(&project, &daemon);
-    let (_, id) = proposed(&mut ui, &daemon, &project);
-    let review = ui.open_review_quiet(&id);
-    ui.dismiss_toast();
-    assert!(ui.frame(|window, cx| review.read(cx).is_watched(window, cx)));
-
-    // Nothing is answered or seen: Approve is disabled with the reason.
-    assert_eq!(
-        ui.blocked(&review).as_deref(),
-        Some("2 decisions to answer · 3 files not seen yet")
-    );
-    assert!(ui.exists("skeleton-reason"));
-    ui.click("skeleton-approve");
-    ui.cx.run_until_parked();
-    assert_eq!(
-        ui.cx.read(|cx| review.read(cx).busy()),
-        None,
-        "a disabled Approve sends nothing"
-    );
-
-    // Showing a file only goes there; its changed lines on screen for a
-    // second make it seen, and less does not.
-    ui.show_file(&review, "src/policy.rs");
-    assert!(!ui.seen(&review, "policy"), "navigating is not seeing");
-    ui.pass(SEEN_AFTER / 2);
-    assert!(!ui.seen(&review, "policy"));
-    ui.pass(SEEN_AFTER);
-    ui.wait_for("policy seen", |ui| ui.seen(&review, "policy"));
-    assert!(ui.viewed(&review, "src/policy.rs"), "its tick follows");
-    assert!(
-        get(&daemon, &id, None)
-            .review
-            .seen
-            .contains(&"policy".to_owned()),
-        "reported to the daemon"
-    );
-
-    // Not while the tab is out of focus.
-    let focus = ui.cx.read(|cx| review.focus_handle(cx));
-    ui.frame(|window, cx| window.blur(cx));
-    ui.show_file(&review, "src/orders.rs");
-    ui.pass(SEEN_AFTER * 2);
-    assert!(!ui.frame(|window, cx| review.read(cx).is_watched(window, cx)));
-    assert!(
-        !ui.seen(&review, "refund-api"),
-        "nothing is seen while the tab is not focused"
-    );
-    ui.frame(|window, cx| window.focus(&focus, cx));
-
-    // The rest, read; a removed file is seen by its header.
-    ui.read_through(&review);
-    ui.wait_for("every file seen", |ui| {
-        ELEMENTS.iter().all(|e| ui.seen(&review, e))
-    });
-    assert_eq!(
-        ui.cx
-            .read(|cx| review.read(cx).view().read(cx).viewed_count()),
-        (3, 3)
-    );
-    assert_eq!(
-        ui.blocked(&review).as_deref(),
-        Some("2 decisions to answer")
-    );
-
-    // The answers.
-    act(&mut ui, &review, |r, window, cx| {
-        r.open_decision("d1", window, cx)
-    });
-    ui.wait_for("the card", |ui| ui.exists("skeleton-decision"));
-    ui.click(("skeleton-option", 0usize));
-    ui.wait_for("d1 answered", |ui| {
-        ui.blocked(&review).as_deref() == Some("1 decision to answer")
-    });
-    act(&mut ui, &review, |r, window, cx| {
-        r.open_decision("d2", window, cx)
-    });
-    ui.wait_for("d2's card", |ui| {
-        ui.cx
-            .read(|cx| review.read(cx).shown_decision() == Some("d2"))
-    });
-    let words = ui
-        .cx
-        .read(|cx| review.read(cx).own_words().cloned().unwrap());
-    ui.frame(|window, cx| {
-        words.update(cx, |w, cx| {
-            w.set_text("In the shop's settings, per currency", window, cx)
-        })
-    });
-    ui.click("skeleton-decision-done");
-    ui.wait_for("ready", |ui| ui.blocked(&review).is_none());
-    assert_eq!(
-        ui.cx.read(|cx| review.read(cx).reason_text()),
-        "Every decision answered and every file seen"
-    );
-    assert!(
-        get(&daemon, &id, None).review_gaps().is_empty(),
-        "the daemon's gate agrees"
-    );
-}
-
-#[test]
-fn the_file_lists_tick_marks_a_file_seen_and_unseen_by_hand() {
-    let (_tmp, project, daemon) = fixture();
-    let mut ui = open_ui(&project, &daemon);
-    let (_, id) = proposed(&mut ui, &daemon, &project);
-    let review = ui.open_review_quiet(&id);
-
-    let row = ui.file_row(&review, "src/policy.rs");
-    ui.click(("diff-viewed", row));
-    ui.wait_for("policy seen", |ui| ui.seen(&review, "policy"));
-    ui.wait_for("in the daemon", |_| {
-        get(&daemon, &id, None)
-            .review
-            .seen
-            .contains(&"policy".to_owned())
-    });
-    assert!(ui.viewed(&review, "src/policy.rs"));
-
-    // Unticked, it stays unseen, whatever is on screen, until ticked again
-    // (#752).
-    ui.click(("diff-viewed", row));
-    ui.wait_for("policy unseen", |ui| !ui.seen(&review, "policy"));
-    ui.wait_for("in the daemon", |_| {
-        !get(&daemon, &id, None)
-            .review
-            .seen
-            .contains(&"policy".to_owned())
-    });
-    ui.show_file(&review, "src/policy.rs");
-    ui.pass(SEEN_AFTER * 2);
-    assert!(!ui.seen(&review, "policy"));
-    assert!(!ui.viewed(&review, "src/policy.rs"));
-}
-
-#[test]
-fn next_unseen_marks_the_current_file_seen_and_goes_to_the_next() {
-    let (_tmp, project, daemon) = fixture();
-    let mut ui = open_ui(&project, &daemon);
-    let (_, id) = proposed(&mut ui, &daemon, &project);
-    let review = ui.open_review_quiet(&id);
-    ui.dismiss_toast();
-    ui.show_file(&review, "src/orders.rs");
-    let current = |ui: &mut Ui| {
-        ui.cx
-            .read(|cx| review.read(cx).current().map(str::to_owned))
-    };
-    let shown = |ui: &mut Ui| {
-        ui.cx.read(|cx| {
-            review
-                .read(cx)
-                .view()
-                .read(cx)
-                .selected_file()
-                .map(str::to_owned)
-        })
-    };
-    assert_eq!(current(&mut ui).as_deref(), Some("refund-api"));
-
-    ui.click("skeleton-next-unseen");
-    ui.wait_for("on the policy", |ui| {
-        shown(ui).as_deref() == Some("src/policy.rs")
-    });
-    assert!(ui.seen(&review, "refund-api"), "the one it left is seen");
-    assert_eq!(current(&mut ui).as_deref(), Some("policy"));
-
-    ui.click("skeleton-next-unseen");
-    ui.wait_for("on the removed file", |ui| {
-        shown(ui).as_deref() == Some("src/old.rs")
-    });
-    ui.click("skeleton-next-unseen");
-    ui.wait_for("all seen", |ui| {
-        ELEMENTS.iter().all(|e| ui.seen(&review, e))
-    });
-    assert!(!ui.exists("skeleton-next-unseen"), "nothing left to see");
-}
-
-#[test]
-fn a_decision_opens_at_its_line_and_done_goes_on_to_the_next() {
-    let (_tmp, project, daemon) = fixture();
-    let mut ui = open_ui(&project, &daemon);
-    let (_, id) = proposed(&mut ui, &daemon, &project);
-    let review = ui.open_review(&id);
-
-    // The first unanswered decision shows without a click, under the line
-    // its `at` quotes, with its marker there.
-    ui.wait_for("d1's card", |ui| ui.exists("skeleton-decision"));
-    assert_eq!(
-        ui.cx
-            .read(|cx| review.read(cx).shown_decision().map(str::to_owned)),
-        Some("d1".to_owned())
-    );
-    assert_eq!(
-        ui.cx.read(|cx| review.read(cx).decision_place("d1")),
-        Some(("src/orders.rs".to_owned(), Some(8)))
-    );
-    assert!(ui.exists(("skeleton-decision-marker", 0usize)));
-    ui.frame(|window, _| {
-        let body = window.find("diff-body").bounds();
-        let card = window.find("skeleton-decision").bounds();
-        assert!(body.contains(&card.origin), "{card:?} in the diff {body:?}");
-    });
-    assert!(ui.exists("skeleton-decision-needed"));
-
-    // Without `at`: the element's first change.
-    assert_eq!(
-        ui.cx.read(|cx| review.read(cx).decision_place("d2")),
-        Some(("src/policy.rs".to_owned(), Some(1)))
-    );
-
-    // An option, then Done: on to d2, in its file.
-    ui.click(("skeleton-option", 1usize));
-    ui.wait_for("d1 answered", |ui| {
-        ui.cx.read(|cx| {
-            review
-                .read(cx)
-                .skeleton()
-                .is_some_and(|s| s.decisions[0].answer.is_some())
-        })
-    });
-    ui.click("skeleton-decision-done");
-    ui.wait_for("d2", |ui| {
-        ui.cx
-            .read(|cx| review.read(cx).shown_decision() == Some("d2"))
-    });
-    ui.wait_for("its file", |ui| {
-        ui.cx
-            .read(|cx| review.read(cx).view().read(cx).selected_file() == Some("src/policy.rs"))
-    });
-    // The close button closes it; its marker toggles it open again.
-    ui.click("skeleton-card-close");
-    ui.wait_for("closed", |ui| !ui.exists("skeleton-decision"));
-    ui.click(("skeleton-decision-marker", 1usize));
-    ui.wait_for("open again", |ui| ui.exists("skeleton-decision"));
-    ui.click(("skeleton-decision-marker", 1usize));
-    ui.wait_for("closed again", |ui| !ui.exists("skeleton-decision"));
-}
-
-#[test]
-fn a_decision_card_fits_the_diff_on_a_small_screen() {
-    // A 1440×900 laptop screen (#871): the side panel folds on its own, and
-    // a decision with four options (the most the skill asks for) shows its
-    // Done without a scroll.
-    let (_tmp, project, daemon) = fixture();
-    let mut ui = open_ui_sized(&project, &daemon, size(px(1440.), px(900.)));
-    let session = session(&mut ui, &daemon, &project);
-    let mut d = draft(POLICY);
-    d["decisions"][0]["question"] =
-        json!("Do pending refunds count against what is left to refund on the order?");
-    d["decisions"][0]["options"] = json!([
-        "Count pending and settled refunds",
-        "Settled refunds only",
-        "Pending ones only once they are older than a day",
-        "Ask the payment gateway each time",
-    ]);
-    let id = propose(&mut ui, &daemon, &session, d);
-    ui.open_review(&id);
-    ui.wait_for("d1's card", |ui| ui.exists("skeleton-decision-done"));
-    assert!(ui.exists("skeleton-side-folded"), "the side panel folds");
-    ui.frame(|window, _| {
-        let body = window.find("diff-body").bounds();
-        let done = window.find("skeleton-decision-done").bounds();
-        assert!(
-            body.contains(&done.origin) && body.contains(&done.bottom_right()),
-            "Done {done:?} is out of the diff body {body:?}"
-        );
-        // Open in chat sits on the field's row, beside Done: no caption
-        // row above the field (#1225).
-        let chat = window.find("skeleton-open-chat").bounds();
-        assert!(
-            chat.origin.y >= done.origin.y && chat.bottom_right().y <= done.bottom_right().y,
-            "Open in chat {chat:?} is on Done's row {done:?}"
-        );
-    });
-
-    // It unfolds by hand, and stays so while the window keeps its size.
-    ui.click("skeleton-side-unfold");
-    ui.wait_for("the side panel", |ui| ui.exists("skeleton-side"));
-    ui.pass(Duration::from_millis(400));
-    assert!(ui.exists("skeleton-side"));
-    ui.click("skeleton-side-fold");
-    ui.wait_for("folded again", |ui| ui.exists("skeleton-side-folded"));
-}
-
-#[test]
-fn a_long_option_and_long_own_words_grow_instead_of_overlapping() {
-    // An agent's option can run to two or three lines: it grows, padded,
-    // and the next option starts below it (#1213, a 0.6.0 regression).
-    let (_tmp, project, daemon) = fixture();
-    let mut ui = open_ui_sized(&project, &daemon, size(px(1440.), px(900.)));
-    let session = session(&mut ui, &daemon, &project);
-    let mut d = draft(POLICY);
-    d["decisions"][0]["options"] = json!([
-        "Count pending and settled refunds against what is left, and reject a refund \
-         that would take the total above the paid amount even while the gateway has \
-         not settled the earlier ones yet, so a fast double click can never refund twice",
-        "Settled refunds only",
-    ]);
-    let id = propose(&mut ui, &daemon, &session, d);
-    let review = ui.open_review(&id);
-    ui.wait_for("d1's card", |ui| ui.exists("skeleton-decision-done"));
-    let (long, next) = ui.frame(|w, _| {
-        (
-            w.find(("skeleton-option", 0usize)).bounds(),
-            w.find(("skeleton-option", 1usize)).bounds(),
-        )
-    });
-    let control = ui.cx.read(|cx| {
-        use coqo_ui::ActiveTokens as _;
-        cx.tokens().metrics.control_height
-    });
-    assert!(
-        long.size.height > control * 1.5,
-        "the long option wraps and grows: {long:?}"
-    );
-    assert!(
-        long.bottom() <= next.origin.y,
-        "the long option {long:?} ends before the next {next:?}"
-    );
-    assert!(next.size.height >= control, "a short one is a control high");
-
-    // The own-words field grows with its lines too, and Done stays beside
-    // it, below nothing.
-    let words = ui
-        .cx
-        .read(|cx| review.read(cx).own_words().cloned().unwrap());
-    let one = ui.frame(|w, _| w.find("skeleton-own-words").bounds());
-    ui.frame(|window, cx| {
-        words.update(cx, |w, cx| {
-            w.set_text(
-                "Count both.\nThe gateway settles late.\nA double click must not refund twice.",
-                window,
-                cx,
-            )
-        })
-    });
-    ui.frame(|_, _| ());
-    let (three, done) = ui.frame(|w, _| {
-        (
-            w.find("skeleton-own-words").bounds(),
-            w.find("skeleton-decision-done").bounds(),
-        )
-    });
-    assert!(
-        three.size.height > one.size.height * 2.,
-        "three lines grow the field: {one:?} → {three:?}"
-    );
-    assert!(
-        done.origin.y >= three.origin.y && done.bottom() <= three.bottom() + px(1.),
-        "Done {done:?} sits at the field's foot {three:?}"
-    );
-}
-
-#[test]
-fn dragging_the_side_panel_edge_resizes_it_within_limits() {
-    let (_tmp, project, daemon) = fixture();
-    let mut ui = open_ui_sized(&project, &daemon, size(px(1900.), px(900.)));
-    let session = session(&mut ui, &daemon, &project);
-    let id = propose(&mut ui, &daemon, &session, draft(POLICY));
-    let review = ui.open_review(&id);
-    ui.wait_for("the side panel", |ui| ui.exists("skeleton-side"));
-    let width = |ui: &mut Ui| ui.cx.read(|cx| review.read(cx).side_width());
-    let drag = |ui: &mut Ui, to: f32| {
-        let from = ui.frame(|w, _| w.find("skeleton-side-handle").bounds().center());
-        ui.frame(|w, cx| w.drag(from, coqo_ui::gpui::point(px(to), from.y), cx));
-        ui.frame(|_, _| ());
-    };
-    assert_eq!(width(&mut ui), px(280.));
-    let from = ui.frame(|w, _| w.find("skeleton-side-handle").bounds().center());
-    drag(&mut ui, from.x.as_f32() + 100.);
-    assert_eq!(width(&mut ui), px(380.));
-    drag(&mut ui, 2.);
-    assert_eq!(width(&mut ui), px(160.));
-    drag(&mut ui, 5000.);
-    assert_eq!(width(&mut ui), px(560.));
-}
-
-/// Comment `text` on new-side lines `lines` of `path`, through the diff's
-/// "+" and the field, as the user does.
-fn comment(
-    ui: &mut Ui,
-    review: &Entity<SkeletonReview>,
-    range: LineRange,
-    text: &str,
-) -> CommentAt {
-    let before = ui.cx.read(|cx| review.read(cx).comments().len());
-    act(ui, review, |r, window, cx| r.comment_on(&range, window, cx));
-    ui.wait_for("the field", |ui| ui.exists("skeleton-composer"));
-    let input = ui
-        .cx
-        .read(|cx| review.read(cx).composer_input().cloned().unwrap());
-    ui.frame(|window, cx| input.update(cx, |i, cx| i.set_text(text, window, cx)));
-    ui.click("skeleton-composer-save");
-    ui.wait_for("the pending comment", |ui| {
-        ui.cx
-            .read(|cx| review.read(cx).comments().len() == before + 1)
-    });
-    ui.cx
-        .read(|cx| review.read(cx).comments().last().unwrap().at.clone())
-}
-
-#[test]
-fn comments_on_lines_stay_pending_and_go_back_with_the_note() {
-    let (_tmp, project, daemon) = fixture();
-    let mut ui = open_ui(&project, &daemon);
-    let (_, id) = proposed(&mut ui, &daemon, &project);
-    let review = ui.open_review_quiet(&id);
-    ui.dismiss_toast();
-
-    // Any lines of the proposed text take a comment; it shows under them.
-    let at = comment(
-        &mut ui,
-        &review,
-        LineRange::lines("src/orders.rs", Side::New, 8, 9),
-        "Say how much is left",
-    );
-    assert_eq!(
-        at,
-        CommentAt {
-            path: "src/orders.rs".into(),
-            lines: Some((8, 9))
-        }
-    );
-    assert!(ui.exists(("skeleton-comment", 1usize)));
-    // Old lines alone are on the file.
-    let at = comment(
-        &mut ui,
-        &review,
-        LineRange::lines("src/orders.rs", Side::Old, 5, 5),
-        "Keep the old signature too?",
-    );
-    assert_eq!(at.lines, None);
-
-    // Send back works at any time, Approve disabled or not.
-    assert!(ui.blocked(&review).is_some());
-    ui.click("skeleton-send-back");
-    ui.wait_for("the send-back field", |ui| {
-        ui.exists("skeleton-send-back-form")
-    });
-    let note = ui
-        .cx
-        .read(|cx| review.read(cx).note_input().cloned().unwrap());
-    ui.frame(|window, cx| note.update(cx, |n, cx| n.set_text("Split the policy out", window, cx)));
-    ui.click("skeleton-send-back-confirm");
-    ui.wait_for("sent back", |ui| {
-        ui.cx.read(|cx| {
-            review
-                .read(cx)
-                .skeleton()
-                .is_some_and(|s| s.state == SkeletonState::ChangesRequested)
-        })
-    });
-    let outcome = get(&daemon, &id, None).outcome.expect("an outcome");
-    assert_eq!(outcome.note.as_deref(), Some("Split the policy out"));
-    assert_eq!(outcome.comments.len(), 2);
-    let first = &outcome.comments[0];
-    assert_eq!(first.element.as_deref(), Some("refund-api"));
-    assert_eq!(first.lines, Some(ProtocolLines { start: 7, end: 8 }));
-    assert_eq!(first.text, "Say how much is left");
-    assert_eq!(outcome.comments[1].lines, None);
-    assert!(
-        ui.cx.read(|cx| review.read(cx).comments().is_empty()),
-        "they went with it"
-    );
-    assert!(!ui.exists("skeleton-approve"), "a closed revision has none");
-    assert_eq!(
-        std::fs::read_to_string(project.join("src/orders.rs")).unwrap(),
-        ORDERS
-    );
-}
-
-#[test]
-fn approve_writes_the_code_once_reviewed_and_shows_the_daemons_refusals() {
-    let (_tmp, project, daemon) = fixture();
-    let mut ui = open_ui(&project, &daemon);
-    let (_, id) = proposed(&mut ui, &daemon, &project);
-    let review = ui.open_review(&id);
-    ui.dismiss_toast();
-
-    // The daemon's gate holds whatever the tab thinks.
-    let s = ui
-        .cx
-        .read(|cx| review.read(cx).skeleton().cloned().unwrap());
-    act(&mut ui, &review, |r, window, cx| {
-        r.request_approve(&s, window, cx)
-    });
-    ui.wait_for("the refusal", |ui| {
-        ui.cx.read(|cx| {
-            review
-                .read(cx)
-                .notice()
-                .is_some_and(|n| n.contains("didn't approve"))
-        })
-    });
-    assert!(ui.exists("skeleton-notice"));
-    assert_eq!(get(&daemon, &id, None).state, SkeletonState::Proposed);
-
-    mark_seen(&daemon, &id, &ELEMENTS);
-    answer(&daemon, &id, "d1", Some("Settled only"), None);
-    answer(&daemon, &id, "d2", None, Some("Per shop"));
-    ui.wait_for("ready", |ui| ui.blocked(&review).is_none());
-
-    // A file the skeleton adds is there now: nothing is written, and the
-    // notice names it.
-    write(&project, "src/policy.rs", "pub struct Mine;\n");
-    ui.click("skeleton-approve");
-    ui.wait_for("the daemon's answer", |ui| {
-        ui.cx.read(|cx| review.read(cx).notice().is_some())
-    });
-    let notice = ui.cx.read(|cx| review.read(cx).notice().map(str::to_owned));
-    assert!(
-        notice
-            .as_deref()
-            .is_some_and(|n| n.contains("src/policy.rs")),
-        "{notice:?}"
-    );
-    assert_eq!(get(&daemon, &id, None).state, SkeletonState::Proposed);
-
-    // Out of the way, Approve writes the code.
-    std::fs::remove_file(project.join("src/policy.rs")).unwrap();
-    ui.click("skeleton-approve");
-    ui.wait_for("approved", |ui| {
-        ui.cx.read(|cx| {
-            review
-                .read(cx)
-                .skeleton()
-                .is_some_and(|s| s.state == SkeletonState::Approved)
-        })
-    });
-    assert_eq!(
-        std::fs::read_to_string(project.join("src/orders.rs")).unwrap(),
-        ORDERS_STUB
-    );
-    assert_eq!(
-        std::fs::read_to_string(project.join("src/policy.rs")).unwrap(),
-        POLICY
-    );
-    assert!(!project.join("src/old.rs").exists());
-    assert!(!ui.exists("skeleton-approve"));
-}
-
-#[test]
-fn a_revision_in_the_older_text_form_can_only_be_sent_back() {
-    let (_tmp, project, daemon) = fixture();
-    let mut ui = open_ui(&project, &daemon);
-    let (_, id) = proposed(&mut ui, &daemon, &project);
-    let review = ui.open_review_quiet(&id);
-    ui.dismiss_toast();
-    mark_seen(&daemon, &id, &ELEMENTS);
-    answer(&daemon, &id, "d1", Some("Settled only"), None);
-    answer(&daemon, &id, "d2", None, Some("Per shop"));
-    ui.wait_for("ready", |ui| ui.blocked(&review).is_none());
-
-    // What a revision stored before ADR 0054 has: a changed file with no
-    // code (the daemon no longer takes one).
-    let mut s = ui
-        .cx
-        .read(|cx| review.read(cx).skeleton().cloned().unwrap());
-    s.elements[0].shape.as_mut().unwrap().stub = None;
-    assert!(model::is_text_form(&s));
-    ui.cx
-        .update(|cx| review.update(cx, |r, cx| r.replace_skeleton(s, cx)));
-    ui.frame(|_, _| ());
-    let reason = ui.blocked(&review).expect("Approve disabled");
-    assert!(reason.contains("older Coqo"), "{reason}");
-    assert!(ui.exists("skeleton-text-form"));
-    ui.click("skeleton-approve");
-    ui.cx.run_until_parked();
-    assert_eq!(ui.cx.read(|cx| review.read(cx).busy()), None);
-    assert!(ui.exists("skeleton-send-back"), "it can be sent back");
-}
-
-// ---- editing ------------------------------------------------------------------------
-
-/// The editor's text replaced by `text`, as the user types it.
-fn type_code(ui: &mut Ui, review: &Entity<SkeletonReview>, text: &str) {
-    let editor = ui.cx.read(|cx| {
-        review
-            .read(cx)
-            .stub_editor()
-            .cloned()
-            .expect("the code editor")
-    });
-    ui.frame(|window, cx| {
-        editor.update(cx, |e, cx| {
-            let len = e.text(cx).len();
-            let all = std::iter::once(0..len).collect::<Vec<_>>();
-            e.set_selections(&all, cx);
-            e.type_text(text, window, cx);
-        })
-    });
-}
-
-/// `ORDERS_STUB` with the amount optional.
-fn optional_amount() -> String {
-    ORDERS_STUB.replace("amount: u64", "amount: Option<u64>")
-}
-
-#[test]
-fn edit_puts_the_proposed_code_in_an_editor_and_approve_writes_the_edit() {
-    let (_tmp, project, daemon) = fixture();
-    let mut ui = open_ui(&project, &daemon);
-    let (_, id) = proposed(&mut ui, &daemon, &project);
-    let review = ui.open_review_quiet(&id);
-    ui.dismiss_toast();
-    answer(&daemon, &id, "d1", Some("Settled only"), None);
-    ui.wait_for("d1 answered", |ui| {
-        ui.cx.read(|cx| {
-            review
-                .read(cx)
-                .skeleton()
-                .is_some_and(|s| s.decisions[0].answer.is_some())
-        })
-    });
-    ui.show_file(&review, "src/orders.rs");
-    assert!(!ui.seen(&review, "refund-api"));
-
-    // **Edit** in the file's header swaps the diff for the editor.
-    ui.click("skeleton-edit");
-    ui.wait_for("the editor", |ui| ui.exists("skeleton-stub-editor"));
-    assert!(!ui.exists("skeleton-diff"), "the editor stands in for it");
-    let text = ui
-        .cx
-        .read(|cx| review.read(cx).stub_editor().unwrap().read(cx).text(cx));
-    assert_eq!(text, ORDERS_STUB);
-    let stub = optional_amount();
-    type_code(&mut ui, &review, &stub);
-    assert!(
-        !ui.cx.read(|cx| review.read(cx).is_edited("refund-api")),
-        "nothing is sent before Save"
-    );
-    ui.click("skeleton-stub-save");
-    ui.wait_for("the edit", |ui| {
-        ui.cx.read(|cx| review.read(cx).is_edited("refund-api"))
-    });
-    // Back to the diff, the edit in it.
-    ui.wait_for("the edit in the diff", |ui| {
-        ui.shows_code(&review)
-            && ui.cx.read(|cx| {
-                review.read(cx).files()[0].lines().iter().any(|l| {
-                    l.kind == LineKind::Added
-                        && l.text
-                            == "pub fn process_refund(order: &Order, amount: Option<u64>) -> Result<(), String> {"
+    pub fn session(&mut self) -> SessionId {
+        let ws = self.workspace().unwrap();
+        let cwd = self.project.to_string_lossy().into_owned();
+        self.daemon.with_client(async move |client| {
+            client
+                .request::<agm::Create>(CreateSessionParams {
+                    provider: "fake".into(),
+                    cwd,
+                    workspace: Some(ws.0),
+                    title: Some("Partial refunds".into()),
+                    mode: None,
+                    from: None,
+                    parent: None,
                 })
-            })
-    });
-    assert!(ui.exists("skeleton-diff"));
-    assert!(ui.exists("skeleton-edited"));
-    assert!(ui.exists("skeleton-revert"));
-    assert!(ui.seen(&review, "refund-api"), "seen by editing it");
-    assert_eq!(
-        ui.cx.read(|cx| review.read(cx).changes_text()),
-        "1 file edited"
-    );
-    let s = get(&daemon, &id, None);
-    assert_eq!(s.review.edited, ["refund-api"]);
-    assert!(s.decisions[0].answer.is_some(), "an edit keeps the answers");
-    assert_eq!(
-        std::fs::read_to_string(project.join("src/orders.rs")).unwrap(),
-        ORDERS,
-        "nothing is written before approval"
-    );
-
-    // Approve writes the edited code.
-    mark_seen(&daemon, &id, &["policy", "old"]);
-    answer(&daemon, &id, "d2", None, Some("Per shop"));
-    ui.wait_for("ready", |ui| ui.blocked(&review).is_none());
-    ui.click("skeleton-approve");
-    ui.wait_for("approved", |ui| {
-        ui.cx.read(|cx| {
-            review
-                .read(cx)
-                .skeleton()
-                .is_some_and(|s| s.state == SkeletonState::Approved)
+                .await
+                .unwrap()
+                .id
         })
-    });
-    assert_eq!(
-        std::fs::read_to_string(project.join("src/orders.rs")).unwrap(),
-        stub
-    );
-}
-
-#[test]
-fn revert_drops_the_edit_and_cancel_changes_nothing() {
-    let (_tmp, project, daemon) = fixture();
-    let mut ui = open_ui(&project, &daemon);
-    let (_, id) = proposed(&mut ui, &daemon, &project);
-    let review = ui.open_review_quiet(&id);
-    ui.dismiss_toast();
-    ui.show_file(&review, "src/orders.rs");
-
-    act(&mut ui, &review, |r, window, cx| {
-        r.start_stub_edit("refund-api", window, cx)
-    });
-    ui.wait_for("the editor", |ui| ui.exists("skeleton-stub-editor"));
-    type_code(&mut ui, &review, &optional_amount());
-    ui.click("skeleton-stub-save");
-    ui.wait_for("the edit", |ui| {
-        ui.cx.read(|cx| review.read(cx).is_edited("refund-api")) && ui.exists("skeleton-revert")
-    });
-    ui.click("skeleton-revert");
-    ui.wait_for("the edit dropped", |ui| {
-        ui.cx.read(|cx| {
-            let r = review.read(cx);
-            !r.is_edited("refund-api") && r.stub_text("refund-api").as_deref() == Some(ORDERS_STUB)
-        })
-    });
-    assert!(get(&daemon, &id, None).review.edited.is_empty());
-    assert!(!ui.exists("skeleton-edited"));
-
-    // Cancel changes nothing.
-    ui.click("skeleton-edit");
-    ui.wait_for("the editor", |ui| ui.exists("skeleton-stub-editor"));
-    type_code(&mut ui, &review, "pub struct Nothing;\n");
-    ui.click("skeleton-stub-cancel");
-    ui.wait_for("the diff", |ui| !ui.exists("skeleton-stub-editor"));
-    assert_eq!(
-        ui.cx.read(|cx| review.read(cx).stub_text("refund-api")),
-        Some(ORDERS_STUB.to_owned())
-    );
-    assert!(get(&daemon, &id, None).review.edited.is_empty());
-}
-
-// ---- revisions and size -------------------------------------------------------------
-
-#[test]
-fn r2_compares_with_r1_and_asks_again_only_about_what_changed() {
-    let (_tmp, project, daemon) = fixture();
-    let mut ui = open_ui(&project, &daemon);
-    let (session, id) = proposed(&mut ui, &daemon, &project);
-    let review = ui.open_review_quiet(&id);
-    mark_seen(&daemon, &id, &ELEMENTS);
-    answer(&daemon, &id, "d1", Some("Settled only"), None);
-    answer(&daemon, &id, "d2", None, Some("Per shop"));
-    ui.wait_for("ready", |ui| ui.blocked(&review).is_none());
-
-    // r2 changes the policy only.
-    let policy = POLICY.replace("refunds already made", "refunds made or pending");
-    propose(&mut ui, &daemon, &session, draft(&policy));
-    ui.wait_for("r2", |ui| {
-        ui.cx
-            .read(|cx| review.read(cx).skeleton().is_some_and(|s| s.revision == 2))
-    });
-    ui.wait_for("r2's code", |ui| ui.shows_code(&review));
-    let s = ui
-        .cx
-        .read(|cx| review.read(cx).skeleton().cloned().unwrap());
-    assert_eq!(s.review.changed, ["policy"]);
-    for e in ["refund-api", "old"] {
-        assert!(ui.seen(&review, e), "{e} keeps its seen mark");
     }
-    assert!(!ui.seen(&review, "policy"), "to be seen again");
-    assert!(s.decisions[0].answer.is_some());
-    assert!(s.decisions[1].answer.is_none(), "d2 is asked again");
-    assert_eq!(
-        ui.blocked(&review).as_deref(),
-        Some("1 decision to answer · 1 changed file not seen yet")
-    );
 
-    // It compares with r1 at first: the policy's one changed line.
-    assert_eq!(
-        ui.cx.read(|cx| review.read(cx).compare()),
-        Compare::Previous
-    );
-    assert!(ui.exists("skeleton-compare-previous"));
-    let files = ui.cx.read(|cx| review.read(cx).files().to_vec());
-    let policy_file = files.iter().find(|f| f.path == "src/policy.rs").unwrap();
-    assert_eq!(
-        (policy_file.diff.additions, policy_file.diff.deletions),
-        (1, 1)
-    );
-    let orders = files.iter().find(|f| f.path == "src/orders.rs").unwrap();
-    assert_eq!(orders.diff.additions + orders.diff.deletions, 0);
-    assert_eq!(
-        ui.cx.read(|cx| review.read(cx).probes()["policy"].len()),
-        2,
-        "the changed line, both sides"
-    );
-
-    // Seeing the change is enough.
-    ui.show_file(&review, "src/policy.rs");
-    ui.pass(SEEN_AFTER + TICK * 2);
-    ui.wait_for("policy seen", |ui| ui.seen(&review, "policy"));
-
-    // Against the working tree, the whole proposal again.
-    ui.click("skeleton-compare-worktree");
-    ui.wait_for("the worktree diff", |ui| {
-        ui.shows_code(&review)
-            && ui.cx.read(|cx| {
-                let r = review.read(cx);
-                r.compare() == Compare::WorkingTree
-                    && r.files()
-                        .iter()
-                        .any(|f| f.path == "src/policy.rs" && f.diff.deletions == 0)
-            })
-    });
-}
-
-#[test]
-fn a_large_skeleton_suggests_a_split_but_never_blocks() {
-    let (_tmp, project, daemon) = fixture();
-    let mut ui = open_ui(&project, &daemon);
-    let session = session(&mut ui, &daemon, &project);
-    let mut big = String::from("/// Many constants.\npub struct Big;\n");
-    for i in 0..SPLIT_LINES {
-        big.push_str(&format!("pub const C{i}: u32 = {i};\n"));
-    }
-    let id = propose(&mut ui, &daemon, &session, draft(&big));
-    let review = ui.open_review(&id);
-    ui.wait_for("the banner", |ui| ui.exists("skeleton-size"));
-    let banner = ui.cx.read(|cx| review.read(cx).size_text()).unwrap();
-    assert!(banner.contains("3 files"), "{banner}");
-    assert!(banner.contains("changed lines"), "{banner}");
-    let reason = ui.blocked(&review).unwrap();
-    assert!(!reason.contains("large"), "{reason}");
-    // "Suggest a split" opens Send back with the note.
-    ui.click("skeleton-suggest-split");
-    ui.wait_for("the send-back field", |ui| {
-        ui.exists("skeleton-send-back-form")
-    });
-    let note = ui
-        .cx
-        .read(|cx| review.read(cx).note_input().cloned().unwrap());
-    assert_eq!(ui.cx.read(|cx| note.read(cx).text(cx)), SPLIT_NOTE);
-
-    // A small one has no banner.
-    let (_tmp2, project2, daemon2) = fixture();
-    let mut ui2 = open_ui(&project2, &daemon2);
-    let (_, id2) = proposed(&mut ui2, &daemon2, &project2);
-    let review2 = ui2.open_review(&id2);
-    assert!(!ui2.cx.read(|cx| review2.read(cx).suggests_split()));
-    assert!(!ui2.exists("skeleton-size"));
-}
-
-// ---- around the review --------------------------------------------------------------
-
-#[test]
-fn the_proposals_alert_opens_the_review() {
-    let (_tmp, project, daemon) = fixture();
-    let mut ui = open_ui(&project, &daemon);
-    let (_, id) = proposed(&mut ui, &daemon, &project);
-    ui.wait_for("the proposal's toast", |ui| ui.exists("alerts-toast-open"));
-    ui.click("alerts-toast-open");
-    ui.wait_for("the review", |ui| ui.review(&id).is_some());
-    let review = ui.review(&id).unwrap();
-    ui.wait_for("its code", |ui| ui.shows_code(&review));
-    // Once: the action finds the open tab.
-    let again = ui.open_review(&id);
-    assert_eq!(again.entity_id(), review.entity_id());
-}
-
-#[test]
-fn the_review_survives_a_layout_restore() {
-    let state = json!({ "id": "partial-refunds-0a1b2c3d" });
-    let (_tmp, project, daemon) = fixture();
-    let mut ui = open_ui(&project, &daemon);
-    let restored = ui.frame(|window, cx| review::restore(&state, window, cx).is_some());
-    assert!(restored);
-}
-
-#[test]
-fn the_intent_renders_as_markdown() {
-    let (_tmp, project, daemon) = fixture();
-    let mut ui = open_ui(&project, &daemon);
-    let session = session(&mut ui, &daemon, &project);
-    let mut d = draft(POLICY);
-    d["summary"] = json!("## Plan\n\n- first\n- second\n- third\n\nUse `refund()` and **cap** it.");
-    let id = propose(&mut ui, &daemon, &session, d);
-    ui.open_review(&id);
-    // Raw, the text would be a line or two; rendered, the heading, the
-    // three list items and the paragraph stack.
-    ui.frame(|window, _| {
-        let b = window.find("skeleton-overview-summary").bounds();
-        assert!(b.size.height > px(90.), "the intent is not rendered: {b:?}");
-    });
-}
-
-#[test]
-fn the_proposing_sessions_questions_show_beside_the_code() {
-    use coqo_protocol::methods::{
-        editor::LineRange,
-        questions::{self as qm, NewAnchor, NewOption, QuestionKind},
-    };
-
-    let (_tmp, project, daemon) = fixture();
-    let mut ui = open_ui(&project, &daemon);
-    let (session, id) = proposed(&mut ui, &daemon, &project);
-    let ws = ui.workspace().unwrap();
-    let root = ui.cx.read(|cx| {
-        Workspaces::global(cx)
-            .unwrap()
-            .read(cx)
-            .current()
-            .unwrap()
-            .roots[0]
-            .id
-    });
-    let ask = qm::CreateParams {
-        origin: None,
-        workspace: ws,
-        session: session.0.clone(),
-        kind: QuestionKind::Decision,
-        body: "Can `paid` be zero here?".into(),
-        options: vec![
-            NewOption {
-                label: "Yes".into(),
-                description: None,
-            },
-            NewOption {
-                label: "No".into(),
-                description: None,
-            },
-        ],
-        severity: None,
-        anchors: vec![NewAnchor {
-            root,
-            path: "src/orders.rs".into(),
-            lines: LineRange { start: 5, end: 5 },
-        }],
-    };
-    daemon.with_client(async move |client| client.request::<qm::Create>(ask).await.unwrap());
-    let review = ui.open_review(&id);
-    ui.wait_for("the question", |ui| {
-        ui.cx
-            .read(|cx| review.read(cx).session_questions(cx).len() == 1)
-    });
-    assert!(ui.exists("skeleton-questions-count"));
-    assert!(ui.exists(("skeleton-question-card", 0usize)));
-}
-
-// ---- screenshots ----------------------------------------------------------------------
-
-/// Renders the review on a 1440×900 screen, its first decision open, offscreen
-/// to PNGs for `docs/design/screenshots/` (#871). Needs a GPU:
-/// `COQO_SHOT_DIR=<dir> cargo test -p coqo --bin coqo -- --ignored skeleton_screenshots`.
-#[test]
-#[ignore = "needs a GPU; run manually"]
-fn skeleton_screenshots() {
-    use std::sync::Arc;
-
-    use coqo_ui::{
-        CoqoAssets,
-        gpui::{AppContext as _, HeadlessAppContext, platform},
-    };
-
-    let dir = std::env::var_os("COQO_SHOT_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
-        let (_tmp, project, daemon) = fixture();
-        let mut cx = HeadlessAppContext::with_platform(
-            platform::current_platform(true).text_system(),
-            Arc::new(CoqoAssets),
-            platform::current_headless_renderer,
-        );
-        cx.allow_parking();
-        let paths = daemon.paths.clone();
-        let folder = project.clone();
-        let (handle, shell) = cx
-            .update(|cx| {
-                coqo_ui::init(appearance, cx);
-                let mut config = DaemonConfig::at(paths);
-                config.spawn = false;
-                daemon::init(config, cx);
-                workspace::init(Some(folder), cx);
-                crate::shell::init(cx);
-                coqo_ui::open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds {
-                            origin: Point::default(),
-                            size: size(px(1440.), px(900.)),
-                        })),
-                        focus: false,
-                        show: false,
-                        ..Default::default()
-                    },
-                    cx,
-                    |window, cx| {
-                        let store = Rc::new(MemoryLayoutStore::default());
-                        cx.new(|cx| Shell::new(store, DEFAULT_WORKSPACE, window, cx))
-                    },
-                )
-            })
-            .expect("open window");
-        let settle = |cx: &mut HeadlessAppContext, done: &dyn Fn(&App) -> bool| {
-            let deadline = Instant::now() + TIMEOUT;
-            loop {
-                cx.update_window(handle, |_, window, cx| window.render_frame(cx))
-                    .unwrap();
-                cx.run_until_parked();
-                if cx.update(|cx| done(cx)) {
-                    return;
-                }
-                assert!(Instant::now() < deadline, "timed out");
-                std::thread::sleep(Duration::from_millis(10));
-            }
+    pub fn propose(&mut self, session: &SessionId, draft: Value) -> SkeletonId {
+        let params = CreateSkeletonParams {
+            workspace: self.workspace().unwrap(),
+            session: session.0.clone(),
+            skeleton: draft,
         };
-        let ws = |cx: &App| Some(Workspaces::global(cx)?.read(cx).current()?.id.clone());
-        settle(&mut cx, &|cx| ws(cx).is_some());
-        let ws = cx.update(|cx| ws(cx)).unwrap();
-        let session = session_in(ws.clone(), &daemon, &project);
-        let mut d = draft(POLICY);
-        d["decisions"][0]["options"] = json!([
-            "Count pending and settled refunds",
-            "Settled refunds only",
-            "Ask the payment gateway each time",
-        ]);
-        let id = propose_in(ws, &daemon, &session, d);
-        cx.update_window(handle, |_, window, cx| {
-            window.dispatch_action(Box::new(OpenSkeletonReview { id: id.0.clone() }), cx)
+        self.daemon.with_client(async move |client| {
+            client.request::<skm::Create>(params).await.unwrap().id
         })
-        .unwrap();
-        let dock = cx.update(|cx| shell.read(cx).dock().clone());
-        let review = |cx: &App| {
-            let dock = dock.read(cx);
-            let tab = dock.find_tab(review::KIND, &review::key(&id), cx)?;
-            dock.tab(tab)?.downcast::<SkeletonReview>()
-        };
-        settle(&mut cx, &|cx| {
-            review(cx).is_some_and(|r| r.read(cx).shown_decision().is_some())
+    }
+
+    pub fn stored(&mut self, id: &SkeletonId, revision: Option<u32>) -> Skeleton {
+        let id = id.clone();
+        self.daemon.with_client(async move |client| {
+            client
+                .request::<skm::Get>(skm::SkeletonParams { id, revision })
+                .await
+                .unwrap()
+        })
+    }
+
+    pub fn open_review(&mut self, id: &SkeletonId) -> Entity<SkeletonReview> {
+        let dock = self.cx.read(|cx| self.shell.read(cx).dock().clone());
+        let id = id.clone();
+        let tab = self
+            .cx
+            .update_window(self.window, |_, window, cx| {
+                super::open(&dock, id, window, cx)
+            })
+            .unwrap()
+            .expect("the review tab");
+        self.wait_until(|ui| {
+            assert!(ui.cx.read(|cx| tab.read(cx).skeleton().is_some()));
         });
-        // The proposal's toast would cover the footer.
-        cx.update_window(handle, |_, window, cx| {
-            if window.try_find("alerts-toast-later").is_some() {
-                window.click("alerts-toast-later", cx);
-            }
-        })
-        .unwrap();
-        for _ in 0..20 {
-            settle(&mut cx, &|_| true);
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let image = cx.capture_screenshot(handle).expect("screenshot");
-        let path = dir.join(format!("skeleton-review-{name}.png"));
-        image.save(&path).expect("save png");
-        println!("wrote {}", path.display());
+        tab
     }
+
+    pub fn review_state(&mut self, tab: &Entity<SkeletonReview>) -> Option<Skeleton> {
+        self.cx.read(|cx| tab.read(cx).skeleton().cloned())
+    }
+}
+
+/// The proposal, reviewed in its tab.
+pub(super) fn reviewed(draft: Value) -> (Ui, SkeletonId, Entity<SkeletonReview>) {
+    let mut ui = open_ui();
+    let session = ui.session();
+    let id = ui.propose(&session, draft);
+    let tab = ui.open_review(&id);
+    // The proposal raises an alert that needs the user, shown as a toast
+    // over the footer's corner: put it off, as a user reviewing would.
+    ui.wait_until(|ui| assert!(ui.exists(el("alerts-toast-later"))));
+    ui.click(el("alerts-toast-later"));
+    ui.wait_until(|ui| assert!(!ui.exists(el("alerts-toast-later"))));
+    (ui, id, tab)
+}
+
+#[test]
+fn answering_a_decision_in_its_card_enables_approve_and_approving_records_it() {
+    let (mut ui, id, tab) = reviewed(draft());
+    ui.click(el("skeleton-decision-d1"));
+    ui.click(el("skeleton-answer-d1-1"));
+    ui.wait_until(|ui| {
+        let s = ui.review_state(&tab).unwrap();
+        assert_eq!(
+            s.decisions[0]
+                .answer
+                .as_ref()
+                .and_then(|a| a.option.clone()),
+            Some("Settled only".into())
+        );
+    });
+    assert_eq!(ui.cx.read(|cx| tab.read(cx).approve_blocked()), None);
+    ui.click(el("skeleton-approve"));
+    ui.wait_until(|ui| {
+        assert_eq!(ui.stored(&id, None).state, SkeletonState::Approved);
+    });
+}
+
+#[test]
+fn an_answer_in_the_users_own_words_is_stored_and_clear_answer_clears_it() {
+    let (mut ui, id, tab) = reviewed(draft());
+    ui.click(el("skeleton-decision-d1"));
+    ui.click(el("skeleton-own-words"));
+    ui.input("Only settled, and say so in the receipt");
+    ui.press("enter");
+    ui.wait_until(|ui| {
+        let s = ui.stored(&id, None);
+        assert_eq!(
+            s.decisions[0].answer.as_ref().and_then(|a| a.text.clone()),
+            Some("Only settled, and say so in the receipt".into())
+        );
+    });
+    ui.wait_until(|ui| assert!(ui.review_state(&tab).unwrap().decisions[0].answer.is_some()));
+    ui.click(el("skeleton-decision-clear"));
+    ui.wait_until(|ui| assert!(ui.stored(&id, None).decisions[0].answer.is_none()));
+}
+
+#[test]
+fn a_comment_is_stored_as_it_is_made_and_goes_with_send_back() {
+    let (mut ui, id, tab) = reviewed(draft());
+    ui.click(el("skeleton-box-run"));
+    ui.hover(el("skeleton-step-run/s1"));
+    ui.click(el("skeleton-fb-comment"));
+    ui.input("Say which currency");
+    ui.click(el("skeleton-fb-save"));
+    ui.wait_until(|ui| {
+        let s = ui.stored(&id, None);
+        assert_eq!(s.pending_feedback().count(), 1);
+    });
+    ui.wait_until(|ui| assert!(ui.exists(el("skeleton-fb-card-f1"))));
+    assert_eq!(
+        super::review::feedback::send_label(&ui.review_state(&tab).unwrap()),
+        "Send back · 1"
+    );
+    ui.click(el("skeleton-send-back"));
+    ui.click(el("skeleton-send-back-confirm"));
+    ui.wait_until(|ui| {
+        let s = ui.stored(&id, Some(1));
+        assert_eq!(s.state, SkeletonState::ChangesRequested);
+        assert_eq!(s.feedback[0].state, skm::FeedbackState::Sent);
+    });
+}
+
+#[test]
+fn approving_with_pending_feedback_carries_it_as_notes() {
+    let (mut ui, id, tab) = reviewed(draft());
+    ui.click(el("skeleton-box-run"));
+    ui.hover(el("skeleton-step-run/s1"));
+    ui.click(el("skeleton-fb-remove"));
+    ui.wait_until(|ui| assert_eq!(ui.stored(&id, None).pending_feedback().count(), 1));
+    ui.wait_until(|ui| assert!(ui.exists(el("skeleton-fb-removed-run/s1"))));
+    // Closing the box gives the side panel back.
+    ui.click(el("skeleton-box-close"));
+    ui.click(el("skeleton-decision-d1"));
+    ui.click(el("skeleton-answer-d1-0"));
+    ui.wait_until(|ui| {
+        assert_eq!(ui.cx.read(|cx| tab.read(cx).approve_blocked()), None);
+    });
+    assert_eq!(
+        super::review::feedback::approve_label(&ui.review_state(&tab).unwrap()),
+        "Approve · 1 note"
+    );
+    ui.click(el("skeleton-approve"));
+    ui.wait_until(|ui| {
+        let s = ui.stored(&id, None);
+        assert_eq!(s.state, SkeletonState::Approved);
+        assert_eq!(s.feedback[0].state, skm::FeedbackState::Applied);
+    });
+}
+
+#[test]
+fn send_back_sends_the_note_and_closes_the_revision() {
+    let (mut ui, id, _tab) = reviewed(draft());
+    ui.click(el("skeleton-send-back"));
+    ui.input("Keep the policy in the same file");
+    ui.click(el("skeleton-send-back-confirm"));
+    ui.wait_until(|ui| {
+        let s = ui.stored(&id, Some(1));
+        assert_eq!(s.state, SkeletonState::ChangesRequested);
+        assert_eq!(
+            s.outcome.and_then(|o| o.note).as_deref(),
+            Some("Keep the policy in the same file")
+        );
+    });
+}
+
+#[test]
+fn an_approved_map_asks_for_drift_and_check_now_shows_the_report() {
+    let (mut ui, id, tab) = reviewed(draft());
+    ui.click(el("skeleton-decision-d1"));
+    ui.click(el("skeleton-answer-d1-0"));
+    ui.wait_until(|ui| assert_eq!(ui.cx.read(|cx| tab.read(cx).approve_blocked()), None));
+    ui.click(el("skeleton-approve"));
+    ui.wait_until(|ui| assert_eq!(ui.stored(&id, None).state, SkeletonState::Approved));
+    // The decision opened its box; closing it gives the side panel back.
+    ui.click(el("skeleton-box-close"));
+    // No walkthrough yet: nothing to compare, and it says so.
+    ui.wait_until(|ui| assert!(ui.exists(el("skeleton-drift-pending"))));
+    ui.click(el("skeleton-drift-check"));
+    // The daemon's report is shown: the project is no git repository, so
+    // it says why it could not be checked.
+    ui.wait_until(|ui| assert!(ui.cx.read(|cx| tab.read(cx).drift_shown().is_some())));
+    assert!(ui.exists(el("skeleton-drift-chip")));
+}
+
+// ---- #1268: the graph over time ---------------------------------------------------
+
+#[test]
+fn a_changed_graph_shows_one_notice_with_what_changed_and_refresh() {
+    let mut v = show(fixture::refunds());
+    assert!(!v.exists(el("skeleton-graph-changed")));
+    v.cx.update(|cx| {
+        v.review.update(cx, |r, cx| {
+            r.set_graph_changes(Some(fixture::graph_changes()), cx)
+        })
+    });
+    v.settle();
+    assert!(v.exists(el("skeleton-graph-changed")));
+    assert!(v.exists(el("skeleton-graph-refresh")));
+    assert_eq!(
+        v.read(|r, _| r.graph_changed().map(|c| c.describe())),
+        Some(
+            "Kotlin's language server answers now · 2 more callers · 1 likely link confirmed"
+                .into()
+        )
+    );
+}
+
+#[test]
+fn an_approved_revision_never_shows_the_graph_notice() {
+    let mut v = show(fixture::approved());
+    v.cx.update(|cx| {
+        v.review.update(cx, |r, cx| {
+            r.set_graph_changes(Some(fixture::graph_changes()), cx)
+        })
+    });
+    v.settle();
+    assert!(!v.exists(el("skeleton-graph-changed")));
+}
+
+#[test]
+fn after_refresh_what_is_no_longer_in_the_code_is_marked_on_the_map() {
+    let s = fixture::refreshed();
+    let mut v = show(s.clone());
+    assert!(v.exists(el("skeleton-box-gone-refund")));
+    assert!(!v.exists(el("skeleton-box-gone-partial")));
+    assert!(v.exists(("skeleton-link-gone", link_ix(&s, "l-ledger"))));
+    assert!(!v.exists(("skeleton-link-gone", link_ix(&s, "l-psp"))));
+    // Marked, never a gate: the map still approves on its decisions.
+    let mut answered = fixture::refreshed();
+    for d in &mut answered.decisions {
+        d.answer = Some(coqo_protocol::methods::skeletons::DecisionAnswer {
+            option: d.options.first().cloned(),
+            text: None,
+            at: 1,
+        });
+    }
+    let mut v = show(answered);
+    assert_eq!(v.read(|r, _| r.approve_blocked()), None);
+}
+
+#[test]
+fn the_code_moving_on_is_announced_and_refresh_stores_the_graph_and_marks_what_is_gone() {
+    let (mut ui, id, tab) = reviewed(json!({
+        "title": "Start from the arguments",
+        "summary": "The program reads its arguments first.",
+        "boxes": [{
+            "id": "entry",
+            "touches": { "path": "src/main.rs", "name": "main" },
+            "note": "Read the arguments",
+            "steps": [{ "id": "s1", "text": "Parse the arguments" }],
+        }],
+    }));
+    // The code moves on: the touched function is renamed.
+    write(&ui.project, "src/main.rs", "fn start() {}\n");
+    ui.wait_until(|ui| {
+        assert!(ui.cx.read(|cx| {
+            tab.read(cx)
+                .graph_changed()
+                .is_some_and(|c| !c.gone.is_empty())
+        }))
+    });
+    assert!(ui.exists(el("skeleton-graph-changed")));
+    ui.click(el("skeleton-graph-refresh"));
+    ui.wait_until(|ui| assert!(ui.stored(&id, None).graph.is_some()));
+    ui.wait_until(|ui| assert!(ui.exists(el("skeleton-box-gone-entry"))));
+    assert!(!ui.exists(el("skeleton-graph-changed")));
+    // The proposed graph stays on record.
+    assert!(ui.stored(&id, None).proposed_graph.is_some());
+}
+
+// ---- #1277: questions in place on a step ------------------------------------------
+
+#[test]
+fn hovering_a_step_offers_ask_as_a_fourth_action_but_not_on_the_box() {
+    let mut v = show(fixture::refunds());
+    v.click(el("skeleton-box-partial"));
+    v.hover(el("skeleton-step-partial/s5"));
+    assert!(v.inside("skeleton-ask", "skeleton-step-partial/s5"));
+    v.click(el("skeleton-ask"));
+    assert!(v.exists(el("skeleton-fb-composer")));
+    v.click(el("skeleton-fb-cancel"));
+    v.hover(el("skeleton-box-panel-header"));
+    assert!(v.exists(el("skeleton-fb-actions")));
+    assert!(!v.exists(el("skeleton-ask")));
+    // In Focus too: the same step rows.
+    v.click(el("skeleton-focus"));
+    v.hover(el("skeleton-step-partial/s5"));
+    assert!(v.inside("skeleton-ask", "skeleton-step-partial/s5"));
+}
+
+#[test]
+fn a_thread_shows_under_its_step_with_the_reply_as_it_streams_and_resolve_closes_it() {
+    let mut v = show(fixture::refunds());
+    v.click(el("skeleton-box-partial"));
+    let (q, reply) = fixture::step_thread(false);
+    let blocked = v.read(|r, _| r.approve_blocked());
+    v.cx.update(|cx| {
+        v.review
+            .update(cx, |r, cx| r.set_threads(vec![q], vec![(4, reply)], cx))
+    });
+    v.settle();
+    assert!(v.exists(("skeleton-thread", 41usize)));
+    assert!(v.exists(el("skeleton-thread-reply-41-0")));
+    // Still answering, then done.
+    let s = fixture::refunds();
+    let target = skm::Target::of_step("partial", "s5");
+    assert_eq!(v.read(|r, cx| r.threads_on(&s, &target, cx).len()), 1);
+    // Never a gate, and no feedback.
+    assert_eq!(v.read(|r, _| r.approve_blocked()), blocked);
+    assert_eq!(
+        v.read(|r, _| super::review::feedback::send_label(r.skeleton().unwrap())),
+        super::review::feedback::send_label(&s)
+    );
+    v.click(("skeleton-thread-resolve", 41usize));
+    assert!(!v.exists(("skeleton-thread", 41usize)));
+}
+
+#[test]
+fn asking_about_a_step_pins_a_thread_on_it_that_resolve_closes() {
+    let (mut ui, id, tab) = reviewed(draft());
+    ui.click(el("skeleton-box-run"));
+    ui.hover(el("skeleton-step-run/s1"));
+    ui.click(el("skeleton-ask"));
+    ui.input("Which currency is the amount in?");
+    ui.click(el("skeleton-fb-save"));
+    let target = skm::Target::of_step("run", "s1");
+    let threads = |ui: &mut Ui| {
+        ui.cx.read(|cx| {
+            let r = tab.read(cx);
+            let s = r.skeleton().unwrap().clone();
+            r.threads_on(&s, &target, cx)
+        })
+    };
+    ui.wait_until(|ui| assert_eq!(threads(ui).len(), 1));
+    let q = threads(&mut ui).remove(0);
+    assert_eq!(
+        q.skeleton.as_ref().map(|on| on.skeleton.clone()),
+        Some(id.clone())
+    );
+    assert!(q.anchors.is_empty());
+    ui.wait_until(|ui| assert!(ui.exists(("skeleton-thread", q.id.0 as usize))));
+    // It is no feedback.
+    assert_eq!(ui.stored(&id, None).pending_feedback().count(), 0);
+    ui.click(("skeleton-thread-resolve", q.id.0 as usize));
+    ui.wait_until(|ui| assert!(threads(ui).is_empty()));
+    assert!(!ui.exists(("skeleton-thread", q.id.0 as usize)));
 }

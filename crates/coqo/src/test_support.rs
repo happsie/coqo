@@ -563,6 +563,7 @@ impl AgentDaemon {
         };
         let manager = SessionManager::open(store, Arc::new(registry), options).unwrap();
         let workspaces = Arc::new(coqod::workspace::WorkspaceService::open(data.clone()).unwrap());
+        let graph_data = data.clone();
         let buffers = coqod::buffers::BufferService::new(
             Arc::clone(&workspaces),
             data,
@@ -579,19 +580,24 @@ impl AgentDaemon {
         let skeletons = coqod::skeletons::SkeletonService::open(
             &db,
             Arc::clone(&workspaces),
-            Arc::clone(&buffers),
             Some(manager.clone()),
             Some(Arc::clone(&questions)),
         )
         .unwrap();
-        // Approving writes the stubs (#275).
-        skeletons.on_resolved(coqod::skeletons::Approver::new(
-            Arc::clone(&workspaces),
-            Arc::clone(&buffers),
-            Some(manager.clone()),
-            None,
-            None,
-        ));
+        skeletons.on_resolved(coqod::skeletons::Approver::new(Some(manager.clone())));
+        // The code graph a skeleton's boxes are checked against (ADR 0064).
+        {
+            let registries = coqo_kernel::Registries::new();
+            coqo_git::register(&registries, coqo_git::GitOptions::default()).unwrap();
+            let graph_git = coqod::git::GitService::new(Arc::clone(&workspaces), registries);
+            let symbols = coqod::symbols::SymbolService::new(
+                Arc::clone(&workspaces),
+                Arc::clone(&buffers),
+                Some(graph_data),
+                stop.clone(),
+            );
+            skeletons.link_graph(coqod::change_map::ChangeMaps::new(graph_git, symbols, None));
+        }
         // With `review`, the git service: for the review threads and the
         // walkthroughs' coverage (#264).
         let git = review.then(|| {

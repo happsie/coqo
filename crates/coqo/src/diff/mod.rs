@@ -16,10 +16,7 @@
 //!   selection, gutter markers and slots.
 //! - **Viewed:** per workspace and source identity, keyed by the file's
 //!   [content hash](patch::content_hash), so a mark clears itself when the
-//!   change does ([`viewed`]). An owner that keeps the marks itself (the
-//!   skeleton review's seen marks, which the daemon keeps) hands them in
-//!   with [`DiffView::set_external_viewed`] and hears the reader's ticks as
-//!   [`DiffViewEvent::ViewedSet`].
+//!   change does ([`viewed`]).
 //! - **Staging:** when the source can stage, each hunk has a gutter button,
 //!   and a line selection (drag the line numbers) can be staged or unstaged
 //!   from the file header.
@@ -210,12 +207,6 @@ pub trait DiffOverlay: 'static {
         None
     }
 
-    /// Content in the shown file's header, before the sides: actions on the
-    /// file ("Edit", #851).
-    fn file_actions(&self, _path: &str, _window: &mut Window, _cx: &mut App) -> Option<AnyElement> {
-        None
-    }
-
     /// A note at the bottom of the file list, above the key hints.
     fn files_note(&self, _cx: &App) -> Option<AnyElement> {
         None
@@ -237,10 +228,6 @@ pub enum DiffViewEvent {
     SelectionChanged(Option<LineRange>),
     /// A file was marked viewed or not.
     ViewedChanged,
-    /// With [external marks](DiffView::set_external_viewed): the reader
-    /// ticked `path` viewed, or not. The view shows it at once; the owner
-    /// keeps it, and hands the marks in again.
-    ViewedSet { path: String, viewed: bool },
     /// The files were (re)loaded from the source.
     Loaded,
 }
@@ -315,8 +302,6 @@ pub struct DiffView {
     /// The lines of the shown diff, to find the reader's place in the next.
     shown_lines: anchor::SideLines,
     viewed: viewed::Viewed,
-    /// The marks an owner keeps instead ([`Self::set_external_viewed`]).
-    external_viewed: Option<HashSet<String>>,
     overlays: Vec<Rc<dyn DiffOverlay>>,
     selection: Option<LineRange>,
     /// A failed stage, shown until dismissed.
@@ -449,7 +434,6 @@ impl DiffView {
             shown: None,
             shown_lines: anchor::SideLines::default(),
             viewed,
-            external_viewed: None,
             overlays: Vec::new(),
             selection: None,
             error: None,
@@ -475,11 +459,6 @@ impl DiffView {
     /// The diff body's state, for views that drive it directly.
     pub fn viewer(&self) -> &DiffViewer {
         &self.viewer
-    }
-
-    /// The shown file's lines on screen, as of the last frame (#851).
-    pub fn visible_lines(&self, cx: &App) -> Vec<LineRef> {
-        self.viewer.visible_lines(cx)
     }
 
     #[cfg(test)]
@@ -807,6 +786,7 @@ impl DiffView {
 
     /// Whether `path` is loaded or being loaded (a lazy source's files are
     /// only once shown).
+    #[cfg(test)]
     pub fn is_requested(&self, path: &str) -> bool {
         self.loaded.contains_key(path) || self.fetching.contains_key(path)
     }
@@ -858,9 +838,6 @@ impl DiffView {
 
     /// Forget "viewed" marks of files whose change moved on.
     fn forget_moved_marks(&mut self, cx: &mut Context<Self>) {
-        if self.external_viewed.is_some() {
-            return;
-        }
         let mut viewed = std::mem::take(&mut self.viewed);
         let forgot = viewed.retain_current(
             self.files
@@ -1070,21 +1047,14 @@ impl DiffView {
 
     /// Whether `path` is marked viewed with its current change.
     pub fn is_viewed(&self, path: &str) -> bool {
-        if let Some(marks) = &self.external_viewed {
-            return marks.contains(path);
-        }
         self.hash_of(path)
             .is_some_and(|h| self.viewed.is_viewed(path, &h))
     }
 
     /// [`Self::is_viewed`] for a listed file, without a lookup.
     fn file_viewed(&self, file: &SourceFile) -> bool {
-        match &self.external_viewed {
-            Some(marks) => marks.contains(&file.path),
-            None => self
-                .hash_ref(file)
-                .is_some_and(|h| self.viewed.is_viewed(&file.path, h)),
-        }
+        self.hash_ref(file)
+            .is_some_and(|h| self.viewed.is_viewed(&file.path, h))
     }
 
     /// Viewed files and all files.
@@ -1093,36 +1063,8 @@ impl DiffView {
         (viewed, self.files.len())
     }
 
-    /// Let the owner keep the "viewed" marks: `viewed` is the paths marked
-    /// now. From then on the view neither keeps nor stores marks of its
-    /// own; a tick shows at once and is reported as
-    /// [`DiffViewEvent::ViewedSet`], and the owner hands the marks in again
-    /// once it has them (the skeleton review's seen marks, #851).
-    pub fn set_external_viewed(&mut self, viewed: HashSet<String>, cx: &mut Context<Self>) {
-        if self.external_viewed.as_ref() != Some(&viewed) {
-            self.external_viewed = Some(viewed);
-            cx.notify();
-        }
-    }
-
     /// Mark `path` viewed (at its current change) or not.
     pub fn set_viewed(&mut self, path: &str, viewed: bool, cx: &mut Context<Self>) {
-        if let Some(marks) = &mut self.external_viewed {
-            if marks.contains(path) == viewed || !self.files.iter().any(|f| f.path == path) {
-                return;
-            }
-            if viewed {
-                marks.insert(path.to_owned());
-            } else {
-                marks.remove(path);
-            }
-            cx.emit(DiffViewEvent::ViewedSet {
-                path: path.to_owned(),
-                viewed,
-            });
-            cx.notify();
-            return;
-        }
         let Some(hash) = self.hash_of(path) else {
             // Not loaded (or stale): read it, and mark it when it arrives.
             self.ensure_loaded(path, cx);
@@ -1409,7 +1351,7 @@ impl DiffView {
             .flatten()
             .and_then(|s| self.files.iter().find(|f| &f.path == s))
             .cloned();
-        let parts = file.as_ref().map(|f| self.file_parts(f, window, cx));
+        let parts = file.as_ref().map(|f| self.file_parts(f, cx));
         let t = cx.tokens();
         let (p, m) = (&t.palette, &t.metrics);
         let (n, adds, dels) = self.totals();
@@ -1528,15 +1470,10 @@ impl DiffView {
 
     /// The shown file's header parts: before its path (the viewed mark and
     /// the change letter, without a file list), the path, and after it (its
-    /// badges, the overlays' actions, discard and stage of the selected
+    /// badges, discard and stage of the selected
     /// lines). The file row over the code draws them, or, without a file
     /// list, the view's header row.
-    fn file_parts(&self, f: &SourceFile, window: &mut Window, cx: &mut Context<Self>) -> FileParts {
-        let actions: Vec<AnyElement> = self
-            .overlays
-            .iter()
-            .filter_map(|o| o.file_actions(&f.path, window, cx))
-            .collect();
+    fn file_parts(&self, f: &SourceFile, cx: &mut Context<Self>) -> FileParts {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let name = f.path.rsplit('/').next().unwrap_or(&f.path);
@@ -1635,7 +1572,6 @@ impl DiffView {
                     .into_any_element(),
             );
         }
-        trail.extend(actions);
         if let Some(lines) = stage_lines.clone().filter(|_| self.source.can_discard()) {
             let n = lines.removed.len() + lines.added.len();
             trail.push(
@@ -1954,7 +1890,7 @@ impl DiffView {
         // header, the header row carries it instead (board Next-Git).
         let merged = !self.file_list && self.own_header;
         let header = file.filter(|_| !merged).map(|f| {
-            let FileParts { lead, path, trail } = self.file_parts(&f, window, cx);
+            let FileParts { lead, path, trail } = self.file_parts(&f, cx);
             header_row(cx)
                 .gap(px(10.))
                 .px_4()

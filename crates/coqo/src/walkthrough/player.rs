@@ -15,6 +15,8 @@
 //! else a file tab), and "Ask <agent> to explain it", which asks the
 //! publishing session in its chat as the chat card's button does.
 
+mod drift;
+
 use std::{collections::HashMap, rc::Rc};
 
 use coqo_protocol::methods::{
@@ -179,6 +181,12 @@ pub struct WalkthroughPlayer {
     /// A mouse-down outside the list just closed it: the chip's own
     /// mouse-down in the same click must not open it again.
     coverage_out_closed: bool,
+    /// The drift chip's list is open (#1274).
+    drift_open: bool,
+    /// Its items that can't be confirmed are unfolded.
+    drift_weak_open: bool,
+    /// As `coverage_out_closed`, for the drift list.
+    drift_out_closed: bool,
     /// The comment is being posted.
     attaching: bool,
     /// Whether the header is folded to one line (#769).
@@ -268,6 +276,9 @@ impl WalkthroughPlayer {
             coverage_open: false,
             summary_open: false,
             coverage_out_closed: false,
+            drift_open: false,
+            drift_weak_open: false,
+            drift_out_closed: false,
             header_fold: SharedCollapse::default(),
             nav_fold: SharedCollapse::default(),
             nav_width: PanelSize::load(&NAV_WIDTH, window, cx),
@@ -903,6 +914,7 @@ impl WalkthroughPlayer {
             session: w.created_by.session.clone(),
             body: super::question_body(w, ix, &text),
             anchors,
+            skeleton: None,
         };
         let step_id = step.id.clone();
         let Some(store) = self.questions.clone() else {
@@ -1033,6 +1045,7 @@ impl WalkthroughPlayer {
         let folded = self.header_fold.get().collapsed();
         // Uncovered hunks stay one click away from the header, folded or not.
         let coverage = self.render_coverage(w, cx);
+        let drift = self.render_drift(w, cx);
         let fold = collapse::toggle(
             "walkthrough-header-fold",
             Fold::Header,
@@ -1095,6 +1108,7 @@ impl WalkthroughPlayer {
                 .child(title)
                 .child(facts)
                 .children(coverage)
+                .children(drift)
                 .child(progress)
                 .child(fold)
                 .into_any_element();
@@ -1177,6 +1191,7 @@ impl WalkthroughPlayer {
                     .child(facts)
                     .children(summary_toggle)
                     .children(coverage)
+                    .children(drift)
                     .child(
                         // As high as the coverage chip and its button
                         // (#1225): one height across the row.
@@ -1955,6 +1970,11 @@ impl Render for WalkthroughPlayer {
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                 if this.coverage_open && e.keystroke.key == "escape" {
                     this.coverage_open = false;
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                if this.drift_open && e.keystroke.key == "escape" {
+                    this.drift_open = false;
                     cx.notify();
                     cx.stop_propagation();
                 }
