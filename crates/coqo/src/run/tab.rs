@@ -284,12 +284,17 @@ impl RunTab {
             workspace: self.workspace.clone(),
             hash: request.hash,
         });
-        let start = daemon.read(cx).request::<rm::Start>(self.params());
+        let params = self.params();
         self.busy = true;
         cx.notify();
         self._call = Some(cx.spawn(async move |this, cx| {
+            // A request goes out when it is made: the start waits for the
+            // trust's answer, or the daemon could take it first and refuse.
             let result = match trust.await {
-                Ok(()) => start.await,
+                Ok(()) => {
+                    let start = cx.update(|cx| daemon.read(cx).request::<rm::Start>(params));
+                    start.await
+                }
                 Err(e) => Err(e),
             };
             this.update(cx, |this, cx| {
