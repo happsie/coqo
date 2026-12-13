@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-13
-- **Issue:** #1314 (epic #1313; PLAN §7.1, "tasks/run configurations"); revised by #1328 (configurations are the project's, saved in coqod by default)
+- **Issue:** #1314 (epic #1313; PLAN §7.1, "tasks/run configurations"); revised by #1328 (configurations are the project's, saved in coqod by default); agent tools added by #1320
 
 ## Context
 
@@ -64,6 +64,7 @@ cwd = "web"
 name = "Worker"
 command = "make worker"
 port = true                                 # give it a PORT even though it never says ${PORT}
+ready = 'worker \d+ up'                      # optional: the output says it is ready (a regex)
 ```
 
 - `name` (required, 1 to 80 characters, unique in its file) is shown everywhere and is the configuration's id.
@@ -73,6 +74,7 @@ port = true                                 # give it a PORT even though it neve
 - `env` is a table of strings. It wins over `env_file`, which wins over the daemon's environment.
 - `${WORKTREE}` is the absolute root of the worktree the run runs in: replaced in `env` values, and set as `WORKTREE` in the environment so the shell expands it in `command` and `before`.
 - `port` (bool) asks for a port without mentioning `${PORT}`.
+- `ready` is a regular expression (Rust `regex` syntax) the output matches, one line at a time with colours and other escape sequences removed, once the service is ready. Only `run_wait_ready` uses it; without it, ready is the port accepting connections. An invalid one is a problem.
 - An unknown key is a problem, so a typo is not silently ignored. A file with problems still offers its valid configurations; the problems are listed (file, and the TOML error or the configuration's name).
 
 ### Runs live in coqod, per worktree
@@ -94,7 +96,7 @@ A run gets a port when its configuration mentions `${PORT}` (in `command`, `befo
 
 ### Protocol
 
-All routes take the daemon token only (no session token: agents have no run tools until v3).
+All routes take the daemon token only. Agents reach runs through the run tools below, which are daemon tools, so no route takes a session token.
 
 | Method | Params | Result |
 |---|---|---|
@@ -110,7 +112,7 @@ All routes take the daemon token only (no session token: agents have no run tool
 | `run/list` | `{}` | `RunList { runs, seq }`: every run of every workspace |
 | `run/changes` (topic) | `{}` | `RunEvent`: `changed` with a `RunInfo`, or `removed` with the workspace and configuration |
 
-`RunInfo` is the workspace, the configuration's name, the run's terminal id, the port, the state (`running`, `exited` with its code, `stopped` by the user), when it started and ended, and the command and directory it ran with. A client shows output by attaching to the terminal (`terminal/snapshot` + `terminal/output`), as a terminal tab does. `run/list` and `run/changes` follow the `seq` pattern of `sessions/list` and `sessions/changes`, starting after the daemon's start time like terminal ids, so a reattaching UI resumes or takes a new snapshot.
+`RunInfo` is the workspace, the configuration's name, the run's terminal id, the port, the state (`running`, `exited` with its code, `stopped` by the user), when it started and ended, the command and directory it ran with, and `agent` (`{session, title?}`) when an agent started it. A client shows output by attaching to the terminal (`terminal/snapshot` + `terminal/output`), as a terminal tab does. `run/list` and `run/changes` follow the `seq` pattern of `sessions/list` and `sessions/changes`, starting after the daemon's start time like terminal ids, so a reattaching UI resumes or takes a new snapshot.
 
 Errors: `RUN_UNKNOWN_CONFIG` (2901), `RUN_UNTRUSTED` (2902, its data the `trust` of `run/configs`), `RUN_INVALID_CONFIG` (2903: the file's problem with that configuration, a missing env file, a `cwd` outside the root, or a configuration `run/save` refuses: empty, invalid, or a taken name), `RUN_START_FAILED` (2904).
 
@@ -133,11 +135,29 @@ Errors: `RUN_UNKNOWN_CONFIG` (2901), `RUN_UNTRUSTED` (2902, its data the `trust`
 
 Described in [docs/design/run.md](../design/run.md): the **Run** button and its dropdown at the end of the worktree strip (after the divider), the **Run** tab (kind `run`, one per configuration and worktree, a header row with state, name, port and **Stop**/**Run**, **Restart**, **Clear** over the terminal view), the `play` glyph on worktree pills with the runs in their tooltips, the add and edit form in the dropdown (with **Save to repo (.coqo/run.toml)**, unticked by default), and the palette commands **Run…**, **Rerun**, **Stop run**, **Add run configuration…** and **Edit .coqo/run.toml**. The UI keeps every run in one `RunActivity` (like `AgentActivity`), following `run/list` and `run/changes`.
 
+### Agent tools (v3, #1320)
+
+Managed runs are Coqo's own (one per worktree, a port each, the same run the user sees), so agents get editor tools for them (ADR 0014's rule: only what the harness lacks). They are **daemon MCP tools** (`crates/coqod/src/run/tools.rs`, `McpToolService::add_builtin`), offered to every agent session, children included:
+
+| Tool | What |
+|---|---|
+| `run_list` | The project's configurations as `run/configs` lists them (command, directory, store, `ready`, whether the file is trusted), each with its run in the worktree: state, port and URL, who started it |
+| `run_start` | `{config, restart?}`: start it (a running one is left as it is unless `restart`); answers the port and URL |
+| `run_stop` | `{config}`: stop it, as the Run tab's **Stop** |
+| `run_logs` | `{config, tail?, since?}`: the output as plain text, the last `tail` lines (200; at most 2000), or the lines from `since` on; answers `next` for the following call |
+| `run_wait_ready` | `{config, timeout_seconds?}` (60; at most 600): returns once the output matches `ready`, or, without one, once the port accepts connections on `127.0.0.1`; an error with the last 40 lines when the run ends first or the time runs out |
+
+- **Where.** Every tool acts on the caller's own worktree. An optional `worktree` (a folder or workspace id, as `list_projects` reports them) reaches another one only within the orchestrator's scope (ADR 0057): a worktree of the caller's project, any project for a Home chat, and never anything but its own for a child.
+- **Trust.** `run_start` of a file's configuration while the file is not trusted (in its content) is refused before anything starts, and the service refuses it again in `run/start`. The agent is told the user has to run it once from the Run button; no trust card appears for an agent's call, and there is no tool to trust.
+- **Whose run.** The agent's run is the same run as the user's: the Run tab, the dropdown and the pill show it, and the Run tab's command tooltip says which agent started it. The user can stop or restart it as any run; a later start by the user clears the attribution.
+- **Output.** The terminal keeps the screen; for agents each run also keeps its output as lines (`run/output.rs`, through a tap on the PTY reader): escape sequences removed, a carriage return without a newline starting the line again, the newest 10 000 lines, numbered from the run's start so `since` holds after old lines go. **Clear** empties it too; the numbering goes on.
+- **Permissions.** `run_list`, `run_logs` and `run_wait_ready` only read what the Run tab shows, and Coqo allows them without asking (`rules::ALWAYS_ALLOWED`); `run_start` and `run_stop` go through the agent's permission request like other MCP tools.
+
 ### Phases
 
 1. **v1, manual (#1315 to #1318):** everything above.
 2. **v2, detection (#1319):** a **Detected** section in the dropdown with suggestions from `package.json` scripts, cargo binaries, Maven and Gradle (Spring Boot's `spring-boot:run` and `bootRun`), `docker compose`, Makefile targets and `Procfile` entries. A suggestion runs as it is or is saved with one click (in Coqo, or in the file, `toml_edit` keeping comments). Detection never runs anything by itself.
-3. **v3, agent tools (#1320):** editor MCP tools scoped to the caller's workspace (ADR 0057's rule): `run_list`, `run_start`, `run_stop`, `run_logs` (the terminal's text, tail and since) and `run_wait_ready` (a `ready` pattern added to the format, or the port accepting connections). An untrusted file is never run for an agent; the trust prompt stays the user's.
+3. **v3, agent tools (#1320, built):** see *Agent tools* above.
 4. **v4, debugging (#1321):** see below.
 
 ### Room for debugging (v4)

@@ -315,3 +315,36 @@ fn trust_is_per_project_and_survives_reopening() {
     let again = TrustStore::open(path);
     assert!(again.is_trusted("p", "h2"));
 }
+
+#[test]
+fn a_ready_pattern_is_read_checked_and_written() {
+    let parsed = config::parse(
+        "[[config]]\nname = \"Api\"\ncommand = \"api\"\nready = 'listening on \\d+'\n\
+         [[config]]\nname = \"Bad\"\ncommand = \"x\"\nready = \"(\"\n",
+        ".coqo/run.toml",
+    );
+    assert_eq!(parsed.configs.len(), 1);
+    let api = &parsed.configs[0];
+    assert_eq!(api.ready.as_deref(), Some(r"listening on \d+"));
+    assert!(
+        api.ready_pattern()
+            .unwrap()
+            .unwrap()
+            .is_match("listening on 8080")
+    );
+    assert_eq!(parsed.problems.len(), 1);
+    assert!(
+        parsed.problems[0].message.contains("`ready`"),
+        "{:?}",
+        parsed.problems
+    );
+    // The spec carries it both ways, an empty one is none.
+    assert_eq!(Config::from_spec(api.spec()), *api);
+    let mut blank = api.spec();
+    blank.ready = Some("  ".into());
+    assert_eq!(Config::from_spec(blank).ready, None);
+    // Writing it keeps it.
+    let out = config::edit_file("", None, Some(api)).unwrap();
+    let back = config::parse(&out, ".coqo/run.toml");
+    assert_eq!(back.configs, std::slice::from_ref(api));
+}

@@ -13,13 +13,18 @@
 //!   configurations saved in Coqo.
 //! - [`store`]: the configurations saved in Coqo, per project.
 //! - [`trust`]: the `.coqo/run.toml` contents the user trusts, by hash.
+//! - [`output`]: each run's output as plain text lines, for agents.
+//! - [`tools`]: the agents' tools (`run_list`, `run_start`, `run_stop`,
+//!   `run_logs`, `run_wait_ready`; #1320), daemon MCP tools.
 //!
 //! Stopping sends SIGTERM to the run's process group and SIGKILL after
 //! [`STOP_GRACE`]. A removed workspace's runs stop and are forgotten. Every
 //! route takes the daemon token only.
 
 pub mod config;
+pub mod output;
 pub mod store;
+pub mod tools;
 pub mod trust;
 
 #[cfg(test)]
@@ -34,7 +39,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::run::{
     self as proto, ConfigsParams, MoveParams, RUN_INVALID_CONFIG, RUN_START_FAILED,
-    RUN_UNKNOWN_CONFIG, RUN_UNTRUSTED, RunConfigs, RunEvent, RunInfo, RunList, RunParams,
+    RUN_UNKNOWN_CONFIG, RUN_UNTRUSTED, RunAgent, RunConfigs, RunEvent, RunInfo, RunList, RunParams,
     RunSource, RunState, SaveParams, TrustParams,
 };
 use coqo_protocol::methods::terminal::TermSize;
@@ -46,6 +51,7 @@ use crate::terminal::{SpawnSpec, Stop, Terminal, Terminals};
 use crate::workspace::WorkspaceService;
 
 use config::{Config, Loaded, PORT_VAR, WORKTREE_VAR};
+use output::OutputLog;
 use store::RunStore;
 use trust::TrustStore;
 
@@ -70,6 +76,21 @@ struct Entry {
     terminal: Terminal,
     /// `run/stop` or `run/restart` asked it to end: its exit is "stopped".
     stopping: bool,
+    /// Its output as lines, for agents.
+    output: Arc<OutputLog>,
+    /// The configuration's `ready` pattern when it started.
+    ready: Option<String>,
+}
+
+/// A run as the agents' tools see it: its state, its output, and how to
+/// tell it is ready or has ended.
+#[derive(Clone, Debug)]
+pub struct RunHandle {
+    pub info: RunInfo,
+    pub output: Arc<OutputLog>,
+    pub terminal: Terminal,
+    /// The configuration's `ready` pattern when it started.
+    pub ready: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -465,13 +486,28 @@ impl RunService {
 
     /// `run/start`.
     pub async fn start(self: &Arc<Self>, p: RunParams) -> Result<RunInfo, ErrorObject> {
+        self.start_as(p, None).await
+    }
+
+    /// Start a run for `agent` (the user's when `None`). The trust check is
+    /// the same: a file's configuration the user has not trusted is
+    /// refused with [`RUN_UNTRUSTED`], whoever asks.
+    pub async fn start_as(
+        self: &Arc<Self>,
+        p: RunParams,
+        agent: Option<RunAgent>,
+    ) -> Result<RunInfo, ErrorObject> {
         let key = (p.workspace.clone(), p.config.clone());
         let op = self.op_lock(&key);
         let _op = op.lock().await;
-        self.start_locked(key).await
+        self.start_locked(key, agent).await
     }
 
-    async fn start_locked(self: &Arc<Self>, key: Key) -> Result<RunInfo, ErrorObject> {
+    async fn start_locked(
+        self: &Arc<Self>,
+        key: Key,
+        agent: Option<RunAgent>,
+    ) -> Result<RunInfo, ErrorObject> {
         if let Some(info) = self.current(&key).filter(|i| i.state.is_running()) {
             return Ok(info);
         }
@@ -519,12 +555,15 @@ impl RunService {
             None
         };
         let port_text = port.map(|p| p.to_string()).unwrap_or_default();
+        let output = Arc::new(OutputLog::new());
+        let tap = Arc::clone(&output);
         let mut spec = SpawnSpec::command("/bin/sh")
             .arg("-c")
             .arg(config.script())
             .cwd(&prepared.cwd)
             .size(START_SIZE)
-            .title(config.name.clone());
+            .title(config.name.clone())
+            .tap(move |bytes| tap.feed(bytes));
         for (k, v) in prepared.env {
             spec = spec.env(k, v);
         }
@@ -554,6 +593,7 @@ impl RunService {
             ended_at_ms: None,
             command: config.command.clone(),
             cwd: prepared.cwd.to_string_lossy().into_owned(),
+            agent,
         };
         let old = {
             let mut st = self.lock();
@@ -566,6 +606,8 @@ impl RunService {
                     info: run.clone(),
                     terminal: terminal.clone(),
                     stopping: false,
+                    output,
+                    ready: config.ready.clone(),
                 },
             );
             self.log.publish(RunEvent::Changed { run: run.clone() });
@@ -641,13 +683,43 @@ impl RunService {
 
     /// `run/restart`.
     pub async fn restart(self: &Arc<Self>, p: RunParams) -> Result<RunInfo, ErrorObject> {
+        self.restart_as(p, None).await
+    }
+
+    /// Restart a run for `agent` (the user's when `None`).
+    pub async fn restart_as(
+        self: &Arc<Self>,
+        p: RunParams,
+        agent: Option<RunAgent>,
+    ) -> Result<RunInfo, ErrorObject> {
         let key = (p.workspace, p.config);
         let op = self.op_lock(&key);
         let _op = op.lock().await;
         if self.current(&key).is_some_and(|i| i.state.is_running()) {
             self.stop_locked(&key).await?;
         }
-        self.start_locked(key).await
+        self.start_locked(key, agent).await
+    }
+
+    /// The run of `config` in `workspace`, if it has run in this daemon.
+    pub fn handle(&self, workspace: &WorkspaceId, config: &str) -> Option<RunHandle> {
+        let st = self.lock();
+        let entry = st.runs.get(&(workspace.clone(), config.to_owned()))?;
+        Some(RunHandle {
+            info: entry.info.clone(),
+            output: Arc::clone(&entry.output),
+            terminal: entry.terminal.clone(),
+            ready: entry.ready.clone(),
+        })
+    }
+
+    /// The runs of `workspace`.
+    pub fn runs_of(&self, workspace: &WorkspaceId) -> Vec<RunInfo> {
+        self.list()
+            .runs
+            .into_iter()
+            .filter(|r| &r.workspace == workspace)
+            .collect()
     }
 
     /// `run/clear`.
@@ -663,6 +735,7 @@ impl RunService {
                 )
             })?;
         entry.terminal.clear();
+        entry.output.clear();
         Ok(())
     }
 

@@ -1806,6 +1806,7 @@ dependencies = [
  "notify",
  "portable-pty",
  "proptest",
+ "regex",
  "rusqlite",
  "rustix",
  "semver",

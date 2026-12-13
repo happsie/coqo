@@ -510,6 +510,11 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         &ctx.data.global_db(),
     );
     runs.follow_removals(workspaces_for_runs.closings(), ctx.shutdown.clone());
+    // The agents' run tools (#1320): the same runs, in the caller's reach.
+    run::tools::register(
+        &mcp_tool_service,
+        &run::tools::RunTools::new(Arc::clone(&runs), Arc::clone(&orchestrator_cx)),
+    );
     let router = run::register(router, runs);
     let router = terminal::register(router, terminals);
     Ok(router)

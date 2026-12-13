@@ -67,7 +67,31 @@ pub struct SpawnSpec {
     pub size: TermSize,
     /// Title until the program sets one; defaults to the program name.
     pub title: Option<String>,
+    /// Sees every byte the program writes, before the emulator does.
+    pub tap: Option<OutputTap>,
 }
+
+/// A copy of a terminal's raw output, for a reader of its own (a run's
+/// plain-text log, ADR 0066). Called on the reader thread: keep it short.
+#[derive(Clone)]
+pub struct OutputTap(pub std::sync::Arc<TapFn>);
+
+/// What an [`OutputTap`] calls with each read of the program's output.
+pub type TapFn = dyn Fn(&[u8]) + Send + Sync;
+
+impl std::fmt::Debug for OutputTap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OutputTap")
+    }
+}
+
+impl PartialEq for OutputTap {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for OutputTap {}
 
 impl SpawnSpec {
     /// The user's login shell.
@@ -117,6 +141,11 @@ impl SpawnSpec {
         self.title = Some(title.into());
         self
     }
+
+    pub fn tap(mut self, tap: impl Fn(&[u8]) + Send + Sync + 'static) -> Self {
+        self.tap = Some(OutputTap(std::sync::Arc::new(tap)));
+        self
+    }
 }
 
 impl From<SpawnParams> for SpawnSpec {
@@ -133,6 +162,7 @@ impl From<SpawnParams> for SpawnSpec {
             env_remove: Vec::new(),
             size: p.size,
             title: p.title,
+            tap: None,
         }
     }
 }

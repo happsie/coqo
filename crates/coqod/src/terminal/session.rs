@@ -268,10 +268,11 @@ impl Terminal {
         let t = Arc::clone(&inner);
         spawn_thread("flusher", Box::new(move || flush_loop(&t)))?;
         let t = Arc::clone(&inner);
+        let tap = spec.tap.clone();
         spawn_thread(
             "reader",
             Box::new(move || {
-                read_loop(&t, reader);
+                read_loop(&t, reader, tap.as_ref());
                 let status = child.wait().ok();
                 *lock(&t.signal) = status.as_ref().and_then(|s| s.signal().map(str::to_owned));
                 t.exited(status.as_ref().and_then(exit_code));
@@ -624,7 +625,7 @@ impl Inner {
     }
 }
 
-fn read_loop(inner: &Inner, mut reader: Box<dyn Read + Send>) {
+fn read_loop(inner: &Inner, mut reader: Box<dyn Read + Send>, tap: Option<&super::OutputTap>) {
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         let n = match reader.read(&mut buf) {
@@ -635,6 +636,9 @@ fn read_loop(inner: &Inner, mut reader: Box<dyn Read + Send>) {
             Err(_) => break,
         };
         let bytes = &buf[..n];
+        if let Some(tap) = tap {
+            (tap.0)(bytes);
+        }
         let mut guard = inner.lock();
         let st = &mut *guard;
         let reports = st.osc.scan(bytes);

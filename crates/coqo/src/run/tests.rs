@@ -739,6 +739,7 @@ fn the_form_adds_edits_moves_and_deletes_a_configuration() {
     ui.click("run-form-save");
     ui.wait_for("the env error", |ui| ui.has("run-form-error"));
     ui.form_type(|f| &f.env, "GREETING=hi");
+    ui.form_type(|f| &f.ready, "hello from");
     ui.click("run-form-save");
     ui.wait_for("the list again", |ui| !ui.has("run-form"));
     assert_eq!(ui.listed(), [("Echo".to_owned(), RunSource::Coqo)]);
@@ -756,6 +757,8 @@ fn the_form_adds_edits_moves_and_deletes_a_configuration() {
     });
     let text = std::fs::read_to_string(fixture.project.join(".coqo/run.toml")).unwrap();
     assert!(text.contains("GREETING = \"hi\""), "{text}");
+    // The ready pattern goes with it (#1320).
+    assert!(text.contains("ready = \"hello from\""), "{text}");
     ui.click("run-menu-row-Echo");
     ui.wait_for("its tab", |ui| ui.run_tabs().len() == 1);
     let tab = ui.run_tabs().remove(0);
@@ -776,6 +779,14 @@ fn the_form_adds_edits_moves_and_deletes_a_configuration() {
     });
     let text = std::fs::read_to_string(fixture.project.join(".coqo/run.toml")).unwrap();
     assert!(!text.contains("Echo"), "{text}");
+    let button = ui.button();
+    let ready = ui.cx.read(|cx| {
+        button
+            .read(cx)
+            .configs(cx)
+            .and_then(|c| c.configs.first().and_then(|c| c.ready.clone()))
+    });
+    assert_eq!(ready.as_deref(), Some("hello from"));
     ui.click("run-menu-edit-Echo 2");
     ui.click("run-form-delete");
     ui.wait_for("gone", |ui| ui.listed().is_empty());

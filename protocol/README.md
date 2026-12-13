@@ -398,7 +398,7 @@ Run configurations and their runs ([ADR 0066](../docs/adr/0066-run-configuration
 
 | Method | Params → result |
 |---|---|
-| `run/configs` | `{workspace}` → `{configs, problems?, root, file?, trust?}`. A configuration is `{name, source: "file" \| "coqo", command, before?, cwd, envFile?, env (names), port, spec?}`; `spec` (`{name, command, cwd?, before?, envFile?, env, port?}`, values included) is the configuration as written, for the edit form. `trust` is `{hash, commands}` while the file is not trusted in its current content. |
+| `run/configs` | `{workspace}` → `{configs, problems?, root, file?, trust?}`. A configuration is `{name, source: "file" \| "coqo", command, before?, cwd, envFile?, env (names), port, ready?, spec?}`; `spec` (`{name, command, cwd?, before?, envFile?, env, port?, ready?}`, values included) is the configuration as written, for the edit form. `trust` is `{hash, commands}` while the file is not trusted in its current content. |
 | `run/save` | `{workspace, previous?, config: spec, toFile?}` → the configurations. Adds one, or replaces the one named `previous` (it may be renamed); it is saved in Coqo, or with `toFile` in `.coqo/run.toml`, leaving the store it was in (Coqo's own edit keeps the file trusted when it was). `2903` when it does not check out or its name is taken. |
 | `run/move` | `{workspace, config, to: "file" \| "coqo"}` → the configurations. Moves one between Coqo and `.coqo/run.toml`, same name. |
 | `run/delete` | `{workspace, config}` → the configurations. Removes one saved in Coqo; its runs go on. |
@@ -410,7 +410,7 @@ Run configurations and their runs ([ADR 0066](../docs/adr/0066-run-configuration
 | `run/list` | `{}` → `{runs, seq}`: every run of every workspace, the latest per key. |
 | topic `run/changes` | params `{}`. Events: `{kind: "changed", run}` and `{kind: "removed", workspace, config}` (its workspace was removed). Resume from `run/list`'s `seq`. |
 
-`RunInfo` is `{workspace, config, terminal, port?, state: "running" \| "exited" (with `code`) \| "stopped", startedAtMs, endedAtMs?, command, cwd}`. A run with a port got it from Coqo (`PORT` in its environment, `${PORT}` replaced in its env values); a restart keeps it while it is free. `WORKTREE` is the root of the worktree it runs in (`${WORKTREE}` in env values is replaced; in the command the shell expands it), and `cwd` is resolved against that root at launch.
+`RunInfo` is `{workspace, config, terminal, port?, state: "running" \| "exited" (with `code`) \| "stopped", startedAtMs, endedAtMs?, command, cwd, agent?}`; `agent` (`{session, title?}`) is the agent session that started it with `run_start` (#1320), absent when the user did. `ready` is a regular expression the output matches once the service is ready, for the agents' `run_wait_ready`. A run with a port got it from Coqo (`PORT` in its environment, `${PORT}` replaced in its env values); a restart keeps it while it is free. `WORKTREE` is the root of the worktree it runs in (`${WORKTREE}` in env values is replaced; in the command the shell expands it), and `cwd` is resolved against that root at launch.
 
 | Code | Name | Meaning |
 |---|---|---|

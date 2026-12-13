@@ -73,6 +73,11 @@ pub struct RunConfigSpec {
     /// Give it a port even without `${PORT}`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub port: bool,
+    /// A regular expression the output matches once the service is ready
+    /// (`run_wait_ready`); without one, ready is the port accepting
+    /// connections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready: Option<String>,
 }
 
 /// One run configuration, as a client shows it.
@@ -99,6 +104,9 @@ pub struct RunConfig {
     /// Whether a run gets a port (`${PORT}` is used, or `port = true`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub port: bool,
+    /// The output pattern that says it is ready, if one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready: Option<String>,
     /// The configuration as written (env values included), for the edit
     /// form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -268,6 +276,22 @@ pub struct RunInfo {
     pub command: String,
     /// The absolute directory it runs in.
     pub cwd: String,
+    /// The agent session that started it (an editor tool, `run_start`);
+    /// none when the user did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<RunAgent>,
+}
+
+/// The agent that started a run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RunAgent {
+    /// Its session id.
+    pub session: String,
+    /// Its title when it started the run, if it had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 /// Result of [`List`].
@@ -431,6 +455,7 @@ mod tests {
             ended_at_ms: Some(20),
             command: "cargo run".into(),
             cwd: "/r".into(),
+            agent: None,
         };
         let v = serde_json::to_value(&info).unwrap();
         assert_eq!(
