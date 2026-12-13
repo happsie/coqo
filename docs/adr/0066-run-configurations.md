@@ -13,7 +13,7 @@ The maintainer approved this design on 2026-12-13:
 - a run configuration has a name, a command, a working directory relative to the worktree root, env vars (inline and/or an `.env` file) and an optional pre-run step (a build, say);
 - shared configurations are committed as `.coqo/run.toml`, so every worktree has them; personal ones are never committed;
 - runs live in **coqod**, so they survive switching worktrees and closing the window, and they are **per worktree**: the same configuration can run in `main` and `feature/x` at once;
-- a ▶ Run button with a dropdown on the worktree strip runs in the worktree the window shows; palette commands; the output in a **Run** tab with stop, restart and clear; a running indicator on the worktree pill;
+- a ▶ Run button with a dropdown in the top bar, next to the bolt (#1340; first on the worktree strip), runs in the worktree the window shows; palette commands; the output in a **Run** tab with stop, restart and clear; a running indicator on the worktree pill;
 - a configuration may use `${PORT}`, and Coqo gives each worktree's run a free port;
 - start and stop are manual for now. Detecting suggestions, agent control and debugging come later, and this ADR must leave room for a debug launch through DAP (PLAN §7.10).
 
