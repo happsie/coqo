@@ -500,6 +500,26 @@ pub fn primary_anchor(q: &Question) -> Option<&QuestionAnchor> {
         .or_else(|| q.anchors.first())
 }
 
+/// Where a question is, in a few words: its code (`src/a.rs:4-6`), or for
+/// a thread on a skeleton under review, the revision and the box or step
+/// (`skeleton r2 · step s3`).
+pub fn place_of(q: &Question) -> String {
+    if let Some(a) = primary_anchor(q) {
+        return location(a);
+    }
+    match &q.skeleton {
+        Some(on) => {
+            let at = match (&on.target.step, &on.target.box_id) {
+                (Some(step), _) => format!(" · step {step}"),
+                (None, Some(b)) => format!(" · box {b}"),
+                (None, None) => String::new(),
+            };
+            format!("skeleton r{}{at}", on.revision)
+        }
+        None => String::new(),
+    }
+}
+
 /// The 0-based line an anchor starts on now (as asked, if orphaned).
 pub fn anchor_line(a: &QuestionAnchor) -> u32 {
     a.resolution

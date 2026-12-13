@@ -427,6 +427,42 @@ pub fn graph_changes() -> coqo_protocol::methods::skeletons::GraphChanges {
     }
 }
 
+/// The user's thread on step s5 of [`refunds`] (#1277), and the reply to
+/// its message so far (turn 4).
+pub fn step_thread(
+    done: bool,
+) -> (
+    coqo_protocol::methods::questions::Question,
+    crate::questions::thread::TurnReply,
+) {
+    let q = coqo_ui::serde_json::from_value(json!({
+        "id": 41,
+        "workspace": "ws",
+        "session": "s-1",
+        "author": "user",
+        "kind": "clarification",
+        "body": "Why round here and not at the PSP?",
+        "anchors": [],
+        "skeleton": {
+            "skeleton": "partial-refunds-3f2a9c1b",
+            "revision": 1,
+            "target": { "box": "partial", "step": "s5" },
+        },
+        "status": "open",
+        "thread": [{ "text": "Why round here and not at the PSP?", "turn": 4, "at": 1_765_000_300_000i64 }],
+        "createdAt": 1_765_000_300_000i64,
+        "seq": 3,
+    }))
+    .expect("a thread");
+    let reply = crate::questions::thread::TurnReply {
+        text: "The PSP rejects amounts below its minor unit, so the policy has to check the rounded amount, not the raw one."
+            .into(),
+        done,
+        error: None,
+    };
+    (q, reply)
+}
+
 /// The boards' example approved: every decision answered.
 pub fn approved() -> Skeleton {
     let mut s = refunds();

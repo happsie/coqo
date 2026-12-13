@@ -462,6 +462,12 @@ Daemon side only; the drift banner and the session panel's count are #1274. Choi
 43. **`apply` stores the graph as `graph`**, with `gone`; `proposedGraph` never changes. Only a revision under review is refreshed; approving records the graph the user saw.
 44. Known limit: the comparison reads the symbol index as it is when asked; a file change it sees before the index does shows on the next change or the next open. What is gone is read from the files themselves and is always current.
 
+### As built (#1277): questions in place
+
+45. **`questions/ask` takes `skeleton: { skeleton, revision, target }`** instead of anchors, and the thread keeps it (`Question.skeleton`; the `questions.skeleton` column, global migration 31). Only a box or a step of a revision under review takes a new thread; code and a skeleton at once are refused. A follow-up may come after the review ended.
+46. **The prompt** names the step and its box in their current words ("I'm asking about step 2.1 "…" in box RefundService.refundPartial of the skeleton "Partial refunds" (r2) (pinned on the skeleton map in my editor as thread #7)"), says the skeleton is still under review and nothing is written, and asks for an answer without code or a new revision. Nothing is attached. `ThreadPrompt` parses it back for the chat.
+47. **Everywhere a question shows its place**, a thread on a skeleton reads "skeleton r2 · step s5" (`questions::place_of`); the code-only views (gutters, in-code cards, F8) skip it, as they skip a question with no anchor.
+
 ### As built (#1275): what the agents are told
 
 36. **Claude** reads the `coqo-skeleton` skill (plugin 0.11.0): `map_symbols` first; boxes, steps, links and decisions as before; after approval, keep each box's name, place and signature or propose a revision first; and a new section, *After the build*: `skeleton_refs` in the walkthrough, `DRIFT:` items fixed or explained in `drift_notes`, nothing blocked. The `coqo-walkthrough` skill names `skeleton_refs` and `drift_notes`; the operating guide (v13) adds "fix or explain each DRIFT item" to `publish_walkthrough`.

@@ -25,7 +25,7 @@ use coqo_ui::{
     },
 };
 
-use super::{SkeletonReview, message, panel};
+use super::{SkeletonReview, agent_name, message, panel};
 use crate::daemon::Daemon;
 use crate::skeleton::count;
 
@@ -244,6 +244,8 @@ pub fn place(s: &Skeleton, t: &Target) -> String {
 pub struct Compose {
     pub target: Target,
     pub edit: bool,
+    /// A question for the agent on the step (#1277), not feedback.
+    pub ask: bool,
 }
 
 impl SkeletonReview {
@@ -304,7 +306,11 @@ impl SkeletonReview {
         self._subscriptions.push(sub);
         let focus = input.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
-        self.composing = Some(Compose { target: t, edit });
+        self.composing = Some(Compose {
+            target: t,
+            edit,
+            ask: false,
+        });
         self.composer = Some(input);
         cx.notify();
     }
@@ -328,6 +334,10 @@ impl SkeletonReview {
         let text = input.read(cx).text(cx).trim().to_owned();
         self.cancel_compose(cx);
         if text.is_empty() {
+            return;
+        }
+        if c.ask {
+            self.send_ask(c.target, text, cx);
             return;
         }
         if c.edit {
@@ -440,7 +450,8 @@ impl SkeletonReview {
         }
         let p = cx.tokens().palette.clone();
         let gone = removed(s, t).is_some();
-        let (c, e, r) = (t.clone(), t.clone(), t.clone());
+        let (c, e, r, a) = (t.clone(), t.clone(), t.clone(), t.clone());
+        let agent = agent_name(s);
         Some(
             div()
                 .id("skeleton-fb-actions")
@@ -496,6 +507,22 @@ impl SkeletonReview {
                         this.toggle_remove(r.clone(), window, cx)
                     })),
                 )
+                // A question for the agent, in place (#1277): not feedback.
+                .when(t.step.is_some(), |d| {
+                    d.child(
+                        icon_button_sized("skeleton-ask", Icon::Sparkles, ButtonSize::Compact, cx)
+                            .test_support()
+                            .tooltip(move |_, cx| {
+                                coqo_ui::widgets::tooltip(
+                                    format!("Ask {agent} about this step"),
+                                    cx,
+                                )
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.start_ask(a.clone(), window, cx)
+                            })),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -742,10 +769,12 @@ impl SkeletonReview {
                             .child(
                                 button(
                                     "skeleton-fb-save",
-                                    if c.edit {
-                                        "Save the words"
+                                    if c.ask {
+                                        format!("Ask {}", agent_name(s))
+                                    } else if c.edit {
+                                        "Save the words".to_owned()
                                     } else {
-                                        "Add comment"
+                                        "Add comment".to_owned()
                                     },
                                     ButtonKind::Raised,
                                     cx,

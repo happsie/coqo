@@ -761,7 +761,8 @@ impl SkeletonReview {
             this.set_hovered(next, cx);
         }));
         let mut out = vec![row.into_any_element()];
-        let under = self.render_under(s, &target, cx);
+        let mut under = self.render_under(s, &target, cx);
+        under.extend(self.render_threads(s, &target, cx));
         if !under.is_empty() {
             out.push(
                 div()

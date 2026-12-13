@@ -1193,3 +1193,81 @@ fn the_code_moving_on_is_announced_and_refresh_stores_the_graph_and_marks_what_i
     // The proposed graph stays on record.
     assert!(ui.stored(&id, None).proposed_graph.is_some());
 }
+
+// ---- #1277: questions in place on a step ------------------------------------------
+
+#[test]
+fn hovering_a_step_offers_ask_as_a_fourth_action_but_not_on_the_box() {
+    let mut v = show(fixture::refunds());
+    v.click(el("skeleton-box-partial"));
+    v.hover(el("skeleton-step-s5"));
+    assert!(v.inside("skeleton-ask", "skeleton-step-s5"));
+    v.click(el("skeleton-ask"));
+    assert!(v.exists(el("skeleton-fb-composer")));
+    v.click(el("skeleton-fb-cancel"));
+    v.hover(el("skeleton-box-panel-header"));
+    assert!(v.exists(el("skeleton-fb-actions")));
+    assert!(!v.exists(el("skeleton-ask")));
+    // In Focus too: the same step rows.
+    v.click(el("skeleton-focus"));
+    v.hover(el("skeleton-step-s5"));
+    assert!(v.inside("skeleton-ask", "skeleton-step-s5"));
+}
+
+#[test]
+fn a_thread_shows_under_its_step_with_the_reply_as_it_streams_and_resolve_closes_it() {
+    let mut v = show(fixture::refunds());
+    v.click(el("skeleton-box-partial"));
+    let (q, reply) = fixture::step_thread(false);
+    let blocked = v.read(|r, _| r.approve_blocked());
+    v.cx.update(|cx| {
+        v.review
+            .update(cx, |r, cx| r.set_threads(vec![q], vec![(4, reply)], cx))
+    });
+    v.settle();
+    assert!(v.exists(("skeleton-thread", 41usize)));
+    assert!(v.exists(el("skeleton-thread-reply-41-0")));
+    // Still answering, then done.
+    let s = fixture::refunds();
+    let target = skm::Target::of_step("partial", "s5");
+    assert_eq!(v.read(|r, cx| r.threads_on(&s, &target, cx).len()), 1);
+    // Never a gate, and no feedback.
+    assert_eq!(v.read(|r, _| r.approve_blocked()), blocked);
+    assert_eq!(
+        v.read(|r, _| super::review::feedback::send_label(r.skeleton().unwrap())),
+        super::review::feedback::send_label(&s)
+    );
+    v.click(("skeleton-thread-resolve", 41usize));
+    assert!(!v.exists(("skeleton-thread", 41usize)));
+}
+
+#[test]
+fn asking_about_a_step_pins_a_thread_on_it_that_resolve_closes() {
+    let (mut ui, id, tab) = reviewed(draft());
+    ui.click(el("skeleton-box-run"));
+    ui.hover(el("skeleton-step-s1"));
+    ui.click(el("skeleton-ask"));
+    ui.input("Which currency is the amount in?");
+    ui.click(el("skeleton-fb-save"));
+    let target = skm::Target::of_step("run", "s1");
+    let threads = |ui: &mut Ui| {
+        ui.cx.read(|cx| {
+            let r = tab.read(cx);
+            let s = r.skeleton().unwrap().clone();
+            r.threads_on(&s, &target, cx)
+        })
+    };
+    ui.wait_until(|ui| assert_eq!(threads(ui).len(), 1));
+    let q = threads(&mut ui).remove(0);
+    assert_eq!(
+        q.skeleton.as_ref().map(|on| on.skeleton.clone()),
+        Some(id.clone())
+    );
+    assert!(q.anchors.is_empty());
+    ui.wait_until(|ui| assert!(ui.exists(("skeleton-thread", q.id.0 as usize))));
+    // It is no feedback.
+    assert_eq!(ui.stored(&id, None).pending_feedback().count(), 0);
+    ui.click(("skeleton-thread-resolve", q.id.0 as usize));
+    ui.wait_until(|ui| assert!(threads(ui).is_empty()));
+    assert!(!ui.exists(("skeleton-thread", q.id.0 as usize)));
+}

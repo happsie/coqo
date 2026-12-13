@@ -20,7 +20,7 @@ use coqo_ui::{
 };
 
 use super::{SkeletonReview, agent_name};
-use crate::questions::{OpenQuestion, location, primary_anchor};
+use crate::questions::OpenQuestion;
 use crate::skeleton::{OpenSkeletonChat, count, map};
 
 /// The side panel's width, and its folded strip's.
@@ -564,13 +564,7 @@ impl SkeletonReview {
         let open: Vec<(QuestionId, String, String)> = self
             .session_questions(cx)
             .into_iter()
-            .map(|q| {
-                (
-                    q.id,
-                    first_line(&q.body),
-                    primary_anchor(q).map(location).unwrap_or_default(),
-                )
-            })
+            .map(|q| (q.id, first_line(&q.body), crate::questions::place_of(q)))
             .collect();
         if open.is_empty() {
             return None;

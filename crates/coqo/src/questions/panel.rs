@@ -34,7 +34,7 @@ use coqo_ui::{
 
 use super::{
     OpenQuestion, WorkspaceQuestions, ago_short, anchor_line, answer, answer_text, kind_color,
-    kind_label, location, primary_anchor, questions_for,
+    kind_label, primary_anchor, questions_for,
 };
 use crate::workspace::{Workspaces, WorkspacesEvent};
 
@@ -161,7 +161,7 @@ impl QuestionsPane {
         let body = q.body.trim().to_owned();
         let expanded = self.expanded.contains(&q.id.0);
         let unread = q.status == QuestionStatus::Open && !self.seen.contains(&q.id.0);
-        let full_place = primary_anchor(q).map(location).unwrap_or_default();
+        let full_place = crate::questions::place_of(q);
         // Under a file header the path is already said; the row keeps the line.
         let row_place = match (under_file, full_place.rsplit_once(':')) {
             (true, Some((_, lines))) => format!(":{lines}"),

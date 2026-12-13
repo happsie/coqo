@@ -146,6 +146,16 @@ fn skeleton_map_screenshots() {
         }),
     );
     shoot(
+        "step-thread",
+        fixture::refunds(),
+        (1440., 900.),
+        Box::new(|r, _, cx| {
+            let (q, reply) = fixture::step_thread(false);
+            r.set_threads(vec![q], vec![(4, reply)], cx);
+            r.select(Some("partial".into()), cx);
+        }),
+    );
+    shoot(
         "drift",
         fixture::approved(),
         (1440., 900.),

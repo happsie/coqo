@@ -10,6 +10,7 @@
 //! approval, **Send back** with its note, **Approve**). Approve waits for
 //! every decision and nothing else (ADR 0064 §6).
 
+mod ask;
 mod canvas;
 mod chrome;
 mod drift;
@@ -147,6 +148,12 @@ pub struct SkeletonReview {
     files_of: Option<coqo_protocol::methods::workspace::WorkspaceId>,
     _graph: Option<Task<()>>,
     _files: Option<Task<()>>,
+    /// The proposing session's replies, for the threads on steps (#1277).
+    replies: Option<Entity<crate::questions::thread::ThreadReplies>>,
+    #[cfg(test)]
+    test_threads: Vec<coqo_protocol::methods::questions::Question>,
+    #[cfg(test)]
+    test_replies: Vec<(u64, crate::questions::thread::TurnReply)>,
     _load: Option<Task<()>>,
     _changes: Option<Task<()>>,
     _request: Option<Task<()>>,
@@ -211,6 +218,11 @@ impl SkeletonReview {
             files_of: None,
             _graph: None,
             _files: None,
+            replies: None,
+            #[cfg(test)]
+            test_threads: Vec::new(),
+            #[cfg(test)]
+            test_replies: Vec::new(),
             _load: None,
             _changes: None,
             _request: None,
@@ -329,6 +341,10 @@ impl SkeletonReview {
         }
         if compare {
             self.check_graph(false, cx);
+        }
+        // The threads on its steps stream their replies.
+        if self.asked.is_some() {
+            self.follow_replies(cx);
         }
     }
 
