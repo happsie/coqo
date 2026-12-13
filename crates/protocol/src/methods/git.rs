@@ -1386,6 +1386,7 @@ pub struct WorktreesResult {
 /// Params of [`AddWorktree`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
 pub struct AddWorktreeParams {
     /// The workspace.
     pub workspace: WorkspaceId,
@@ -1402,6 +1403,14 @@ pub struct AddWorktreeParams {
     /// `-`). It must not exist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// Bring `base` up to date from its upstream first (#1305): its remote
+    /// is fetched and a new branch starts from the upstream's latest commit
+    /// (the local base is fast-forwarded when it is checked out nowhere). A
+    /// base with no upstream, a tag or a commit is used as it is. A failed
+    /// fetch, or a base that diverged from its upstream, is an error and
+    /// no worktree is made. Ignored for an existing branch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub update_base: bool,
 }
 
 /// Result of [`AddWorktree`].

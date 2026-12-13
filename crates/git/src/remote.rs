@@ -693,6 +693,113 @@ impl Repo {
         Ok(Pulled { upstream, commits })
     }
 
+    /// Bring `base` up to date from its upstream before a new worktree's
+    /// branch starts from it (#1305). Returns the start point to use instead
+    /// of `base`, or `None` to use `base` as it is.
+    ///
+    /// - A local branch with an upstream: its remote is fetched. When the
+    ///   upstream has moved on and the branch has no commits of its own, the
+    ///   branch is fast-forwarded (`update-ref` with its old value, so
+    ///   nothing that moved meanwhile is lost) unless a worktree has it
+    ///   checked out; then that work tree is left alone and the upstream's
+    ///   commit is returned. A branch ahead of its upstream already has
+    ///   everything and is used as it is. One that diverged is
+    ///   [`ErrorKind::Diverged`]: nothing is moved or forced.
+    /// - A remote-tracking branch (`origin/main`): its remote is fetched.
+    /// - Anything else (no upstream, a tag, a commit): nothing to update.
+    ///
+    /// A failed fetch is an error: the caller doesn't start from a base it
+    /// meant to update and couldn't.
+    pub fn update_base(&self, base: &str) -> Result<Option<String>> {
+        check_ref_arg(base)?;
+        let local = format!("refs/heads/{base}");
+        let Some(old) = self.commit_at(&local) else {
+            let tracking = format!("refs/remotes/{base}");
+            if self.commit_at(&tracking).is_some()
+                && let Some(remote) = self
+                    .remotes()?
+                    .into_iter()
+                    .filter(|r| base.starts_with(&format!("{r}/")))
+                    .max_by_key(String::len)
+            {
+                self.fetch_remote(&remote)?;
+            }
+            return Ok(None);
+        };
+        let Some(remote) = self
+            .config(&format!("branch.{base}.remote"))
+            .filter(|r| r != ".")
+        else {
+            return Ok(None);
+        };
+        if self.config(&format!("branch.{base}.merge")).is_none() {
+            return Ok(None);
+        }
+        self.fetch_remote(&remote)?;
+        let upstream_spec = format!("{base}@{{upstream}}");
+        let Some(new) = self.commit_at(&upstream_spec) else {
+            return Err(GitError::new(
+                ErrorKind::Command,
+                format!("{base}'s upstream isn't on {remote} after fetching it"),
+            ));
+        };
+        let contains = |ancestor: &str, of: &str| -> Result<bool> {
+            let out = self.run_at(
+                self.workdir(),
+                ["merge-base", "--is-ancestor", ancestor, of],
+                None,
+                &[],
+            )?;
+            Ok(out.status.success())
+        };
+        if new == old || contains(&new, &old)? {
+            return Ok(None);
+        }
+        if !contains(&old, &new)? {
+            let upstream = self
+                .git(["rev-parse", "--abbrev-ref", upstream_spec.as_str()], None)
+                .map(|o| String::from_utf8_lossy(&o).trim().to_owned())
+                .unwrap_or_else(|_| format!("{remote}/{base}"));
+            return Err(GitError::new(
+                ErrorKind::Diverged,
+                format!(
+                    "{base} has diverged from {upstream}, so it can't be updated: \
+                     pull it first, or create the worktree from {base} as it is"
+                ),
+            ));
+        }
+        let checked_out = self
+            .worktrees()?
+            .iter()
+            .any(|w| w.branch.as_deref() == Some(base));
+        if checked_out {
+            return Ok(Some(new));
+        }
+        let message = format!("coqo: fast-forward {base} before a new worktree");
+        self.git(
+            [
+                "update-ref",
+                "-m",
+                message.as_str(),
+                local.as_str(),
+                new.as_str(),
+                old.as_str(),
+            ],
+            None,
+        )?;
+        Ok(None)
+    }
+
+    /// `git fetch --quiet <remote>`.
+    fn fetch_remote(&self, remote: &str) -> Result<()> {
+        check_ref_arg(remote)?;
+        let out = self.net(["fetch", "--quiet", "--", remote])?;
+        if !out.success {
+            return Err(network_error(remote, out.said()));
+        }
+        Ok(())
+    }
+
     /// The remote [`push`](Self::push) sends `branch` to: with an upstream,
     /// `branch.<name>.pushRemote`, `remote.pushDefault`, `branch.<name>.remote`
     /// or the upstream's remote; without one, the default remote.

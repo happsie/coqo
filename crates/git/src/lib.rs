@@ -315,6 +315,10 @@ pub const PULL_MODE: &str = "git.pull_mode";
 /// `git.auto_fetch_minutes`: fetch every n minutes; `0` (default) is off.
 pub const AUTO_FETCH_MINUTES: &str = "git.auto_fetch_minutes";
 
+/// `git.update_base_on_new_worktree`: the New worktree form's "Pull <base>
+/// first" starts ticked (#1305). On by default.
+pub const UPDATE_BASE_ON_NEW_WORKTREE: &str = "git.update_base_on_new_worktree";
+
 /// `git.commit_message_prompt`: how the agent writes the commit message
 /// Draft suggests.
 pub const COMMIT_MESSAGE_PROMPT: &str = "git.commit_message_prompt";
@@ -352,6 +356,15 @@ pub fn register(registries: &Registries, options: GitOptions) -> Result<(), Kern
             Setting::integer(AUTO_FETCH_MINUTES.parse()?, "Fetch every n minutes", 0)
                 .with_description("0 is off. Fetching uses the network and your git credentials.")
                 .with_bounds(Some(0.), Some(1440.)),
+            Setting::boolean(
+                UPDATE_BASE_ON_NEW_WORKTREE.parse()?,
+                "Pull the base before a new worktree",
+                true,
+            )
+            .with_description(
+                "A new worktree's branch starts from its base's latest commit on the remote. \
+                 The New worktree form can turn it off for one worktree.",
+            ),
             Setting::text(
                 COMMIT_MESSAGE_PROMPT.parse()?,
                 "Commit message instructions",
