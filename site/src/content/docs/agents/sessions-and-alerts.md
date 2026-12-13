@@ -5,8 +5,6 @@ description: See every agent at once and find out when one needs you.
 
 Agents keep working when you switch project or close the window. Coqo shows what each one does and tells you when one needs you.
 
-![The agents overview with a Welcome back banner and five sessions across three projects](../../../assets/agents/agents-dark.png)
-
 ## States
 
 | Dot | State |

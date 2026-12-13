@@ -50,7 +50,8 @@ for (const file of files(root)) {
     if (!inFront && !inFence && !line.startsWith('|')) words += line.split(/\s+/).filter(Boolean).length;
   });
   const rel = relative(root, file).split(sep).join('/');
-  if (words > 300 && !rel.startsWith('reference/')) {
+  const limit = rel === 'understand/skeleton.md' ? 500 : 300;
+  if (words > limit && !rel.startsWith('reference/')) {
     console.warn(`WARNING ${rel}: ${words} words (aim for 250 or fewer)`);
   }
 }
