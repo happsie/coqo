@@ -210,6 +210,7 @@ impl SkeletonReview {
         }
         // The proposing session's open questions.
         panel = panel.children(self.render_question_cards(cx));
+        panel = panel.children(self.render_answers(s, cx));
         // The link legend.
         let legend = |kind: map::Kind, label: &'static str, cx: &App| {
             div()

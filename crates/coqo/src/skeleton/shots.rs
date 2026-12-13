@@ -117,4 +117,12 @@ fn skeleton_map_screenshots() {
             r.set_focus_mode(true, cx);
         }),
     );
+    let mut pending = fixture::refunds();
+    pending.feedback = fixture::pending_feedback();
+    shoot(
+        "feedback",
+        pending,
+        (1440., 900.),
+        Box::new(|r, _, cx| r.select(Some("partial".into()), cx)),
+    );
 }

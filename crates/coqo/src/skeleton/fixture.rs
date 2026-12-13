@@ -373,3 +373,33 @@ pub fn many() -> Skeleton {
     ]);
     skeleton("Partial refunds", boxes, links, graph, decisions)
 }
+
+/// The Feedback board's items on `partial`: an edit, a comment, a removal.
+pub fn pending_feedback() -> Vec<coqo_protocol::methods::skeletons::FeedbackItem> {
+    use coqo_protocol::methods::skeletons::{FeedbackAction, FeedbackItem, FeedbackState, Target};
+    let item = |id: &str, step: &str, action| FeedbackItem {
+        id: id.into(),
+        target: Target::of_step("partial", step),
+        action,
+        state: FeedbackState::Pending,
+        revision: 1,
+        created_at: 0,
+    };
+    vec![
+        item(
+            "f1",
+            "s5",
+            FeedbackAction::Edit {
+                text: "Round to the currency's minor unit, half-up".into(),
+            },
+        ),
+        item(
+            "f2",
+            "s6b",
+            FeedbackAction::Comment {
+                text: "Finance wants the remainder on the last item, not the largest.".into(),
+            },
+        ),
+        item("f3", "s7", FeedbackAction::Remove),
+    ]
+}

@@ -12,6 +12,7 @@
 
 mod canvas;
 mod chrome;
+pub(super) mod feedback;
 pub(super) mod focus;
 mod panel;
 #[cfg(test)]
@@ -93,12 +94,27 @@ pub struct SkeletonReview {
     /// Folded files of a compact map, by [`super::map::file_key`].
     folded: BTreeSet<String>,
     side_folded: bool,
+    /// The side panel folded itself when a box opened, and unfolds when
+    /// it closes.
+    side_auto_folded: bool,
     /// Parts (and the folding sections) the user opened or closed, by id.
     part_open: std::collections::HashMap<String, bool>,
     /// Which steps a box with parts shows.
     filter: panel::StepFilter,
     /// The open box has the whole tab.
     focus_mode: bool,
+    /// The target whose feedback actions show (it is hovered).
+    actions_on: Option<coqo_protocol::methods::skeletons::Target>,
+    /// A comment or edit being written, and its field.
+    composing: Option<feedback::Compose>,
+    composer: Option<Entity<PromptInput>>,
+    /// The revision before, for what changed since and the answers to
+    /// its notes.
+    previous: Option<Skeleton>,
+    /// The planned link whose card is open on the map.
+    link_card: Option<String>,
+    _feedback: Vec<Task<()>>,
+    _previous: Option<Task<()>>,
     /// The decision whose card is open.
     decision: Option<String>,
     /// The open decision card's own-words field.
@@ -146,9 +162,17 @@ impl SkeletonReview {
             hovered: None,
             folded: BTreeSet::new(),
             side_folded: false,
+            side_auto_folded: false,
             part_open: std::collections::HashMap::new(),
             filter: panel::StepFilter::All,
             focus_mode: false,
+            actions_on: None,
+            composing: None,
+            composer: None,
+            previous: None,
+            link_card: None,
+            _feedback: Vec::new(),
+            _previous: None,
             decision: None,
             own_words: None,
             note: None,
@@ -224,6 +248,10 @@ impl SkeletonReview {
             .as_ref()
             .is_none_or(|old| old.revision != s.revision);
         if fresh {
+            if self.side_auto_folded {
+                self.side_folded = false;
+                self.side_auto_folded = false;
+            }
             self.selected = None;
             self.hovered = None;
             self.decision = None;
@@ -231,6 +259,10 @@ impl SkeletonReview {
             self.part_open.clear();
             self.filter = panel::StepFilter::All;
             self.focus_mode = false;
+            self.actions_on = None;
+            self.composing = None;
+            self.composer = None;
+            self.link_card = None;
         }
         // A selection that no longer exists goes.
         if self
@@ -241,7 +273,39 @@ impl SkeletonReview {
             self.selected = None;
         }
         self.follow_questions(&s.workspace, cx);
+        let wants = (s.revision > 1).then(|| s.revision - 1);
+        if wants.is_some() && self.previous.as_ref().map(|p| p.revision) != wants {
+            self.previous = None;
+            self.load_previous(&s, cx);
+        }
         self.skeleton = Some(s);
+    }
+
+    /// `skeletons/get` of the revision before `s`.
+    fn load_previous(&mut self, s: &Skeleton, cx: &mut Context<Self>) {
+        let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
+            return;
+        };
+        let get = daemon.read(cx).request::<skm::Get>(SkeletonParams {
+            id: s.id.clone(),
+            revision: Some(s.revision - 1),
+        });
+        self._previous = Some(cx.spawn(async move |this, cx| {
+            if let Ok(prev) = get.await {
+                this.update(cx, |this, cx| {
+                    this.previous = Some(prev);
+                    cx.notify();
+                })
+                .ok();
+            }
+        }));
+    }
+
+    /// The revision before, without the daemon: tests and screenshots.
+    #[cfg(test)]
+    pub fn set_previous(&mut self, prev: Skeleton, cx: &mut Context<Self>) {
+        self.previous = Some(prev);
+        cx.notify();
     }
 
     /// Show `s` without the daemon: tests and screenshots.
@@ -287,11 +351,16 @@ impl SkeletonReview {
     /// room; closing it leaves Focus.
     pub fn select(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         if self.selected != id {
-            if self.selected.is_none() && id.is_some() {
+            if self.selected.is_none() && id.is_some() && !self.side_folded {
                 self.side_folded = true;
+                self.side_auto_folded = true;
             }
             if id.is_none() {
                 self.focus_mode = false;
+                if self.side_auto_folded {
+                    self.side_folded = false;
+                    self.side_auto_folded = false;
+                }
             }
             self.filter = panel::StepFilter::All;
             self.selected = id;
@@ -321,6 +390,7 @@ impl SkeletonReview {
 
     pub fn set_side_folded(&mut self, folded: bool, cx: &mut Context<Self>) {
         self.side_folded = folded;
+        self.side_auto_folded = false;
         cx.notify();
     }
 

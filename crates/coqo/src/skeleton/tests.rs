@@ -472,6 +472,144 @@ fn focus_gives_the_box_the_tab_and_steps_through_the_boxes() {
     assert!(v.exists(el("skeleton-map")) && v.exists(el("skeleton-box-panel")));
 }
 
+// ---- #1270: feedback and revision marks -------------------------------------------
+
+fn pending(id: &str, target: skm::Target, action: skm::FeedbackAction) -> skm::FeedbackItem {
+    skm::FeedbackItem {
+        id: id.into(),
+        target,
+        action,
+        state: skm::FeedbackState::Pending,
+        revision: 1,
+        created_at: 0,
+    }
+}
+
+#[test]
+fn pending_feedback_shows_in_place_as_comment_edit_and_removal() {
+    let mut s = fixture::refunds();
+    s.feedback = vec![
+        pending(
+            "f1",
+            skm::Target::of_step("partial", "s6b"),
+            skm::FeedbackAction::Comment {
+                text: "Put the remainder on the last item".into(),
+            },
+        ),
+        pending(
+            "f2",
+            skm::Target::of_step("partial", "s5"),
+            skm::FeedbackAction::Edit {
+                text: "Round half-up".into(),
+            },
+        ),
+        pending(
+            "f3",
+            skm::Target::of_step("partial", "s7"),
+            skm::FeedbackAction::Remove,
+        ),
+    ];
+    let mut v = show(s);
+    v.click(el("skeleton-box-partial"));
+    assert!(v.inside("skeleton-fb-card-f1", "skeleton-box-panel"));
+    assert!(
+        v.exists(el("skeleton-fb-discard-f1")),
+        "a pending comment can be discarded"
+    );
+    assert!(v.exists(el("skeleton-fb-edited-s5")));
+    assert!(v.exists(el("skeleton-fb-removed-s7")));
+    assert!(v.exists(el("skeleton-fb-removed-s7-discard")));
+}
+
+#[test]
+fn hovering_a_step_offers_comment_edit_and_remove() {
+    let mut v = show(fixture::refunds());
+    v.click(el("skeleton-box-partial"));
+    assert!(!v.exists(el("skeleton-fb-actions")));
+    v.hover(el("skeleton-step-s5"));
+    for action in [
+        "skeleton-fb-comment",
+        "skeleton-fb-edit",
+        "skeleton-fb-remove",
+    ] {
+        assert!(v.inside(action, "skeleton-step-s5"), "{action}");
+    }
+    v.click(el("skeleton-fb-comment"));
+    assert!(v.exists(el("skeleton-fb-composer")));
+    v.click(el("skeleton-fb-cancel"));
+    assert!(!v.exists(el("skeleton-fb-composer")));
+    // Parts and the box itself take feedback too.
+    v.hover(el("skeleton-part-p1"));
+    assert!(v.inside("skeleton-fb-actions", "skeleton-part-row-p1"));
+    v.hover(el("skeleton-box-panel-header"));
+    assert!(v.inside("skeleton-fb-actions", "skeleton-box-panel-header"));
+}
+
+#[test]
+fn a_planned_link_opens_its_card_with_its_feedback() {
+    let s = fixture::refunds();
+    let i = map::links(&s)
+        .iter()
+        .position(|l| l.planned.as_deref() == Some("l-check"))
+        .unwrap();
+    let mut v = show(s);
+    v.click(("skeleton-link", i));
+    assert!(v.exists(el("skeleton-link-card")));
+    v.hover(el("skeleton-link-card"));
+    assert!(v.inside("skeleton-fb-remove", "skeleton-link-card"));
+    v.click(("skeleton-link", i));
+    assert!(!v.exists(el("skeleton-link-card")));
+}
+
+#[test]
+fn a_closed_revision_takes_no_feedback() {
+    let mut s = fixture::refunds();
+    s.state = SkeletonState::ChangesRequested;
+    let mut v = show(s);
+    v.click(el("skeleton-box-partial"));
+    v.hover(el("skeleton-step-s5"));
+    assert!(!v.exists(el("skeleton-fb-actions")));
+}
+
+#[test]
+fn r2_marks_what_is_new_changed_and_gone_and_answers_each_note() {
+    let mut prev = fixture::refunds();
+    prev.feedback = vec![pending(
+        "f1",
+        skm::Target::of_step("partial", "s1"),
+        skm::FeedbackAction::Comment {
+            text: "Load it with a lock".into(),
+        },
+    )];
+    prev.feedback[0].state = skm::FeedbackState::Sent;
+    let mut s = fixture::refunds();
+    s.revision = 2;
+    s.delta = Some(skm::RevisionDelta {
+        against: 1,
+        added: vec![skm::Target::of_step("partial", "s5")],
+        changed: vec![skm::Target::of_step("partial", "s1")],
+        removed: vec![skm::Target::of_step("partial", "s14")],
+    });
+    s.responses = vec![skm::Response {
+        feedback: "f1".into(),
+        outcome: skm::ResponseOutcome::DoneDifferently,
+        note: "It loads for update instead".into(),
+    }];
+    let mut v = show(s);
+    v.cx.update(|cx| v.review.update(cx, |r, cx| r.set_previous(prev, cx)));
+    v.settle();
+    assert!(
+        v.exists(el("skeleton-answered-f1")),
+        "the side panel lists the answers"
+    );
+    v.click(el("skeleton-box-partial"));
+    v.click(el("skeleton-part-p1"));
+    assert!(v.exists(el("skeleton-rev-s5")));
+    assert!(v.exists(el("skeleton-rev-s1")));
+    assert!(v.inside("skeleton-outcome-f1", "skeleton-box-panel"));
+    assert!(v.exists(el("skeleton-rev-removed-s14")));
+}
+
 // ---- against a real daemon ---------------------------------------------------------
 
 const MAIN: &str = "fn main() {}\n";
@@ -588,6 +726,12 @@ impl Ui {
     pub fn exists(&mut self, id: impl Into<ElementId>) -> bool {
         let id = id.into();
         self.frame(|window, _| window.try_find(id).is_some())
+    }
+
+    pub fn hover(&mut self, id: impl Into<ElementId>) {
+        let id = id.into();
+        self.frame(|window, cx| window.hover(id, cx));
+        self.settle();
     }
 
     pub fn input(&mut self, text: &str) {
@@ -715,6 +859,59 @@ fn an_answer_in_the_users_own_words_is_stored_and_clear_answer_clears_it() {
     ui.wait_until(|ui| assert!(ui.review_state(&tab).unwrap().decisions[0].answer.is_some()));
     ui.click(el("skeleton-decision-clear"));
     ui.wait_until(|ui| assert!(ui.stored(&id, None).decisions[0].answer.is_none()));
+}
+
+#[test]
+fn a_comment_is_stored_as_it_is_made_and_goes_with_send_back() {
+    let (mut ui, id, tab) = reviewed(draft());
+    ui.click(el("skeleton-box-run"));
+    ui.hover(el("skeleton-step-s1"));
+    ui.click(el("skeleton-fb-comment"));
+    ui.input("Say which currency");
+    ui.click(el("skeleton-fb-save"));
+    ui.wait_until(|ui| {
+        let s = ui.stored(&id, None);
+        assert_eq!(s.pending_feedback().count(), 1);
+    });
+    ui.wait_until(|ui| assert!(ui.exists(el("skeleton-fb-card-f1"))));
+    assert_eq!(
+        super::review::feedback::send_label(&ui.review_state(&tab).unwrap()),
+        "Send back · 1"
+    );
+    ui.click(el("skeleton-send-back"));
+    ui.click(el("skeleton-send-back-confirm"));
+    ui.wait_until(|ui| {
+        let s = ui.stored(&id, Some(1));
+        assert_eq!(s.state, SkeletonState::ChangesRequested);
+        assert_eq!(s.feedback[0].state, skm::FeedbackState::Sent);
+    });
+}
+
+#[test]
+fn approving_with_pending_feedback_carries_it_as_notes() {
+    let (mut ui, id, tab) = reviewed(draft());
+    ui.click(el("skeleton-box-run"));
+    ui.hover(el("skeleton-step-s1"));
+    ui.click(el("skeleton-fb-remove"));
+    ui.wait_until(|ui| assert_eq!(ui.stored(&id, None).pending_feedback().count(), 1));
+    ui.wait_until(|ui| assert!(ui.exists(el("skeleton-fb-removed-s1"))));
+    // Closing the box gives the side panel back.
+    ui.click(el("skeleton-box-close"));
+    ui.click(el("skeleton-decision-d1"));
+    ui.click(el("skeleton-answer-d1-0"));
+    ui.wait_until(|ui| {
+        assert_eq!(ui.cx.read(|cx| tab.read(cx).approve_blocked()), None);
+    });
+    assert_eq!(
+        super::review::feedback::approve_label(&ui.review_state(&tab).unwrap()),
+        "Approve · 1 note"
+    );
+    ui.click(el("skeleton-approve"));
+    ui.wait_until(|ui| {
+        let s = ui.stored(&id, None);
+        assert_eq!(s.state, SkeletonState::Approved);
+        assert_eq!(s.feedback[0].state, skm::FeedbackState::Applied);
+    });
 }
 
 #[test]

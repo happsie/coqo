@@ -329,10 +329,13 @@ impl SkeletonReview {
             .clone()
             .unwrap_or_else(|| "No code is written until you approve.".to_owned())
             .into();
+        let to_send = super::feedback::reason(s, blocked.as_deref());
         let reason = open.then(|| {
-            let (text, color, glyph): (String, Hsla, Icon) = match &blocked {
-                Some(why) => (why.clone(), p.sand.hsla(), Icon::Lock),
-                None => (
+            let (text, color, glyph): (String, Hsla, Icon) = match (&blocked, to_send) {
+                (Some(_), Some(why)) => (why, p.sand.hsla(), Icon::Lock),
+                (None, Some(why)) => (why, p.sand.hsla(), Icon::MessageCircle),
+                (Some(why), None) => (why.clone(), p.sand.hsla(), Icon::Lock),
+                (None, None) => (
                     "Every decision answered".to_owned(),
                     p.sage.hsla(),
                     Icon::Check,
@@ -350,8 +353,14 @@ impl SkeletonReview {
                 .child(icon(glyph, px(13.), color))
                 .child(text)
         });
+        let notes = super::feedback::pending(s);
         let approve_tip: SharedString = match &blocked {
             Some(why) => format!("Approve once every decision is answered: {why}").into(),
+            None if notes > 0 => format!(
+                "Your {} go with the approval: the edits and removals are applied, and {agent} follows the comments. Nothing is written now.",
+                crate::skeleton::count(notes, "change", "changes")
+            )
+            .into(),
             None => format!(
                 "Approving records this map as the contract for the build and lets {agent} write the code. Nothing is written now."
             )
@@ -386,14 +395,17 @@ impl SkeletonReview {
                     .children(reason)
                     .when(open && self.note.is_none(), |d| {
                         d.child(
-                            button("skeleton-send-back", "Send back", ButtonKind::Raised, cx)
-                                .test_support()
-                                .tooltip(move |_, cx| {
-                                    coqo_ui::widgets::tooltip(send_tip.clone(), cx)
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.start_send_back("", window, cx)
-                                })),
+                            button(
+                                "skeleton-send-back",
+                                super::feedback::send_label(s),
+                                ButtonKind::Raised,
+                                cx,
+                            )
+                            .test_support()
+                            .tooltip(move |_, cx| coqo_ui::widgets::tooltip(send_tip.clone(), cx))
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.start_send_back("", window, cx),
+                            )),
                         )
                     })
                     .when(open, |d| {
@@ -407,7 +419,7 @@ impl SkeletonReview {
                                 .child(if self.busy == Some(Busy::Approving) {
                                     "Approving…".to_owned()
                                 } else {
-                                    "Approve".to_owned()
+                                    super::feedback::approve_label(s)
                                 })
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.approve(window, cx)),

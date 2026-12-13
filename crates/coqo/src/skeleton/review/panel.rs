@@ -11,7 +11,7 @@
 //! what can go wrong and the data read and written.
 
 use coqo_protocol::methods::skeletons::{
-    BoxChange, BoxOrigin, Decision, GraphEnd, MapBox, Part, Skeleton, Step, StepCall,
+    BoxChange, BoxOrigin, Decision, GraphEnd, MapBox, Part, Skeleton, Step, StepCall, Target,
 };
 use coqo_ui::{
     ActiveTokens as _,
@@ -25,7 +25,7 @@ use coqo_ui::{
     },
 };
 
-use super::{Hover, SkeletonReview, side::decision_mark};
+use super::{Hover, SkeletonReview, feedback, side::decision_mark};
 use crate::skeleton::{count, map};
 
 /// The box panel's width.
@@ -257,7 +257,22 @@ impl SkeletonReview {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let file = b.file().1.rsplit('/').next().unwrap_or("").to_owned();
+        let box_target = Target::of_box(&b.id);
+        let hover_target = box_target.clone();
         let header = div()
+            .id("skeleton-box-panel-header")
+            .test_support()
+            .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+                if *hovering {
+                    this.set_actions_on(Some(hover_target.clone()), cx);
+                } else if this
+                    .actions_on
+                    .as_ref()
+                    .is_some_and(|a| feedback::same(a, &hover_target))
+                {
+                    this.set_actions_on(None, cx);
+                }
+            }))
             .flex()
             .flex_none()
             .items_center()
@@ -289,7 +304,10 @@ impl SkeletonReview {
                     .text_color(p.text_subtle.hsla())
                     .child(file),
             )
+            .children(self.revision_chip(s, &box_target, cx))
+            .children(feedback::removed(s, &box_target).map(|_| chip("you removed", p.rose, cx)))
             .child(div().flex_1())
+            .children(self.render_actions(s, &box_target, true, cx))
             .child(
                 button_frame(ButtonKind::Ghost, false, cx)
                     .id("skeleton-focus")
@@ -313,10 +331,15 @@ impl SkeletonReview {
             .flex()
             .flex_col()
             .gap(px(14.))
+            .children({
+                let under = self.render_under(s, &box_target, cx);
+                (!under.is_empty()).then(|| div().flex().flex_col().children(under))
+            })
             .children(self.render_shape_top(s, b, cx))
             .child(self.render_steps_section(s, b, cx))
             .children(self.render_failures(s, b, true, cx))
-            .children(self.render_data(b, cx));
+            .children(self.render_data(b, cx))
+            .children(self.render_removed_since(s, b, cx));
         div()
             .id("skeleton-box-panel")
             .test_support()
@@ -335,7 +358,7 @@ impl SkeletonReview {
     /// The signature block and a new type's members.
     fn render_shape_top(
         &self,
-        _s: &Skeleton,
+        s: &Skeleton,
         b: &MapBox,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -375,7 +398,7 @@ impl SkeletonReview {
                     .test_support()
                     .text_size(px(13.))
                     .text_color(p.text_muted.hsla())
-                    .child(b.note.clone())
+                    .child(self.render_words(s, &Target::of_box(&b.id), b.note.clone(), cx))
                     .into_any_element(),
             );
         }
@@ -571,6 +594,7 @@ impl SkeletonReview {
         let mark = (!decisions.is_empty()).then(|| decisions.iter().all(|d| d.answer.is_some()));
         let (box_id, part_id) = (b.id.clone(), part.id.clone());
         let s2 = s.clone();
+        let target = Target::of_part(&b.id, &part.id);
         let header = div()
             .id(SharedString::from(format!("skeleton-part-{}", part.id)))
             .test_support()
@@ -597,7 +621,12 @@ impl SkeletonReview {
                     .flex_none()
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("{} · {}", k + 1, part.title)),
+                    .child(self.render_words(
+                        s,
+                        &target,
+                        format!("{} · {}", k + 1, part.title),
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -612,7 +641,31 @@ impl SkeletonReview {
             .on_click(
                 cx.listener(move |this, _, _, cx| this.toggle_part(&s2, &box_id, &part_id, cx)),
             );
-        let mut out = div().flex().flex_col().child(header);
+        let hover_target = target.clone();
+        let row = div()
+            .id(SharedString::from(format!("skeleton-part-row-{}", part.id)))
+            .test_support()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(header.flex_1().min_w_0())
+            .children(self.render_actions(s, &target, true, cx))
+            .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+                if *hovering {
+                    this.set_actions_on(Some(hover_target.clone()), cx);
+                } else if this
+                    .actions_on
+                    .as_ref()
+                    .is_some_and(|a| feedback::same(a, &hover_target))
+                {
+                    this.set_actions_on(None, cx);
+                }
+            }));
+        let mut out = div()
+            .flex()
+            .flex_col()
+            .child(row)
+            .children(self.render_under(s, &target, cx));
         if !open {
             let mut line = div()
                 .flex()
@@ -646,6 +699,7 @@ impl SkeletonReview {
         let all = map::links(s);
         let link = l.step.call.as_ref().and_then(|c| call_link(&all, b, c));
         let strong = !l.step.steps.is_empty() || l.step.text.trim_end().ends_with(':');
+        let target = Target::of_step(&b.id, &l.step.id);
         let chip_el = l
             .step
             .call
@@ -678,23 +732,44 @@ impl SkeletonReview {
                     .text_size(px(13.))
                     .line_height(px(20.))
                     .when(strong, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .child(l.step.text.clone()),
+                    .child(self.render_words(s, &target, l.step.text.clone(), cx)),
             )
+            .children(self.render_actions(s, &target, true, cx))
             .children(chip_el);
-        if let Some(i) = link {
-            row = row.on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
-                let me = Hover::Link(i);
-                let next = if *hovering {
-                    Some(me)
-                } else if this.hovered.as_ref() == Some(&me) {
-                    None
-                } else {
-                    this.hovered.clone()
-                };
-                this.set_hovered(next, cx);
-            }));
-        }
+        let hover_target = target.clone();
+        row = row.on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+            if *hovering {
+                this.set_actions_on(Some(hover_target.clone()), cx);
+            } else if this
+                .actions_on
+                .as_ref()
+                .is_some_and(|a| feedback::same(a, &hover_target))
+            {
+                this.set_actions_on(None, cx);
+            }
+            let Some(i) = link else { return };
+            let me = Hover::Link(i);
+            let next = if *hovering {
+                Some(me)
+            } else if this.hovered.as_ref() == Some(&me) {
+                None
+            } else {
+                this.hovered.clone()
+            };
+            this.set_hovered(next, cx);
+        }));
         let mut out = vec![row.into_any_element()];
+        let under = self.render_under(s, &target, cx);
+        if !under.is_empty() {
+            out.push(
+                div()
+                    .pl(px(35. + l.depth as f32 * 22.))
+                    .flex()
+                    .flex_col()
+                    .children(under)
+                    .into_any_element(),
+            );
+        }
         for d in s.decisions.iter().filter(|d| {
             d.box_id.as_deref() == Some(b.id.as_str()) && d.step.as_deref() == Some(&l.step.id)
         }) {

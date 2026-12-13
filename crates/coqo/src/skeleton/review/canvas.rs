@@ -255,13 +255,30 @@ impl SkeletonReview {
         }
         // A hit area at each link's middle: its tooltip, and hovering lights
         // it.
+        let mut card_at = None;
         for (i, (x, y)) in handles {
             let tip = all[i].describe();
             let disputed = all[i].disputed;
+            let planned = all[i].planned.clone();
+            if planned.is_some() && planned == self.link_card {
+                card_at = Some((i, x, y));
+            }
             children.push(
                 div()
                     .id(("skeleton-link", i))
                     .test_support()
+                    .when_some(planned, |d, id| {
+                        d.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.link_card = if this.link_card.as_ref() == Some(&id) {
+                                    None
+                                } else {
+                                    Some(id.clone())
+                                };
+                                cx.stop_propagation();
+                                cx.notify();
+                            }))
+                    })
                     .absolute()
                     .left(px(x - 7.))
                     .top(px(y - 7.))
@@ -292,6 +309,9 @@ impl SkeletonReview {
                         .into_any_element(),
                 );
             }
+        }
+        if let Some((i, x, y)) = card_at {
+            children.push(self.render_link_card(s, &all[i], x, y, cx));
         }
         div()
             .relative()
@@ -493,6 +513,69 @@ impl SkeletonReview {
             .into_any_element()
     }
 
+    /// A planned link's card, opened from its handle: its ends, and the
+    /// feedback on it.
+    fn render_link_card(
+        &self,
+        s: &Skeleton,
+        link: &map::MapLink,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = cx.tokens().palette.clone();
+        let id = link.planned.clone().unwrap_or_default();
+        let target = coqo_protocol::methods::skeletons::Target::of_link(&id);
+        let kind = match link.kind {
+            map::Kind::Removed => "goes away",
+            _ => "planned by the agent",
+        };
+        let ends = format!(
+            "{} → {}",
+            super::panel::end_name(s, &link.from),
+            super::panel::end_name(s, &link.to)
+        );
+        let hover_target = target.clone();
+        div()
+            .id("skeleton-link-card")
+            .test_support()
+            .absolute()
+            .left(px(x + 10.))
+            .top(px(y + 10.))
+            .w(px(320.))
+            .p(px(10.))
+            .rounded(px(10.))
+            .bg(p.panel_raised.hsla())
+            .border_1()
+            .border_color(p.border_strong.hsla())
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .text_size(px(12.5))
+            .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+                this.set_actions_on(hovering.then(|| hover_target.clone()), cx)
+            }))
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(11.5))
+                            .text_color(p.text_subtle.hsla())
+                            .child(kind),
+                    )
+                    .children(self.render_actions(s, &target, true, cx)),
+            )
+            .child(self.render_words(s, &target, ends, cx))
+            .children(self.render_under(s, &target, cx))
+            .into_any_element()
+    }
+
     fn render_box(
         &self,
         s: &Skeleton,
@@ -527,6 +610,16 @@ impl SkeletonReview {
         } else {
             (p.surface.hsla(), p.border_strong.hsla())
         };
+        let box_target = coqo_protocol::methods::skeletons::Target::of_box(&b.id);
+        let user_removed = super::feedback::removed(s, &box_target).is_some();
+        let commented = s.feedback.iter().any(|f| {
+            f.revision == s.revision
+                && f.target.box_id.as_deref() == Some(b.id.as_str())
+                && matches!(
+                    f.action,
+                    coqo_protocol::methods::skeletons::FeedbackAction::Comment { .. }
+                )
+        });
         let name_row = div()
             .flex()
             .items_center()
@@ -539,12 +632,16 @@ impl SkeletonReview {
                     .truncate()
                     .font_family(m.font_mono.clone())
                     .text_size(px(12.5))
-                    .when(b.change == BoxChange::Remove, |d| {
+                    .when(b.change == BoxChange::Remove || user_removed, |d| {
                         d.line_through().text_color(p.text_muted.hsla())
                     })
                     .child(b.qualified()),
             )
             .when(new, |r| r.child(chip("new", p.blue, cx)))
+            .when(user_removed, |r| r.child(chip("you removed", p.rose, cx)))
+            .when(commented, |r| {
+                r.child(icon(Icon::MessageCircle, px(12.), p.blue.hsla()))
+            })
             .when(b.change == BoxChange::Remove, |r| {
                 r.child(chip("goes", p.rose, cx))
             })
