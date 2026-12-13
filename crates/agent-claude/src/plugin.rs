@@ -288,7 +288,19 @@ mod tests {
             .keys()
             .cloned()
             .collect();
-        for def in ["ElementDraft", "CodeEditDraft", "DecisionDraft"] {
+        for def in [
+            "BoxDraft",
+            "SymbolRefDraft",
+            "NewBoxDraft",
+            "Member",
+            "PartDraft",
+            "StepDraft",
+            "FailureDraft",
+            "DataDraft",
+            "LinkDraft",
+            "DecisionDraft",
+            "ResponseDraft",
+        ] {
             let props = schema["$defs"][def]["properties"].as_object();
             fields.extend(props.unwrap_or_else(|| panic!("{def}")).keys().cloned());
         }
@@ -298,7 +310,7 @@ mod tests {
                 assert!(skill.contains(&f), "the skill does not name `{f}`");
             }
         }
-        for kind in ["`add`", "`modify`", "`remove`", "`move`"] {
+        for kind in ["`planned`", "`removed`", "`remove`"] {
             assert!(skill.contains(kind), "{kind}");
         }
         assert!(skill.contains(coqo_protocol::methods::skeletons::SCHEMA_URI));
@@ -311,23 +323,20 @@ mod tests {
             "like a regression test for a fix, do not count as a second file",
             "Never leave work out",
             "Speed is never a reason",
-            // A skeleton is code (ADR 0054): real declarations, pseudo-code
-            // where the logic goes, a placeholder that fails loudly.
-            "Declarations are real",
-            "starts with `TODO(skeleton):`",
-            "Never a silent default return",
-            "at the exact spot it goes",
-            "Write it to compile",
-            "A file has one element",
-            "Coqo wrote the skeleton",
-            // Pseudo-code says what the user could disagree with.
+            // A skeleton is a map (ADR 0064): no code but signatures, the
+            // graph is Coqo's, steps are short and few.
+            "map with steps",
+            "no code except signatures",
+            "Coqo computes them",
+            "at most 7 steps at one level",
             "what the user could disagree with",
+            "nothing was written",
+            "Keep each box's name, place and signature",
             // Decisions gate Approve.
             "Approve waits until the user has answered every entry",
             "Never filler",
-            // A revision applies what the user sent back, and says so.
-            "keeps their edits as they are, and applies every comment",
-            "what changed since the last revision",
+            // A revision keeps the ids and answers every item.
+            "keeps the ids, applies every item and answers each one in `responses`",
             "ask_question",
             // The call returns at once, so the chat is free while the
             // user reviews.
