@@ -5,6 +5,12 @@
 //! the symbols at its centre and merges them over the index's map. A server
 //! that is off or still loading is not asked; a slow one is cut off at the
 //! map's deadline.
+//!
+//! The tests wait on the signals themselves: the index's ready signal and
+//! the server's state events (`lsp/events`). A *loading* server is waited
+//! for as `Indexing`, not as `Readiness::Loading`: that also covers
+//! `Starting`, before the process has answered `initialize` and before the
+//! manager has a server to read its log from (#1295).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,7 +20,7 @@ use coqo_kernel::Registries;
 use coqo_kernel::supervisor::{Backoff, RestartMode, RestartPolicy};
 use coqo_lsp_client::registry::{DocumentFilter, RootMode};
 use coqo_lsp_client::{ManagerConfig, Readiness, Registry, ServerDef};
-use coqo_protocol::methods::lsp::{self as lspm, ServerParams};
+use coqo_protocol::methods::lsp::{self as lspm, LspEvent, ServerParams, ServerState};
 use coqo_protocol::methods::symbols::{
     self as sm, ChangeMapResult, LanguageSource, LinksFrom, NamedMapParams, ServerReadiness,
     SymbolName,
@@ -29,6 +35,7 @@ use coqod::git::GitService;
 use coqod::lsp::{self, LspService};
 use coqod::symbols::SymbolService;
 use coqod::workspace::WorkspaceService;
+use futures_util::StreamExt;
 use tokio_util::sync::CancellationToken;
 
 const FAKE: &str = env!("CARGO_BIN_EXE_coqod-fake-lsp-server");
@@ -69,6 +76,7 @@ const CALLS: &str =
 struct Harness {
     client: Client,
     lsp: Arc<LspService>,
+    symbols: Arc<SymbolService>,
     workspace: WorkspaceId,
     root: RootId,
     project: PathBuf,
@@ -165,7 +173,7 @@ async fn harness(args: &[&str], loading: bool, budget: Duration) -> Harness {
     let mods = Registries::new();
     coqo_git::register(&mods, coqo_git::GitOptions::default()).unwrap();
     let git = GitService::new(Arc::clone(&workspaces), mods);
-    let maps = ChangeMaps::with_budget(git, symbols, Some(Arc::clone(&lsp)), budget);
+    let maps = ChangeMaps::with_budget(git, Arc::clone(&symbols), Some(Arc::clone(&lsp)), budget);
     let router = lsp::register(Router::new(), Arc::clone(&lsp));
     let router = change_map::register(router, maps);
     let server = Server::new(router, ServerConfig::new("coqod", "test"));
@@ -177,6 +185,7 @@ async fn harness(args: &[&str], loading: bool, budget: Duration) -> Harness {
     Harness {
         client,
         lsp,
+        symbols,
         workspace: info.id,
         root: info.roots[0].id,
         project: root,
@@ -186,8 +195,20 @@ async fn harness(args: &[&str], loading: bool, budget: Duration) -> Harness {
 }
 
 impl Harness {
-    /// Switch the mock on and wait until it is `want`.
-    async fn start(&self, want: Readiness) {
+    /// Switch the mock on and wait for its state event `want`: `Ready`, or
+    /// `Indexing` (running, its ready signal not sent yet). Both come after
+    /// it answered `initialize`, so it runs and has a log.
+    async fn start(&self, want: ServerState) {
+        let mut events = self
+            .client
+            .subscribe::<lspm::Events>(
+                lspm::EventsParams {
+                    workspace: self.workspace.clone(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
         self.client
             .request::<lspm::Start>(ServerParams {
                 workspace: self.workspace.clone(),
@@ -195,19 +216,20 @@ impl Harness {
             })
             .await
             .unwrap();
-        let file = self.project.join("src/app.rs");
-        let deadline = Instant::now() + TIMEOUT;
-        loop {
-            let now = self.lsp.manager().readiness(&self.workspace.0, &file);
-            if now == want {
-                return;
+        let mut seen = Vec::new();
+        let reached = tokio::time::timeout(TIMEOUT, async {
+            while let Some(ev) = events.next().await {
+                if let LspEvent::State { state, .. } = ev.unwrap().event {
+                    seen.push(state);
+                    if state == want {
+                        return true;
+                    }
+                }
             }
-            assert!(
-                Instant::now() < deadline,
-                "the mock is {now:?}, not {want:?}"
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+            false
+        })
+        .await;
+        assert_eq!(reached, Ok(true), "the mock went {seen:?}, not to {want:?}");
     }
 
     /// The named map of `names` (`path`, `container`, `name`).
@@ -227,26 +249,24 @@ impl Harness {
                 line: None,
             })
             .collect();
-        let deadline = Instant::now() + TIMEOUT;
-        loop {
-            let r = self
-                .client
-                .request::<sm::NamedMap>(NamedMapParams {
-                    workspace: self.workspace.clone(),
-                    symbols: symbols.clone(),
-                })
-                .await
-                .unwrap();
-            // A map made while the index was still being built.
-            if !r.map.indexing {
-                return r.map;
-            }
-            assert!(Instant::now() < deadline, "the index is still building");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        // A map made while the index is still being built may miss links.
+        assert!(
+            self.symbols.wait_ready(&self.workspace, TIMEOUT).await,
+            "the index is still building"
+        );
+        let r = self
+            .client
+            .request::<sm::NamedMap>(NamedMapParams {
+                workspace: self.workspace.clone(),
+                symbols,
+            })
+            .await
+            .unwrap();
+        assert!(!r.map.indexing, "{:#?}", r.map);
+        r.map
     }
 
-    /// The methods the mock received.
+    /// The methods the running mock received.
     async fn mock_log(&self) -> Vec<String> {
         let file = self.project.clone();
         let server = self
@@ -319,7 +339,7 @@ const INDEX_ONLY: &[&str] = &[
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_ready_server_adds_the_call_through_a_typed_receiver_and_corrects_the_index() {
     let h = harness(&["--calls", CALLS], false, change_map::BUDGET).await;
-    h.start(Readiness::Ready).await;
+    h.start(ServerState::Ready).await;
     let m = h.map(NAMES).await;
     assert_eq!(
         links(&m),
@@ -357,8 +377,14 @@ async fn with_the_server_off_or_loading_the_map_is_the_indexs_and_says_why() {
         Readiness::Off,
         "the map started no server"
     );
-    // Loading (no ready signal yet): not asked.
-    h.start(Readiness::Loading).await;
+    // Loading (running, no ready signal yet): not asked.
+    h.start(ServerState::Indexing).await;
+    assert_eq!(
+        h.lsp
+            .manager()
+            .readiness(&h.workspace.0, &h.project.join("src/app.rs")),
+        Readiness::Loading
+    );
     let m = h.map(NAMES).await;
     assert_eq!(links(&m), INDEX_ONLY, "{m:#?}");
     assert_eq!(
@@ -377,7 +403,7 @@ async fn with_the_server_off_or_loading_the_map_is_the_indexs_and_says_why() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_server_without_call_hierarchy_gives_callers_by_references() {
     let h = harness(&["--no-call-hierarchy"], false, change_map::BUDGET).await;
-    h.start(Readiness::Ready).await;
+    h.start(ServerState::Ready).await;
     let m = h.map(&[("src/util.rs", "", "count")]).await;
     // The mock's references are every other occurrence of the word: the
     // call in `tally`.
@@ -392,7 +418,7 @@ async fn a_server_without_call_hierarchy_gives_callers_by_references() {
 async fn the_deadline_holds_with_a_server_that_never_answers() {
     let budget = Duration::from_secs(2);
     let h = harness(&["--calls-hang"], false, budget).await;
-    h.start(Readiness::Ready).await;
+    h.start(ServerState::Ready).await;
     let started = Instant::now();
     let m = h.map(NAMES).await;
     let took = started.elapsed();
