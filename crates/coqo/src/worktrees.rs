@@ -450,6 +450,10 @@ impl WorktreeSwitcher {
         if let Some(activity) = AgentActivity::global(cx) {
             subscriptions.push(cx.observe(&activity, |_, _, cx| cx.notify()));
         }
+        // The pills show what their worktrees run.
+        if let Some(runs) = crate::run::RunActivity::global(cx) {
+            subscriptions.push(cx.observe(&runs, |_, _, cx| cx.notify()));
+        }
         let mut this = Self {
             workspaces,
             git,
@@ -1057,6 +1061,18 @@ pub fn visitor<'a>(
 }
 
 /// An agent-state dot for a worktree's row, as the rail draws them.
+/// What the worktree at `path` runs (ADR 0066), for its pill.
+fn runs_of(path: &str, cx: &App) -> Option<crate::run::activity::PillRuns> {
+    let id = KnownWorkspaces::global(cx)?
+        .read(cx)
+        .on_folder(path)
+        .map(|w| w.id.clone())?;
+    crate::run::activity::PillRuns::of(&id, cx)
+}
+
+/// The size of a pill's run glyph.
+const RUN_GLYPH: f32 = 12.;
+
 fn state_of(path: &str, cx: &App) -> (Option<Badge>, Option<Dot>) {
     let id =
         KnownWorkspaces::global(cx).and_then(|k| k.read(cx).on_folder(path).map(|w| w.id.clone()));
@@ -1212,6 +1228,9 @@ pub fn pill_width(item: &StripItem, label: bool, window: &Window, cx: &App) -> P
         + text_width(&item.branch, item.shown, m.text_md, window).min(m.strip_pill_max);
     if item.main && label {
         width += gap + text_width(MAIN_LABEL, false, m.text_md, window);
+    }
+    if runs_of(&item.path, cx).is_some() {
+        width += gap + px(RUN_GLYPH);
     }
     let (badge, dot) = state_of(&item.path, cx);
     match (badge, dot) {
@@ -1600,8 +1619,13 @@ impl WorktreeSwitcher {
             Some(Badge::Waiting(n)) => Some(n),
             _ => None,
         };
-        let tip: SharedString =
-            item_tooltip(&item, waiting, state.map(|(_, what)| what), cx).into();
+        let runs = runs_of(&item.path, cx);
+        let mut tip = item_tooltip(&item, waiting, state.map(|(_, what)| what), cx);
+        for line in runs.iter().flat_map(|r| &r.lines) {
+            tip.push('\n');
+            tip.push_str(line);
+        }
+        let tip: SharedString = tip.into();
         let path = item.path.clone();
         let hide = hideable(&item).then(|| {
             let path = item.path.clone();
@@ -1665,6 +1689,16 @@ impl WorktreeSwitcher {
                         .child(MAIN_LABEL),
                 )
             })
+            // What it runs: green while something runs, rose after a
+            // failure.
+            .children(runs.map(|runs| {
+                let color = if runs.running { p.green } else { p.rose };
+                div()
+                    .id(("worktree-item-run", ix))
+                    .test_support()
+                    .flex_none()
+                    .child(icon(Icon::Play, px(RUN_GLYPH), color.hsla()))
+            }))
             .children(waiting.map(|n| {
                 let label = if n > 9 {
                     "9+".to_owned()

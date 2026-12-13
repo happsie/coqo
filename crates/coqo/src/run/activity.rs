@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use coqo_protocol::methods::{
-    run::{Changes, List, RunEvent, RunInfo, RunList, RunListParams},
+    run::{Changes, List, RunEvent, RunInfo, RunList, RunListParams, RunState},
     workspace::WorkspaceId,
 };
 use coqo_ui::gpui::{App, AppContext as _, Context, Entity, Global, Subscription};
@@ -92,8 +92,16 @@ impl RunActivity {
         }
     }
 
-    /// Take in a run a call returned, before `run/changes` brings it.
+    /// Take in a run a call returned, before `run/changes` brings it. The
+    /// feed may have brought something newer meanwhile (a run that exits at
+    /// once is `exited` there before its start's answer says `running`):
+    /// that stays.
     pub fn upsert(&mut self, run: RunInfo, cx: &mut Context<Self>) {
+        if let Some(known) = self.get(&run.workspace, &run.config)
+            && !newer(&run, known)
+        {
+            return;
+        }
         self.apply(RunEvent::Changed { run });
         cx.notify();
     }
@@ -115,5 +123,111 @@ impl RunActivity {
     #[cfg(test)]
     pub fn all(&self) -> impl Iterator<Item = &RunInfo> {
         self.runs.values()
+    }
+}
+
+/// Whether `run`, a call's answer, says more than `known`: a later
+/// terminal (terminal ids only grow in a daemon), or the same one ended
+/// where `known` still runs.
+fn newer(run: &RunInfo, known: &RunInfo) -> bool {
+    match run.terminal.0.cmp(&known.terminal.0) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => !(run.state.is_running() && !known.state.is_running()),
+    }
+}
+
+/// What a worktree pill shows of its worktree's runs (docs/design/run.md,
+/// "On the worktree pills").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PillRuns {
+    /// Some run runs.
+    pub running: bool,
+    /// Some run ended with a failure since it last started.
+    pub failed: bool,
+    /// The tooltip's lines: "Running: API · :43121, Worker", then one per
+    /// failure ("Web exited with code 1").
+    pub lines: Vec<String>,
+}
+
+impl PillRuns {
+    /// The pill's state for `workspace`'s runs, or `None` when none runs
+    /// or failed (a stopped or cleanly ended run shows nothing).
+    pub fn of(workspace: &WorkspaceId, cx: &App) -> Option<Self> {
+        let runs = RunActivity::global(cx)?;
+        let runs = runs.read(cx);
+        let mut running = Vec::new();
+        let mut failed = Vec::new();
+        for run in runs.of(workspace) {
+            match &run.state {
+                RunState::Running => running.push(match run.port {
+                    Some(port) => format!("{} · :{port}", run.config),
+                    None => run.config.clone(),
+                }),
+                RunState::Exited { code } if run.state.failed() => failed.push(match code {
+                    Some(code) => format!("{} exited with code {code}", run.config),
+                    None => format!("{} ended by a signal", run.config),
+                }),
+                _ => {}
+            }
+        }
+        if running.is_empty() && failed.is_empty() {
+            return None;
+        }
+        let mut lines = Vec::new();
+        if !running.is_empty() {
+            lines.push(format!("Running: {}", running.join(", ")));
+        }
+        Some(Self {
+            running: !running.is_empty(),
+            failed: !failed.is_empty(),
+            lines: lines.into_iter().chain(failed).collect(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use coqo_protocol::methods::{
+        run::{RunInfo, RunState},
+        terminal::TerminalId,
+        workspace::WorkspaceId,
+    };
+
+    use super::newer;
+
+    fn run(terminal: u64, state: RunState) -> RunInfo {
+        RunInfo {
+            workspace: WorkspaceId("w".into()),
+            config: "API".into(),
+            terminal: TerminalId(terminal),
+            port: None,
+            state,
+            started_at_ms: 0,
+            ended_at_ms: None,
+            command: "true".into(),
+            cwd: "/".into(),
+        }
+    }
+
+    #[test]
+    fn a_late_answer_never_hides_what_the_feed_brought() {
+        let exited = RunState::Exited { code: Some(3) };
+        // The start's answer after the feed's exit: the exit stays.
+        assert!(!newer(&run(2, RunState::Running), &run(2, exited)));
+        // An older run's answer after a newer run started.
+        assert!(!newer(
+            &run(1, RunState::Stopped),
+            &run(2, RunState::Running)
+        ));
+        // A stop's answer, a new run's answer.
+        assert!(newer(
+            &run(2, RunState::Stopped),
+            &run(2, RunState::Running)
+        ));
+        assert!(newer(
+            &run(3, RunState::Running),
+            &run(2, RunState::Stopped)
+        ));
     }
 }

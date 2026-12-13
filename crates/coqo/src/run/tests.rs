@@ -113,7 +113,8 @@ impl Ui {
         }
     }
 
-    fn click(&mut self, id: &'static str) {
+    fn click(&mut self, id: impl Into<coqo_ui::gpui::ElementId>) {
+        let id = id.into();
         self.frame(|window, cx| window.click(id, cx));
         self.settle();
     }
@@ -541,4 +542,95 @@ fn the_strip_button_fits_a_small_window_and_a_shared_file_asks_for_trust() {
     ui.click("run-tab-trust-accept");
     ui.wait_running(&tab);
     ui.wait_output(&tab, "hello from");
+}
+
+// ---- the worktree pills (#1318) ---------------------------------------------
+
+impl Ui {
+    fn pill_runs(&mut self, ws: &WorkspaceId) -> Option<super::activity::PillRuns> {
+        self.cx.read(|cx| super::activity::PillRuns::of(ws, cx))
+    }
+}
+
+#[test]
+fn a_worktree_pill_shows_what_its_worktree_runs() {
+    let fixture = Fixture::new();
+    let repo = coqo_git::testing::Fixture::init(&fixture.tmp.path().join("shop"));
+    repo.write("README.md", "# Shop\n");
+    repo.commit_all("feat: start the shop");
+    // Personal: the linked worktree uses the main worktree's.
+    write(
+        repo.path(),
+        ".coqo/run.local.toml",
+        format!("{ECHO}[[config]]\nname = \"Fail\"\ncommand = \"exit 3\"\n"),
+    );
+    let feature = fixture.tmp.path().join("shop-feature");
+    repo.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "feature",
+        feature.to_str().unwrap(),
+    ]);
+    let mut ui = open_ui_at(
+        &fixture,
+        repo.path().to_owned(),
+        MemoryLayoutStore::default(),
+        (900., 600.),
+    );
+    let main = ui.workspace().unwrap();
+    let workspaces = ui.cx.read(|cx| ui.shell.read(cx).workspaces().clone());
+    ui.cx
+        .update(|cx| workspaces.update(cx, |w, cx| w.open_path(feature.clone(), cx)));
+    ui.wait_for("the feature worktree", |ui| {
+        ui.workspace().is_some_and(|w| w != main) && ui.has(("worktree-item", 1usize))
+    });
+    let feature_ws = ui.workspace().unwrap();
+    assert!(!ui.has(("worktree-item-run", 0usize)));
+    assert!(!ui.has(("worktree-item-run", 1usize)));
+
+    // A failure in the feature worktree: rose, with its code.
+    let tab = ui.start("Fail");
+    ui.wait_for("it failed", |ui| {
+        ui.run(&tab).is_some_and(|r| r.state.failed())
+    });
+    ui.wait_for("the glyph on its pill", |ui| {
+        ui.has(("worktree-item-run", 1usize))
+    });
+    let runs = ui.pill_runs(&feature_ws).unwrap();
+    assert!(runs.failed && !runs.running);
+    assert_eq!(runs.lines, ["Fail exited with code 3"]);
+    assert!(
+        !ui.has(("worktree-item-run", 0usize)),
+        "not on the main pill"
+    );
+
+    // A run in the main worktree: green, with its port; the other pill
+    // keeps its own.
+    ui.click(("worktree-item", 0usize));
+    ui.wait_for("the main worktree", |ui| {
+        ui.workspace() == Some(main.clone())
+    });
+    let tab = ui.start("Echo");
+    let run = ui.wait_running(&tab);
+    ui.wait_for("the glyph on the main pill", |ui| {
+        ui.has(("worktree-item-run", 0usize))
+    });
+    let runs = ui.pill_runs(&main).unwrap();
+    assert!(runs.running && !runs.failed);
+    assert_eq!(
+        runs.lines,
+        [format!("Running: Echo · :{}", run.port.unwrap())]
+    );
+    assert!(ui.has(("worktree-item-run", 1usize)));
+
+    // Stopped by the user: nothing shows.
+    ui.click("run-tab-stop");
+    ui.wait_for("the main pill's glyph gone", |ui| {
+        !ui.has(("worktree-item-run", 0usize))
+    });
+    assert_eq!(ui.pill_runs(&main), None);
+    // The pills and the Run button still fit the small window.
+    ui.inside_window("run-menu");
 }
