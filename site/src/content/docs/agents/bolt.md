@@ -5,7 +5,7 @@ description: Turn language servers on and off, and let agents use them.
 
 The bolt button controls language servers: completion, navigation and diagnostics. Syntax highlighting is always on.
 
-![The bolt popover with Kotlin ready, Java sleeping and Go missing](../../assets/agents/bolt-dark.png)
+![The bolt popover with Kotlin ready, Java sleeping and Go missing](../../../assets/agents/bolt-dark.png)
 
 ## Use it
 
