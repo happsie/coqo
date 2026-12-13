@@ -126,6 +126,26 @@ fn skeleton_map_screenshots() {
         Box::new(|r, _, cx| r.select(Some("partial".into()), cx)),
     );
     shoot(
+        "graph-changed",
+        fixture::refunds(),
+        (1440., 900.),
+        Box::new(|r, _, cx| r.set_graph_changes(Some(fixture::graph_changes()), cx)),
+    );
+    shoot(
+        "graph-gone",
+        fixture::refreshed(),
+        (1440., 900.),
+        Box::new(|r, _, cx| {
+            let mut c = fixture::graph_changes();
+            c.gone = r
+                .skeleton()
+                .and_then(|s| s.graph.as_ref())
+                .map(|g| g.gone.clone())
+                .unwrap_or_default();
+            r.set_graph_changes(Some(c), cx);
+        }),
+    );
+    shoot(
         "drift",
         fixture::approved(),
         (1440., 900.),

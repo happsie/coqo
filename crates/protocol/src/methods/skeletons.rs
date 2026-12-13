@@ -71,7 +71,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::agents::SessionId;
-use super::symbols::{EdgeConfidence, LanguageSource, LinkSource};
+use super::symbols::{EdgeConfidence, LanguageSource, LinkSource, LinksFrom};
 use super::syntax::SymbolKind;
 use super::workspace::{RootId, WorkspaceId};
 use crate::method::{Method, Topic};
@@ -1002,6 +1002,10 @@ pub struct ComputedGraph {
     /// When, Unix milliseconds.
     #[serde(default)]
     pub computed_at: i64,
+    /// A refresh only (`skeletons/refreshGraph`): the touched boxes whose
+    /// symbol, and the links whose existing end, are no longer in the code.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gone: Vec<Target>,
 }
 
 impl ComputedGraph {
@@ -1009,6 +1013,204 @@ impl ComputedGraph {
     pub fn node(&self, key: &str) -> Option<&GraphNode> {
         self.nodes.iter().find(|n| n.key == key)
     }
+}
+
+/// How a graph computed again differs from the one the review shows (ADR
+/// 0064 §3, "The graph over time"). Empty: nothing to announce.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct GraphChanges {
+    /// Callers added (by key).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub callers_added: u32,
+    /// Callers gone.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub callers_gone: u32,
+    /// Callees and link ends added.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub callees_added: u32,
+    /// Callees and link ends gone.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub callees_gone: u32,
+    /// Calls added between boxes and nodes that were there.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub edges_added: u32,
+    /// Calls gone between boxes and nodes still there.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub edges_gone: u32,
+    /// Likely calls that are certain now.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub confirmed: u32,
+    /// Certain calls that are only likely now.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub weakened: u32,
+    /// Languages whose language server answers now and didn't, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers_ready: Vec<String>,
+    /// Touched boxes and links no longer in the code (the new graph's
+    /// `gone`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gone: Vec<Target>,
+}
+
+impl GraphChanges {
+    /// How `new` differs from `old`: nodes and calls by key, confidences,
+    /// languages a server answers for now, and what is gone.
+    pub fn between(old: &ComputedGraph, new: &ComputedGraph) -> Self {
+        let mut c = Self::default();
+        let caller = |n: &GraphNode| n.role == GraphRole::Caller;
+        for n in &new.nodes {
+            if old.node(&n.key).is_none() {
+                if caller(n) {
+                    c.callers_added += 1;
+                } else {
+                    c.callees_added += 1;
+                }
+            }
+        }
+        for n in &old.nodes {
+            if new.node(&n.key).is_none() {
+                if caller(n) {
+                    c.callers_gone += 1;
+                } else {
+                    c.callees_gone += 1;
+                }
+            }
+        }
+        let edge = |g: &ComputedGraph, e: &GraphEdge| {
+            g.edges
+                .iter()
+                .find(|x| x.from == e.from && x.to == e.to)
+                .map(|x| x.confidence)
+        };
+        // A call to or from a node added or gone is counted with the node.
+        let has = |g: &ComputedGraph, end: &GraphEnd| match end {
+            GraphEnd::Box(_) => true,
+            GraphEnd::Node(k) => g.node(k).is_some(),
+        };
+        for e in &new.edges {
+            match edge(old, e) {
+                None if has(old, &e.from) && has(old, &e.to) => c.edges_added += 1,
+                None => {}
+                Some(was) if was != e.confidence => {
+                    if e.confidence == EdgeConfidence::Certain {
+                        c.confirmed += 1;
+                    } else {
+                        c.weakened += 1;
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+        c.edges_gone = old
+            .edges
+            .iter()
+            .filter(|e| edge(new, e).is_none() && has(new, &e.from) && has(new, &e.to))
+            .count() as u32;
+        for l in &new.sources {
+            let before = old.sources.iter().find(|o| o.language == l.language);
+            if l.used == LinksFrom::IndexAndServer
+                && before.is_none_or(|o| o.used != LinksFrom::IndexAndServer)
+            {
+                c.servers_ready.push(l.language.clone());
+            }
+        }
+        c.gone = new.gone.clone();
+        c
+    }
+
+    /// Nothing changed.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// What changed, in words: "Kotlin's language server answers now · 3
+    /// more callers · 1 likely link confirmed · 1 box no longer in the
+    /// code".
+    pub fn describe(&self) -> String {
+        let n = |k: u32, one: &str, many: &str| {
+            if k == 1 {
+                format!("1 {one}")
+            } else {
+                format!("{k} {many}")
+            }
+        };
+        let mut out: Vec<String> = self
+            .servers_ready
+            .iter()
+            .map(|l| {
+                let mut name = l.clone();
+                if let Some(first) = name.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                format!("{name}'s language server answers now")
+            })
+            .collect();
+        let pairs = [
+            (self.callers_added, "more caller", "more callers"),
+            (self.callers_gone, "caller gone", "callers gone"),
+            (self.callees_added, "more callee", "more callees"),
+            (self.callees_gone, "callee gone", "callees gone"),
+            (self.edges_added, "call added", "calls added"),
+            (self.edges_gone, "call gone", "calls gone"),
+            (
+                self.confirmed,
+                "likely link confirmed",
+                "likely links confirmed",
+            ),
+            (
+                self.weakened,
+                "certain link now likely",
+                "certain links now likely",
+            ),
+        ];
+        for (k, one, many) in pairs {
+            if k > 0 {
+                out.push(n(k, one, many));
+            }
+        }
+        let boxes = self.gone.iter().filter(|t| t.box_id.is_some()).count() as u32;
+        let links = self.gone.iter().filter(|t| t.link.is_some()).count() as u32;
+        if boxes > 0 {
+            out.push(format!(
+                "{} no longer in the code",
+                n(boxes, "box", "boxes")
+            ));
+        }
+        if links > 0 {
+            out.push(format!(
+                "{} no longer in the code",
+                n(links, "link's end", "links' ends")
+            ));
+        }
+        out.join(" · ")
+    }
+}
+
+/// Params of [`RefreshGraph`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct RefreshGraphParams {
+    /// The skeleton.
+    pub id: SkeletonId,
+    /// A revision under review.
+    pub revision: u32,
+    /// Store the new graph as the revision's `graph`; without it the graph
+    /// is only computed and compared (whether to announce a change).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub apply: bool,
+}
+
+/// Result of [`RefreshGraph`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct GraphRefresh {
+    /// How the graph computed now differs from the one the review shows.
+    pub changes: GraphChanges,
+    /// The revision with the new graph stored, when `apply`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skeleton: Option<Box<Skeleton>>,
 }
 
 /// A planned or removed link, as stored.
@@ -2396,6 +2598,18 @@ impl Method for Approved {
     type Result = ApprovedResult;
 }
 
+/// `skeletons/refreshGraph`: compute a revision's graph again against the
+/// index (and a ready language server) as it is now, and say how it
+/// differs from the one shown; with `apply`, store it as `graph`
+/// (`proposedGraph` stays as proposed). ADR 0064 §3.
+#[derive(Debug)]
+pub enum RefreshGraph {}
+impl Method for RefreshGraph {
+    const NAME: &'static str = "skeletons/refreshGraph";
+    type Params = RefreshGraphParams;
+    type Result = GraphRefresh;
+}
+
 /// `skeletons/drift`: how the code compares with an approved revision
 /// (ADR 0064 §8), computed now: against the session's latest walkthrough
 /// since the approval (its scope, its steps' `skeleton_refs`, its
@@ -2449,6 +2663,29 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn graph_changes_name_a_ready_server_confirmed_links_and_what_is_gone() {
+        let c = GraphChanges {
+            callers_added: 3,
+            confirmed: 1,
+            servers_ready: vec!["kotlin".into()],
+            gone: vec![
+                Target::of_box("b1"),
+                Target::of_link("l1"),
+                Target::of_link("l2"),
+            ],
+            ..GraphChanges::default()
+        };
+        assert_eq!(
+            c.describe(),
+            "Kotlin's language server answers now · 3 more callers · 1 likely link confirmed · 1 box no longer in the code · 2 links' ends no longer in the code"
+        );
+        assert!(GraphChanges::default().is_empty());
+        assert!(
+            GraphChanges::between(&ComputedGraph::default(), &ComputedGraph::default()).is_empty()
+        );
+    }
 
     fn draft_json() -> Value {
         json!({

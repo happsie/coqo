@@ -3788,6 +3788,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "gone": {
+          "description": "A refresh only (`skeletons/refreshGraph`): the touched boxes whose\nsymbol, and the links whose existing end, are no longer in the code.",
+          "items": {
+            "$ref": "#/$defs/Target2"
+          },
+          "type": "array"
+        },
         "nodes": {
           "default": [],
           "description": "Callers and callees of the touched boxes, and every existing symbol\na planned or removed link ends at.",
@@ -7600,6 +7607,74 @@
       ],
       "type": "object"
     },
+    "GraphChanges": {
+      "description": "How a graph computed again differs from the one the review shows (ADR\n0064 §3, \"The graph over time\"). Empty: nothing to announce.",
+      "properties": {
+        "calleesAdded": {
+          "description": "Callees and link ends added.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "calleesGone": {
+          "description": "Callees and link ends gone.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "callersAdded": {
+          "description": "Callers added (by key).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "callersGone": {
+          "description": "Callers gone.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "confirmed": {
+          "description": "Likely calls that are certain now.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "edgesAdded": {
+          "description": "Calls added between boxes and nodes that were there.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "edgesGone": {
+          "description": "Calls gone between boxes and nodes still there.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gone": {
+          "description": "Touched boxes and links no longer in the code (the new graph's\n`gone`).",
+          "items": {
+            "$ref": "#/$defs/Target2"
+          },
+          "type": "array"
+        },
+        "serversReady": {
+          "description": "Languages whose language server answers now and didn't, by name.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "weakened": {
+          "description": "Certain calls that are only likely now.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "GraphEdge": {
       "description": "A graph line within one row.",
       "properties": {
@@ -7727,6 +7802,30 @@
         "key",
         "symbol",
         "role"
+      ],
+      "type": "object"
+    },
+    "GraphRefresh": {
+      "description": "Result of [`RefreshGraph`].",
+      "properties": {
+        "changes": {
+          "$ref": "#/$defs/GraphChanges",
+          "description": "How the graph computed now differs from the one the review shows."
+        },
+        "skeleton": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Skeleton"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The revision with the new graph stored, when `apply`."
+        }
+      },
+      "required": [
+        "changes"
       ],
       "type": "object"
     },
@@ -16881,6 +16980,30 @@
         "references",
         "filesSearched",
         "approximate"
+      ],
+      "type": "object"
+    },
+    "RefreshGraphParams": {
+      "description": "Params of [`RefreshGraph`].",
+      "properties": {
+        "apply": {
+          "description": "Store the new graph as the revision's `graph`; without it the graph\nis only computed and compared (whether to announce a change).",
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "#/$defs/SkeletonId",
+          "description": "The skeleton."
+        },
+        "revision": {
+          "description": "A revision under review.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "revision"
       ],
       "type": "object"
     },
@@ -29362,6 +29485,17 @@
       "kind": "topic",
       "params": {
         "$ref": "#/$defs/SkeletonModeParams"
+      }
+    },
+    "skeletons/refreshGraph": {
+      "description": "Compute a skeleton revision's code graph again and say how it differs from the one shown; with apply, store it (the proposed graph stays).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/RefreshGraphParams"
+      },
+      "result": {
+        "$ref": "#/$defs/GraphRefresh"
       }
     },
     "skeletons/sendBack": {

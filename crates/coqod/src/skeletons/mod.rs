@@ -69,10 +69,11 @@ use coqo_protocol::methods::codes;
 use coqo_protocol::methods::skeletons::{
     self as skm, AnswerDecisionParams, ApproveSkeletonParams, ApprovedParams, ApprovedResult,
     CreateSkeletonParams, Decision, DecisionAnswer, DriftParams, DriftReport, FeedbackAction,
-    FeedbackParams, FeedbackState, MAX_ANSWER, ReviewGaps, SendBackSkeletonParams, Skeleton,
-    SkeletonAuthor, SkeletonChange, SkeletonChangeKind, SkeletonChangesParams, SkeletonId,
-    SkeletonList, SkeletonListParams, SkeletonOutcome, SkeletonParams, SkeletonProblems,
-    SkeletonState, SkeletonSummary, SkeletonVerdict, WatchSkeletonParams,
+    FeedbackParams, FeedbackState, GraphChanges, GraphRefresh, MAX_ANSWER, RefreshGraphParams,
+    ReviewGaps, SendBackSkeletonParams, Skeleton, SkeletonAuthor, SkeletonChange,
+    SkeletonChangeKind, SkeletonChangesParams, SkeletonId, SkeletonList, SkeletonListParams,
+    SkeletonOutcome, SkeletonParams, SkeletonProblems, SkeletonState, SkeletonSummary,
+    SkeletonVerdict, WatchSkeletonParams,
 };
 use coqo_protocol::methods::walkthroughs as skm_scope;
 use coqo_protocol::methods::workspace::{WorkspaceId, WorkspaceInfo, WorkspaceParams};
@@ -1075,6 +1076,40 @@ impl SkeletonService {
         Ok(s)
     }
 
+    /// `skeletons/refreshGraph` (ADR 0064 §3): the revision's graph computed
+    /// again and compared with the one shown; with `apply`, stored as its
+    /// `graph`. Only a revision under review: an approved one recorded the
+    /// graph the user saw.
+    pub async fn refresh_graph(&self, p: RefreshGraphParams) -> Result<GraphRefresh, ErrorObject> {
+        let s = self.record(&p.id, Some(p.revision))?;
+        if !s.state.is_open() {
+            return Err(closed(&s));
+        }
+        let ws = self
+            .workspaces
+            .get(WorkspaceParams {
+                id: s.workspace.clone(),
+            })
+            .await?;
+        let shown = s.shown_graph().cloned().unwrap_or_default();
+        let fresh = graph::refresh(self.maps()?, &ws, &s.boxes, &s.links, &shown).await?;
+        let changes = GraphChanges::between(&shown, &fresh);
+        if !p.apply {
+            return Ok(GraphRefresh {
+                changes,
+                skeleton: None,
+            });
+        }
+        let stored = self.review(&p.id, p.revision, |s| {
+            s.graph = Some(fresh);
+            Ok(())
+        })?;
+        Ok(GraphRefresh {
+            changes,
+            skeleton: Some(Box::new(stored)),
+        })
+    }
+
     /// `skeletons/feedback`: add, change or discard one of the user's items
     /// on a revision under review.
     pub async fn feedback(&self, p: FeedbackParams) -> Result<Skeleton, ErrorObject> {
@@ -1435,6 +1470,7 @@ pub fn register(router: Router, svc: Arc<SkeletonService>) -> Router {
     let approved = Arc::clone(&svc);
     let approve = Arc::clone(&svc);
     let drift = Arc::clone(&svc);
+    let refresh = Arc::clone(&svc);
     let send_back = Arc::clone(&svc);
     let watch = Arc::clone(&svc);
     let changes = Arc::clone(&svc);
@@ -1466,6 +1502,10 @@ pub fn register(router: Router, svc: Arc<SkeletonService>) -> Router {
         .method_with::<skm::Drift, _, _>(Access::daemon(), move |_ctx, p| {
             let s = Arc::clone(&drift);
             async move { s.drift(p).await }
+        })
+        .method_with::<skm::RefreshGraph, _, _>(Access::daemon(), move |_ctx, p| {
+            let s = Arc::clone(&refresh);
+            async move { s.refresh_graph(p).await }
         })
         .method_with::<skm::SendBack, _, _>(Access::daemon(), move |_ctx, p| {
             let s = Arc::clone(&send_back);

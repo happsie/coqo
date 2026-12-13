@@ -346,6 +346,221 @@ fn wanted(
     (files, names)
 }
 
+/// The graph around the touched, mapped boxes `centre` (box id, its symbol
+/// as it is now): their callers and callees, from the map of named symbols.
+async fn centre_graph(
+    maps: &ChangeMaps,
+    ws: &WorkspaceInfo,
+    centre: &[(String, GraphSymbol)],
+) -> Result<ComputedGraph, ErrorObject> {
+    let mut graph = ComputedGraph {
+        computed_at: Timestamp::now().0,
+        ..ComputedGraph::default()
+    };
+    if centre.is_empty() {
+        return Ok(graph);
+    }
+    let named = maps
+        .named_map(NamedMapParams {
+            workspace: ws.id.clone(),
+            symbols: centre
+                .iter()
+                .map(|(_, s)| SymbolName {
+                    root: s.root,
+                    path: s.path.clone(),
+                    name: s.name.clone(),
+                    container: s.container.clone(),
+                    kinds: s.kind.into_iter().collect(),
+                    line: Some(s.start_line),
+                })
+                .collect(),
+        })
+        .await?;
+    // Node index -> end.
+    let mut ends: Vec<GraphEnd> = Vec::with_capacity(named.map.nodes.len());
+    let mut boxes_at: HashMap<u32, &str> = HashMap::new();
+    for ((b, _), n) in centre.iter().zip(&named.names) {
+        if let Some(ix) = n.node {
+            boxes_at.insert(ix, b);
+        }
+    }
+    for (ix, n) in named.map.nodes.iter().enumerate() {
+        let ix = ix as u32;
+        if let Some(b) = boxes_at.get(&ix) {
+            ends.push(GraphEnd::Box((*b).to_owned()));
+            if n.more_callers > 0 {
+                graph
+                    .box_more_callers
+                    .insert((*b).to_owned(), n.more_callers);
+            }
+            continue;
+        }
+        let symbol = GraphSymbol {
+            root: n.root,
+            path: n.path.clone(),
+            name: n.name.clone(),
+            container: n.container.clone(),
+            kind: Some(n.kind),
+            language: n.language.clone(),
+            start_line: n.start_line,
+            end_line: n.end_line,
+            signature: None,
+        };
+        let k = symbol.key();
+        ends.push(GraphEnd::Node(k.clone()));
+        graph.nodes.push(GraphNode {
+            key: k,
+            symbol,
+            role: match n.role {
+                ChangeRole::Caller => GraphRole::Caller,
+                _ => GraphRole::Callee,
+            },
+            test: n.test,
+            more_callers: n.more_callers,
+        });
+    }
+    graph.edges = named
+        .map
+        .edges
+        .iter()
+        .filter_map(|e| {
+            Some(GraphEdge {
+                from: ends.get(e.from as usize)?.clone(),
+                to: ends.get(e.to as usize)?.clone(),
+                confidence: e.confidence,
+                sites: e.sites,
+                source: e.source,
+                disputed: e.disputed,
+            })
+        })
+        .collect();
+    graph.ambiguous_calls = named.map.ambiguous_calls;
+    graph.truncated = named.map.truncated;
+    graph.elapsed_ms = named.map.elapsed_ms;
+    graph.sources = named.map.sources;
+    Ok(graph)
+}
+
+/// The definition in `f` that is `s` now: the same container and name,
+/// the one nearest its line when there are several.
+fn same_symbol<'a>(f: &'a FileDefinitions, s: &GraphSymbol) -> Option<&'a Definition> {
+    f.definitions
+        .iter()
+        .filter(|d| d.name == s.name && d.container == s.container)
+        .min_by_key(|d| d.start_line.abs_diff(s.start_line))
+}
+
+/// The graph of stored revision `s` computed again against the index as it
+/// is now (`skeletons/refreshGraph`, ADR 0064 §3). Nodes that are the same
+/// symbol as in `shown` keep their keys, so the agent's links still end at
+/// them. A touched box whose symbol is gone, or a link whose existing end
+/// is gone, is listed in `gone`.
+pub(crate) async fn refresh(
+    maps: &ChangeMaps,
+    ws: &WorkspaceInfo,
+    boxes: &[MapBox],
+    links: &[PlannedLink],
+    shown: &ComputedGraph,
+) -> Result<ComputedGraph, ErrorObject> {
+    use coqo_protocol::methods::skeletons::Target;
+    let file_of = |s: &GraphSymbol| FileKey::new(s.root.0, s.path.as_str());
+    let mut files: Vec<FileKey> = Vec::new();
+    for b in boxes {
+        if let BoxOrigin::Existing { symbol } = &b.origin {
+            files.push(file_of(symbol));
+        }
+    }
+    for l in links {
+        for end in [&l.from, &l.to] {
+            if let GraphEnd::Node(k) = end
+                && let Some(n) = shown.node(k)
+            {
+                files.push(file_of(&n.symbol));
+            }
+        }
+    }
+    files.sort();
+    files.dedup();
+    let lookup = maps.lookup(&ws.id, files, Vec::new()).await?;
+    let now = |s: &GraphSymbol| -> Option<GraphSymbol> {
+        let key = file_of(s);
+        let f = lookup.files.get(&key)?;
+        if !f.mapped {
+            return f.exists.then(|| s.clone());
+        }
+        same_symbol(f, s).map(|d| symbol_of(&key, f, d))
+    };
+    let mut gone: Vec<Target> = Vec::new();
+    let mut centre: Vec<(String, GraphSymbol)> = Vec::new();
+    for b in boxes {
+        let BoxOrigin::Existing { symbol } = &b.origin else {
+            continue;
+        };
+        match now(symbol) {
+            Some(s) if b.unchecked.is_none() => centre.push((b.id.clone(), s)),
+            Some(_) => {}
+            None => gone.push(Target::of_box(&b.id)),
+        }
+    }
+    let mut graph = centre_graph(maps, ws, &centre).await?;
+    // The same symbol keeps its key.
+    let identity = |s: &GraphSymbol| (s.root, s.path.clone(), s.qualified());
+    let old: HashMap<_, &str> = shown
+        .nodes
+        .iter()
+        .map(|n| (identity(&n.symbol), n.key.as_str()))
+        .collect();
+    let mut renamed: HashMap<String, String> = HashMap::new();
+    for n in &mut graph.nodes {
+        if let Some(k) = old.get(&identity(&n.symbol))
+            && *k != n.key
+        {
+            renamed.insert(n.key.clone(), (*k).to_owned());
+            n.key = (*k).to_owned();
+        }
+    }
+    let rename = |e: &mut GraphEnd| {
+        if let GraphEnd::Node(k) = e
+            && let Some(to) = renamed.get(k)
+        {
+            *k = to.clone();
+        }
+    };
+    for e in &mut graph.edges {
+        rename(&mut e.from);
+        rename(&mut e.to);
+    }
+    // Every existing symbol a link ends at, if it still is in the code.
+    for l in links {
+        for end in [&l.from, &l.to] {
+            let GraphEnd::Node(k) = end else { continue };
+            if graph.node(k).is_some() {
+                continue;
+            }
+            let found = shown.node(k).and_then(|n| now(&n.symbol).map(|s| (n, s)));
+            match found {
+                Some((n, symbol)) => graph.nodes.push(GraphNode {
+                    key: k.clone(),
+                    symbol,
+                    role: GraphRole::Target,
+                    test: n.test,
+                    more_callers: 0,
+                }),
+                None => {
+                    if !gone
+                        .iter()
+                        .any(|t| t.link.as_deref() == Some(l.id.as_str()))
+                    {
+                        gone.push(Target::of_link(&l.id));
+                    }
+                }
+            }
+        }
+    }
+    graph.gone = gone;
+    Ok(graph)
+}
+
 /// Check `draft` against the workspace and the index, and compute its
 /// graph. Problems go to `pr`; `None` when there are any (or were before).
 pub(crate) async fn build(
@@ -494,90 +709,11 @@ pub(crate) async fn build(
             _ => None,
         })
         .collect();
-    let mut graph = ComputedGraph {
-        computed_at: Timestamp::now().0,
-        ..ComputedGraph::default()
-    };
-    if !centre.is_empty() {
-        let named = maps
-            .named_map(NamedMapParams {
-                workspace: ws.id.clone(),
-                symbols: centre
-                    .iter()
-                    .map(|(_, s)| SymbolName {
-                        root: s.root,
-                        path: s.path.clone(),
-                        name: s.name.clone(),
-                        container: s.container.clone(),
-                        kinds: s.kind.into_iter().collect(),
-                        line: Some(s.start_line),
-                    })
-                    .collect(),
-            })
-            .await?;
-        // Node index -> end.
-        let mut ends: Vec<GraphEnd> = Vec::with_capacity(named.map.nodes.len());
-        let mut boxes_at: HashMap<u32, &str> = HashMap::new();
-        for ((i, _), n) in centre.iter().zip(&named.names) {
-            if let Some(ix) = n.node {
-                boxes_at.insert(ix, &draft.boxes[*i].id);
-            }
-        }
-        for (ix, n) in named.map.nodes.iter().enumerate() {
-            let ix = ix as u32;
-            if let Some(b) = boxes_at.get(&ix) {
-                ends.push(GraphEnd::Box((*b).to_owned()));
-                if n.more_callers > 0 {
-                    graph
-                        .box_more_callers
-                        .insert((*b).to_owned(), n.more_callers);
-                }
-                continue;
-            }
-            let symbol = GraphSymbol {
-                root: n.root,
-                path: n.path.clone(),
-                name: n.name.clone(),
-                container: n.container.clone(),
-                kind: Some(n.kind),
-                language: n.language.clone(),
-                start_line: n.start_line,
-                end_line: n.end_line,
-                signature: None,
-            };
-            let k = symbol.key();
-            ends.push(GraphEnd::Node(k.clone()));
-            graph.nodes.push(GraphNode {
-                key: k,
-                symbol,
-                role: match n.role {
-                    ChangeRole::Caller => GraphRole::Caller,
-                    _ => GraphRole::Callee,
-                },
-                test: n.test,
-                more_callers: n.more_callers,
-            });
-        }
-        graph.edges = named
-            .map
-            .edges
-            .iter()
-            .filter_map(|e| {
-                Some(GraphEdge {
-                    from: ends.get(e.from as usize)?.clone(),
-                    to: ends.get(e.to as usize)?.clone(),
-                    confidence: e.confidence,
-                    sites: e.sites,
-                    source: e.source,
-                    disputed: e.disputed,
-                })
-            })
-            .collect();
-        graph.ambiguous_calls = named.map.ambiguous_calls;
-        graph.truncated = named.map.truncated;
-        graph.elapsed_ms = named.map.elapsed_ms;
-        graph.sources = named.map.sources;
-    }
+    let centre: Vec<(String, GraphSymbol)> = centre
+        .into_iter()
+        .map(|(i, s)| (draft.boxes[i].id.clone(), s.clone()))
+        .collect();
+    let mut graph = centre_graph(maps, ws, &centre).await?;
 
     // An existing symbol as an end: a box's, a node of the graph, or a new
     // node (`target`).

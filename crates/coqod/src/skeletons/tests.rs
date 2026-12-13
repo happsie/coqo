@@ -2386,3 +2386,106 @@ async fn a_closed_session_abandons_the_proposal() {
 // The drift check (ADR 0064 §8), in its own file.
 #[path = "drift_tests.rs"]
 mod drift_tests;
+
+// skeletons/refreshGraph (ADR 0064 §3, #1268).
+
+async fn refresh(t: &Setup, s: &Skeleton, apply: bool) -> skm::GraphRefresh {
+    t.ui.request::<skm::RefreshGraph>(skm::RefreshGraphParams {
+        id: s.id.clone(),
+        revision: s.revision,
+        apply,
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn refresh_graph_says_what_changed_and_applying_keeps_the_proposed_graph() {
+    let t = setup().await;
+    let s = propose(&t.agent, &t.ws, &t.session, draft()).await.unwrap();
+    // Nothing changed: nothing to announce, nothing stored.
+    let r = refresh(&t, &s, false).await;
+    assert!(r.changes.is_empty(), "{:#?}", r.changes);
+    assert!(r.skeleton.is_none());
+    // A new caller of the touched box.
+    write(
+        t.dir.path(),
+        "src/more.rs",
+        "use crate::orders::{process_refund, Order};\n\npub fn again(order: &Order) {\n    let _ = process_refund(order, 2);\n}\n",
+    );
+    write(
+        t.dir.path(),
+        "src/lib.rs",
+        "pub mod orders;\npub mod api;\npub mod more;\n",
+    );
+    let r = until("the new caller", async || {
+        let r = refresh(&t, &s, false).await;
+        (r.changes.callers_added > 0).then_some(r)
+    })
+    .await;
+    assert_eq!(r.changes.describe(), "1 more caller", "{:#?}", r.changes);
+    assert!(r.changes.gone.is_empty());
+    assert_eq!(get(&t.ui, &s.id, 1).await.graph, None, "only computed");
+    // Applied: stored as `graph`, the proposed one as it was.
+    let r = refresh(&t, &s, true).await;
+    let stored = r.skeleton.expect("the revision");
+    let g = stored.graph.as_ref().expect("the refreshed graph");
+    assert!(g.nodes.iter().any(|n| n.symbol.name == "again"), "{g:#?}");
+    assert_eq!(stored.proposed_graph, s.proposed_graph);
+    assert_eq!(get(&t.ui, &s.id, 1).await, *stored);
+    assert_eq!(stored.shown_graph(), Some(g));
+    // Compared with the graph shown now: nothing more.
+    assert!(refresh(&t, &s, false).await.changes.is_empty());
+    t.daemon.stop().await;
+}
+
+#[tokio::test]
+async fn refresh_graph_names_a_touched_symbol_that_is_gone() {
+    let t = setup().await;
+    let s = propose(&t.agent, &t.ws, &t.session, draft()).await.unwrap();
+    write(
+        t.dir.path(),
+        "src/orders.rs",
+        &ORDERS_RS.replace("pub fn process_refund(", "pub fn refund_order("),
+    );
+    let r = until("the box's symbol gone", async || {
+        let r = refresh(&t, &s, false).await;
+        (!r.changes.gone.is_empty()).then_some(r)
+    })
+    .await;
+    assert_eq!(r.changes.gone, [Target::of_box("b1")]);
+    assert!(
+        r.changes
+            .describe()
+            .ends_with("1 box no longer in the code"),
+        "{}",
+        r.changes.describe()
+    );
+    // Stored, the graph carries what is gone for the review to mark.
+    let stored = refresh(&t, &s, true).await.skeleton.unwrap();
+    assert_eq!(stored.graph.unwrap().gone, [Target::of_box("b1")]);
+    t.daemon.stop().await;
+}
+
+#[tokio::test]
+async fn refresh_graph_refuses_a_revision_no_longer_under_review() {
+    let t = setup().await;
+    let s = propose(&t.agent, &t.ws, &t.session, draft()).await.unwrap();
+    answer_all(&t.ui, &s).await;
+    let approved = t.ui.request::<skm::Approve>(approve(&s)).await.unwrap();
+    let e = rpc(t
+        .ui
+        .request::<skm::RefreshGraph>(skm::RefreshGraphParams {
+            id: approved.id.clone(),
+            revision: approved.revision,
+            apply: true,
+        })
+        .await);
+    assert!(!e.message.is_empty());
+    assert_eq!(
+        get(&t.ui, &s.id, 1).await.graph,
+        None,
+        "approval keeps the graph seen"
+    );
+    t.daemon.stop().await;
+}

@@ -15,6 +15,7 @@ mod chrome;
 mod drift;
 pub(super) mod feedback;
 pub(super) mod focus;
+mod graph;
 mod panel;
 #[cfg(test)]
 pub use chrome::{SPLIT_NOTE, counts as chrome_counts};
@@ -135,6 +136,17 @@ pub struct SkeletonReview {
     drift_busy: bool,
     _drift: Option<Task<()>>,
     _walkthroughs: Option<Task<()>>,
+    /// How the code graph changed since the one shown, by revision (ADR
+    /// 0064 §3, #1268).
+    graph_changes: Option<(u32, skm::GraphChanges)>,
+    /// `skeletons/refreshGraph` is running.
+    graph_busy: bool,
+    /// A file changed while it ran: compare once more.
+    graph_again: bool,
+    /// The workspace whose file changes are followed.
+    files_of: Option<coqo_protocol::methods::workspace::WorkspaceId>,
+    _graph: Option<Task<()>>,
+    _files: Option<Task<()>>,
     _load: Option<Task<()>>,
     _changes: Option<Task<()>>,
     _request: Option<Task<()>>,
@@ -193,6 +205,12 @@ impl SkeletonReview {
             drift_busy: false,
             _drift: None,
             _walkthroughs: None,
+            graph_changes: None,
+            graph_busy: false,
+            graph_again: false,
+            files_of: None,
+            _graph: None,
+            _files: None,
             _load: None,
             _changes: None,
             _request: None,
@@ -288,6 +306,8 @@ impl SkeletonReview {
             self.selected = None;
         }
         self.follow_questions(&s.workspace, cx);
+        self.follow_files(&s.workspace, cx);
+        let compare = s.state == SkeletonState::Proposed && fresh;
         let approved = s.state == SkeletonState::Approved;
         let stale = self
             .drift
@@ -306,6 +326,9 @@ impl SkeletonReview {
         self.skeleton = Some(s);
         if check {
             self.check_drift(false, cx);
+        }
+        if compare {
+            self.check_graph(false, cx);
         }
     }
 

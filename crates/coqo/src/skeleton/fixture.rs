@@ -404,6 +404,29 @@ pub fn pending_feedback() -> Vec<coqo_protocol::methods::skeletons::FeedbackItem
     ]
 }
 
+/// The boards' example after **Refresh** (#1268): `RefundPolicy.check` and
+/// the ledger client the agent planned to post to are no longer in the
+/// code.
+pub fn refreshed() -> Skeleton {
+    use coqo_protocol::methods::skeletons::Target;
+    let mut s = refunds();
+    let mut g = s.proposed_graph.clone().unwrap_or_default();
+    g.gone = vec![Target::of_box("refund"), Target::of_link("l-ledger")];
+    s.graph = Some(g);
+    s
+}
+
+/// What changed in the code graph since [`refunds`] was proposed: a
+/// language server answers now, two more callers, a link confirmed.
+pub fn graph_changes() -> coqo_protocol::methods::skeletons::GraphChanges {
+    coqo_protocol::methods::skeletons::GraphChanges {
+        callers_added: 2,
+        confirmed: 1,
+        servers_ready: vec!["kotlin".into()],
+        ..Default::default()
+    }
+}
+
 /// The boards' example approved: every decision answered.
 pub fn approved() -> Skeleton {
     let mut s = refunds();

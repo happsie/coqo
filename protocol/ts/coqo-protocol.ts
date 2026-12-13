@@ -1321,6 +1321,8 @@ export type ComputedGraph = {
   edges?: Array<GraphEdge2>;
   /** How long it took. */
   elapsedMs?: number;
+  /** A refresh only (`skeletons/refreshGraph`): the touched boxes whose symbol, and the links whose existing end, are no longer in the code. */
+  gone?: Array<Target2>;
   /** Callers and callees of the touched boxes, and every existing symbol a planned or removed link ends at. */
   nodes?: Array<GraphNode>;
   /** Per language, where the links came from (#1264). */
@@ -2547,6 +2549,30 @@ export type GitSource = {
   url: string;
 };
 
+/** How a graph computed again differs from the one the review shows (ADR 0064 §3, "The graph over time"). Empty: nothing to announce. */
+export type GraphChanges = {
+  /** Callees and link ends added. */
+  calleesAdded?: number;
+  /** Callees and link ends gone. */
+  calleesGone?: number;
+  /** Callers added (by key). */
+  callersAdded?: number;
+  /** Callers gone. */
+  callersGone?: number;
+  /** Likely calls that are certain now. */
+  confirmed?: number;
+  /** Calls added between boxes and nodes that were there. */
+  edgesAdded?: number;
+  /** Calls gone between boxes and nodes still there. */
+  edgesGone?: number;
+  /** Touched boxes and links no longer in the code (the new graph's `gone`). */
+  gone?: Array<Target2>;
+  /** Languages whose language server answers now and didn't, by name. */
+  serversReady?: Array<string>;
+  /** Certain calls that are only likely now. */
+  weakened?: number;
+};
+
 /** A graph line within one row. */
 export type GraphEdge = {
   /** The lane it starts in. */
@@ -2592,6 +2618,14 @@ export type GraphNode = {
   symbol: GraphSymbol;
   /** It is a test. */
   test?: boolean;
+};
+
+/** Result of [`RefreshGraph`]. */
+export type GraphRefresh = {
+  /** How the graph computed now differs from the one the review shows. */
+  changes: GraphChanges;
+  /** The revision with the new graph stored, when `apply`. */
+  skeleton?: Skeleton | null;
 };
 
 /** What a node is to the change. */
@@ -5550,6 +5584,16 @@ export type ReferencesResult = {
   references: Array<ReferenceLocation>;
   /** The limit or the time budget cut the search short. */
   truncated?: boolean;
+};
+
+/** Params of [`RefreshGraph`]. */
+export type RefreshGraphParams = {
+  /** Store the new graph as the revision's `graph`; without it the graph is only computed and compared (whether to announce a change). */
+  apply?: boolean;
+  /** The skeleton. */
+  id: SkeletonId;
+  /** A revision under review. */
+  revision: number;
 };
 
 /** Params of [`Refresh`]: one account, or every one. */
@@ -9134,6 +9178,8 @@ export interface Requests {
   "skeletons/feedback": { params: FeedbackParams; result: Skeleton };
   /** A session's latest approved skeleton: the agent's instructions (the MCP resource coqo://skeletons/approved). (client→server) */
   "skeletons/approved": { params: ApprovedParams; result: ApprovedResult };
+  /** Compute a skeleton revision's code graph again and say how it differs from the one shown; with apply, store it (the proposed graph stays). (client→server) */
+  "skeletons/refreshGraph": { params: RefreshGraphParams; result: GraphRefresh };
   /** How the code compares with an approved skeleton: what differs, what can't be confirmed, and the steps no walkthrough step covers. A report, never a gate. (client→server) */
   "skeletons/drift": { params: DriftParams; result: DriftReport };
   /** The user answered a decision of a skeleton under review. (client→server) */

@@ -235,6 +235,7 @@ impl SkeletonReview {
                     .into_any_element(),
             );
         }
+        out.extend(self.render_graph_notice(cx));
         if let Some(notice) = &self.notice {
             out.push(
                 banner("skeleton-notice", p.rose)

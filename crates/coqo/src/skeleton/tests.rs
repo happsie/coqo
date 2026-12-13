@@ -1107,3 +1107,89 @@ fn an_approved_map_asks_for_drift_and_check_now_shows_the_report() {
     ui.wait_until(|ui| assert!(ui.cx.read(|cx| tab.read(cx).drift_shown().is_some())));
     assert!(ui.exists(el("skeleton-drift-chip")));
 }
+
+// ---- #1268: the graph over time ---------------------------------------------------
+
+#[test]
+fn a_changed_graph_shows_one_notice_with_what_changed_and_refresh() {
+    let mut v = show(fixture::refunds());
+    assert!(!v.exists(el("skeleton-graph-changed")));
+    v.cx.update(|cx| {
+        v.review.update(cx, |r, cx| {
+            r.set_graph_changes(Some(fixture::graph_changes()), cx)
+        })
+    });
+    v.settle();
+    assert!(v.exists(el("skeleton-graph-changed")));
+    assert!(v.exists(el("skeleton-graph-refresh")));
+    assert_eq!(
+        v.read(|r, _| r.graph_changed().map(|c| c.describe())),
+        Some(
+            "Kotlin's language server answers now · 2 more callers · 1 likely link confirmed"
+                .into()
+        )
+    );
+}
+
+#[test]
+fn an_approved_revision_never_shows_the_graph_notice() {
+    let mut v = show(fixture::approved());
+    v.cx.update(|cx| {
+        v.review.update(cx, |r, cx| {
+            r.set_graph_changes(Some(fixture::graph_changes()), cx)
+        })
+    });
+    v.settle();
+    assert!(!v.exists(el("skeleton-graph-changed")));
+}
+
+#[test]
+fn after_refresh_what_is_no_longer_in_the_code_is_marked_on_the_map() {
+    let s = fixture::refreshed();
+    let mut v = show(s.clone());
+    assert!(v.exists(el("skeleton-box-gone-refund")));
+    assert!(!v.exists(el("skeleton-box-gone-partial")));
+    assert!(v.exists(("skeleton-link-gone", link_ix(&s, "l-ledger"))));
+    assert!(!v.exists(("skeleton-link-gone", link_ix(&s, "l-psp"))));
+    // Marked, never a gate: the map still approves on its decisions.
+    let mut answered = fixture::refreshed();
+    for d in &mut answered.decisions {
+        d.answer = Some(coqo_protocol::methods::skeletons::DecisionAnswer {
+            option: d.options.first().cloned(),
+            text: None,
+            at: 1,
+        });
+    }
+    let mut v = show(answered);
+    assert_eq!(v.read(|r, _| r.approve_blocked()), None);
+}
+
+#[test]
+fn the_code_moving_on_is_announced_and_refresh_stores_the_graph_and_marks_what_is_gone() {
+    let (mut ui, id, tab) = reviewed(json!({
+        "title": "Start from the arguments",
+        "summary": "The program reads its arguments first.",
+        "boxes": [{
+            "id": "entry",
+            "touches": { "path": "src/main.rs", "name": "main" },
+            "note": "Read the arguments",
+            "steps": [{ "id": "s1", "text": "Parse the arguments" }],
+        }],
+    }));
+    // The code moves on: the touched function is renamed.
+    write(&ui.project, "src/main.rs", "fn start() {}\n");
+    ui.wait_until(|ui| {
+        assert!(ui.cx.read(|cx| {
+            tab.read(cx)
+                .graph_changed()
+                .is_some_and(|c| !c.gone.is_empty())
+        }))
+    });
+    assert!(ui.exists(el("skeleton-graph-changed")));
+    ui.click(el("skeleton-graph-refresh"));
+    ui.wait_until(|ui| assert!(ui.stored(&id, None).graph.is_some()));
+    ui.wait_until(|ui| assert!(ui.exists(el("skeleton-box-gone-entry"))));
+    assert!(!ui.exists(el("skeleton-graph-changed")));
+    // The proposed graph stays on record.
+    assert!(ui.stored(&id, None).proposed_graph.is_some());
+}

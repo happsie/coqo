@@ -456,6 +456,12 @@ Daemon side only; the drift banner and the session panel's count are #1274. Choi
 40. **The walkthrough player's "drift banner"** is a header chip with a floating list, like its coverage chip (#1225), rather than a banner: one row in the header, the items one click away.
 41. **Placed and placeless.** An item whose `target` names a box or link of the revision shown is marked there (`link_unplanned` on its box: its callee may be on no column); `box_extra` and `change_outside` are listed in the side panel.
 
+### As built (#1268): the graph over time
+
+42. **The signal is the comparison.** `skeletons/refreshGraph { id, revision, apply? }` computes the revision's graph again (the touched boxes' symbols looked up as they are now, the map of named symbols around them, every existing link end) and returns `GraphChanges` against the graph shown: callers and callees added or gone, calls added or gone between what was there, likely links confirmed or weakened, languages whose server answers now, and `gone` (touched boxes and links whose existing end is no longer in the code). No stored hash or watcher in the daemon: the review asks without `apply` when it shows a revision under review and again on every `fs/changes` of its workspace, one request at a time. A node that is the same symbol keeps its key, so the agent's links still end at it.
+43. **`apply` stores the graph as `graph`**, with `gone`; `proposedGraph` never changes. Only a revision under review is refreshed; approving records the graph the user saw.
+44. Known limit: the comparison reads the symbol index as it is when asked; a file change it sees before the index does shows on the next change or the next open. What is gone is read from the files themselves and is always current.
+
 ### As built (#1275): what the agents are told
 
 36. **Claude** reads the `coqo-skeleton` skill (plugin 0.11.0): `map_symbols` first; boxes, steps, links and decisions as before; after approval, keep each box's name, place and signature or propose a revision first; and a new section, *After the build*: `skeleton_refs` in the walkthrough, `DRIFT:` items fixed or explained in `drift_notes`, nothing blocked. The `coqo-walkthrough` skill names `skeleton_refs` and `drift_notes`; the operating guide (v13) adds "fix or explain each DRIFT item" to `publish_walkthrough`.

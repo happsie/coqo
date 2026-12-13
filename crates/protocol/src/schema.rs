@@ -1264,6 +1264,11 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "A session's latest approved skeleton: the agent's instructions (the MCP resource coqo://skeletons/approved).",
         ),
+        request::<skeletons::RefreshGraph>(
+            g,
+            "client→server",
+            "Compute a skeleton revision's code graph again and say how it differs from the one shown; with apply, store it (the proposed graph stays).",
+        ),
         request::<skeletons::Drift>(
             g,
             "client→server",

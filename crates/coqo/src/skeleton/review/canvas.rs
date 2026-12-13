@@ -325,6 +325,34 @@ impl SkeletonReview {
                         .into_any_element(),
                 );
             }
+            if all[i]
+                .planned
+                .as_deref()
+                .is_some_and(|id| self.link_gone(s, id))
+            {
+                children.push(
+                    div()
+                        .absolute()
+                        .left(px(x - 70.))
+                        .top(px(y - 26.))
+                        .w(px(140.))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            super::graph::gone_mark(cx)
+                                .id(("skeleton-link-gone", i))
+                                .test_support()
+                                .bg(p.panel.mix(p.rose, 0.14).hsla())
+                                .tooltip(|_, cx| {
+                                    coqo_ui::widgets::tooltip(
+                                        "An end of this link is no longer in the code: the refreshed graph doesn't find it.",
+                                        cx,
+                                    )
+                                }),
+                        )
+                        .into_any_element(),
+                );
+            }
             if disputed {
                 children.push(
                     div()
@@ -655,11 +683,26 @@ impl SkeletonReview {
             Some((_, _, d)) => format!("{tip}\n\nAfter the build:\n{d}"),
             None => tip,
         };
-        let drift_mark = drift.map(|(label, fact, _)| {
-            crate::skeleton::drift::mark(label, fact, cx)
-                .id(SharedString::from(format!("skeleton-box-drift-{}", b.id)))
-                .test_support()
-        });
+        // A refreshed graph no longer finds its symbol (ADR 0064 §3).
+        let gone = self.box_gone(s, &b.id);
+        let tip = if gone {
+            format!("{tip}\n\nNo longer in the code: the refreshed graph doesn't find this symbol.")
+        } else {
+            tip
+        };
+        let drift_mark = if gone {
+            Some(
+                super::graph::gone_mark(cx)
+                    .id(SharedString::from(format!("skeleton-box-gone-{}", b.id)))
+                    .test_support(),
+            )
+        } else {
+            drift.map(|(label, fact, _)| {
+                crate::skeleton::drift::mark(label, fact, cx)
+                    .id(SharedString::from(format!("skeleton-box-drift-{}", b.id)))
+                    .test_support()
+            })
+        };
         // On the second line, clear of the name; a compact row has one line.
         let (drift_in_row, drift_mark) = if compact {
             (drift_mark, None)
@@ -717,6 +760,7 @@ impl SkeletonReview {
             .border_1()
             .border_color(line)
             .when(drift_fact && !open, |d| d.border_color(p.sand.alpha(0.7)))
+            .when(gone && !open, |d| d.border_color(p.rose.alpha(0.7)))
             .when(open, |d| d.border_color(p.blue.hsla()).border(px(1.5)))
             .when(dim, |d| d.opacity(DIM_CARD))
             .cursor_pointer()
