@@ -1,6 +1,6 @@
 # 51. Text-only skeletons: steps everywhere, approval writes nothing
 
-- **Status:** Superseded by [ADR 0054](0054-code-skeletons.md): text steps were too vague; a skeleton is code again, written on approval
+- **Status:** Superseded by [ADR 0054](0054-code-skeletons.md): text steps were too vague; a skeleton is code again, written on approval. Both are superseded by [ADR 0064](0064-skeleton-map.md) (2026-12-13): the skeleton is a map with steps on the code graph
 - **Date:** 2026-12-03
 - **Issue:** #753. Amends [ADR 0035](0035-skeleton-plan-mode.md) (Decisions 3, 6, 9 and 10) and [ADR 0036](0036-skeletons.md) (*What a stub is*, the stub checks, writing the stubs on approval, `SKELETON_CONFLICT`).
 

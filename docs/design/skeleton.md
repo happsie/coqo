@@ -4,7 +4,7 @@ This page covers how a proposed skeleton is reviewed: the **skeleton map** of [A
 
 The boards' example is invented: partial refunds in a Kotlin payments service. One existing method changes (`RefundService.refund`, which hands over to the new one), and three boxes are new: `refundPartial`, `RefundPolicy.check` in a new file, and the field `Payment.refundedAmount`. Three callers and four callees are computed; there are two decisions.
 
-> **As built today.** The daemon side of the map is built (#1266, #1267), and the map replaces the code skeleton outright: there is no switch-on step and no setting. The review tab shows the map (#1268): header, side panel, the three columns and the footer below, and the compact mode for many boxes; a box opens in its 500 px panel with parts, filters and Focus (#1269). Opening a box folds the side panel to its strip; the open decision's card sits under its step in the box, the box's other decisions are one-line rows there. Feedback is built (#1270): hovering a step, a part's header or the box panel's header shows comment, edit and remove; a planned link takes them on its card, opened by clicking the link's middle on the map. Approve with items waiting reads "Approve · 3 notes" and sends them with the approval. From r2 on, the revision's marks ("new in r2", "r2" with the words before in its tooltip) sit after the words, what the box lost shows struck through under "Gone since r1" at the end of the box, and each note of the revision before shows its outcome and the agent's line under its target and in the side panel ("Your notes on r1"). A revision stored by an older Coqo has no boxes: a banner says "Proposed by an older Coqo", the footer's reason reads "From an older Coqo: send it back", and only Send back is available. After the build, drift is marked on the map, in the walkthrough player and in the session panel (#1274, below). When the code moves on during the review, a one-line notice under the header says "The code graph changed since this was proposed · Refresh" in `text_muted` (a refresh icon), what changed in its tooltip ("Kotlin's language server answers now · 2 more callers · 1 likely link confirmed"); it turns `rose` (an alert icon) when a touched symbol or a planned link's end is gone. **Refresh** stores the graph as it is now; a box whose symbol is gone then carries a `rose` "no longer in the code" mark on its second line and a `rose` hairline, and a link whose end is gone the same mark over its middle. After a refresh the notice reads "… since the last refresh". Neither ever gates Approve (#1268). The code skeleton's review, described under [Before the map (ADR 0054)](#before-the-map-adr-0054) at the end, is gone.
+> **As built.** The map is the only skeleton form (#1266 to #1278): there is no switch and no setting, and the code skeleton's review is gone. The review tab shows the map (#1268): header, side panel, the three columns and the footer below, and the compact mode for many boxes; a box opens in its 500 px panel with parts, filters and Focus (#1269). Opening a box folds the side panel to its strip; the open decision's card sits under its step in the box, the box's other decisions are one-line rows there. Feedback (#1270): hovering a step, a part's header or the box panel's header shows comment, edit and remove; a planned link takes them on its card, opened by clicking the link's middle on the map. Approve with items waiting reads "Approve · 3 notes" and sends them with the approval. From r2 on, the revision's marks ("new in r2", "r2" with the words before in its tooltip) sit after the words, what the box lost shows struck through under "Gone since r1" at the end of the box, and each note of the revision before shows its outcome and the agent's line under its target and in the side panel ("Your notes on r1"). A revision stored by an older Coqo has no boxes: a banner says "Proposed by an older Coqo", the footer's reason reads "From an older Coqo: send it back", and only Send back is available. After the build, drift is marked on the map, in the walkthrough player and in the session panel (#1274, below). When the code moves on during the review, a one-line notice under the header says "The code graph changed since this was proposed · Refresh" in `text_muted` (a refresh icon), what changed in its tooltip ("Kotlin's language server answers now · 2 more callers · 1 likely link confirmed"); it turns `rose` (an alert icon) when a touched symbol or a planned link's end is gone. **Refresh** stores the graph as it is now; a box whose symbol is gone then carries a `rose` "no longer in the code" mark on its second line and a `rose` hairline, and a link whose end is gone the same mark over its middle. After a refresh the notice reads "… since the last refresh". Neither ever gates Approve (#1268).
 
 ## Colours
 
@@ -23,6 +23,10 @@ The map adds no tokens. It uses these, with the meanings they have elsewhere ([t
 Link strokes are 1.5 px with a small open arrowhead at the target.
 
 ## The map (board SkelMap-Map)
+
+![The map on a 1440×900 screen: the side panel, callers, the change by file and what it calls](screenshots/skeleton-map-dark.png)
+
+The screenshots come from `skeleton::shots` (`COQO_SHOT_DIR=<dir> cargo test -p coqo --bin coqo skeleton::shots -- --ignored`, the boards' example from `skeleton/fixture.rs`).
 
 The review is a workbench tab, "Skeleton · <title>", with the skeleton's icon. Top to bottom: one header row, the body (side panel and map), the footer.
 
@@ -72,6 +76,8 @@ Up to eight boxes, every link is drawn, as on SkelMap-Map.
 One action bar behind a hairline: on the left "No code is written until you approve." in `text_muted`; on the right the reason in `sand` 12.5 px ("1 decision open"; with feedback pending, "3 changes to send · 1 decision open"), then **Send back** (raised, always enabled) and **Approve** (primary `sage`, disabled at 45 % while a decision is open). Nothing else gates Approve: there is no seen or read state anywhere (ADR 0064 §6).
 
 ## A box opened (board SkelMap-Box)
+
+![A box open beside the map: its signature, its parts and the open decision under its step](screenshots/skeleton-box-dark.png)
 
 A click on a box opens a **500 px panel** at the right of the map; the map narrows (cards shrink, names ellipsise) and the side panel folds to its strip. The panel scrolls on its own.
 
@@ -161,19 +167,6 @@ No board was drawn for it; it follows board 9's "Later" sketches in the map's vi
 
 Not built from the sketches: the walkthrough's steps grouped by box (`skeleton_refs`), and a drift banner in the diff review.
 
-## Before the map (ADR 0054)
+## Before the map
 
-Before the map, the review was ADR 0054's code skeleton on the shared diff view (#851), removed with #1266:
-
-![The review on a 1440×900 screen: the side panel folded, a decision open at its line](screenshots/skeleton-review-dark.png)
-
-![The same in the light appearance](screenshots/skeleton-review-light.png)
-
-- **Header:** title, "skeleton r1" and state; the diff's "3 files +14 −2", file stepper and layout toggle; the plan-mode chip, "2 questions", and from r2 on **r2 vs r1** | **r2 vs working tree**.
-- **Banners:** a large skeleton (above 400 changed lines or 8 files) with **Suggest a split**; the older text form; refusals.
-- **Side panel** (280 px, folds below 1200 px): Intent, Decisions ("n of m answered"), the session's open questions, and for a text revision its steps.
-- **The code:** one file at a time in unified mode; the file list is the outline, its viewed tick the seen mark ("n of m seen"); `TODO(skeleton):` blocks tinted `blue` 8 %; decisions as `◆` gutter marks opening the decision card (options, own words, Clear answer, Open in chat, Done); comments on lines as PENDING thread cards; per file "edited by you", **Revert to proposal** and **Edit** (the proposed text in a code editor, Cancel / Save).
-- **Footer:** the reason ("2 decisions to answer · 1 file not seen yet"), **Next unseen**, **Send back** (with a note field), **Approve and build →**.
-- **Seen:** every changed line of a file on screen for about a second, or the tick. Approve waits for every decision and every file seen; approving writes the files (`SKELETON_CONFLICT` if one is in the way).
-
-ADR 0064 replaced all of it except what its §11 keeps. Its offscreen renders went with it.
+ADR 0054's code skeleton (#851) was reviewed as stub code on the shared diff view, one file at a time, with seen marks, an editor for the proposed code and file writes on approval. ADR 0064 replaced it outright; its §11 lists what the map kept. It has no screenshots any more.

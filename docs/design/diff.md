@@ -118,7 +118,6 @@ The body's own keys also work: arrows and page keys scroll, `Ctrl C` / `Cmd C` c
 - **Layout:** the last one chosen, per workspace (`ui.diff.mode`).
 - **Viewed:** per workspace and diff (for example "this root's unstaged changes"). A mark holds the file's change: when the change differs (new edits, or a hunk staged out of it), the file is no longer viewed. The tab label shows `viewed/total`.
 - **No file list:** not saved: a git diff tab never has one, and a tab saved with `"files"` in its state loads without it.
-- **Viewed held by an owner (#851):** a view whose owner keeps the marks itself (`DiffView::set_external_viewed`) stores nothing; a tick is reported to the owner (`DiffViewEvent::ViewedSet`), and the owner's marks win. The skeleton review does this: the tick is its seen mark, and the source names it ("n of m seen"). An overlay can also put actions in the shown file's header (`DiffOverlay::file_actions`, the skeleton's **Edit**), and the view tells which lines are on screen (`DiffView::visible_lines`).
 
 ## In file tabs (#258)
 

@@ -4,8 +4,8 @@
 //! #939, ADR 0055), reviewed in the shared [`DiffView`] and accepted or
 //! rejected by the user. Nothing is written unless they accept.
 //!
-//! - **The diff** is a [`ProposalDiffSource`], modelled on the skeleton's
-//!   (`SkeletonDiffSource`): the old side is each file as it is now (an
+//! - **The diff** is a [`ProposalDiffSource`]: the old side is each file
+//!   as it is now (an
 //!   open buffer's text, unsaved edits included), the new side the
 //!   proposal; a deleted file has no new side, a new file no old one. The
 //!   texts come from `mods/proposal`; nothing goes through file buffers.

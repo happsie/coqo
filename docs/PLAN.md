@@ -421,7 +421,7 @@ The skeleton has had three earlier forms (stubs and flows, ADR 0035/0036; text s
 - **Steps:** what a box will do, in order, one line each. A step that is a call names its link; the others are just steps. More than seven steps at one level are grouped into named **parts**; branches nest (6, 6.1, 6.2), numbered through the whole function. **Failure cases** name their step, and the **data** read and written is listed.
 - **Links:** planned (the agent's, blue) and removed (a call the change removes, rose dotted), beside Coqo's computed certain (solid grey) and likely (dashed grey) links.
 - **Decisions** at the step where they arise: real choices only (a product rule, data the agent can't know, a public name, a trade-off).
-- **Ids** for every box, part, step, link and decision, unique in the skeleton and kept across revisions: feedback, "what changed in r2", the drift report and the walkthrough's `skeleton_refs` hang on them.
+- **Ids** for every box, part, step, link and decision, kept across revisions: feedback, "what changed in r2", the drift report and the walkthrough's `skeleton_refs` hang on them. Box, link and decision ids are unique across the skeleton; part, step and failure ids within their box, so a reference to a step names its box (`b1/s2`).
 
 **`propose_skeleton` accepts only that form and refuses what doesn't hold**, every problem at once with its JSON path and a message the agent can act on: a touched symbol the index doesn't know (with the nearest names), a planned link that ends at nothing, a step marked as a call with no link or a planned link no step names, more than seven steps at one level without parts, a new box named like an existing symbol in its container, a revision that leaves part of the user's feedback unanswered. Nothing is stored until it holds.
 
@@ -443,7 +443,7 @@ The skeleton has had three earlier forms (stubs and flows, ADR 0035/0036; text s
 ```
 Draft:    { title, summary, boxes[], links[], decisions[], responses[] }
 Box:      { id, touches?: { path, name, line? }, change?: modify|remove,
-            new?: { path, container?, name, kind }, note, signature?, members[],
+            new?: { path, container?, name, kind, signature? }, note, signature?, members[],
             steps[] | parts[], failures[], data? }
 Part:     { id, title, summary, steps[] }      Step: { id, text, call?, steps[] (branches) }
 Link:     { id, kind: planned|removed, from, to }   (a box id or an existing symbol)
@@ -452,7 +452,7 @@ Response: { feedback, outcome: done|done_differently|declined, note }   (revisio
 Stored:   Skeleton { id, revision, ..., boxes[], links[], graph (Coqo's, a snapshot),
             decisions[], feedback[], responses[], delta?, state, outcome?, ... }
 ```
-A session has one skeleton, and each proposal is its next revision; a new one supersedes the open one. The user's feedback and answers are stored with the revision, so the daemon refuses an approval with a decision open. A session closed while a revision is under review abandons it. A stopped turn does not: the revision stays under review, and an outcome no tool call waited for reaches the agent with the session's next turn ([ADR 0036](adr/0036-skeletons.md)). Revisions in the older code and text forms still load, read only; they can be sent back but not approved.
+A session has one skeleton, and each proposal is its next revision; a new one supersedes the open one. The user's feedback and answers are stored with the revision, so the daemon refuses an approval with a decision open. A session closed while a revision is under review abandons it. A stopped turn does not: the revision stays under review, and an outcome no tool call waited for reaches the agent with the session's next turn ([ADR 0036](adr/0036-skeletons.md)). Revisions in the older code and text forms load with no boxes; they can be sent back but not approved.
 
 **Flow:**
 1. **Propose:** the agent explores (with the graph tool), then calls `propose_skeleton`, which returns at once, and ends its turn: the chat stays free while the user reviews. The session is `needs_input`, an alert is raised (§7.9, source `agents.skeleton`), and the proposal is a transcript update, shown as the skeleton's card. The outcome reaches the agent as its next prompt ([ADR 0036](adr/0036-skeletons.md)).
@@ -460,7 +460,7 @@ A session has one skeleton, and each proposal is its next revision; a new one su
 3. **Contract:** on approval Coqo records the approved revision with the user's changes, and sends it to the agent.
 4. **Build:** the agent writes the code from it. If a box, signature or call turns out wrong, it proposes a new revision instead of drifting.
 5. **Drift check:** at `publish_walkthrough` and `request_review`, Coqo computes the real change map of the diff, with the best source available then (the index, and a ready language server), and compares it with the approved one: boxes missing, extra or with a changed signature, removed boxes still there, planned links that never appeared, calls never planned, removed calls still there, changes outside every box. It is deterministic; a mismatch that rests on a link the index only guessed is "can't confirm", not wrong. Steps that are not calls can't be proven from the graph, so each approved step must be referenced by a walkthrough step anchored inside its box; the rest are listed as uncovered. The agent sees the list first and fixes or explains each item; the user sees all of it, with the explanations. **Flagged, not blocked**, like the coverage guard (§7.6). The map review and the drift check ship together.
-6. **Walkthrough:** steps name the boxes, parts and steps they implement (`skeleton_refs`), and the player groups them that way: "you approved this; here is how it was built".
+6. **Walkthrough:** steps name the boxes, parts and steps they implement (`skeleton_refs`: `b1`, `b1/p1`, `b1/s2`), and the player groups them that way: "you approved this; here is how it was built".
 
 **When** (`skeleton.mode`: a global default, a per-repo default in `.coqo/settings.toml`, and a per-session choice beside the composer's mode chip):
 - `always`: every task that changes code starts with a skeleton, and the session starts in the provider's read-only mode where it has one.

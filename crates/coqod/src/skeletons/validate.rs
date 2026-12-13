@@ -1018,12 +1018,13 @@ pub(crate) fn short(text: &str) -> String {
 /// may number its steps `s1`, `s2`, …).
 fn check_ids(draft: &SkeletonDraft, pr: &mut Problems) {
     // (id, what it is, its path)
+    type Inside<'a> = Vec<(&'a str, &'static str, String)>;
     let mut global: Vec<(&str, String, String)> = Vec::new();
-    let mut scoped: Vec<(&str, Vec<(&str, &'static str, String)>)> = Vec::new();
+    let mut scoped: Vec<(&str, Inside<'_>)> = Vec::new();
     for (i, b) in draft.boxes.iter().enumerate() {
         let at = index("boxes", i);
         global.push((&b.id, format!("box `{}`", b.id), key(&at, "id")));
-        let mut inside: Vec<(&str, &'static str, String)> = Vec::new();
+        let mut inside: Inside<'_> = Vec::new();
         for (k, p) in b.parts.iter().enumerate() {
             inside.push((&p.id, "a part", key(&index(&key(&at, "parts"), k), "id")));
         }
