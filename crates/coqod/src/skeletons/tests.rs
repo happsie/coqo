@@ -749,13 +749,97 @@ fn refuses_a_link_to_a_box_that_is_not_there() {
 #[test]
 fn refuses_malformed_and_repeated_ids() {
     let mut d = draft();
+    // b2's step reuses b1's `s1`: fine, step ids are per box.
     d["boxes"][1]["steps"][0]["id"] = json!("s1");
+    assert_eq!(checked(&d), Vec::<String>::new());
+    // Twice in one box, a part and a step alike; a link named like a box;
+    // a malformed decision id.
+    d["boxes"][1]["steps"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": "s1", "text": "Again" }));
+    d["links"][0]["id"] = json!("b2");
+    d["boxes"][0]["steps"][2]["call"] = json!("b2");
     d["decisions"][0]["id"] = json!("D 1");
     assert_eq!(
         checked(&d),
         [
-            "boxes[1].steps[0].id: Id `s1` is used twice (a step of `b1` and a step of `b2`): ids are unique across the skeleton.",
+            "links[0].id: Id `b2` is used twice (box `b2` and link `b2`): box, link and decision ids are unique across the skeleton.",
             "decisions[0].id: Id `D 1` is not valid: use 1 to 32 lowercase letters, digits and `-`, starting with a letter or digit (`s5`, `refund-partial`).",
+            "boxes[1].steps[1].id: Id `s1` is used twice in box `b2` (a step and a step): part, step and failure ids are unique within their box.",
+        ]
+    );
+}
+
+#[test]
+fn a_failure_is_named_within_its_box() {
+    let mut d = draft();
+    // b2 has a failure `e1` too, at its own `s1`.
+    d["boxes"][1]["steps"][0]["id"] = json!("s1");
+    d["boxes"][1]["failures"] =
+        json!([{ "id": "e1", "when": "the row exists", "then": "Duplicate", "step": "s1" }]);
+    assert_eq!(checked(&d), Vec::<String>::new());
+    // A failure and a step of one box share its ids.
+    d["boxes"][1]["failures"][0]["id"] = json!("s1");
+    assert_eq!(
+        checked(&d),
+        [
+            "boxes[1].failures[0].id: Id `s1` is used twice in box `b2` (a step and a failure): part, step and failure ids are unique within their box."
+        ]
+    );
+}
+
+#[test]
+fn a_draft_wrapped_in_a_sole_skeleton_key_is_unwrapped() {
+    // The first real eval run's java and php proposals.
+    let wrapped = json!({ "skeleton": draft() });
+    assert_eq!(checked(&wrapped), Vec::<String>::new());
+    let mut pr = Problems::default();
+    let (d, _) = validate::parse(&wrapped, &mut pr);
+    assert_eq!(d.title, "Partial refunds");
+    assert_eq!(d.boxes.len(), 2);
+    // Not when it is beside other fields, or not an object.
+    let beside = json!({ "skeleton": draft(), "title": "x" });
+    assert!(
+        checked(&beside).iter().any(|p| p.starts_with("skeleton: ")),
+        "{:?}",
+        checked(&beside)
+    );
+    let not_an_object = json!({ "skeleton": "draft" });
+    assert!(
+        checked(&not_an_object)
+            .iter()
+            .any(|p| p.starts_with("boxes: ")),
+        "{:?}",
+        checked(&not_an_object)
+    );
+}
+
+#[test]
+fn a_signature_inside_new_is_the_boxs() {
+    // The first real eval run's rust and kotlin proposals.
+    let mut d = draft();
+    let sig = d["boxes"][1]["signature"].take();
+    d["boxes"][1].as_object_mut().unwrap().remove("signature");
+    d["boxes"][1]["new"]["signature"] = sig.clone();
+    assert_eq!(checked(&d), Vec::<String>::new());
+    let mut pr = Problems::default();
+    let (parsed, _) = validate::parse(&d, &mut pr);
+    assert_eq!(
+        parsed.boxes[1].signature.as_deref(),
+        sig.as_str(),
+        "it is the box's"
+    );
+    assert_eq!(parsed.boxes[1].new.as_ref().unwrap().signature, None);
+    // Both, the same: fine.
+    d["boxes"][1]["signature"] = sig;
+    assert_eq!(checked(&d), Vec::<String>::new());
+    // Both, different: refused.
+    d["boxes"][1]["new"]["signature"] = json!("pub fn record_partial_refund(order: &Order)");
+    assert_eq!(
+        checked(&d),
+        [
+            "boxes[1].new.signature: differs from the box's `signature`: give the signature once, as the box's `signature`."
         ]
     );
 }
@@ -830,7 +914,7 @@ fn refuses_a_revision_without_a_response_to_every_item_sent_back() {
     assert_eq!(
         checked_with(&d, &sent),
         [
-            "responses: The user's feedback `f1` (comment on step `s2`: \u{201c}Why not the remaining amount?\u{201d}) has no response: add one to `responses` with done, done_differently or declined and a one-line note."
+            "responses: The user's feedback `f1` (comment on step `b1/s2`: \u{201c}Why not the remaining amount?\u{201d}) has no response: add one to `responses` with done, done_differently or declined and a one-line note."
         ]
     );
     d["responses"].as_array_mut().unwrap().push(
@@ -1676,7 +1760,7 @@ async fn sending_back_sends_the_items_and_the_next_revision_answers_each() {
         "The user sent skeleton",
         "Keep every id that still names the same thing",
         "The user's note:\nClose, but",
-        "- `f1` on step `s2` (now: \u{201c}Refuse an amount above what is left\u{201d}): comment: Why not what is left?",
+        "- `f1` on step `b1/s2` (now: \u{201c}Refuse an amount above what is left\u{201d}): comment: Why not what is left?",
         "- `f2` on link `l1` (now: \u{201c}process_refund \u{2192} record_partial_refund\u{201d}): remove it",
         "answer every one in `responses`",
     ] {
@@ -1688,7 +1772,7 @@ async fn sending_back_sends_the_items_and_the_next_revision_answers_each() {
     let got = problems(&e);
     assert_eq!(got.len(), 2, "{got:#?}");
     assert!(
-        got[0].starts_with("responses: The user's feedback `f1` (comment on step `s2`"),
+        got[0].starts_with("responses: The user's feedback `f1` (comment on step `b1/s2`"),
         "{got:#?}"
     );
     let mut next = draft();
@@ -1708,6 +1792,57 @@ async fn sending_back_sends_the_items_and_the_next_revision_answers_each() {
         .await
         .unwrap();
     assert_eq!(two.feedback[0].id, "f3");
+    t.daemon.stop().await;
+}
+
+#[tokio::test]
+async fn the_same_step_id_in_two_boxes_stays_distinct_through_feedback_and_approval() {
+    let t = setup().await;
+    let (ui, agent, ws, s) = (&t.ui, &t.agent, &t.ws, t.session.as_str());
+    // b2 numbers its one step `s1`, as b1 does.
+    let mut d = draft();
+    d["boxes"][1]["steps"][0]["id"] = json!("s1");
+    let one = propose(agent, ws, s, d).await.unwrap();
+    answer_all(ui, &one).await;
+    // An edit of b2's s1 and a comment on b1's s1.
+    ui.request::<skm::Feedback>(add(
+        &one,
+        Target::of_step("b2", "s1"),
+        edit("Write the ledger row in one transaction"),
+    ))
+    .await
+    .unwrap();
+    ui.request::<skm::Feedback>(add(
+        &one,
+        Target::of_step("b1", "s1"),
+        comment("Audit before anything else"),
+    ))
+    .await
+    .unwrap();
+    let done = ui
+        .request::<skm::Approve>(skm::ApproveSkeletonParams {
+            with_notes: true,
+            ..approve(&one)
+        })
+        .await
+        .unwrap();
+    let record = done.outcome.as_ref().unwrap().approved.as_deref().unwrap();
+    let first = |id: &str| {
+        let b = record.boxes.iter().find(|b| b.id == id).unwrap();
+        b.body.numbered()[0].1.text.clone()
+    };
+    assert_eq!(first("b1"), "Log the request", "b1's s1 is not edited");
+    assert_eq!(first("b2"), "Write the ledger row in one transaction");
+    assert_eq!(record.edited, [Target::of_step("b2", "s1")]);
+    let text = coqo_mcp::tools::skeleton::outcome_text(&done, Some(ws));
+    for part in [
+        "1. Log the request (`b1/s1`)",
+        "1. Write the ledger row in one transaction (`b2/s1`)",
+        "- `f2` on step `b1/s1`: Audit before anything else",
+        "- the user rewrote step `b2/s1`: \u{201c}Write the ledger row in one transaction\u{201d}",
+    ] {
+        assert!(text.contains(part), "{part:?} in {text}");
+    }
     t.daemon.stop().await;
 }
 
@@ -1790,16 +1925,16 @@ async fn approving_with_notes_applies_edits_and_removals_writes_nothing_and_tell
     for part in [
         "The user approved skeleton",
         "## Box `b1`: `process_refund` in ",
-        "1. Log the request (`s1`) [keeps calling `audit`]",
-        "2. Record the partial refund in the ledger (`s4`) [calls `record_partial_refund`, link `l1`]",
+        "1. Log the request (`b1/s1`) [keeps calling `audit`]",
+        "2. Record the partial refund in the ledger (`b1/s4`) [calls `record_partial_refund`, link `l1`]",
         "## Box `b2`: `record_partial_refund` in ",
         "(add a new function in a new file)",
         "Signature: `pub fn record_partial_refund(order: &Order, amount: u64)`",
         "- `l1`: add the call process_refund \u{2192} record_partial_refund",
         "Decisions, as the user answered them:\n- `d1` (Allow refunds after 90 days?, box `b1`): Yes (as you see fit)",
         "The user's notes, approved with: follow each, or say why not:\n- `f4` on box `b1`: Keep the audit first",
-        "- the user rewrote step `s4`: \u{201c}Record the partial refund in the ledger\u{201d}",
-        "- the user removed step `s2`",
+        "- the user rewrote step `b1/s4`: \u{201c}Record the partial refund in the ledger\u{201d}",
+        "- the user removed step `b1/s2`",
     ] {
         assert!(text.contains(part), "{part:?} in {text}");
     }

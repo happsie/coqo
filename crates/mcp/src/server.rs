@@ -37,7 +37,7 @@ pub(crate) const INSTRUCTIONS: &str = "Coqo is the desktop editor the user works
      mode, call this instead of writing a plan or calling ExitPlanMode. Call map_symbols \
      first; once the skeleton is approved, build it keeping each box's name, place and \
      signature, or propose a new revision first; then publish_walkthrough names its ids in \
-     skeleton_refs, and you fix or explain each drift item its result lists. Also: \
+     skeleton_refs (a step with its box: `b1/s2`), and you fix or explain each drift item its result lists. Also: \
      editor_context first when the user says \"this\", \"here\", \"the selection\" or \"the \
      open file\"; editor_reveal to show the user code you are talking about or just changed; \
      ask_question for any other question about specific code; annotate to pin a non-blocking \

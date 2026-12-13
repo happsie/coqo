@@ -44,9 +44,10 @@ fn kind(t: &Target) -> u8 {
     }
 }
 
-/// Whether `a` and `b` name the same thing.
+/// Whether `a` and `b` name the same thing: a step or part by its box and
+/// id (their ids are unique within a box only).
 pub fn same(a: &Target, b: &Target) -> bool {
-    kind(a) == kind(b) && a.id() == b.id() && (kind(a) != 0 || a.field == b.field)
+    kind(a) == kind(b) && a.key() == b.key()
 }
 
 /// The user's items on `t` in this revision, oldest first.
@@ -257,11 +258,8 @@ impl SkeletonReview {
 
     /// Show the actions for `t` (it is hovered), or none.
     pub fn set_actions_on(&mut self, t: Option<Target>, cx: &mut Context<Self>) {
-        if self
-            .actions_on
-            .as_ref()
-            .map(|x| (kind(x), x.id().to_owned()))
-            != t.as_ref().map(|x| (kind(x), x.id().to_owned()))
+        if self.actions_on.as_ref().map(|x| (kind(x), x.key()))
+            != t.as_ref().map(|x| (kind(x), x.key()))
         {
             self.actions_on = t;
             cx.notify();
@@ -537,7 +535,7 @@ impl SkeletonReview {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = cx.tokens().palette.clone();
-        let id = t.id().to_owned();
+        let id = t.key();
         let mut out = div().flex().flex_wrap().items_center().gap(px(6.));
         if let Some(f) = removed(s, t) {
             out = out
@@ -648,7 +646,7 @@ impl SkeletonReview {
         };
         Some(
             div()
-                .id(SharedString::from(format!("skeleton-rev-{}", t.id())))
+                .id(SharedString::from(format!("skeleton-rev-{}", t.key())))
                 .test_support()
                 .flex_none()
                 .px(px(6.))
@@ -893,7 +891,7 @@ impl SkeletonReview {
                 div()
                     .id(SharedString::from(format!(
                         "skeleton-rev-removed-{}",
-                        t.id()
+                        t.key()
                     )))
                     .test_support()
                     .flex()

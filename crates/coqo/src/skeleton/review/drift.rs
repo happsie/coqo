@@ -475,7 +475,7 @@ impl SkeletonReview {
         }
         Some(
             drift::mark("no walkthrough step", false, cx)
-                .id(SharedString::from(format!("skeleton-uncovered-{step}")))
+                .id(SharedString::from(format!("skeleton-uncovered-{}/{step}", b.id)))
                 .test_support()
                 .tooltip(|_, cx| {
                     coqo_ui::widgets::tooltip(

@@ -36,7 +36,7 @@
           "type": "array"
         },
         "id": {
-          "description": "Unique across the skeleton: `b1`, `refund-partial`.",
+          "description": "Unique across the skeleton (with link and decision ids): `b1`,\n`refund-partial`.",
           "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
           "type": "string"
         },
@@ -224,7 +224,7 @@
       "description": "Something that can go wrong.",
       "properties": {
         "id": {
-          "description": "Unique across the skeleton.",
+          "description": "Unique within its box (with its parts and steps).",
           "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
           "type": "string"
         },
@@ -347,6 +347,13 @@
             }
           ],
           "description": "Root id from `editor_context`. Default: the first root."
+        },
+        "signature": {
+          "description": "Accepted here too as the box's `signature` (its place is on the\nbox); if both are given they must be the same.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -396,7 +403,7 @@
       "description": "A named group of at most seven steps.",
       "properties": {
         "id": {
-          "description": "Unique across the skeleton.",
+          "description": "Unique within its box (with its steps and failures).",
           "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
           "type": "string"
         },
@@ -494,7 +501,7 @@
           "description": "This step is that call: a link id of the draft (`\"l4\"`), or\n`{ \"symbol\": … }` for a call its touched box already makes today."
         },
         "id": {
-          "description": "Unique across the skeleton. A step reworded keeps its id.",
+          "description": "Unique within its box (`s1`, `s2`, … in every box). A step\nreworded keeps its id.",
           "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
           "type": "string"
         },
@@ -578,7 +585,7 @@
   "$id": "coqo://schemas/skeleton.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "A skeleton as a **map with steps** (ADR 0064): the existing symbols the\nchange touches, the new ones it adds, how they call each other, and the\nlogic of each as numbered steps in plain words. No code except\nsignatures (and a new type's members). Coqo computes who calls the\ntouched symbols and what they call from its code graph; give only what\nthe graph cannot know. Ids (`[a-z0-9][a-z0-9-]{0,31}`) are unique across\nthe whole skeleton, whatever they name, and the same thing keeps its id\nin the next revision. Call the graph tool (`map_symbols`) first, for\nthe symbols you touch. Nothing is written when the user approves it;\nthen build it keeping each box's name, place and signature, and if the\ncode needs another box, signature or call, propose a new revision\nfirst.",
+  "description": "A skeleton as a **map with steps** (ADR 0064): the existing symbols the\nchange touches, the new ones it adds, how they call each other, and the\nlogic of each as numbered steps in plain words. No code except\nsignatures (and a new type's members). Coqo computes who calls the\ntouched symbols and what they call from its code graph; give only what\nthe graph cannot know. Ids are `[a-z0-9][a-z0-9-]{0,31}`: box, link\nand decision ids are unique across the skeleton; part, step and failure\nids are unique within their box (every box may have its `s1`). The same\nthing keeps its id in the next revision. Call the graph tool (`map_symbols`) first, for\nthe symbols you touch. Nothing is written when the user approves it;\nthen build it keeping each box's name, place and signature, and if the\ncode needs another box, signature or call, propose a new revision\nfirst.",
   "properties": {
     "boxes": {
       "description": "The change: 1 to 40 boxes, each an existing symbol it touches or a\nnew one it adds.",

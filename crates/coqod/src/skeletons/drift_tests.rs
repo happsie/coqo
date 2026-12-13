@@ -513,26 +513,29 @@ async fn a_call_matched_by_name_only_is_cant_confirm_not_differs() {
 #[tokio::test]
 async fn step_coverage_needs_a_reference_anchored_inside_the_definition() {
     let t = repo_setup().await;
-    approved(&t, draft()).await;
+    // b2's one step is `s1` too: step ids are per box.
+    let mut d = draft();
+    d["boxes"][1]["steps"][0]["id"] = json!("s1");
+    approved(&t, d).await;
     build(&t, BUILT_ORDERS_RS, Some(REFUND_RS), &[]);
     indexed(&t, "record_partial_refund", "src/refund.rs").await;
     let (start, _) = lines_of(BUILT_ORDERS_RS, "process_refund");
-    // Step s2 (with its branch s3) by id, inside process_refund; s4 named
-    // by a step anchored outside it (in `audit`); s1 not named at all; the
-    // new box by its id.
+    // b1's s2 (with its branch s3), inside process_refund; b1's s4 named
+    // by a step anchored outside it (in `audit`); b1's s1 not named at
+    // all; b2's s1 by box and id, inside the new function.
     let steps = vec![
-        step("w1", "src/orders.rs", (start + 3, start + 5), &["s2"]),
+        step("w1", "src/orders.rs", (start + 3, start + 5), &["b1/s2"]),
         step(
             "w2",
             "src/orders.rs",
             lines_of(BUILT_ORDERS_RS, "audit"),
-            &["s4"],
+            &["b1/s4"],
         ),
         step(
             "w3",
             "src/refund.rs",
             lines_of(REFUND_RS, "record_partial_refund"),
-            &["b2"],
+            &["b2/s1"],
         ),
     ];
     let r = drift_of(&t, steps).await;
@@ -571,18 +574,31 @@ async fn skeleton_refs_and_drift_notes_are_checked_against_the_approved_record()
     let s = approved(&t, draft()).await;
     let e = rpc(publish(
         &t,
-        vec![step("w1", "src/orders.rs", lines, &["b1", "s99"])],
+        vec![step(
+            "w1",
+            "src/orders.rs",
+            lines,
+            &["b1", "s99", "s2", "b1/s99", "b7/s2"],
+        )],
         json!([]),
     )
     .await);
-    assert!(
-        e.message.contains(&format!(
-            "steps[0].skeleton_refs[1]: `s99` is not a box, part or step of the approved skeleton `{}` (revision 1)",
-            s.id
-        )),
-        "{}",
-        e.message
-    );
+    for problem in [
+        "steps[0].skeleton_refs[1]: `s99` is not a box of the approved skeleton (its boxes are `b1`, `b2`); name a box as `b1`, a part or step with its box as `b1/s2`",
+        // A bare step id: how to write it.
+        "steps[0].skeleton_refs[2]: `s2` is a part or step id: name it with its box, as `b1/s2`",
+        "steps[0].skeleton_refs[3]: `b1/s99`: box `b1` has no part or step `s99`",
+        "steps[0].skeleton_refs[4]: `b7/s2`: `b7` is not a box of the approved skeleton (its boxes are `b1`, `b2`)",
+    ] {
+        assert!(
+            e.message.contains(&format!(
+                "{problem} (approved skeleton `{}`, revision 1)",
+                s.id
+            )),
+            "{problem} in {}",
+            e.message
+        );
+    }
     t.daemon.stop().await;
 }
 

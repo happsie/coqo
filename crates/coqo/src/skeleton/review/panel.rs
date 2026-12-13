@@ -217,7 +217,7 @@ impl SkeletonReview {
     /// Whether part `p` of a box is open: the user's choice, else open
     /// when a decision in it is open.
     pub fn part_open(&self, s: &Skeleton, b: &MapBox, p: &Part) -> bool {
-        if let Some(open) = self.part_open.get(&p.id) {
+        if let Some(open) = self.part_open.get(&part_key(&b.id, &p.id)) {
             return *open;
         }
         let ids: Vec<&str> = listed(b)
@@ -238,7 +238,7 @@ impl SkeletonReview {
             return;
         };
         let open = self.part_open(s, b, p);
-        self.part_open.insert(part.to_owned(), !open);
+        self.part_open.insert(part_key(box_id, part), !open);
         cx.notify();
     }
 
@@ -597,7 +597,10 @@ impl SkeletonReview {
         let s2 = s.clone();
         let target = Target::of_part(&b.id, &part.id);
         let header = div()
-            .id(SharedString::from(format!("skeleton-part-{}", part.id)))
+            .id(SharedString::from(format!(
+                "skeleton-part-{}/{}",
+                b.id, part.id
+            )))
             .test_support()
             .flex()
             .items_center()
@@ -644,7 +647,10 @@ impl SkeletonReview {
             );
         let hover_target = target.clone();
         let row = div()
-            .id(SharedString::from(format!("skeleton-part-row-{}", part.id)))
+            .id(SharedString::from(format!(
+                "skeleton-part-row-{}/{}",
+                b.id, part.id
+            )))
             .test_support()
             .flex()
             .items_center()
@@ -707,7 +713,10 @@ impl SkeletonReview {
             .as_ref()
             .map(|c| call_chip(&call_target(s, c), cx));
         let mut row = div()
-            .id(SharedString::from(format!("skeleton-step-{}", l.step.id)))
+            .id(SharedString::from(format!(
+                "skeleton-step-{}/{}",
+                b.id, l.step.id
+            )))
             .test_support()
             .flex()
             .items_start()
@@ -958,10 +967,15 @@ impl SkeletonReview {
                 .find(|l| l.step.id == step)
                 .and_then(|l| l.part)
         {
-            self.part_open.insert(part.id.clone(), true);
+            self.part_open.insert(part_key(id, &part.id), true);
         }
         self.select(Some(id.to_owned()), cx);
     }
+}
+
+/// A part's fold, by its box and id: part ids are unique within a box only.
+fn part_key(box_id: &str, part: &str) -> String {
+    format!("{box_id}/{part}")
 }
 
 fn filter_name(f: StepFilter) -> &'static str {

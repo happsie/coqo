@@ -332,8 +332,9 @@ pub(crate) fn walk_of(w: &Walkthrough) -> drift::Walk {
 }
 
 /// `skeleton_refs` and `drift_notes` against the session's approved
-/// skeleton: refs that name no box, part or step of it, and either one
-/// without an approved skeleton, are problems.
+/// skeleton: refs that name no box, part or step of it (a part or step is
+/// named with its box, `b1/s2`), and either one without an approved
+/// skeleton, are problems.
 fn check_skeleton_refs(draft: &WalkthroughDraft, approved: Option<&Skeleton>, pr: &mut Problems) {
     let record = approved.and_then(|s| Some((s, s.outcome.as_ref()?.approved.as_deref()?)));
     let Some((s, record)) = record else {
@@ -353,14 +354,13 @@ fn check_skeleton_refs(draft: &WalkthroughDraft, approved: Option<&Skeleton>, pr
         }
         return;
     };
-    let ids = drift::ref_ids(record);
     for (i, step) in draft.steps.iter().enumerate() {
         for (k, r) in step.skeleton_refs.iter().enumerate() {
-            if !ids.contains(r) {
+            if let Err(why) = drift::resolve_ref(record, r) {
                 pr.add(
                     index(&key(&index("steps", i), "skeleton_refs"), k),
                     format!(
-                        "`{r}` is not a box, part or step of the approved skeleton `{}` (revision {}); name the ids it has",
+                        "{why} (approved skeleton `{}`, revision {})",
                         s.id, s.revision
                     ),
                 );

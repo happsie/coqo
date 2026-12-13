@@ -43,7 +43,7 @@ The maintainer decided on 2026-12-12, from the five boards, that the skeleton be
 
 Ids are what feedback, "what changed in r2", the drift report and walkthrough references hang on, so they are the agent's and **stable across revisions**:
 
-- Every id is `[a-z0-9][a-z0-9-]{0,31}`, and ids are unique across the whole skeleton, whatever they name (box, part, step, link, failure, decision). One namespace means a reference never needs its kind or its box to be unambiguous (`s12`).
+- Every id is `[a-z0-9][a-z0-9-]{0,31}`. **Box, link and decision ids are unique across the skeleton; part, step and failure ids are unique within their box** (amended 2026-12-13, from the first real eval run: every box may number its steps `s1`, `s2`, …). Everything that names a part or step already carries its box (a feedback target, a delta entry, a decision's `box`/`step`, a failure's `step`, a drift item's `uncovered`, a question's place); a walkthrough's `skeleton_refs` names one as `b1/s2` (section 8). The original rule was one namespace for everything.
 - **The same thing keeps its id in the next revision.** A step reworded keeps its id; a step replaced by a different one gets a new id. The skill, the tool description and the send-back prompt say so, and the send-back prompt lists the ids it refers to.
 - Coqo never renumbers. The numbers the user reads (5, 6.1) are computed from the order of the steps, not stored.
 
@@ -274,8 +274,11 @@ DriftItem {
 | A failure naming a step not in its box; a decision's `box`/`step` not existing, or its step not in its box | "Failure `f2` is at step `s14`, which is not in box `b2`." |
 | Options: one, more than 6, or repeated | as ADR 0036 |
 | Revision 2 on: a feedback item sent back with no response, or a response to an item that wasn't sent | "The user's feedback `f3` (comment on step `s9`: \"…\") has no response: add one to `responses` with done, done_differently or declined and a one-line note." |
-| Ids: malformed, repeated (in any kind) | "Id `s5` is used twice (a step of `b2` and a step of `b3`): ids are unique across the skeleton." |
+| Ids: malformed; a box, link or decision id repeated among them; a part, step or failure id repeated in its box | "Id `b2` is used twice (box `b2` and link `b2`): box, link and decision ids are unique across the skeleton." / "Id `s1` is used twice in box `b2` (a step and a step): part, step and failure ids are unique within their box." (amended 2026-12-13: the same step id in two boxes is fine) |
 | Paths outside the workspace, a new box in a file the change removes | as ADR 0036 |
+| `signature` both on the box and inside `new`, and different | "differs from the box's `signature`: give the signature once, as the box's `signature`." (inside `new` alone, or the same in both, is accepted as the box's: 2026-12-13) |
+
+Two leniencies (2026-12-13), each from the first real eval run, where the agent's intent was clear and the form, not the instructions, gave way: a draft wrapped in a sole top-level `skeleton` object (`{ "skeleton": { "title": … } }`, the java and php proposals) is read as the inner object; and `signature` inside `new` (the rust and kotlin proposals) is the box's signature.
 
 **Warnings** do not refuse and go in the tool result after "Proposed", so the agent can propose again if it wants:
 - a new box whose name is defined elsewhere in the workspace ("`RefundPolicy` is also defined in legacy/RefundPolicy.kt");
@@ -400,7 +403,7 @@ Declutter rule 1 says no action, state or information goes without the maintaine
 Each is this ADR's default until the maintainer says otherwise:
 
 1. **"About seven"** is a hard 7: eight steps at one level are refused; at most 7 parts; branches at most 3 levels deep.
-2. **One id namespace** across the skeleton, ids chosen by the agent.
+2. **Ids chosen by the agent:** box, link and decision ids in one namespace across the skeleton; part, step and failure ids per box (amended 2026-12-13; the first rule was one namespace for everything).
 3. **The index still building:** wait up to 10 s, then refuse with "call again".
 4. **A language the index doesn't map:** the box is accepted as `unchecked` (no computed links, drift `cant_confirm`), not refused.
 5. **A new box named like an existing symbol:** refused in the same container, a warning elsewhere in the workspace.
@@ -445,7 +448,7 @@ Daemon side only; the drift banner and the session panel's count are #1274. Choi
 30. **`cant_confirm`** when the item rests on a call the index matched by name only and no server confirmed (or one disputed), on a missing call whose callee's name is in the box's code while no ready server answered for that language (with "and the search was cut" when the map was truncated), on a graph that failed, or on a box in a language the index doesn't map (only names are looked for: a name not in the file is `differs`). A planned link from or to a `box_missing` box is not reported again, and a removed box's links are not checked.
 31. **Item ids** are `d` and 8 hex digits of an FNV-1a hash of the kind and its subject (the box or link id; `box>callee` for `link_unplanned`; root, path and qualified name for `box_extra`; root and path for `change_outside`), never line numbers.
 32. **Explanations.** `drift_notes` (`[{ item, text }]`, one line, ≤ 300 characters, one per item) are stored on the walkthrough and kept by item id when it is published again: a note the new draft does not repeat stays. A note for an item that is gone is kept too, in case it comes back.
-33. **`skeleton_refs`** naming no box, part or step of the approved record, and `skeleton_refs` or `drift_notes` in a session without an approved skeleton, refuse the walkthrough (it is the agent's typo, not drift). A step id covers its branches too.
+33. **`skeleton_refs`** naming no box, part or step of the approved record, and `skeleton_refs` or `drift_notes` in a session without an approved skeleton, refuse the walkthrough (it is the agent's typo, not drift). A step covers its branches too. Since 2026-12-13 a ref is `b1` (a box), `b1/p1` (a part) or `b1/s2` (a step); a bare part or step id is refused with the spelling to use ("`s2` is a part or step id: name it with its box, as `b1/s2`").
 34. **Coverage anchors** must overlap the definition the box became; a removed box's steps are covered by the reference alone, and an unmapped box's by an anchor anywhere in its file.
 35. **The wire** adds to section 3's `DriftItem`: `text` (the item in one sentence), `reason` (why it can't be confirmed), `root`; `lines` is a 0-based `LineRange`. `DriftReport` adds `walkthrough` and `sources` (per language, as the map's).
 
@@ -466,9 +469,16 @@ Daemon side only; the drift banner and the session panel's count are #1274. Choi
 
 45. **`questions/ask` takes `skeleton: { skeleton, revision, target }`** instead of anchors, and the thread keeps it (`Question.skeleton`; the `questions.skeleton` column, global migration 31). Only a box or a step of a revision under review takes a new thread; code and a skeleton at once are refused. A follow-up may come after the review ended.
 46. **The prompt** names the step and its box in their current words ("I'm asking about step 2.1 "…" in box RefundService.refundPartial of the skeleton "Partial refunds" (r2) (pinned on the skeleton map in my editor as thread #7)"), says the skeleton is still under review and nothing is written, and asks for an answer without code or a new revision. Nothing is attached. `ThreadPrompt` parses it back for the chat.
-47. **Everywhere a question shows its place**, a thread on a skeleton reads "skeleton r2 · step s5" (`questions::place_of`); the code-only views (gutters, in-code cards, F8) skip it, as they skip a question with no anchor.
+47. **Everywhere a question shows its place**, a thread on a skeleton reads "skeleton r2 · step b1/s5" (`questions::place_of`); the code-only views (gutters, in-code cards, F8) skip it, as they skip a question with no anchor.
 
 ### As built (#1275): what the agents are told
 
 36. **Claude** reads the `coqo-skeleton` skill (plugin 0.11.0): `map_symbols` first; boxes, steps, links and decisions as before; after approval, keep each box's name, place and signature or propose a revision first; and a new section, *After the build*: `skeleton_refs` in the walkthrough, `DRIFT:` items fixed or explained in `drift_notes`, nothing blocked. The `coqo-walkthrough` skill names `skeleton_refs` and `drift_notes`; the operating guide (v13) adds "fix or explain each DRIFT item" to `publish_walkthrough`.
 37. **Codex** has no skill and no guide (ADR 0060 §7), so the `propose_skeleton` description carries every rule of the form (map_symbols first, no new box that shadows an existing symbol, every planned link named by a step, id rules, responses, build to the approved names and signatures, `skeleton_refs` and drift), and the `coqo-editor` server's instructions carry the four that matter before the tool is loaded: map_symbols first, build as approved or propose a revision, `skeleton_refs`, fix or explain drift. `publish_walkthrough`'s description already names both fields (#1272). Nothing is installed into Codex, and its binary and files are untouched.
+
+### As built (2026-12-13): ids per box and two leniencies, from the first real eval run
+
+48. **What the run showed.** Haiku over the eight mapped languages (docs/evals.md, "Skeleton map") was accepted on the first try 3 times in 8. Its intent was clear every time; it tripped on three things: the same step ids in every box (`id` x18), a draft wrapped in a `skeleton` key (java, php) and `signature` inside `new` (rust, kotlin; `schema` x12 with the wrapper). The form was loosened rather than the instructions lengthened.
+49. **Ids.** Box, link and decision ids are one namespace across the skeleton (a step's `call` names a link id, a decision is answered by its id, a `skeleton_refs` entry starts with a box id). Part, step and failure ids are one namespace per box: a failure is referenced only by its own box, and a part and a step share the namespace so that `b1/x` names one thing. The delta keys a part or step by `box/id`, so one moved to another box is removed there and added here. The approved text, the send-back prompt and the tool results name a step as `b1/s2`; the review's element ids and folds are keyed by box and id.
+50. **Refs.** `skeleton_refs` spells a part or step with its box, `b1/s2`; a bare box id still covers all its steps.
+51. **Leniencies.** The wrapper is unwrapped only when `skeleton` is the draft's sole key and an object. `new.signature` becomes the box's; both given and different is refused. The schema lists `signature` on `new` for that reason. The plugin is 0.12.0.

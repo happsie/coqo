@@ -502,7 +502,7 @@ pub fn primary_anchor(q: &Question) -> Option<&QuestionAnchor> {
 
 /// Where a question is, in a few words: its code (`src/a.rs:4-6`), or for
 /// a thread on a skeleton under review, the revision and the box or step
-/// (`skeleton r2 · step s3`).
+/// (`skeleton r2 · step b1/s3`: step ids repeat across boxes).
 pub fn place_of(q: &Question) -> String {
     if let Some(a) = primary_anchor(q) {
         return location(a);
@@ -510,7 +510,8 @@ pub fn place_of(q: &Question) -> String {
     match &q.skeleton {
         Some(on) => {
             let at = match (&on.target.step, &on.target.box_id) {
-                (Some(step), _) => format!(" · step {step}"),
+                (Some(step), Some(b)) => format!(" · step {b}/{step}"),
+                (Some(step), None) => format!(" · step {step}"),
                 (None, Some(b)) => format!(" · box {b}"),
                 (None, None) => String::new(),
             };

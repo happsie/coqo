@@ -214,7 +214,7 @@
           "type": "array"
         },
         "skeleton_refs": {
-          "description": "After building an approved skeleton: the ids of its boxes, parts or\nsteps this step explains (a box or part id covers all its steps, a\nstep id its branches too). Anchor the step inside the definition the\nbox became: every approved step must be covered so.",
+          "description": "After building an approved skeleton: the boxes, parts or steps this\nstep explains, a box by its id (`b1`, all its steps) and a part or\nstep with its box (`b1/p1`, `b1/s2`; a step covers its branches\ntoo): step ids repeat across boxes. Anchor the step inside the\ndefinition the box became: every approved step must be covered so.",
           "items": {
             "type": "string"
           },

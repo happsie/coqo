@@ -149,13 +149,13 @@ pub fn drift_text(r: &DriftReport) -> String {
             .iter()
             .take(RESULT_DRIFT)
             .map(|t| match (&t.step, &t.box_id) {
-                (Some(s), Some(b)) => format!("`{s}` (box `{b}`)"),
+                (Some(s), Some(b)) => format!("`{b}/{s}`"),
                 _ => format!("`{}`", t.id()),
             })
             .collect();
         let more = r.uncovered.len().saturating_sub(RESULT_DRIFT);
         parts.push(format!(
-            "UNCOVERED STEPS: {} of {skeleton} no walkthrough step covers: {}{}. Name each in `skeleton_refs` of a step anchored inside the definition its box became (a box or part id covers all its steps).",
+            "UNCOVERED STEPS: {} of {skeleton} no walkthrough step covers: {}{}. Name each in `skeleton_refs` of a step anchored inside the definition its box became (`b1` covers a box's steps, `b1/p1` a part's, `b1/s2` one step: name a part or step with its box).",
             plural(r.uncovered.len(), "approved step", "approved steps"),
             listed.join(", "),
             if more > 0 { format!(" and {more} more") } else { String::new() },
@@ -262,7 +262,8 @@ impl Tool for PublishWalkthroughTool {
                  walkthrough instead), so explain those and publish again: a walkthrough with the \
                  same title and scope as one this session published (or `replaces` naming its id) \
                  replaces it in place. After building an approved skeleton, name in each step's \
-                 `skeleton_refs` the skeleton's boxes, parts or steps it explains, anchored inside \
+                 `skeleton_refs` the skeleton's boxes, parts or steps it explains (a box as `b1`, \
+                 a part or step with its box as `b1/s2`), anchored inside \
                  the definitions they became: Coqo compares the code with the approved skeleton \
                  and the result leads with `DRIFT: n items` (what differs, what it can't confirm) \
                  and any approved step no step covers. Nothing is refused: fix the code, or \
@@ -446,7 +447,7 @@ mod tests {
         );
         assert!(text.contains("is not in the code. Can't confirm: `refund` names `post`, but the index could not tie a call to it, and no language server was ready."), "{text}");
         assert!(
-            text.contains("\nUNCOVERED STEPS: 1 approved step of the approved skeleton `partial-refunds-1a2b3c4d` (revision 2) no walkthrough step covers: `s4` (box `b1`)."),
+            text.contains("\nUNCOVERED STEPS: 1 approved step of the approved skeleton `partial-refunds-1a2b3c4d` (revision 2) no walkthrough step covers: `b1/s4`."),
             "{text}"
         );
         assert!(

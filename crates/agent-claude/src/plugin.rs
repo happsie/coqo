@@ -256,6 +256,9 @@ mod tests {
             }
         }
         assert!(skill.contains(coqo_protocol::methods::walkthroughs::SCHEMA_URI));
+        // A skeleton's part or step is named with its box: step ids repeat
+        // across boxes.
+        assert!(skill.contains("(`b1/p1`, `b1/s2`)"));
         // It is loaded into context when used: keep it tight.
         let words = skill.split_whitespace().count();
         assert!(words <= 900, "{words} words");
@@ -359,10 +362,20 @@ mod tests {
         ] {
             assert!(skill.contains(rule), "the skill does not say: {rule}");
         }
+        // Ids per box, and the ref spelling a walkthrough uses for them
+        // (the first real eval run tripped on both).
+        for rule in [
+            "part, step and failure ids only within their box",
+            "`b1/s2`",
+            "never a bare step id",
+        ] {
+            assert!(skill.contains(rule), "the skill does not say: {rule}");
+        }
         // Loaded when used; beside the schema it carries plan mode, the
-        // threshold and the build's drift, so more than the walkthrough's.
+        // threshold, the build's drift and the id rules, so more than the
+        // walkthrough's.
         let words = skill.split_whitespace().count();
-        assert!(words <= 1120, "{words} words");
+        assert!(words <= 1160, "{words} words");
     }
 
     #[test]

@@ -185,7 +185,7 @@ fn answers(decisions: &[Decision]) -> Vec<String> {
                 (None, None) => return None,
             };
             let at = match (&d.box_id, &d.step) {
-                (Some(b), Some(st)) => format!(", box `{b}` step `{st}`"),
+                (Some(b), Some(st)) => format!(", step `{b}/{st}`"),
                 (Some(b), None) => format!(", box `{b}`"),
                 _ => String::new(),
             };
@@ -299,7 +299,10 @@ pub fn approved_text(s: &Skeleton, r: &ApprovedSkeleton, ws: Option<&WorkspaceIn
             if let Some(p) = parts.get(part_at)
                 && p.steps.first().is_some_and(|first| first.id == step.id)
             {
-                lines.push(format!("Part `{}`: {} ({})", p.id, p.title, p.summary));
+                lines.push(format!(
+                    "Part `{}/{}`: {} ({})",
+                    b.id, p.id, p.title, p.summary
+                ));
                 part_at += 1;
             }
             let depth = number.matches('.').count();
@@ -322,10 +325,13 @@ pub fn approved_text(s: &Skeleton, r: &ApprovedSkeleton, ws: Option<&WorkspaceIn
                 ),
                 None => String::new(),
             };
+            // Named with its box, as `skeleton_refs` names it: step ids
+            // repeat across boxes.
             lines.push(format!(
-                "{}{number}. {} (`{}`){call}",
+                "{}{number}. {} (`{}/{}`){call}",
                 "   ".repeat(depth),
                 step.text,
+                b.id,
                 step.id
             ));
         }
@@ -480,13 +486,16 @@ impl Tool for ProposeSkeletonTool {
                  is named by one of them. `failures` sit at a step of their box. Add \
                  `decisions` that are the user's, each on a `box` (and a `step`), with no \
                  options or 2 to 6. Ids (`b1`, `s4`, `l2`, `d1`: lowercase letters, digits \
-                 and `-`) are unique across the skeleton; keep an id when its thing stays \
+                 and `-`): box, link and decision ids are unique across the skeleton; part, \
+                 step and failure ids are unique within their box, so every box may number \
+                 its steps `s1`, `s2`, …; keep an id when its thing stays \
                  the same in the next revision. After feedback was sent back, answer every \
                  item in `responses` (done, done_differently or declined, with a line). \
                  Proposing writes nothing, and neither does approving: once approved, write \
                  the code keeping each box's name, place and signature, and if it needs \
                  another box, signature or call, propose a new revision first. When it is \
-                 built, publish_walkthrough names the skeleton's ids in `skeleton_refs`, and \
+                 built, publish_walkthrough names the skeleton's boxes in `skeleton_refs` \
+                 (`b1`, and a part or step with its box: `b1/s2`), and \
                  its result lists the drift from the skeleton: fix or explain each item. The \
                  whole skeleton is checked: if anything is wrong, nothing is proposed and \
                  every problem is listed with its JSON path, so fix them all and call it \

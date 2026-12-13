@@ -222,6 +222,7 @@ pub fn classify(path: &str, message: &str) -> Rule {
     } else if has("give either `touches`")
         || has("`change` goes with")
         || has("needs its `signature`")
+        || has("give the signature once")
         || has("only a new type lists")
         || has("needs at least one box")
     {
@@ -875,9 +876,19 @@ mod tests {
                 Rule::Id,
             ),
             (
-                "boxes[1].steps[0].id",
-                "Id `s1` is used twice (a step of `b1` and a step of `b2`): ids are unique across the skeleton.",
+                "boxes[1].steps[1].id",
+                "Id `s1` is used twice in box `b2` (a step and a step): part, step and failure ids are unique within their box.",
                 Rule::Id,
+            ),
+            (
+                "links[0].id",
+                "Id `b1` is used twice (box `b1` and link `b1`): box, link and decision ids are unique across the skeleton.",
+                Rule::Id,
+            ),
+            (
+                "boxes[0].new.signature",
+                "differs from the box's `signature`: give the signature once, as the box's `signature`.",
+                Rule::TouchesOrNew,
             ),
             (
                 "boxes[0].parts",

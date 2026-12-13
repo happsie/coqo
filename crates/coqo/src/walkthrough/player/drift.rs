@@ -144,7 +144,7 @@ impl WalkthroughPlayer {
                 }
             }
             if !r.uncovered.is_empty() {
-                let steps: Vec<String> = r.uncovered.iter().map(|t| t.id().to_owned()).collect();
+                let steps: Vec<String> = r.uncovered.iter().map(|t| t.key()).collect();
                 body = body.child(
                     div()
                         .id("walkthrough-drift-uncovered")

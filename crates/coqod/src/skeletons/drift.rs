@@ -35,8 +35,9 @@
 //!   a file in a language Coqo does not map (only names are looked for).
 //! - **Step coverage.** A step that is not a call can't be proven from the
 //!   graph, so each approved step must be named in a walkthrough step's
-//!   `skeleton_refs` (a box or part id covers its steps, a step id its
-//!   branches too) whose anchors lie inside the definition its box became.
+//!   `skeleton_refs` (`b1` covers a box's steps, `b1/p1` a part's, `b1/s2`
+//!   a step and its branches: part and step ids are unique within their box
+//!   only) whose anchors lie inside the definition its box became.
 //!   The rest are `uncovered`; a missing box's steps always are.
 //! - **Explanations.** Item ids hash the kind and what the item is about,
 //!   not line numbers, so the agent's `drift_notes` stick across checks.
@@ -47,7 +48,7 @@ use coqo_git::Side;
 use coqo_protocol::methods::editor::LineRange;
 use coqo_protocol::methods::skeletons::{
     ApprovedSkeleton, BoxChange, BoxOrigin, DriftCertainty, DriftItem, DriftKind, DriftNote,
-    DriftReport, GraphEnd, GraphSymbol, LinkKind, MapBox, SkeletonId, Step, Target,
+    DriftReport, GraphEnd, GraphSymbol, LinkKind, MapBox, Part, SkeletonId, Step, Target,
 };
 use coqo_protocol::methods::symbols::{
     EdgeConfidence, LanguageSource, LinkSource, LinksFrom, NamedMapParams, ServerReadiness,
@@ -976,35 +977,16 @@ pub(crate) async fn check(maps: &ChangeMaps, ws: &WorkspaceInfo, c: Check<'_>) -
 
     // ---- step coverage -----------------------------------------------------------
     if let Some(walk) = &c.walk {
-        let mut covered: HashSet<&str> = HashSet::new();
+        // (box id, step id)
+        let mut covered: HashSet<(&str, &str)> = HashSet::new();
         for (refs, anchors) in &walk.steps {
             for r in refs {
-                // What the id names: a box, a part or a step, and its steps.
-                let found = reals.iter().find_map(|real| {
-                    let b = real.b;
-                    if b.id == *r {
-                        let mut ids = Vec::new();
-                        for (_, at) in b.body.all_steps() {
-                            ids.push(at.step.id.as_str());
-                        }
-                        return Some((real, ids));
-                    }
-                    if let Some(p) = b.body.parts().iter().find(|p| p.id == *r) {
-                        let mut ids = Vec::new();
-                        flatten(&p.steps, &mut ids);
-                        return Some((real, ids));
-                    }
-                    b.body
-                        .all_steps()
-                        .into_iter()
-                        .find(|(_, at)| at.step.id == *r)
-                        .map(|(_, at)| {
-                            let mut ids = vec![at.step.id.as_str()];
-                            flatten(&at.step.steps, &mut ids);
-                            (real, ids)
-                        })
-                });
-                let Some((real, ids)) = found else {
+                // What the ref names: a box, a part or a step, and its steps.
+                let Ok(named) = resolve_ref(approved, r) else {
+                    continue;
+                };
+                let b = named.map_box();
+                let Some(real) = reals.iter().find(|real| real.b.id == b.id) else {
                     continue;
                 };
                 if real.missing {
@@ -1023,13 +1005,13 @@ pub(crate) async fn check(maps: &ChangeMaps, ws: &WorkspaceInfo, c: Check<'_>) -
                     _ => anchors.iter().any(|(r, p, _)| *r == root && p == path),
                 };
                 if inside {
-                    covered.extend(ids);
+                    covered.extend(named.step_ids().into_iter().map(|id| (b.id.as_str(), id)));
                 }
             }
         }
         for b in &approved.boxes {
             for (_, at) in b.body.all_steps() {
-                if !covered.contains(at.step.id.as_str()) {
+                if !covered.contains(&(b.id.as_str(), at.step.id.as_str())) {
                     report.uncovered.push(Target::of_step(&b.id, &at.step.id));
                 }
             }
@@ -1047,20 +1029,105 @@ fn capital(text: &str) -> String {
     }
 }
 
-/// The ids an approved record has for `skeleton_refs`: its boxes, parts
-/// and steps.
-pub(crate) fn ref_ids(approved: &ApprovedSkeleton) -> HashSet<String> {
-    let mut ids = HashSet::new();
-    for b in &approved.boxes {
-        ids.insert(b.id.clone());
-        for p in b.body.parts() {
-            ids.insert(p.id.clone());
-        }
-        for (_, at) in b.body.all_steps() {
-            ids.insert(at.step.id.clone());
+/// What a walkthrough step's `skeleton_refs` entry names in an approved
+/// record: `b1` a box, `b1/p1` a part of it, `b1/s2` a step of it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Named<'a> {
+    Box(&'a MapBox),
+    Part(&'a MapBox, &'a Part),
+    Step(&'a MapBox, &'a Step),
+}
+
+impl<'a> Named<'a> {
+    /// The box it is, or is in.
+    pub(crate) fn map_box(&self) -> &'a MapBox {
+        match self {
+            Self::Box(b) | Self::Part(b, _) | Self::Step(b, _) => b,
         }
     }
-    ids
+
+    /// The ids of the steps it covers: all of a box's or a part's, a step
+    /// and its branches.
+    pub(crate) fn step_ids(&self) -> Vec<&'a str> {
+        let mut ids = Vec::new();
+        match self {
+            Self::Box(b) => {
+                for (_, at) in b.body.all_steps() {
+                    ids.push(at.step.id.as_str());
+                }
+            }
+            Self::Part(_, p) => flatten(&p.steps, &mut ids),
+            Self::Step(_, st) => {
+                ids.push(st.id.as_str());
+                flatten(&st.steps, &mut ids);
+            }
+        }
+        ids
+    }
+}
+
+/// What `r` names in `approved`, or why it names nothing (the message for
+/// the agent). A part or step is named with its box (`b1/s2`), since their
+/// ids are unique within their box only; a bare step id is refused with how
+/// to write it.
+pub(crate) fn resolve_ref<'a>(
+    approved: &'a ApprovedSkeleton,
+    r: &str,
+) -> Result<Named<'a>, String> {
+    let r = r.trim();
+    let boxes = || {
+        approved
+            .boxes
+            .iter()
+            .map(|b| format!("`{}`", b.id))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match r.split_once('/') {
+        None => {
+            if let Some(b) = approved.boxes.iter().find(|b| b.id == r) {
+                return Ok(Named::Box(b));
+            }
+            // A part or step id without its box.
+            let within: Vec<String> = approved
+                .boxes
+                .iter()
+                .filter(|b| {
+                    b.body.parts().iter().any(|p| p.id == r)
+                        || b.body.all_steps().iter().any(|(_, at)| at.step.id == r)
+                })
+                .map(|b| format!("`{}/{r}`", b.id))
+                .collect();
+            if within.is_empty() {
+                Err(format!(
+                    "`{r}` is not a box of the approved skeleton (its boxes are {}); name a box as `b1`, a part or step with its box as `b1/s2`",
+                    boxes()
+                ))
+            } else {
+                Err(format!(
+                    "`{r}` is a part or step id: name it with its box, as {}",
+                    within.join(" or ")
+                ))
+            }
+        }
+        Some((box_id, id)) => {
+            let Some(b) = approved.boxes.iter().find(|b| b.id == box_id) else {
+                return Err(format!(
+                    "`{r}`: `{box_id}` is not a box of the approved skeleton (its boxes are {})",
+                    boxes()
+                ));
+            };
+            if let Some(p) = b.body.parts().iter().find(|p| p.id == id) {
+                return Ok(Named::Part(b, p));
+            }
+            b.body
+                .all_steps()
+                .into_iter()
+                .find(|(_, at)| at.step.id == id)
+                .map(|(_, at)| Named::Step(b, at.step))
+                .ok_or_else(|| format!("`{r}`: box `{box_id}` has no part or step `{id}`"))
+        }
+    }
 }
 
 #[cfg(test)]

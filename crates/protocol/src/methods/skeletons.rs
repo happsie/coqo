@@ -179,9 +179,10 @@ impl SkeletonState {
 /// logic of each as numbered steps in plain words. No code except
 /// signatures (and a new type's members). Coqo computes who calls the
 /// touched symbols and what they call from its code graph; give only what
-/// the graph cannot know. Ids (`[a-z0-9][a-z0-9-]{0,31}`) are unique across
-/// the whole skeleton, whatever they name, and the same thing keeps its id
-/// in the next revision. Call the graph tool (`map_symbols`) first, for
+/// the graph cannot know. Ids are `[a-z0-9][a-z0-9-]{0,31}`: box, link
+/// and decision ids are unique across the skeleton; part, step and failure
+/// ids are unique within their box (every box may have its `s1`). The same
+/// thing keeps its id in the next revision. Call the graph tool (`map_symbols`) first, for
 /// the symbols you touch. Nothing is written when the user approves it;
 /// then build it keeping each box's name, place and signature, and if the
 /// code needs another box, signature or call, propose a new revision
@@ -226,7 +227,8 @@ pub struct SkeletonDraft {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BoxDraft {
-    /// Unique across the skeleton: `b1`, `refund-partial`.
+    /// Unique across the skeleton (with link and decision ids): `b1`,
+    /// `refund-partial`.
     #[cfg_attr(test, schemars(regex(pattern = r"^[a-z0-9][a-z0-9-]{0,31}$")))]
     pub id: String,
     /// An existing symbol the change touches. Find it with the graph tool
@@ -364,6 +366,10 @@ pub struct NewBoxDraft {
     pub name: String,
     /// What it is.
     pub kind: NewKind,
+    /// Accepted here too as the box's `signature` (its place is on the
+    /// box); if both are given they must be the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
 }
 
 /// A member of a new type: a field or a variant.
@@ -382,7 +388,7 @@ pub struct Member {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PartDraft {
-    /// Unique across the skeleton.
+    /// Unique within its box (with its steps and failures).
     #[cfg_attr(test, schemars(regex(pattern = r"^[a-z0-9][a-z0-9-]{0,31}$")))]
     pub id: String,
     /// Its name: "Check the request".
@@ -399,7 +405,8 @@ pub struct PartDraft {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct StepDraft {
-    /// Unique across the skeleton. A step reworded keeps its id.
+    /// Unique within its box (`s1`, `s2`, … in every box). A step
+    /// reworded keeps its id.
     #[cfg_attr(test, schemars(regex(pattern = r"^[a-z0-9][a-z0-9-]{0,31}$")))]
     pub id: String,
     /// One line, at most 300 characters.
@@ -435,7 +442,7 @@ pub enum CallRefDraft {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FailureDraft {
-    /// Unique across the skeleton.
+    /// Unique within its box (with its parts and steps).
     #[cfg_attr(test, schemars(regex(pattern = r"^[a-z0-9][a-z0-9-]{0,31}$")))]
     pub id: String,
     /// When: "the PSP times out".
@@ -681,7 +688,7 @@ pub enum BoxChange {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Step {
-    /// Unique across the skeleton.
+    /// Unique within its box.
     pub id: String,
     /// One line.
     pub text: String,
@@ -709,7 +716,7 @@ pub enum StepCall {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Part {
-    /// Unique across the skeleton.
+    /// Unique within its box.
     pub id: String,
     /// Its name.
     pub title: String,
@@ -831,7 +838,7 @@ impl Body {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Failure {
-    /// Unique across the skeleton.
+    /// Unique within its box.
     pub id: String,
     /// When.
     pub when: String,
@@ -846,7 +853,7 @@ pub struct Failure {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct MapBox {
-    /// Unique across the skeleton.
+    /// Unique across the skeleton (with link and decision ids).
     pub id: String,
     /// An existing symbol, or a new one.
     pub origin: BoxOrigin,
@@ -1218,7 +1225,7 @@ pub struct GraphRefresh {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PlannedLink {
-    /// Unique across the skeleton.
+    /// Unique across the skeleton (with box and decision ids).
     pub id: String,
     /// Planned or removed.
     pub kind: LinkKind,
@@ -1245,10 +1252,10 @@ pub struct Target {
     /// With `box` only: its `note` (the default) or its `signature`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<BoxField>,
-    /// A step of the box (id).
+    /// A step of the box (id; step ids are unique within their box only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
-    /// A part of the box (id).
+    /// A part of the box (id; unique within the box only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<String>,
     /// A planned or removed link (id).
@@ -1314,12 +1321,32 @@ impl Target {
             .unwrap_or("")
     }
 
-    /// In words: "step `s9`", "box `b2`'s signature".
+    /// A key unique in a revision: a step or a part with its box (`b1/s2`,
+    /// as `skeleton_refs` spell it), else [`id`](Self::id) (box, link and
+    /// decision ids are unique across the skeleton), with `#signature` for
+    /// a box's signature.
+    pub fn key(&self) -> String {
+        match (&self.box_id, self.step.as_ref().or(self.part.as_ref())) {
+            (Some(b), Some(id)) => format!("{b}/{id}"),
+            (Some(b), None) if self.field == Some(BoxField::Signature) => {
+                format!("{b}#signature")
+            }
+            _ => self.id().to_owned(),
+        }
+    }
+
+    /// In words: "step `b1/s9`", "box `b2`'s signature". A step or a
+    /// part is named with its box, as the walkthrough's `skeleton_refs`
+    /// spell it.
     pub fn describe(&self) -> String {
+        let scoped = |id: &str| match &self.box_id {
+            Some(b) => format!("{b}/{id}"),
+            None => id.to_owned(),
+        };
         if let Some(s) = &self.step {
-            format!("step `{s}`")
+            format!("step `{}`", scoped(s))
         } else if let Some(p) = &self.part {
-            format!("part `{p}`")
+            format!("part `{}`", scoped(p))
         } else if let Some(l) = &self.link {
             format!("link `{l}`")
         } else if let Some(d) = &self.decision {
@@ -1452,9 +1479,11 @@ impl RevisionDelta {
     /// What changed from `previous` to `current` (both maps), by id
     /// (ADR 0064 §3): a box, part, step, link or decision is added when its
     /// id is new, removed when its id is gone, and changed when its words,
-    /// call, signature, members, place (box, part, parent step) or a
-    /// decision's question or options changed. An id that names another
-    /// kind of thing now is removed and added.
+    /// call, signature, members, place (part, parent step) or a decision's
+    /// question or options changed. A part or step is known by its box and
+    /// its id (ids are unique within a box only), so one that moves to
+    /// another box is removed and added. An id that names another kind of
+    /// thing now is removed and added.
     pub fn between(previous: &Skeleton, current: &Skeleton) -> Self {
         let before = map_items(previous);
         let after = map_items(current);
@@ -1485,8 +1514,9 @@ impl RevisionDelta {
     }
 }
 
-/// Every box, part, step, link and decision of a map: its id, kind, target
-/// and what counts for [`RevisionDelta::between`].
+/// Every box, part, step, link and decision of a map: its key (a part or
+/// step's is `box/id`), kind, target and what counts for
+/// [`RevisionDelta::between`].
 fn map_items(s: &Skeleton) -> Vec<(String, &'static str, Target, Value)> {
     let mut out = Vec::new();
     for b in &s.boxes {
@@ -1502,7 +1532,7 @@ fn map_items(s: &Skeleton) -> Vec<(String, &'static str, Target, Value)> {
         ));
         for p in b.body.parts() {
             out.push((
-                p.id.clone(),
+                format!("{}/{}", b.id, p.id),
                 "part",
                 Target::of_part(&b.id, &p.id),
                 serde_json::json!({ "box": b.id, "title": p.title, "summary": p.summary }),
@@ -1510,7 +1540,7 @@ fn map_items(s: &Skeleton) -> Vec<(String, &'static str, Target, Value)> {
         }
         for (part, at) in b.body.all_steps() {
             out.push((
-                at.step.id.clone(),
+                format!("{}/{}", b.id, at.step.id),
                 "step",
                 Target::of_step(&b.id, &at.step.id),
                 serde_json::json!({
@@ -1845,7 +1875,7 @@ pub struct DecisionAnswer {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Decision {
-    /// Unique across the skeleton.
+    /// Unique across the skeleton (with box and link ids).
     pub id: String,
     /// The question (markdown).
     pub question: String,
@@ -2909,6 +2939,104 @@ mod tests {
             RevisionDelta::between(&prev, &moved).changed,
             [Target::of_step("b1", "s2")]
         );
+    }
+
+    /// `prev` with a second box whose steps reuse b1's ids (`s1`, `s2`, `s3`)
+    /// and a decision at its `s1`.
+    fn two_boxes_with_the_same_step_ids() -> Skeleton {
+        let mut s = skeleton();
+        let mut b2 = s.boxes[0].clone();
+        b2.id = "b2".into();
+        b2.origin = BoxOrigin::Existing {
+            symbol: symbol("partial", 80),
+        };
+        b2.body = Body::Steps(vec![
+            step(
+                "s1",
+                "Load the payment",
+                vec![step("s2", "Lock it", vec![])],
+            ),
+            step("s3", "Save it", vec![]),
+        ]);
+        s.boxes.push(b2);
+        s.decisions.push(Decision {
+            id: "d2".into(),
+            box_id: Some("b2".into()),
+            step: Some("s1".into()),
+            ..s.decisions[0].clone()
+        });
+        s
+    }
+
+    #[test]
+    fn steps_with_the_same_id_in_two_boxes_stay_distinct_in_the_delta() {
+        let mut prev = two_boxes_with_the_same_step_ids();
+        for d in &mut prev.decisions {
+            d.answer = Some(DecisionAnswer {
+                option: Some("No".into()),
+                text: None,
+                at: 7,
+            });
+        }
+        let mut next = prev.clone();
+        next.revision = 2;
+        for d in &mut next.decisions {
+            d.answer = None;
+        }
+        // b2's s1 reworded, b2's s3 removed; b1's steps of the same ids
+        // stay as they were.
+        let Body::Steps(steps) = &mut next.boxes[1].body else {
+            unreachable!()
+        };
+        steps[0].text = "Load the payment and its refunds".into();
+        steps.pop();
+        let d = RevisionDelta::between(&prev, &next);
+        assert_eq!(d.changed, [Target::of_step("b2", "s1")]);
+        assert_eq!(d.removed, [Target::of_step("b2", "s3")]);
+        assert!(d.added.is_empty(), "{d:?}");
+        // b1's s1 is unchanged, so its decision keeps its answer; b2's s1
+        // changed, so its decision is open again.
+        next.carry_review(&prev);
+        assert!(next.decisions[0].answer.is_some());
+        assert!(next.decisions[1].answer.is_none());
+        // A step that moves to another box is removed there and added here.
+        let mut moved = prev.clone();
+        let Body::Steps(steps) = &mut moved.boxes[0].body else {
+            unreachable!()
+        };
+        let s3 = steps.pop().unwrap();
+        let Body::Steps(other) = &mut moved.boxes[1].body else {
+            unreachable!()
+        };
+        other.push(Step {
+            id: "s9".into(),
+            ..s3
+        });
+        let d = RevisionDelta::between(&prev, &moved);
+        assert_eq!(d.removed, [Target::of_step("b1", "s3")]);
+        assert_eq!(d.added, [Target::of_step("b2", "s9")]);
+    }
+
+    #[test]
+    fn a_step_or_part_is_keyed_and_described_with_its_box() {
+        assert_eq!(Target::of_step("b1", "s2").key(), "b1/s2");
+        assert_eq!(Target::of_part("b1", "p1").key(), "b1/p1");
+        assert_eq!(Target::of_box("b1").key(), "b1");
+        assert_eq!(
+            Target {
+                field: Some(BoxField::Signature),
+                ..Target::of_box("b1")
+            }
+            .key(),
+            "b1#signature"
+        );
+        assert_eq!(Target::of_link("l1").key(), "l1");
+        assert_ne!(
+            Target::of_step("b1", "s2").key(),
+            Target::of_step("b2", "s2").key()
+        );
+        assert_eq!(Target::of_step("b2", "s2").describe(), "step `b2/s2`");
+        assert_eq!(Target::of_part("b2", "p1").describe(), "part `b2/p1`");
     }
 
     #[test]

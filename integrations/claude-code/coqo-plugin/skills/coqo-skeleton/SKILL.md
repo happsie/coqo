@@ -43,7 +43,7 @@ A box's `steps` say what it will do, in order. Each step has an `id` and one lin
 
 Approve waits until the user has answered every entry in `decisions[]`, so each must be worth it. Each has an `id`, a `question`, either no options (a free answer) or 2 to 6 `options`, the `box` it is about, and the `step` where it arises. Ask only what changes the code and you cannot settle: a product rule, unknown data, a public name, a trade-off. Never filler: nothing the request already says or that is yours to decide. None is fine.
 
-**Ids** (`b1`, `s4`, `l2`, `d1`) are lowercase, unique across the whole skeleton, and kept: a thing that stays the same keeps its id in the next revision.
+**Ids** (`b1`, `s4`, `l2`, `d1`) are lowercase and kept: a thing that stays the same keeps its id in the next revision. Box, link and decision ids are unique across the skeleton; part, step and failure ids only within their box, so every box may number its steps `s1`, `s2`, …
 
 ## 6. Propose and end your turn
 
@@ -54,4 +54,4 @@ Call `propose_skeleton` once, with `title`, `summary` (the approach, in two or t
 
 ## 7. After the build
 
-In the walkthrough, each step names in `skeleton_refs` the box, part or step ids it explains, anchored inside that box: an approved step no step covers is listed as uncovered. Coqo compares the code with the approved skeleton; the result starts with `DRIFT:` when they differ (a box missing or extra, another signature, a planned link missing, an unplanned call, a removed box or call still there, a change outside every box). Fix each item, or explain it in one line in `drift_notes` (`{ "item": "<id>", "text": … }`), and publish again. The user sees every item and your note; nothing is blocked.
+In the walkthrough, each step names in `skeleton_refs` what it explains, anchored inside that box: a box by its id (`b1`), a part or step with its box (`b1/p1`, `b1/s2`), never a bare step id; an approved step no step covers is listed as uncovered. Coqo compares the code with the approved skeleton; the result starts with `DRIFT:` when they differ (a box missing or extra, another signature, a planned link missing, an unplanned call, a removed box or call still there, a change outside every box). Fix each item, or explain it in one line in `drift_notes` (`{ "item": "<id>", "text": … }`), and publish again. The user sees every item and your note; nothing is blocked.

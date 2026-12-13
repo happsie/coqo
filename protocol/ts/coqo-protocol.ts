@@ -691,7 +691,7 @@ export type BoxDraft = {
   data?: DataDraft | null;
   /** What can go wrong, each at the step where it happens; at most 20. */
   failures?: Array<FailureDraft>;
-  /** Unique across the skeleton: `b1`, `refund-partial`. */
+  /** Unique across the skeleton (with link and decision ids): `b1`, `refund-partial`. */
   id: string;
   /** A new type's fields or variants, each a name and one line; at most 40. Only for a new type. */
   members?: Array<Member>;
@@ -1577,7 +1577,7 @@ export type Decision = {
   answer?: DecisionAnswer | null;
   /** The box it is about (id). Absent only in a row stored by an older Coqo. */
   box?: string | null;
-  /** Unique across the skeleton. */
+  /** Unique across the skeleton (with box and link ids). */
   id: string;
   /** The choices; empty for a free-text answer. */
   options?: Array<string>;
@@ -2112,7 +2112,7 @@ export type EventsParams2 = {
 
 /** Something that can go wrong in a box. */
 export type Failure = {
-  /** Unique across the skeleton. */
+  /** Unique within its box. */
   id: string;
   /** The step (id) where it happens. */
   step: string;
@@ -2124,7 +2124,7 @@ export type Failure = {
 
 /** Something that can go wrong. */
 export type FailureDraft = {
-  /** Unique across the skeleton. */
+  /** Unique within its box (with its parts and steps). */
   id: string;
   /** The step of this box where it happens (id). */
   step: string;
@@ -3624,7 +3624,7 @@ export type MapBox = {
   data?: DataDraft | null;
   /** What can go wrong. */
   failures?: Array<Failure>;
-  /** Unique across the skeleton. */
+  /** Unique across the skeleton (with link and decision ids). */
   id: string;
   /** A new type's members. */
   members?: Array<Member>;
@@ -4277,6 +4277,8 @@ export type NewBoxDraft = {
   path: string;
   /** Root id from `editor_context`. Default: the first root. */
   root?: RootId | null;
+  /** Accepted here too as the box's `signature` (its place is on the box); if both are given they must be the same. */
+  signature?: string | null;
 };
 
 /** What a new box is. */
@@ -4411,7 +4413,7 @@ export type OutsideAtParams = {
 
 /** A named group of steps. */
 export type Part = {
-  /** Unique across the skeleton. */
+  /** Unique within its box. */
   id: string;
   /** Its steps. */
   steps: Array<Step2>;
@@ -4423,7 +4425,7 @@ export type Part = {
 
 /** A named group of at most seven steps. */
 export type PartDraft = {
-  /** Unique across the skeleton. */
+  /** Unique within its box (with its steps and failures). */
   id: string;
   /** Its steps: 1 to 7. */
   steps: Array<StepDraft2>;
@@ -4582,7 +4584,7 @@ export type PlanPriority = "high" | "medium" | "low";
 export type PlannedLink = {
   /** The caller. */
   from: GraphEnd;
-  /** Unique across the skeleton. */
+  /** Unique across the skeleton (with box and decision ids). */
   id: string;
   /** Planned or removed. */
   kind: LinkKind;
@@ -7022,7 +7024,7 @@ export type SkeletonChangesParams = {
   workspace?: WorkspaceId | null;
 };
 
-/** A skeleton as a **map with steps** (ADR 0064): the existing symbols the change touches, the new ones it adds, how they call each other, and the logic of each as numbered steps in plain words. No code except signatures (and a new type's members). Coqo computes who calls the touched symbols and what they call from its code graph; give only what the graph cannot know. Ids (`[a-z0-9][a-z0-9-]{0,31}`) are unique across the whole skeleton, whatever they name, and the same thing keeps its id in the next revision. Call the graph tool (`map_symbols`) first, for the symbols you touch. Nothing is written when the user approves it; then build it keeping each box's name, place and signature, and if the code needs another box, signature or call, propose a new revision first. */
+/** A skeleton as a **map with steps** (ADR 0064): the existing symbols the change touches, the new ones it adds, how they call each other, and the logic of each as numbered steps in plain words. No code except signatures (and a new type's members). Coqo computes who calls the touched symbols and what they call from its code graph; give only what the graph cannot know. Ids are `[a-z0-9][a-z0-9-]{0,31}`: box, link and decision ids are unique across the skeleton; part, step and failure ids are unique within their box (every box may have its `s1`). The same thing keeps its id in the next revision. Call the graph tool (`map_symbols`) first, for the symbols you touch. Nothing is written when the user approves it; then build it keeping each box's name, place and signature, and if the code needs another box, signature or call, propose a new revision first. */
 export type SkeletonDraft = {
   /** The change: 1 to 40 boxes, each an existing symbol it touches or a new one it adds. */
   boxes: Array<BoxDraft>;
@@ -7332,7 +7334,7 @@ export type Step = {
   kind: StepKind;
   /** What could go wrong. */
   risks?: Array<Risk>;
-  /** The approved skeleton's boxes, parts or steps (ids) it explains. */
+  /** The approved skeleton's boxes, parts or steps it explains (`b1`, `b1/p1`, `b1/s2`). */
   skeletonRefs?: Array<string>;
   /** The step in a few words. */
   title: string;
@@ -7346,7 +7348,7 @@ export type Step = {
 export type Step2 = {
   /** The call this step makes. */
   call?: StepCall | null;
-  /** Unique across the skeleton. */
+  /** Unique within its box. */
   id: string;
   /** Its branches. */
   steps?: Array<Step2>;
@@ -7381,7 +7383,7 @@ export type StepDraft = {
   kind: StepKind;
   /** What could go wrong here. */
   risks?: Array<Risk>;
-  /** After building an approved skeleton: the ids of its boxes, parts or steps this step explains (a box or part id covers all its steps, a step id its branches too). Anchor the step inside the definition the box became: every approved step must be covered so. */
+  /** After building an approved skeleton: the boxes, parts or steps this step explains, a box by its id (`b1`, all its steps) and a part or step with its box (`b1/p1`, `b1/s2`; a step covers its branches too): step ids repeat across boxes. Anchor the step inside the definition the box became: every approved step must be covered so. */
   skeleton_refs?: Array<string>;
   /** The step in a few words. */
   title: string;
@@ -7395,7 +7397,7 @@ export type StepDraft = {
 export type StepDraft2 = {
   /** This step is that call: a link id of the draft (`"l4"`), or `{ "symbol": … }` for a call its touched box already makes today. */
   call?: CallRefDraft | null;
-  /** Unique across the skeleton. A step reworded keeps its id. */
+  /** Unique within its box (`s1`, `s2`, … in every box). A step reworded keeps its id. */
   id: string;
   /** Its branches ("If the payment has line items:" holds 6.1, 6.2): at most 7, nested at most 3 levels deep. */
   steps?: Array<StepDraft2>;
@@ -7564,9 +7566,9 @@ export type Target = {
   field?: BoxField | null;
   /** A planned or removed link (id). */
   link?: string | null;
-  /** A part of the box (id). */
+  /** A part of the box (id; unique within the box only). */
   part?: string | null;
-  /** A step of the box (id). */
+  /** A step of the box (id; step ids are unique within their box only). */
   step?: string | null;
 };
 

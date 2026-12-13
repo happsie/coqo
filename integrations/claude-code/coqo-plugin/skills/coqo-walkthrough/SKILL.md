@@ -34,7 +34,7 @@ Put `config` and `migration` steps right before the step that needs them. One id
 - `why`: the reason for this design, the constraint it meets, the alternative you turned down.
 - `risks`: concrete things that could break and how they would show (`{ "severity": "low" | "med" | "high", "text": ... }`). Leave it empty only if there really are none.
 - `anchors`: `{ path, start_line, end_line, text }` with 1-based lines of the file as it is now, as tight as the code the step explains. Set `text` to one distinctive line from that range, so a stale line number is caught.
-- `skeleton_refs`: only after the user approved a skeleton in this session: the ids of its boxes, parts or steps this step explains. Every approved step needs a walkthrough step that names it and is anchored inside its box.
+- `skeleton_refs`: only after the user approved a skeleton in this session: what this step explains: a box by its id (`b1`), a part or step with its box (`b1/p1`, `b1/s2`), since step ids repeat across boxes. Every approved step needs a walkthrough step that names it and is anchored inside its box.
 
 ## 4. Cover every hunk
 

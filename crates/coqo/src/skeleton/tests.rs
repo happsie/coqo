@@ -373,16 +373,16 @@ fn parts_fold_and_the_part_with_an_open_decision_starts_open() {
     let mut v = show(fixture::refunds());
     v.click(el("skeleton-box-partial"));
     // d-min is open, at s5 in part 2: that part is open, the others folded.
-    assert!(v.exists(el("skeleton-step-s5")));
+    assert!(v.exists(el("skeleton-step-partial/s5")));
     assert!(
-        v.exists(el("skeleton-step-s6b")),
+        v.exists(el("skeleton-step-partial/s6b")),
         "branches show under their step"
     );
-    assert!(!v.exists(el("skeleton-step-s1")));
-    v.click(el("skeleton-part-p1"));
-    assert!(v.exists(el("skeleton-step-s1")));
-    v.click(el("skeleton-part-p2"));
-    assert!(!v.exists(el("skeleton-step-s5")));
+    assert!(!v.exists(el("skeleton-step-partial/s1")));
+    v.click(el("skeleton-part-partial/p1"));
+    assert!(v.exists(el("skeleton-step-partial/s1")));
+    v.click(el("skeleton-part-partial/p2"));
+    assert!(!v.exists(el("skeleton-step-partial/s5")));
 }
 
 #[test]
@@ -391,21 +391,24 @@ fn a_filter_shows_only_its_steps_across_parts() {
     v.click(el("skeleton-box-partial"));
     v.click(el("skeleton-filter-failures"));
     for step in ["s7", "s8", "s11"] {
-        assert!(v.exists(el(&format!("skeleton-step-{step}"))), "{step}");
+        assert!(
+            v.exists(el(&format!("skeleton-step-partial/{step}"))),
+            "{step}"
+        );
     }
-    assert!(!v.exists(el("skeleton-step-s5")));
+    assert!(!v.exists(el("skeleton-step-partial/s5")));
     v.click(el("skeleton-filter-calls"));
-    assert!(v.exists(el("skeleton-step-s1")) && v.exists(el("skeleton-step-s9")));
-    assert!(!v.exists(el("skeleton-step-s2")));
+    assert!(v.exists(el("skeleton-step-partial/s1")) && v.exists(el("skeleton-step-partial/s9")));
+    assert!(!v.exists(el("skeleton-step-partial/s2")));
     v.click(el("skeleton-filter-all"));
-    assert!(v.exists(el("skeleton-step-s5")));
+    assert!(v.exists(el("skeleton-step-partial/s5")));
 }
 
 #[test]
 fn hovering_a_step_that_calls_lights_its_link_on_the_map() {
     let mut v = show(fixture::refunds());
     v.click(el("skeleton-box-partial"));
-    v.hover(el("skeleton-step-s7"));
+    v.hover(el("skeleton-step-partial/s7"));
     let s = fixture::refunds();
     let all = map::links(&s);
     let hovered = v.read(|r, _| r.hovered().cloned());
@@ -516,9 +519,9 @@ fn pending_feedback_shows_in_place_as_comment_edit_and_removal() {
         v.exists(el("skeleton-fb-discard-f1")),
         "a pending comment can be discarded"
     );
-    assert!(v.exists(el("skeleton-fb-edited-s5")));
-    assert!(v.exists(el("skeleton-fb-removed-s7")));
-    assert!(v.exists(el("skeleton-fb-removed-s7-discard")));
+    assert!(v.exists(el("skeleton-fb-edited-partial/s5")));
+    assert!(v.exists(el("skeleton-fb-removed-partial/s7")));
+    assert!(v.exists(el("skeleton-fb-removed-partial/s7-discard")));
 }
 
 #[test]
@@ -526,21 +529,21 @@ fn hovering_a_step_offers_comment_edit_and_remove() {
     let mut v = show(fixture::refunds());
     v.click(el("skeleton-box-partial"));
     assert!(!v.exists(el("skeleton-fb-actions")));
-    v.hover(el("skeleton-step-s5"));
+    v.hover(el("skeleton-step-partial/s5"));
     for action in [
         "skeleton-fb-comment",
         "skeleton-fb-edit",
         "skeleton-fb-remove",
     ] {
-        assert!(v.inside(action, "skeleton-step-s5"), "{action}");
+        assert!(v.inside(action, "skeleton-step-partial/s5"), "{action}");
     }
     v.click(el("skeleton-fb-comment"));
     assert!(v.exists(el("skeleton-fb-composer")));
     v.click(el("skeleton-fb-cancel"));
     assert!(!v.exists(el("skeleton-fb-composer")));
     // Parts and the box itself take feedback too.
-    v.hover(el("skeleton-part-p1"));
-    assert!(v.inside("skeleton-fb-actions", "skeleton-part-row-p1"));
+    v.hover(el("skeleton-part-partial/p1"));
+    assert!(v.inside("skeleton-fb-actions", "skeleton-part-row-partial/p1"));
     v.hover(el("skeleton-box-panel-header"));
     assert!(v.inside("skeleton-fb-actions", "skeleton-box-panel-header"));
 }
@@ -567,7 +570,7 @@ fn a_closed_revision_takes_no_feedback() {
     s.state = SkeletonState::ChangesRequested;
     let mut v = show(s);
     v.click(el("skeleton-box-partial"));
-    v.hover(el("skeleton-step-s5"));
+    v.hover(el("skeleton-step-partial/s5"));
     assert!(!v.exists(el("skeleton-fb-actions")));
 }
 
@@ -603,11 +606,49 @@ fn r2_marks_what_is_new_changed_and_gone_and_answers_each_note() {
         "the side panel lists the answers"
     );
     v.click(el("skeleton-box-partial"));
-    v.click(el("skeleton-part-p1"));
-    assert!(v.exists(el("skeleton-rev-s5")));
-    assert!(v.exists(el("skeleton-rev-s1")));
+    v.click(el("skeleton-part-partial/p1"));
+    assert!(v.exists(el("skeleton-rev-partial/s5")));
+    assert!(v.exists(el("skeleton-rev-partial/s1")));
     assert!(v.inside("skeleton-outcome-f1", "skeleton-box-panel"));
-    assert!(v.exists(el("skeleton-rev-removed-s14")));
+    assert!(v.exists(el("skeleton-rev-removed-partial/s14")));
+}
+
+#[test]
+fn the_same_step_id_in_two_boxes_marks_only_its_own_box() {
+    // `check` numbers its steps s1, s2, s3, as `partial`'s first part does.
+    let mut s = fixture::refunds();
+    let check = s.boxes.iter_mut().find(|b| b.id == "check").unwrap();
+    let skm::Body::Steps(steps) = &mut check.body else {
+        unreachable!("check has steps")
+    };
+    for (k, st) in steps.iter_mut().enumerate() {
+        st.id = format!("s{}", k + 1);
+    }
+    s.revision = 2;
+    s.delta = Some(skm::RevisionDelta {
+        against: 1,
+        changed: vec![skm::Target::of_step("check", "s2")],
+        ..Default::default()
+    });
+    s.feedback = vec![pending(
+        "f1",
+        skm::Target::of_step("check", "s1"),
+        skm::FeedbackAction::Edit {
+            text: "Refuse zero".into(),
+        },
+    )];
+    s.feedback[0].revision = 2;
+    let mut v = show(s);
+    v.click(el("skeleton-box-check"));
+    assert!(v.exists(el("skeleton-step-check/s1")));
+    assert!(v.exists(el("skeleton-fb-edited-check/s1")));
+    assert!(v.exists(el("skeleton-rev-check/s2")));
+    // partial's s1 and s2 are other steps: no edit, no mark.
+    v.click(el("skeleton-box-partial"));
+    v.click(el("skeleton-part-partial/p1"));
+    assert!(v.exists(el("skeleton-step-partial/s1")));
+    assert!(!v.exists(el("skeleton-fb-edited-partial/s1")));
+    assert!(!v.exists(el("skeleton-rev-partial/s2")));
 }
 
 // ---- #1274: drift on the map of an approved revision --------------------------------
@@ -661,8 +702,8 @@ fn drift_lists_what_has_no_place_on_the_map_in_the_side_panel() {
         v.read(|r, _| r.selected().map(str::to_owned)),
         Some("partial".into())
     );
-    assert!(v.exists(el("skeleton-uncovered-s13")));
-    assert!(!v.exists(el("skeleton-uncovered-s12")));
+    assert!(v.exists(el("skeleton-uncovered-partial/s13")));
+    assert!(!v.exists(el("skeleton-uncovered-partial/s12")));
 }
 
 #[test]
@@ -1024,7 +1065,7 @@ fn an_answer_in_the_users_own_words_is_stored_and_clear_answer_clears_it() {
 fn a_comment_is_stored_as_it_is_made_and_goes_with_send_back() {
     let (mut ui, id, tab) = reviewed(draft());
     ui.click(el("skeleton-box-run"));
-    ui.hover(el("skeleton-step-s1"));
+    ui.hover(el("skeleton-step-run/s1"));
     ui.click(el("skeleton-fb-comment"));
     ui.input("Say which currency");
     ui.click(el("skeleton-fb-save"));
@@ -1050,10 +1091,10 @@ fn a_comment_is_stored_as_it_is_made_and_goes_with_send_back() {
 fn approving_with_pending_feedback_carries_it_as_notes() {
     let (mut ui, id, tab) = reviewed(draft());
     ui.click(el("skeleton-box-run"));
-    ui.hover(el("skeleton-step-s1"));
+    ui.hover(el("skeleton-step-run/s1"));
     ui.click(el("skeleton-fb-remove"));
     ui.wait_until(|ui| assert_eq!(ui.stored(&id, None).pending_feedback().count(), 1));
-    ui.wait_until(|ui| assert!(ui.exists(el("skeleton-fb-removed-s1"))));
+    ui.wait_until(|ui| assert!(ui.exists(el("skeleton-fb-removed-run/s1"))));
     // Closing the box gives the side panel back.
     ui.click(el("skeleton-box-close"));
     ui.click(el("skeleton-decision-d1"));
@@ -1200,8 +1241,8 @@ fn the_code_moving_on_is_announced_and_refresh_stores_the_graph_and_marks_what_i
 fn hovering_a_step_offers_ask_as_a_fourth_action_but_not_on_the_box() {
     let mut v = show(fixture::refunds());
     v.click(el("skeleton-box-partial"));
-    v.hover(el("skeleton-step-s5"));
-    assert!(v.inside("skeleton-ask", "skeleton-step-s5"));
+    v.hover(el("skeleton-step-partial/s5"));
+    assert!(v.inside("skeleton-ask", "skeleton-step-partial/s5"));
     v.click(el("skeleton-ask"));
     assert!(v.exists(el("skeleton-fb-composer")));
     v.click(el("skeleton-fb-cancel"));
@@ -1210,8 +1251,8 @@ fn hovering_a_step_offers_ask_as_a_fourth_action_but_not_on_the_box() {
     assert!(!v.exists(el("skeleton-ask")));
     // In Focus too: the same step rows.
     v.click(el("skeleton-focus"));
-    v.hover(el("skeleton-step-s5"));
-    assert!(v.inside("skeleton-ask", "skeleton-step-s5"));
+    v.hover(el("skeleton-step-partial/s5"));
+    assert!(v.inside("skeleton-ask", "skeleton-step-partial/s5"));
 }
 
 #[test]
@@ -1245,7 +1286,7 @@ fn a_thread_shows_under_its_step_with_the_reply_as_it_streams_and_resolve_closes
 fn asking_about_a_step_pins_a_thread_on_it_that_resolve_closes() {
     let (mut ui, id, tab) = reviewed(draft());
     ui.click(el("skeleton-box-run"));
-    ui.hover(el("skeleton-step-s1"));
+    ui.hover(el("skeleton-step-run/s1"));
     ui.click(el("skeleton-ask"));
     ui.input("Which currency is the amount in?");
     ui.click(el("skeleton-fb-save"));

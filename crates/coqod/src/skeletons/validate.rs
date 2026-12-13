@@ -10,8 +10,9 @@
 //!    so one bad field does not hide the rest. Unknown fields are named
 //!    with the field they probably meant; fields Coqo fills in are refused
 //!    as such.
-//! 2. [`check`]: what the schema cannot say: ids well formed and unique
-//!    across the whole skeleton, `touches` or `new`, signatures and members,
+//! 2. [`check`]: what the schema cannot say: ids well formed, box, link
+//!    and decision ids unique across the skeleton and part, step and
+//!    failure ids unique within their box, `touches` or `new`, signatures and members,
 //!    steps or parts, at most seven a level and three levels deep, calls
 //!    naming links of their own box, every planned link named by a step,
 //!    failures and decisions in their box, options, and a response to every
@@ -105,9 +106,23 @@ fn kinds() -> Vec<(&'static str, NewKind)> {
     .collect()
 }
 
+/// The draft itself: an agent that wraps it in a sole top-level
+/// `skeleton` object (`{ "skeleton": { "title": … } }`, the first real
+/// eval run's java and php proposals) meant the inner object.
+fn unwrapped(v: &Value) -> &Value {
+    match v {
+        Value::Object(map) if map.len() == 1 => match map.get("skeleton") {
+            Some(inner @ Value::Object(_)) => inner,
+            _ => v,
+        },
+        _ => v,
+    }
+}
+
 /// Pass 1: the draft's shape. Fields that are wrong get placeholders so the
 /// other passes can go on; [`Broken`] says which.
 pub(crate) fn parse(v: &Value, pr: &mut Problems) -> (SkeletonDraft, Broken) {
+    let v = unwrapped(v);
     let mut draft = SkeletonDraft {
         title: String::new(),
         summary: String::new(),
@@ -279,6 +294,9 @@ fn parse_box(v: &Value, path: &str, pr: &mut Problems) -> (BoxDraft, bool) {
         return (b, true);
     };
     let mut bad = false;
+    // A `signature` given inside `new` (the first real eval run's rust and
+    // kotlin proposals) is the box's.
+    let mut new_signature: Option<String> = None;
     b.id = id_of(&o, pr);
     if let Some(t) = o.get("touches") {
         b.touches = parse_symbol(t, &o.at("touches"), pr);
@@ -303,10 +321,15 @@ fn parse_box(v: &Value, path: &str, pr: &mut Problems) -> (BoxDraft, bool) {
             n,
             &at,
             "a new symbol",
-            &["path", "root", "container", "name", "kind"],
+            &["path", "root", "container", "name", "kind", "signature"],
             &[],
             pr,
         ) {
+            new_signature = no
+                .string("signature", false, pr)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
             let file = no
                 .string("path", true, pr)
                 .map(str::trim)
@@ -334,6 +357,7 @@ fn parse_box(v: &Value, path: &str, pr: &mut Problems) -> (BoxDraft, bool) {
                     container,
                     name: name.to_owned(),
                     kind,
+                    signature: None,
                 });
             }
         }
@@ -354,6 +378,25 @@ fn parse_box(v: &Value, path: &str, pr: &mut Problems) -> (BoxDraft, bool) {
             );
         }
         b.signature = Some(sig.to_owned()).filter(|s| !s.is_empty());
+    }
+    if let Some(sig) = new_signature {
+        if sig.len() > MAX_SIGNATURE {
+            pr.add(
+                key(&o.at("new"), "signature"),
+                format!(
+                    "is {} bytes; a signature is at most {MAX_SIGNATURE}: only the declaration, no body",
+                    sig.len()
+                ),
+            );
+        }
+        match &b.signature {
+            None => b.signature = Some(sig),
+            Some(on_box) if *on_box == sig => {}
+            Some(_) => pr.add(
+                key(&o.at("new"), "signature"),
+                "differs from the box's `signature`: give the signature once, as the box's `signature`.",
+            ),
+        }
     }
     if let Some(items) = o.array("members", false, pr) {
         if items.len() > MAX_MEMBERS {
@@ -970,61 +1013,56 @@ pub(crate) fn short(text: &str) -> String {
     }
 }
 
-/// Ids: well formed, and unique across the whole skeleton whatever they
-/// name.
+/// Ids: well formed; box, link and decision ids unique across the
+/// skeleton; part, step and failure ids unique within their box (every box
+/// may number its steps `s1`, `s2`, …).
 fn check_ids(draft: &SkeletonDraft, pr: &mut Problems) {
     // (id, what it is, its path)
-    let mut all: Vec<(&str, String, String)> = Vec::new();
+    let mut global: Vec<(&str, String, String)> = Vec::new();
+    let mut scoped: Vec<(&str, Vec<(&str, &'static str, String)>)> = Vec::new();
     for (i, b) in draft.boxes.iter().enumerate() {
         let at = index("boxes", i);
-        all.push((&b.id, format!("box `{}`", b.id), key(&at, "id")));
+        global.push((&b.id, format!("box `{}`", b.id), key(&at, "id")));
+        let mut inside: Vec<(&str, &'static str, String)> = Vec::new();
         for (k, p) in b.parts.iter().enumerate() {
-            all.push((
-                &p.id,
-                format!("a part of `{}`", b.id),
-                key(&index(&key(&at, "parts"), k), "id"),
-            ));
+            inside.push((&p.id, "a part", key(&index(&key(&at, "parts"), k), "id")));
         }
         for (s, _, path) in steps_of(b, &at) {
-            all.push((&s.id, format!("a step of `{}`", b.id), key(&path, "id")));
+            inside.push((&s.id, "a step", key(&path, "id")));
         }
         for (k, f) in b.failures.iter().enumerate() {
-            all.push((
+            inside.push((
                 &f.id,
-                format!("a failure of `{}`", b.id),
+                "a failure",
                 key(&index(&key(&at, "failures"), k), "id"),
             ));
         }
+        scoped.push((&b.id, inside));
     }
     for (i, l) in draft.links.iter().enumerate() {
-        all.push((&l.id, "a link".to_owned(), key(&index("links", i), "id")));
+        global.push((
+            &l.id,
+            format!("link `{}`", l.id),
+            key(&index("links", i), "id"),
+        ));
     }
     for (i, d) in draft.decisions.iter().enumerate() {
-        all.push((
+        global.push((
             &d.id,
-            "a decision".to_owned(),
+            format!("decision `{}`", d.id),
             key(&index("decisions", i), "id"),
         ));
     }
     let mut first: HashMap<&str, &str> = HashMap::new();
-    for (id, what, path) in &all {
-        if id.is_empty() {
-            continue;
-        }
-        if !valid_id(id) {
-            pr.add(
-                path,
-                format!(
-                    "Id `{id}` is not valid: use 1 to {MAX_ID} lowercase letters, digits and `-`, starting with a letter or digit (`s5`, `refund-partial`)."
-                ),
-            );
+    for (id, what, path) in &global {
+        if !well_formed(id, path, pr) {
             continue;
         }
         match first.get(id) {
             Some(before) => pr.add(
                 path,
                 format!(
-                    "Id `{id}` is used twice ({before} and {what}): ids are unique across the skeleton."
+                    "Id `{id}` is used twice ({before} and {what}): box, link and decision ids are unique across the skeleton."
                 ),
             ),
             None => {
@@ -1032,6 +1070,43 @@ fn check_ids(draft: &SkeletonDraft, pr: &mut Problems) {
             }
         }
     }
+    for (box_id, inside) in &scoped {
+        let mut first: HashMap<&str, &str> = HashMap::new();
+        for (id, what, path) in inside {
+            if !well_formed(id, path, pr) {
+                continue;
+            }
+            match first.get(id) {
+                Some(before) => pr.add(
+                    path,
+                    format!(
+                        "Id `{id}` is used twice in box `{box_id}` ({before} and {what}): part, step and failure ids are unique within their box."
+                    ),
+                ),
+                None => {
+                    first.insert(id, what);
+                }
+            }
+        }
+    }
+}
+
+/// Whether `id` is empty (reported by the shape pass) or well formed;
+/// reports it when it is neither.
+fn well_formed(id: &str, path: &str, pr: &mut Problems) -> bool {
+    if id.is_empty() {
+        return false;
+    }
+    if !valid_id(id) {
+        pr.add(
+            path,
+            format!(
+                "Id `{id}` is not valid: use 1 to {MAX_ID} lowercase letters, digits and `-`, starting with a letter or digit (`s5`, `refund-partial`)."
+            ),
+        );
+        return false;
+    }
+    true
 }
 
 /// A box's steps or parts: at most seven a level, three levels deep, 60 in

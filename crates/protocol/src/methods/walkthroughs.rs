@@ -371,10 +371,11 @@ pub struct StepDraft {
     /// Steps (ids) to read before this one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
-    /// After building an approved skeleton: the ids of its boxes, parts or
-    /// steps this step explains (a box or part id covers all its steps, a
-    /// step id its branches too). Anchor the step inside the definition the
-    /// box became: every approved step must be covered so.
+    /// After building an approved skeleton: the boxes, parts or steps this
+    /// step explains, a box by its id (`b1`, all its steps) and a part or
+    /// step with its box (`b1/p1`, `b1/s2`; a step covers its branches
+    /// too): step ids repeat across boxes. Anchor the step inside the
+    /// definition the box became: every approved step must be covered so.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skeleton_refs: Vec<String>,
 }
@@ -491,7 +492,8 @@ pub struct Step {
     /// Steps (ids) to read first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
-    /// The approved skeleton's boxes, parts or steps (ids) it explains.
+    /// The approved skeleton's boxes, parts or steps it explains (`b1`,
+    /// `b1/p1`, `b1/s2`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skeleton_refs: Vec<String>,
 }
