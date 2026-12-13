@@ -508,6 +508,25 @@ fn the_overview_groups_sessions_of_every_workspace_and_leads_to_them() {
         }
         assert!(above <= tab.bottom(), "the rows leave the window");
     });
+    // On a wide window the list is a centred column at most 960 px wide, so a
+    // row's left and right parts stay close.
+    ui.frame(|window, _| window.resize(size(px(2400.), px(900.))));
+    ui.wait_for("the wide window", |ui| ui.shows(("agents-row", 4usize)));
+    ui.frame(|window, _| {
+        let list = window.find(ElementId::Name("agents-list".into())).bounds();
+        let column = window
+            .find(ElementId::Name("agents-column".into()))
+            .bounds();
+        let row = window.find(("agents-row", 0usize)).bounds();
+        assert!(column.size.width <= px(960.) + px(1.), "{column:?}");
+        assert!(row.size.width <= px(960.) + px(1.), "{row:?}");
+        let (left, right) = (column.left() - list.left(), list.right() - column.right());
+        assert!(
+            (left - right).abs() <= px(1.),
+            "centred: {left:?} / {right:?}"
+        );
+        assert!(left > px(50.), "{list:?} / {column:?}");
+    });
     ui.frame(|window, _| window.resize(size(px(1440.), px(900.))));
     // The question is counted, and the permission request offers Allow.
     let tab = ui.overview().unwrap();

@@ -172,7 +172,7 @@ fn the_rail_button_takes_over_the_strip_and_no_workspace_tab_opens() {
     // dock ends with the window's controls; the status bar's workspace
     // items go quiet.
     ui.assert_place_shown();
-    assert!(ui.shows("command-search"));
+    assert!(ui.shows("commands-button"));
     assert!(ui.shows("inbox"));
     assert!(!ui.shows("status-problems"));
 

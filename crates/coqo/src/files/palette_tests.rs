@@ -295,7 +295,7 @@ fn the_palette_is_centred_on_the_window_under_the_tab_strip() {
         ui.settle();
         let (search, window_width) = ui.frame(|window, _| {
             (
-                window.find("command-search").bounds(),
+                window.find("commands-button").bounds(),
                 f32::from(window.viewport_size().width),
             )
         });
@@ -311,4 +311,84 @@ fn the_palette_is_centred_on_the_window_under_the_tab_strip() {
         assert!(card.top() >= search.bottom(), "{card:?} over {search:?}");
         ui.press("escape");
     }
+}
+
+/// `Ctrl/Cmd+E` opens the palette on the files and chats the workspace
+/// opened lately, most recent first, with the file's glyph or the chat's
+/// icon; typing filters, Enter opens the file or the chat.
+#[test]
+fn ctrl_e_lists_recent_files_and_chats_and_opens_them() {
+    use super::finder::RecentFiles;
+    use super::recent::{OPEN_RECENT_KEY, PREFIX};
+    use crate::workspace::Workspaces;
+
+    let fixture = Fixture::new();
+    write(&fixture.project, "src/alpha.rs", "a\n");
+    write(&fixture.project, "src/beta.rs", "b\n");
+    let mut ui = open_ui(&fixture);
+    let (workspace, root) = ui.cx.read(|cx| {
+        let info = Workspaces::global(cx).unwrap().read(cx).current().cloned();
+        let info = info.unwrap();
+        (info.id.clone(), info.roots[0].id)
+    });
+    ui.cx.update(|cx| {
+        let activity = AgentActivity::global(cx).expect("activity");
+        activity.update(cx, |a, cx| {
+            let mut info = session("s1", "Fix flaky checkout test", AgentState::Done);
+            info.workspace = Some(workspace.0.clone());
+            a.set_for_tests(vec![info], cx)
+        });
+        // Oldest first: alpha.rs, the chat, beta.rs.
+        RecentFiles::touch(&workspace, root, "src/alpha.rs", cx);
+        RecentFiles::touch_chat(&workspace, "s1", cx);
+        RecentFiles::touch(&workspace, root, "src/beta.rs", cx);
+    });
+
+    ui.press(OPEN_RECENT_KEY);
+    assert!(ui.palette_open());
+    assert_eq!(
+        ui.cx
+            .read(|cx| ui.shell.read(cx).palette().unwrap().read(cx).text(cx)),
+        PREFIX
+    );
+    assert_eq!(
+        ui.titles(),
+        ["beta.rs", "Fix flaky checkout test", "alpha.rs"]
+    );
+    let items = ui.items();
+    assert_eq!(items[0].glyph.as_deref(), Some("beta.rs"), "a file's glyph");
+    assert!(items[1].icon.is_some(), "a chat's icon");
+    // Not a section of the mixed list: its prefix alone reaches it.
+    ui.type_text("");
+    assert!(!ui.headers().contains(&"Recent".to_owned()));
+
+    // Typing filters.
+    ui.type_text("alp");
+    assert_eq!(ui.titles(), ["alpha.rs"]);
+    ui.press("backspace backspace backspace");
+    ui.type_text("flaky");
+    assert_eq!(ui.titles(), ["Fix flaky checkout test"]);
+
+    // Enter opens the chat's tab ...
+    ui.press("enter");
+    ui.settle();
+    assert!(!ui.palette_open());
+    let dock = ui.cx.read(|cx| ui.shell.read(cx).dock().clone());
+    assert!(
+        ui.cx.read(|cx| dock
+            .read(cx)
+            .find_tab(crate::chat::KIND, "s1", cx)
+            .is_some()),
+        "the chat opened"
+    );
+    // ... and the file's, in the editor.
+    ui.press(OPEN_RECENT_KEY);
+    ui.type_text("alp");
+    ui.press("enter");
+    ui.wait_for("the file", |ui| {
+        ui.active_path().as_deref() == Some("src/alpha.rs")
+    });
+    // Opening a chat or a file moves it to the top.
+    ui.press(OPEN_RECENT_KEY);
+    assert_eq!(ui.titles()[0], "alpha.rs");
 }

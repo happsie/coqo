@@ -59,8 +59,8 @@ use coqo_ui::{
     resize::{Axis, edge},
     slots::{PaneBuilder, SidebarPanes, Slot, Slots},
     widgets::{
-        ButtonSize, FluentBuilder as _, Icon, TestSupportExt as _, icon, icon_button_sized, kbd,
-        panel, primary_text, tab_frame, tooltip,
+        ButtonSize, FluentBuilder as _, Icon, TestSupportExt as _, icon, icon_button_sized, panel,
+        primary_text, tab_frame, tooltip,
     },
 };
 
@@ -1374,6 +1374,11 @@ impl Render for Shell {
                     this.toggle_palette_mode("", true, window, cx)
                 }),
             )
+            .on_action(
+                cx.listener(|this, _: &files::recent::OpenRecent, window, cx| {
+                    this.toggle_palette(files::recent::PREFIX, window, cx)
+                }),
+            )
             .map(|el| window_actions::add_all(el, cx))
             .on_action(cx.listener(|this, _: &chat::SessionSwitched, _, cx| this.schedule_save(cx)))
             .on_action(
@@ -2023,18 +2028,12 @@ fn place_empty_state(_: &mut Window, cx: &mut App) -> AnyElement {
 }
 
 /// The command palette's top, under the window's padding and the worktree
-/// strip: below the tab strip that holds its search button.
+/// strip: below the tab strip that holds its Commands button.
 const PALETTE_TOP: Pixels = px(44.);
 
-/// A click on the search button this soon after the palette closed is the
+/// A click on the Commands button this soon after the palette closed is the
 /// click that closed it, from outside: it must not open it again.
 const PALETTE_REOPEN_GUARD: Duration = Duration::from_millis(250);
-
-/// The window's controls sit at the end of the tab strip of the dock's
-/// top-right group (#1163: no top bar, as the boards). Below this strip
-/// width the command search is its icon alone, leaving the tabs room for
-/// about two of them beside the controls.
-pub const CORNER_SEARCH_FULL_MIN: Pixels = px(560.);
 
 /// Below this strip width the slot items other than the bolt and coqod's
 /// control fold into a `⋯` menu.
@@ -2044,11 +2043,10 @@ pub const CORNER_FOLD_MIN: Pixels = px(440.);
 /// own popover.
 const CORNER_KEEP: [&str; 2] = ["bolt", "daemon-status"];
 
-/// What the dock draws at the end of its top-right strip: the command
-/// search, the `TopBarStart` and `TopBarEnd` slot items, folded to fit
+/// What the dock draws at the end of its top-right strip: the Commands
+/// button, the `TopBarStart` and `TopBarEnd` slot items, folded to fit
 /// `width` (the strip's, at the last frame).
 fn corner_items(width: Option<Pixels>, window: &mut Window, cx: &mut App) -> AnyElement {
-    let full_search = width.is_none_or(|w| w >= CORNER_SEARCH_FULL_MIN);
     let fold = width.is_some_and(|w| w < CORNER_FOLD_MIN);
     let shell = Shell::of_window(window.window_handle(), cx);
     let more_open = shell.as_ref().is_some_and(|s| s.read(cx).corner_more_open);
@@ -2060,11 +2058,14 @@ fn corner_items(width: Option<Pixels>, window: &mut Window, cx: &mut App) -> Any
     let t = cx.tokens();
     let (p, m) = (t.palette.clone(), t.metrics.clone());
 
-    let search_keys = commands::keys_label(commands::OPEN_SEARCH, cx);
-    let search = div()
-        .id("command-search")
+    // Not a search field: the palette runs commands and opens things, so
+    // the button is an icon (a prompt) at the size of its neighbours.
+    let tip = match commands::keys_label(commands::OPEN_SEARCH, cx) {
+        Some(keys) => format!("Commands ({keys})"),
+        None => "Commands".to_owned(),
+    };
+    let search = icon_button_sized("commands-button", Icon::Terminal, ButtonSize::Normal, cx)
         .test_support()
-        .cursor_pointer()
         .on_click(|_, window, cx| {
             if let Some(shell) = Shell::of_window(window.window_handle(), cx) {
                 shell.update(cx, |shell, cx| {
@@ -2079,33 +2080,7 @@ fn corner_items(width: Option<Pixels>, window: &mut Window, cx: &mut App) -> Any
                 });
             }
         })
-        .tooltip(|_, cx| tooltip("Search files, commands, settings, agents", cx))
-        // The board's button: 28 px high (the field height), its key cap
-        // (18 px) well inside it, never squeezed by the tabs beside it.
-        .h(m.field_height)
-        .flex()
-        .flex_none()
-        .items_center()
-        .whitespace_nowrap()
-        .rounded(m.radius_control)
-        .bg(p.ground.hsla())
-        .border_1()
-        .border_color(p.border.hsla())
-        .text_size(m.text_sm)
-        .text_color(p.text_subtle.hsla())
-        .hover(|s| s.border_color(p.border_strong.hsla()))
-        .child(icon(Icon::Search, px(13.), p.text_subtle.hsla()))
-        .map(|d| {
-            if full_search {
-                d.gap(px(8.))
-                    .pl(px(10.))
-                    .pr(px(8.))
-                    .child("Search")
-                    .children(search_keys.map(|keys| kbd(keys, cx)))
-            } else {
-                d.w(m.field_height).justify_center()
-            }
-        });
+        .tooltip(move |_, cx| tooltip(tip.clone(), cx));
 
     let more = (!folded.is_empty()).then(|| {
         let button = div()

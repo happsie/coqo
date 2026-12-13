@@ -180,6 +180,11 @@ pub trait PaletteProvider: 'static {
     fn order(&self) -> u8 {
         50
     }
+    /// Whether it has a section in the mixed list, and a chip. A mode that
+    /// only re-lists what others find (Recent) has its prefix alone.
+    fn listed(&self) -> bool {
+        true
+    }
     /// Its section stays below the ranked ones (the text search row).
     fn last(&self) -> bool {
         false
@@ -260,6 +265,7 @@ fn ordered_providers(cx: &App) -> Vec<Rc<dyn PaletteProvider>> {
         .try_global::<PaletteProviders>()
         .map(|p| p.0.clone())
         .unwrap_or_default();
+    list.retain(|p| p.listed());
     list.sort_by_key(|p| p.order());
     list
 }
