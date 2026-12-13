@@ -12,7 +12,7 @@ Running the user's service from the worktree the window shows ([ADR 0066](../adr
 At the end of the [worktree strip](workbench.md#worktree-strip), after its divider, so it never moves with the pills:
 
 - **Run button** (`run-button`): a 28 px strip item (`strip_pill`, not lit) with the `play` icon and the chosen configuration's name (`text_muted`, at most 160 px, ellipsis, whole in the tooltip), or "Run" while none is chosen. The icon is `green` while the chosen configuration runs in this worktree, `text_subtle` otherwise. A click runs the chosen configuration in the worktree the window shows and opens its Run tab; while it runs, the click shows its Run tab (restarting is the tab's or the dropdown's). With no configuration chosen, the click opens the dropdown. The tooltip: "Run <name>" (or "Show <name>" while it runs), the command, and the port while it runs. The chosen configuration is per worktree, kept in the workspace's state (`run.selected`); picking a row in the dropdown chooses it.
-- **Chevron** (`run-menu`): a strip icon button (`ChevronDown`, tooltip "Run configurations") that opens the dropdown under it (`popup::below`, floating over the panels, kept inside the window).
+- **Chevron** (`run-menu`): a strip icon button (`ChevronDown`, tooltip "Run configurations") that opens the dropdown under it (`popup::below`, floating over the panels, kept inside the window). A click outside closes it; a row's **Stop** leaves it open. The configurations are read again each time it opens and when the window switches worktree.
 - **No workspace, Home, a folder in no repository, Pull requests:** a folder in no repository has the button and chevron (runs work there too); Home, Pull requests and "No workspace open" do not.
 
 ## The dropdown
