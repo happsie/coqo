@@ -195,8 +195,10 @@ pub(super) fn strip_images(source: &str) -> String {
                     continue;
                 }
             }
-        } else if tail.len() >= 4
-            && tail[..4].eq_ignore_ascii_case("<img")
+        } else if tail
+            .as_bytes()
+            .get(..4)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"<img"))
             && let Some(end) = tail.find('>')
         {
             rest = &tail[end + 1..];

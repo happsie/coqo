@@ -311,6 +311,18 @@ fn markdown_draws_and_never_loads_an_image() {
     assert_eq!(strip("[![a](i)](https://l)"), "[a](https://l)");
 }
 
+/// #1179: a `<` or `!` followed by a multi-byte character that straddles byte 4
+/// must not be sliced mid-character.
+#[test]
+fn strip_images_survives_multibyte_text_after_a_trigger() {
+    use super::draw::strip_images as strip;
+    // "<" + "é" (bytes 1-2) + "é" (bytes 3-4): byte 4 is inside the second é.
+    assert_eq!(strip("<éé"), "<éé");
+    assert_eq!(strip("<ab\u{1F600}"), "<ab\u{1F600}");
+    assert_eq!(strip("!éé<日本"), "!éé<日本");
+    assert_eq!(strip("![é](u)<img src=é>x"), "éx");
+}
+
 #[test]
 fn a_markdown_link_asks_the_host_to_open_http_and_https_only() {
     let mut h = open();
