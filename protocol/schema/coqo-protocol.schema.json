@@ -12807,6 +12807,28 @@
       ],
       "type": "object"
     },
+    "MoveParams": {
+      "description": "Params of [`Move`].",
+      "properties": {
+        "config": {
+          "description": "The configuration's name.",
+          "type": "string"
+        },
+        "to": {
+          "$ref": "#/$defs/RunSource",
+          "description": "Where it goes."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId"
+        }
+      },
+      "required": [
+        "workspace",
+        "config",
+        "to"
+      ],
+      "type": "object"
+    },
     "NavResult": {
       "description": "Result of the go-to routes and [`References`].",
       "properties": {
@@ -18340,7 +18362,7 @@
           "type": "string"
         },
         "env": {
-          "description": "The names of the inline env vars (never their values).",
+          "description": "The names of the inline env vars (their values are in `spec`).",
           "items": {
             "type": "string"
           },
@@ -18363,6 +18385,17 @@
         },
         "source": {
           "$ref": "#/$defs/RunSource"
+        },
+        "spec": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunConfigSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The configuration as written (env values included), for the edit\nform."
         }
       },
       "required": [
@@ -18373,18 +18406,65 @@
       ],
       "type": "object"
     },
+    "RunConfigSpec": {
+      "description": "A configuration as the user writes it, in the add and edit form or a\n`[[config]]` table.",
+      "properties": {
+        "before": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "command": {
+          "type": "string"
+        },
+        "cwd": {
+          "description": "Relative to the root of the worktree it runs in; none for the root.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "`${PORT}` and `${WORKTREE}` are filled in.",
+          "type": "object"
+        },
+        "envFile": {
+          "description": "Relative to the root of the worktree it runs in.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "port": {
+          "description": "Give it a port even without `${PORT}`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "command"
+      ],
+      "type": "object"
+    },
     "RunConfigs": {
       "description": "Result of [`Configs`].",
       "properties": {
         "configs": {
-          "description": "Shared first, in file order, then personal; a personal one with a\nshared one's name replaces it in place.",
+          "description": "The file's first, in file order, then the ones saved in Coqo; one\nsaved in Coqo with a file's one's name replaces it in place (with a\nproblem).",
           "items": {
             "$ref": "#/$defs/RunConfig"
           },
           "type": "array"
         },
-        "personalFile": {
-          "description": "Where the personal configurations come from, relative to `root`, or\nabsolute when it is the main worktree's file; absent when there is\nnone.",
+        "file": {
+          "description": "The file the configurations were read from: `root`'s, the main\ncheckout's (absolute) when `root` has none, or absent.",
           "type": [
             "string",
             "null"
@@ -18658,7 +18738,7 @@
           ]
         },
         "file": {
-          "description": "The file, relative to the worktree root (the main worktree's for a\npersonal file read from there).",
+          "description": "The file, relative to the worktree root (absolute for the main\ncheckout's, read by a checkout without one), or `coqo` for the\ndatabase.",
           "type": "string"
         },
         "message": {
@@ -18672,16 +18752,16 @@
       "type": "object"
     },
     "RunSource": {
-      "description": "Where a configuration comes from.",
+      "description": "Where a configuration is saved.",
       "oneOf": [
         {
-          "const": "shared",
-          "description": "`.coqo/run.toml`, committed with the repository.",
+          "const": "file",
+          "description": "`.coqo/run.toml` in the repository, to commit and share. Its\ncommands wait for the user's trust.",
           "type": "string"
         },
         {
-          "const": "personal",
-          "description": "`.coqo/run.local.toml`, the user's own.",
+          "const": "coqo",
+          "description": "`coqod`'s database, for the project: the default. The user wrote\nthem, so they need no trust.",
           "type": "string"
         }
       ]
@@ -18700,6 +18780,33 @@
       },
       "required": [
         "buffer"
+      ],
+      "type": "object"
+    },
+    "SaveParams2": {
+      "description": "Params of [`Save`].",
+      "properties": {
+        "config": {
+          "$ref": "#/$defs/RunConfigSpec"
+        },
+        "previous": {
+          "description": "The name of the configuration this replaces, saved in Coqo or in\nthe file (it may be renamed, and move with `toFile`); none for a\nnew one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "toFile": {
+          "description": "Save it to the repository's `.coqo/run.toml` instead of Coqo.",
+          "type": "boolean"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId"
+        }
+      },
+      "required": [
+        "workspace",
+        "config"
       ],
       "type": "object"
     },
@@ -29506,11 +29613,22 @@
       }
     },
     "run/configs": {
-      "description": "A workspace's run configurations (.coqo/run.toml and .coqo/run.local.toml), their files' problems, and the shared file's trust request while it is not trusted.",
+      "description": "A workspace's run configurations (the project's, saved in Coqo, and the repository's .coqo/run.toml), the file's problems, and its trust request while it is not trusted.",
       "direction": "client→server",
       "kind": "request",
       "params": {
         "$ref": "#/$defs/ConfigsParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RunConfigs"
+      }
+    },
+    "run/delete": {
+      "description": "Remove a run configuration saved in Coqo.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/RunParams2"
       },
       "result": {
         "$ref": "#/$defs/RunConfigs"
@@ -29527,6 +29645,17 @@
         "$ref": "#/$defs/RunList"
       }
     },
+    "run/move": {
+      "description": "Move a run configuration between Coqo and the repository's file.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/MoveParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RunConfigs"
+      }
+    },
     "run/restart": {
       "description": "Stop a run if it runs, then start its configuration again, read afresh, in a new terminal.",
       "direction": "client→server",
@@ -29536,6 +29665,17 @@
       },
       "result": {
         "$ref": "#/$defs/RunInfo"
+      }
+    },
+    "run/save": {
+      "description": "Add or change a run configuration of the project, in Coqo or the repository's file.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/SaveParams2"
+      },
+      "result": {
+        "$ref": "#/$defs/RunConfigs"
       }
     },
     "run/start": {

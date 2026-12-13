@@ -1,8 +1,8 @@
-# 66. Run configurations: `.coqo/run.toml`, runs in coqod per worktree, a port each
+# 66. Run configurations: the project's, saved in coqod or `.coqo/run.toml`; runs in coqod per worktree, a port each
 
 - **Status:** Accepted
 - **Date:** 2026-12-13
-- **Issue:** #1314 (epic #1313; PLAN §7.1, "tasks/run configurations")
+- **Issue:** #1314 (epic #1313; PLAN §7.1, "tasks/run configurations"); revised by #1328 (configurations are the project's, saved in coqod by default)
 
 ## Context
 
@@ -17,13 +17,32 @@ The maintainer approved this design on 2026-12-13:
 - a configuration may use `${PORT}`, and Coqo gives each worktree's run a free port;
 - start and stop are manual for now. Detecting suggestions, agent control and debugging come later, and this ADR must leave room for a debug launch through DAP (PLAN §7.10).
 
-This ADR settles the file format, where personal configurations live, the protocol, the process model, ports, the worktree and daemon lifecycles, and whether repository commands need the user's trust.
+Later the same day the maintainer refined it (#1328):
+
+- **a configuration is defined once and shows up in every worktree** of the project; only the folder it runs from changes. Nobody creates a configuration per worktree;
+- **the default store is coqod's database**, keyed by the project (the repository), never by worktree. Saving to `.coqo/run.toml` in the repository, to commit and share, is **opt-in**: a "Save to repo (.coqo/run.toml)" checkbox in the add and edit form, unticked by default. Configurations already in the file are listed too, and the user can move one from the database to the file and back;
+- in the ▶ dropdown both kinds are one list, each marked by a small icon with a tooltip;
+- the trust prompt is for the file's configurations only; the database's were written by the user;
+- `cwd` is relative to the root of the worktree a run runs in, resolved at launch, and `${WORKTREE}` works in commands and env.
+
+This ADR settles the stores and the file format, the protocol, the process model, ports, the worktree and daemon lifecycles, and whether repository commands need the user's trust.
 
 ## Decision
 
+### A configuration is the project's: two stores
+
+A configuration belongs to the **project**: the repository (its git common directory, ADR 0028), or a folder outside one. Every worktree of the repository lists the same configurations; what changes from worktree to worktree is only where a run runs. It is saved in one of two places:
+
+- **In Coqo (the default).** The global database's `run_configs` table (global migration 32), keyed by `(project, name)`, the configuration as JSON (`RunConfigSpec`) and a position for the list's order. "Add configuration…" saves here unless the user ticks **Save to repo (.coqo/run.toml)**. These replace the personal `.coqo/run.local.toml` of the first version of this ADR (which was per worktree, with a fallback to the main checkout's), which is no longer read.
+- **In the repository's `.coqo/run.toml`**, to commit and share it, when the user chooses so (or wrote the file). Each worktree's checkout carries its branch's file; **a checkout without the file (an old branch) lists the main checkout's**, so the configurations still appear there. A bare repository has no main checkout and lends nothing.
+
+The list is the file's configurations in file order, then the ones saved in Coqo in their order. A configuration saved in Coqo with the name of one in the file replaces it, with a problem that says the file's is hidden (saving refuses a taken name, so this only comes from a pull). A configuration **moves** between the stores under its name (`run/move`, or the edit form's checkbox): it is written where it goes before it leaves where it was, so a failure never loses it.
+
+Coqo writes the file with `toml_edit`, keeping the user's comments and other tables, and never rewrites a file it cannot parse. It writes the `.coqo/run.toml` of the worktree the window shows; one that did not exist starts as a copy of the main checkout's file the worktree was listing, so nothing it showed goes away. An edit Coqo makes keeps the file trusted when its content was trusted (or there was none), since the user just wrote it; anything else changing the file asks again.
+
 ### The file format
 
-`.coqo/run.toml` in the worktree root (the workspace's first root) is an array of `[[config]]` tables:
+`.coqo/run.toml` (the workspace's first root's, else the main checkout's) is an array of `[[config]]` tables, the same fields the form has:
 
 ```toml
 # .coqo/run.toml: run configurations, shared through the repository.
@@ -49,15 +68,12 @@ port = true                                 # give it a PORT even though it neve
 
 - `name` (required, 1 to 80 characters, unique in its file) is shown everywhere and is the configuration's id.
 - `command` (required) and `before` are shell command lines, run by `/bin/sh -c`, so pipes, `&&`, quoting and `$VARS` work as in a terminal.
-- `cwd` is relative to the worktree root and must stay inside it (checked on the canonical path when the run starts). Default: the root.
+- `cwd` is relative to the root of the worktree a run runs in, resolved when the run starts (never stored as an absolute path), and must stay inside it (checked on the canonical path). Default: the root.
 - `env_file` is a dotenv file relative to the worktree root: `KEY=VALUE` lines, `#` comments, an optional `export ` prefix, values optionally in single or double quotes (no interpolation). A missing file fails the start with its path, since the run would otherwise start half-configured.
 - `env` is a table of strings. It wins over `env_file`, which wins over the daemon's environment.
+- `${WORKTREE}` is the absolute root of the worktree the run runs in: replaced in `env` values, and set as `WORKTREE` in the environment so the shell expands it in `command` and `before`.
 - `port` (bool) asks for a port without mentioning `${PORT}`.
 - An unknown key is a problem, so a typo is not silently ignored. A file with problems still offers its valid configurations; the problems are listed (file, and the TOML error or the configuration's name).
-
-**Personal configurations** use the same format in `.coqo/run.local.toml`. They are read from the worktree's own file, else, in a linked worktree that has none, from the main worktree's, so one personal file serves every worktree of the repository and a worktree can still have its own. A personal configuration with the name of a shared one replaces it in that worktree (the way to tweak a shared command without committing). When Coqo creates the personal file it adds `.coqo/run.local.toml` to the repository's `.git/info/exclude`, which every worktree shares, so it is never committed. A `run.local.toml` that git tracks is not personal: it is ignored, with a problem that says so.
-
-*Why not in the user's settings or data folder, as first proposed:* the editor opens files inside a workspace's roots only (`buffer/open` takes a root and a relative path), so a file in the config or data folder, or in `.git/`, could not be edited in Coqo. In the worktree it is a file like any other, found by the finder and searched by search, and still never committed. It is IntelliJ's split too (shared `.run/` files against the per-checkout `workspace.xml`).
 
 ### Runs live in coqod, per worktree
 
@@ -82,26 +98,29 @@ All routes take the daemon token only (no session token: agents have no run tool
 
 | Method | Params | Result |
 |---|---|---|
-| `run/configs` | `{ workspace }` | `RunConfigs`: the configurations (name, source `shared`/`personal`, command, cwd, before, env names but not values, env file, whether it gets a port), the problems, the files' paths, and `trust` (the shared file's hash and its commands) while the shared file is not trusted |
+| `run/configs` | `{ workspace }` | `RunConfigs`: the project's configurations (name, source `file`/`coqo`, command, cwd, before, env names, env file, whether it gets a port, and `spec`, the configuration as written with env values, for the edit form), the problems, the file's path, and `trust` (the file's hash and its commands) while the file is not trusted |
+| `run/save` | `{ workspace, previous?, config, toFile? }` | `RunConfigs`: add one, or replace `previous` (renaming it, and moving it when `toFile` names the other store). In Coqo, or with `toFile` in the worktree's `.coqo/run.toml` |
+| `run/move` | `{ workspace, config, to }` | `RunConfigs`: move one between Coqo and the file, same name |
+| `run/delete` | `{ workspace, config }` | `RunConfigs`: remove one saved in Coqo (the file's are removed in the file, or moved first) |
 | `run/start` | `{ workspace, config }` | `RunInfo` of the new (or already running) run |
 | `run/stop` | `{ workspace, config }` | `RunInfo` once the process has exited |
 | `run/restart` | `{ workspace, config }` | `RunInfo` of the new run |
 | `run/clear` | `{ workspace, config }` | `()` |
-| `run/trust` | `{ workspace, hash }` | `()`: trust the shared file whose content has that hash |
+| `run/trust` | `{ workspace, hash }` | `()`: trust the `.coqo/run.toml` whose content has that hash |
 | `run/list` | `{}` | `RunList { runs, seq }`: every run of every workspace |
 | `run/changes` (topic) | `{}` | `RunEvent`: `changed` with a `RunInfo`, or `removed` with the workspace and configuration |
 
 `RunInfo` is the workspace, the configuration's name, the run's terminal id, the port, the state (`running`, `exited` with its code, `stopped` by the user), when it started and ended, and the command and directory it ran with. A client shows output by attaching to the terminal (`terminal/snapshot` + `terminal/output`), as a terminal tab does. `run/list` and `run/changes` follow the `seq` pattern of `sessions/list` and `sessions/changes`, starting after the daemon's start time like terminal ids, so a reattaching UI resumes or takes a new snapshot.
 
-Errors: `RUN_UNKNOWN_CONFIG` (2901), `RUN_UNTRUSTED` (2902, its data the `trust` of `run/configs`), `RUN_INVALID_CONFIG` (2903: the file's problem with that configuration, or a missing env file, or a `cwd` outside the root), `RUN_START_FAILED` (2904).
+Errors: `RUN_UNKNOWN_CONFIG` (2901), `RUN_UNTRUSTED` (2902, its data the `trust` of `run/configs`), `RUN_INVALID_CONFIG` (2903: the file's problem with that configuration, a missing env file, a `cwd` outside the root, or a configuration `run/save` refuses: empty, invalid, or a taken name), `RUN_START_FAILED` (2904).
 
 ### Security: a trust prompt per repository
 
 `.coqo/run.toml` comes from whoever wrote the repository. A clone of a stranger's repository could name a harmless-looking configuration `Web` whose command deletes the home folder; the user clicks Run expecting `npm run dev`. So, as VS Code's workspace trust and direnv's `allow` do:
 
-- **The shared file's commands run only once the user has trusted that file's content.** `run/start` of a shared configuration checks the SHA-256 of `.coqo/run.toml` against the hashes trusted for the project and refuses with `RUN_UNTRUSTED` otherwise. The UI then shows every command the file holds (name, `before`, `command`) with **Trust and run** and **Cancel**; **Trust and run** sends `run/trust` with the hash it showed and starts the run. The daemon re-reads the file at start, so a file changed between the prompt and the start asks again.
+- **The file's commands run only once the user has trusted that file's content.** `run/start` of a configuration from the file checks the SHA-256 of `.coqo/run.toml` against the hashes trusted for the project and refuses with `RUN_UNTRUSTED` otherwise. The UI then shows every command the file holds (name, `before`, `command`) with **Trust and run** and **Cancel**; **Trust and run** sends `run/trust` with the hash it showed and starts the run. The daemon re-reads the file at start, so a file changed between the prompt and the start asks again.
 - **Trust is per project and per content.** Hashes are kept in `<data dir>/run/trust.json`, under the project's id (the git common directory, ADR 0028), or the root for a folder in no repository. Every worktree with the same file content is trusted at once; a pull or a branch that changes the file asks again, which is the point: the commands changed. Several hashes are kept per project, so switching between branches with different files does not ask every time.
-- **Personal files need no trust:** they are not in the repository (a tracked `run.local.toml` is ignored, above), and only something already running as the user could write one.
+- **Configurations saved in Coqo need no trust:** the user wrote them in Coqo's form; they are not in the repository, and only something already running as the user could write the database.
 - The prompt is a confirmation, not a sandbox: a trusted command runs as the user, as it would in a terminal. Nothing ever runs without a click (v1 has no automatic start), and no command runs when the dropdown opens or a file is read.
 
 ### Worktree removal and daemon restarts
@@ -112,13 +131,13 @@ Errors: `RUN_UNKNOWN_CONFIG` (2901), `RUN_UNTRUSTED` (2902, its data the `trust`
 
 ### UI
 
-Described in [docs/design/run.md](../design/run.md): the **Run** button and its dropdown at the end of the worktree strip (after the divider), the **Run** tab (kind `run`, one per configuration and worktree, a header row with state, name, port and **Stop**/**Run**, **Restart**, **Clear** over the terminal view), the `play` glyph on worktree pills with the runs in their tooltips, and the palette commands **Run…**, **Rerun**, **Stop run**, **Edit run configurations** and **Edit personal run configurations**. The UI keeps every run in one `RunActivity` (like `AgentActivity`), following `run/list` and `run/changes`.
+Described in [docs/design/run.md](../design/run.md): the **Run** button and its dropdown at the end of the worktree strip (after the divider), the **Run** tab (kind `run`, one per configuration and worktree, a header row with state, name, port and **Stop**/**Run**, **Restart**, **Clear** over the terminal view), the `play` glyph on worktree pills with the runs in their tooltips, the add and edit form in the dropdown (with **Save to repo (.coqo/run.toml)**, unticked by default), and the palette commands **Run…**, **Rerun**, **Stop run**, **Add run configuration…** and **Edit .coqo/run.toml**. The UI keeps every run in one `RunActivity` (like `AgentActivity`), following `run/list` and `run/changes`.
 
 ### Phases
 
 1. **v1, manual (#1315 to #1318):** everything above.
-2. **v2, detection (#1319):** a **Detected** section in the dropdown with suggestions from `package.json` scripts, cargo binaries, Maven and Gradle (Spring Boot's `spring-boot:run` and `bootRun`), `docker compose`, Makefile targets and `Procfile` entries. A suggestion runs as it is or is saved to the personal or shared file with one click (`toml_edit`, keeping comments). Detection never runs anything by itself.
-3. **v3, agent tools (#1320):** editor MCP tools scoped to the caller's workspace (ADR 0057's rule): `run_list`, `run_start`, `run_stop`, `run_logs` (the terminal's text, tail and since) and `run_wait_ready` (a `ready` pattern added to the format, or the port accepting connections). An untrusted shared file is never run for an agent; the trust prompt stays the user's.
+2. **v2, detection (#1319):** a **Detected** section in the dropdown with suggestions from `package.json` scripts, cargo binaries, Maven and Gradle (Spring Boot's `spring-boot:run` and `bootRun`), `docker compose`, Makefile targets and `Procfile` entries. A suggestion runs as it is or is saved with one click (in Coqo, or in the file, `toml_edit` keeping comments). Detection never runs anything by itself.
+3. **v3, agent tools (#1320):** editor MCP tools scoped to the caller's workspace (ADR 0057's rule): `run_list`, `run_start`, `run_stop`, `run_logs` (the terminal's text, tail and since) and `run_wait_ready` (a `ready` pattern added to the format, or the port accepting connections). An untrusted file is never run for an agent; the trust prompt stays the user's.
 4. **v4, debugging (#1321):** see below.
 
 ### Room for debugging (v4)
@@ -129,6 +148,6 @@ A debug launch is a run with a `mode`. `run/start` will take an optional `mode` 
 
 - Services run where the agents work, one per worktree, without port clashes, and keep running across window switches and UI restarts.
 - A run is a terminal, so the run service adds little process code: spawning, output, scrollback, busy guards and shutdown are the terminals'. The terminal gains a stop with a chosen signal and grace period, and a clear.
-- A shared file asks for trust once per content; changing it asks again. Personal files never ask.
+- Configurations are defined once per project: every worktree lists them, saved in Coqo unless the user chooses the repository's file. The file asks for trust once per content; changing it outside Coqo asks again. Configurations saved in Coqo never ask.
 - Runs do not survive a daemon restart in v1, and a hard-coded port still collides across worktrees.
-- New: `crates/coqod/src/run/`, `coqo_protocol::methods::run`, error codes 2901 to 2904, `<data dir>/run/trust.json`, the UI's `RunActivity`, Run tab, strip button and pill glyph.
+- New: `crates/coqod/src/run/`, `coqo_protocol::methods::run`, error codes 2901 to 2904, `<data dir>/run/trust.json`, the global database's `run_configs` (migration 32), the UI's `RunActivity`, Run tab, strip button with its form, and pill glyph.

@@ -4241,6 +4241,15 @@ export type ModsList = {
   mods: Array<ModInfo>;
 };
 
+/** Params of [`Move`]. */
+export type MoveParams = {
+  /** The configuration's name. */
+  config: string;
+  /** Where it goes. */
+  to: RunSource;
+  workspace: WorkspaceId;
+};
+
 /** Result of the go-to routes and [`References`]. */
 export type NavResult = {
   /** Every location, merged across servers, without duplicates. */
@@ -6088,7 +6097,7 @@ export type RunConfig = {
   command: string;
   /** The working directory, relative to the worktree root (`.` for it). */
   cwd: string;
-  /** The names of the inline env vars (never their values). */
+  /** The names of the inline env vars (their values are in `spec`). */
   env?: Array<string>;
   /** The env file, relative to the worktree root. */
   envFile?: string | null;
@@ -6097,14 +6106,31 @@ export type RunConfig = {
   /** Whether a run gets a port (`${PORT}` is used, or `port = true`). */
   port?: boolean;
   source: RunSource;
+  /** The configuration as written (env values included), for the edit form. */
+  spec?: RunConfigSpec | null;
+};
+
+/** A configuration as the user writes it, in the add and edit form or a `[[config]]` table. */
+export type RunConfigSpec = {
+  before?: string | null;
+  command: string;
+  /** Relative to the root of the worktree it runs in; none for the root. */
+  cwd?: string | null;
+  /** `${PORT}` and `${WORKTREE}` are filled in. */
+  env?: Record<string, unknown>;
+  /** Relative to the root of the worktree it runs in. */
+  envFile?: string | null;
+  name: string;
+  /** Give it a port even without `${PORT}`. */
+  port?: boolean;
 };
 
 /** Result of [`Configs`]. */
 export type RunConfigs = {
-  /** Shared first, in file order, then personal; a personal one with a shared one's name replaces it in place. */
+  /** The file's first, in file order, then the ones saved in Coqo; one saved in Coqo with a file's one's name replaces it in place (with a problem). */
   configs: Array<RunConfig>;
-  /** Where the personal configurations come from, relative to `root`, or absolute when it is the main worktree's file; absent when there is none. */
-  personalFile?: string | null;
+  /** The file the configurations were read from: `root`'s, the main checkout's (absolute) when `root` has none, or absent. */
+  file?: string | null;
   problems?: Array<RunProblem>;
   /** The worktree root the files are read from. */
   root: string;
@@ -6181,13 +6207,13 @@ export type RunParams2 = {
 export type RunProblem = {
   /** The configuration it is about, if one. */
   config?: string | null;
-  /** The file, relative to the worktree root (the main worktree's for a personal file read from there). */
+  /** The file, relative to the worktree root (absolute for the main checkout's, read by a checkout without one), or `coqo` for the database. */
   file: string;
   message: string;
 };
 
-/** Where a configuration comes from. */
-export type RunSource = "shared" | "personal";
+/** Where a configuration is saved. */
+export type RunSource = "file" | "coqo";
 
 /** Params of [`Save`]. */
 export type SaveParams = {
@@ -6195,6 +6221,16 @@ export type SaveParams = {
   buffer: BufferId;
   /** Overwrite the file even if it changed on disk since it was last read. */
   force?: boolean;
+};
+
+/** Params of [`Save`]. */
+export type SaveParams2 = {
+  config: RunConfigSpec;
+  /** The name of the configuration this replaces, saved in Coqo or in the file (it may be renamed, and move with `toFile`); none for a new one. */
+  previous?: string | null;
+  /** Save it to the repository's `.coqo/run.toml` instead of Coqo. */
+  toFile?: boolean;
+  workspace: WorkspaceId;
 };
 
 /** Result of [`Save`]. */
@@ -9254,7 +9290,7 @@ export interface Requests {
   "prs/walkthrough": { params: PrParams2; result: FindResult2 };
   /** Store a walkthrough committed in a change request in its local worktree's workspace, linked to it (1610 before prs/checkout). (client→server) */
   "prs/importWalkthrough": { params: ImportParams; result: ImportResult };
-  /** A workspace's run configurations (.coqo/run.toml and .coqo/run.local.toml), their files' problems, and the shared file's trust request while it is not trusted. (client→server) */
+  /** A workspace's run configurations (the project's, saved in Coqo, and the repository's .coqo/run.toml), the file's problems, and its trust request while it is not trusted. (client→server) */
   "run/configs": { params: ConfigsParams; result: RunConfigs };
   /** Run a configuration in a workspace, in a daemon terminal (a running one is returned unchanged; 2902 while the shared file is not trusted). (client→server) */
   "run/start": { params: RunParams2; result: RunInfo };
@@ -9266,6 +9302,12 @@ export interface Requests {
   "run/clear": { params: RunParams2; result: null };
   /** Trust a workspace's shared run configurations file in the content with the given hash, for its project. (client→server) */
   "run/trust": { params: TrustParams; result: null };
+  /** Add or change a run configuration of the project, in Coqo or the repository's file. (client→server) */
+  "run/save": { params: SaveParams2; result: RunConfigs };
+  /** Move a run configuration between Coqo and the repository's file. (client→server) */
+  "run/move": { params: MoveParams; result: RunConfigs };
+  /** Remove a run configuration saved in Coqo. (client→server) */
+  "run/delete": { params: RunParams2; result: RunConfigs };
   /** Every run of every workspace, with the run/changes seq. (client→server) */
   "run/list": { params: RunListParams; result: RunList };
   /** A scratch file of a workspace: its title, text and language (1004 if unknown). (client→server) */

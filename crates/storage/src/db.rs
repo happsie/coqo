@@ -593,6 +593,24 @@ pub const GLOBAL_MIGRATIONS: &[Migration] = &[
             ALTER TABLE questions ADD COLUMN skeleton TEXT;
         ",
     },
+    Migration {
+        version: 32,
+        name: "run configurations",
+        // Run configurations saved in Coqo (ADR 0066), the default store:
+        // the project's, never a worktree's. `project` is the repository's
+        // git common directory, or the folder outside a repository; `spec`
+        // is the JSON `RunConfigSpec`; `position` orders the list.
+        sql: "
+            CREATE TABLE run_configs (
+                project    TEXT    NOT NULL,
+                name       TEXT    NOT NULL,
+                position   INTEGER NOT NULL,
+                spec       TEXT    NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (project, name)
+            ) WITHOUT ROWID;
+        ",
+    },
 ];
 
 /// Schema of a per-workspace database, `workspaces/<id>/workspace.db`.

@@ -9,14 +9,17 @@
 //! keeps the daemon busy like any terminal, and the UI shows its output as
 //! it shows a terminal's. One run is kept per key, the latest.
 //!
-//! - [`config`]: reading `.coqo/run.toml` and `.coqo/run.local.toml`.
-//! - [`trust`]: the shared files the user trusts, by content hash.
+//! - [`config`]: reading and writing `.coqo/run.toml`, merging the
+//!   configurations saved in Coqo.
+//! - [`store`]: the configurations saved in Coqo, per project.
+//! - [`trust`]: the `.coqo/run.toml` contents the user trusts, by hash.
 //!
 //! Stopping sends SIGTERM to the run's process group and SIGKILL after
 //! [`STOP_GRACE`]. A removed workspace's runs stop and are forgotten. Every
 //! route takes the daemon token only.
 
 pub mod config;
+pub mod store;
 pub mod trust;
 
 #[cfg(test)]
@@ -30,9 +33,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::run::{
-    self as proto, ConfigsParams, RUN_INVALID_CONFIG, RUN_START_FAILED, RUN_UNKNOWN_CONFIG,
-    RUN_UNTRUSTED, RunConfigs, RunEvent, RunInfo, RunList, RunParams, RunSource, RunState,
-    TrustParams,
+    self as proto, ConfigsParams, MoveParams, RUN_INVALID_CONFIG, RUN_START_FAILED,
+    RUN_UNKNOWN_CONFIG, RUN_UNTRUSTED, RunConfigs, RunEvent, RunInfo, RunList, RunParams,
+    RunSource, RunState, SaveParams, TrustParams,
 };
 use coqo_protocol::methods::terminal::TermSize;
 use coqo_protocol::methods::workspace::{WorkspaceId, WorkspaceInfo, WorkspaceParams};
@@ -42,7 +45,8 @@ use tokio_util::sync::CancellationToken;
 use crate::terminal::{SpawnSpec, Stop, Terminal, Terminals};
 use crate::workspace::WorkspaceService;
 
-use config::{Loaded, PORT_VAR};
+use config::{Config, Loaded, PORT_VAR, WORKTREE_VAR};
+use store::RunStore;
 use trust::TrustStore;
 
 /// How long a stopped run has to exit after SIGTERM before SIGKILL.
@@ -84,6 +88,11 @@ pub struct RunService {
     workspaces: Arc<WorkspaceService>,
     terminals: Terminals,
     trust: TrustStore,
+    /// The configurations saved in Coqo; `Err` says why the database
+    /// would not open.
+    store: Arc<Result<RunStore, String>>,
+    /// One edit of a project's configurations at a time.
+    edits: tokio::sync::Mutex<()>,
     state: Mutex<State>,
     log: Arc<SeqLog<RunEvent>>,
 }
@@ -99,17 +108,25 @@ fn invalid(message: impl Into<String>) -> ErrorObject {
 }
 
 impl RunService {
-    /// The service, its trust store in `data_dir/run/trust.json`. Runs are
-    /// the daemon's `terminals`.
+    /// The service, its trust store in `data_dir/run/trust.json` and the
+    /// configurations saved in Coqo in the global database at `db`. Runs
+    /// are the daemon's `terminals`.
     pub fn new(
         workspaces: Arc<WorkspaceService>,
         terminals: Terminals,
         data_dir: &Path,
+        db: &Path,
     ) -> Arc<Self> {
+        let store = RunStore::open(db);
+        if let Err(e) = &store {
+            tracing::warn!(error = %e, "run configurations saved in Coqo are unavailable");
+        }
         Arc::new(Self {
             workspaces,
             terminals,
             trust: TrustStore::open(data_dir.join("run").join("trust.json")),
+            store: Arc::new(store),
+            edits: tokio::sync::Mutex::new(()),
             state: Mutex::new(State::default()),
             // Numbered from the start time, as terminal ids are, so a
             // client resuming from an earlier daemon's seq gets a gap.
@@ -200,22 +217,41 @@ impl RunService {
         Ok((info, root))
     }
 
-    /// The workspace's configurations, read now.
+    /// The workspace's configurations, read now: its file's, then the
+    /// project's saved in Coqo.
     async fn load(&self, info: &WorkspaceInfo, root: &Path) -> Result<Loaded, ErrorObject> {
-        let main = info
-            .project
-            .as_ref()
-            .and_then(|p| p.main_worktree.clone())
-            .map(PathBuf::from);
-        let in_repo = info.project.is_some();
+        let home = home(info, root);
+        let project = Self::trust_key(info, root);
         let root = root.to_path_buf();
+        let store = Arc::clone(&self.store);
         tokio::task::spawn_blocking(move || {
-            config::load(&root, main.as_deref(), |dir, file| {
-                in_repo && git_tracks(dir, file)
-            })
+            let mut loaded = config::load(&root, &home);
+            match store.as_ref() {
+                Ok(store) => match store.list(&project) {
+                    Ok(saved) => loaded.merge(saved),
+                    Err(e) => loaded.problems.push(coqo_problem(&e)),
+                },
+                Err(e) => loaded.problems.push(coqo_problem(e)),
+            }
+            loaded
         })
         .await
         .map_err(|e| ErrorObject::internal(format!("reading run configurations failed: {e}")))
+    }
+
+    /// Run `f` on the store, on a blocking thread.
+    async fn with_store<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&RunStore) -> Result<R, String> + Send + 'static,
+    ) -> Result<R, ErrorObject> {
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || match store.as_ref() {
+            Ok(store) => f(store),
+            Err(e) => Err(e.clone()),
+        })
+        .await
+        .map_err(|e| ErrorObject::internal(e.to_string()))?
+        .map_err(|e| ErrorObject::new(codes::IO_ERROR, format!("run configurations: {e}")))
     }
 
     /// The key trust is kept under: the project, or the folder.
@@ -228,14 +264,19 @@ impl RunService {
     /// `run/configs`.
     pub async fn configs(&self, p: ConfigsParams) -> Result<RunConfigs, ErrorObject> {
         let (info, root) = self.workspace(&p.workspace).await?;
-        let loaded = self.load(&info, &root).await?;
-        let key = Self::trust_key(&info, &root);
+        self.answer(&info, &root).await
+    }
+
+    /// The configurations as `run/configs` answers them.
+    async fn answer(&self, info: &WorkspaceInfo, root: &Path) -> Result<RunConfigs, ErrorObject> {
+        let loaded = self.load(info, root).await?;
+        let key = Self::trust_key(info, root);
         let trust = loaded
             .shared
             .clone()
             .filter(|t| !self.trust.is_trusted(&key, &t.hash));
-        let personal_file = loaded.personal_file.as_ref().map(|f| {
-            f.strip_prefix(&root).map_or_else(
+        let file = loaded.file.as_ref().map(|f| {
+            f.strip_prefix(root).map_or_else(
                 |_| f.to_string_lossy().into_owned(),
                 |rel| rel.to_string_lossy().into_owned(),
             )
@@ -244,9 +285,162 @@ impl RunService {
             configs: loaded.wire(),
             problems: loaded.problems,
             root: root.to_string_lossy().into_owned(),
-            personal_file,
+            file,
             trust,
         })
+    }
+
+    /// `run/save`.
+    pub async fn save(&self, p: SaveParams) -> Result<RunConfigs, ErrorObject> {
+        let (info, root) = self.workspace(&p.workspace).await?;
+        let _edit = self.edits.lock().await;
+        let config = Config::from_spec(p.config);
+        config.check().map_err(invalid)?;
+        let loaded = self.load(&info, &root).await?;
+        let from = match &p.previous {
+            Some(previous) => match loaded.get(previous) {
+                Some(found) => Some((previous.clone(), found.source)),
+                None => {
+                    return Err(ErrorObject::new(
+                        RUN_UNKNOWN_CONFIG,
+                        format!("no run configuration named {previous:?}"),
+                    ));
+                }
+            },
+            None => None,
+        };
+        if p.previous.as_deref() != Some(config.name.as_str()) && loaded.get(&config.name).is_some()
+        {
+            return Err(invalid(format!(
+                "a run configuration named {:?} exists already",
+                config.name
+            )));
+        }
+        let project = Self::trust_key(&info, &root);
+        // Where it goes is written first, then it leaves where it was: a
+        // failure in between never loses it.
+        let in_file = |source| (source == RunSource::File).then_some(());
+        if p.to_file {
+            let replaced = from
+                .as_ref()
+                .and_then(|(name, source)| in_file(*source).map(|()| name.as_str()));
+            self.write_file(&info, &root, &loaded, replaced, Some(&config))
+                .await?;
+            if let Some((previous, RunSource::Coqo)) = from {
+                self.with_store(move |s| s.remove(&project, &previous).map(drop))
+                    .await?;
+            }
+        } else {
+            let replaced = from
+                .as_ref()
+                .filter(|(_, source)| *source == RunSource::Coqo)
+                .map(|(name, _)| name.clone());
+            self.with_store(move |s| s.save(&project, replaced.as_deref(), &config))
+                .await?;
+            if let Some((previous, RunSource::File)) = &from {
+                self.write_file(&info, &root, &loaded, Some(previous), None)
+                    .await?;
+            }
+        }
+        self.answer(&info, &root).await
+    }
+
+    /// `run/move`.
+    pub async fn move_config(&self, p: MoveParams) -> Result<RunConfigs, ErrorObject> {
+        let (info, root) = self.workspace(&p.workspace).await?;
+        let _edit = self.edits.lock().await;
+        let loaded = self.load(&info, &root).await?;
+        let from = match p.to {
+            RunSource::File => RunSource::Coqo,
+            RunSource::Coqo => RunSource::File,
+        };
+        let Some(found) = loaded.get(&p.config).filter(|f| f.source == from).cloned() else {
+            return Err(ErrorObject::new(
+                RUN_UNKNOWN_CONFIG,
+                format!("no run configuration named {:?} to move", p.config),
+            ));
+        };
+        let project = Self::trust_key(&info, &root);
+        let config = found.config;
+        match p.to {
+            RunSource::File => {
+                self.write_file(&info, &root, &loaded, None, Some(&config))
+                    .await?;
+                let name = config.name.clone();
+                self.with_store(move |s| s.remove(&project, &name).map(drop))
+                    .await?;
+            }
+            RunSource::Coqo => {
+                // Saved first: a failure leaves it in the file, never lost.
+                let saved = config.clone();
+                self.with_store(move |s| s.save(&project, None, &saved))
+                    .await?;
+                self.write_file(&info, &root, &loaded, Some(&config.name), None)
+                    .await?;
+            }
+        }
+        self.answer(&info, &root).await
+    }
+
+    /// `run/delete`.
+    pub async fn delete(&self, p: RunParams) -> Result<RunConfigs, ErrorObject> {
+        let (info, root) = self.workspace(&p.workspace).await?;
+        let _edit = self.edits.lock().await;
+        let project = Self::trust_key(&info, &root);
+        let name = p.config.clone();
+        let removed = self.with_store(move |s| s.remove(&project, &name)).await?;
+        if !removed {
+            return Err(ErrorObject::new(
+                RUN_UNKNOWN_CONFIG,
+                format!("no run configuration named {:?} is saved in Coqo", p.config),
+            ));
+        }
+        self.answer(&info, &root).await
+    }
+
+    /// Change the worktree's `.coqo/run.toml`: drop `remove`, append `add`.
+    /// A checkout without the file starts it from the main checkout's (the
+    /// one it listed), so nothing it showed goes away. Coqo's own edit of
+    /// content the user trusted (or of none) stays trusted.
+    async fn write_file(
+        &self,
+        info: &WorkspaceInfo,
+        root: &Path,
+        loaded: &Loaded,
+        remove: Option<&str>,
+        add: Option<&Config>,
+    ) -> Result<(), ErrorObject> {
+        let key = Self::trust_key(info, root);
+        let trusted = loaded
+            .shared
+            .as_ref()
+            .is_none_or(|t| self.trust.is_trusted(&key, &t.hash));
+        let source = loaded.file.clone();
+        let target = root.join(proto::SHARED_FILE);
+        let (remove, add) = (remove.map(str::to_owned), add.cloned());
+        let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+            let text = match &source {
+                Some(path) => std::fs::read_to_string(path)
+                    .map_err(|e| format!("cannot read {}: {e}", path.display()))?,
+                None => String::new(),
+            };
+            let text = config::edit_file(&text, remove.as_deref(), add.as_ref())?;
+            if let Some(dir) = target.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&target, &text)
+                .map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+            Ok(text.into_bytes())
+        })
+        .await
+        .map_err(|e| ErrorObject::internal(e.to_string()))?
+        .map_err(invalid)?;
+        if trusted {
+            self.trust.trust(&key, &config::hash(&bytes)).map_err(|e| {
+                ErrorObject::new(codes::IO_ERROR, format!("cannot save trust: {e}"))
+            })?;
+        }
+        Ok(())
     }
 
     /// `run/trust`.
@@ -296,7 +490,7 @@ impl RunService {
                 ),
             });
         };
-        if found.source == RunSource::Shared
+        if found.source == RunSource::File
             && let Some(request) = &loaded.shared
             && !self
                 .trust
@@ -334,9 +528,15 @@ impl RunService {
         for (k, v) in prepared.env {
             spec = spec.env(k, v);
         }
+        let worktree = root.to_string_lossy().into_owned();
         for (k, v) in &config.env {
-            spec = spec.env(k, v.replace(PORT_VAR, &port_text));
+            let v = v
+                .replace(PORT_VAR, &port_text)
+                .replace(WORKTREE_VAR, &worktree);
+            spec = spec.env(k, v);
         }
+        // `${WORKTREE}` in the command and `before` is the shell's.
+        spec = spec.env("WORKTREE", &worktree);
         if let Some(port) = port {
             spec = spec.env("PORT", port.to_string());
         }
@@ -552,16 +752,24 @@ fn prepare(root: &Path, config: &config::Config) -> Result<Prepared, ErrorObject
 }
 
 /// Whether git tracks `file` (relative) in the worktree `dir`.
-fn git_tracks(dir: &Path, file: &str) -> bool {
-    std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["ls-files", "--error-unmatch", "--", file])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+/// The project's own folder, which lends its `.coqo/run.toml` to a
+/// worktree whose checkout has none (ADR 0066): the repository's main
+/// checkout, a bare repository's git directory, or the workspace's folder
+/// outside a repository.
+fn home(info: &WorkspaceInfo, root: &Path) -> PathBuf {
+    match &info.project {
+        Some(p) => PathBuf::from(p.main_worktree.as_deref().unwrap_or(&p.id)),
+        None => root.to_path_buf(),
+    }
+}
+
+/// A problem reading the configurations saved in Coqo.
+fn coqo_problem(message: &str) -> proto::RunProblem {
+    proto::RunProblem {
+        file: "coqo".into(),
+        config: None,
+        message: format!("the run configurations saved in Coqo are unavailable: {message}"),
+    }
 }
 
 /// Register `run/*` and `run/changes`. Daemon token only.
@@ -595,6 +803,21 @@ pub fn register(router: Router, svc: Arc<RunService>) -> Router {
     let router = router.method_with::<proto::Trust, _, _>(Access::daemon(), move |_, p| {
         let s = Arc::clone(&s);
         async move { s.trust(p).await }
+    });
+    let s = Arc::clone(&svc);
+    let router = router.method_with::<proto::Save, _, _>(Access::daemon(), move |_, p| {
+        let s = Arc::clone(&s);
+        async move { s.save(p).await }
+    });
+    let s = Arc::clone(&svc);
+    let router = router.method_with::<proto::Move, _, _>(Access::daemon(), move |_, p| {
+        let s = Arc::clone(&s);
+        async move { s.move_config(p).await }
+    });
+    let s = Arc::clone(&svc);
+    let router = router.method_with::<proto::Delete, _, _>(Access::daemon(), move |_, p| {
+        let s = Arc::clone(&s);
+        async move { s.delete(p).await }
     });
     let s = Arc::clone(&svc);
     let router = router.method_with::<proto::List, _, _>(Access::daemon(), move |_, _| {

@@ -4,8 +4,11 @@ Running the user's service from the worktree the window shows ([ADR 0066](../adr
 
 ## Where the configurations come from
 
-- `.coqo/run.toml` in the worktree: shared, committed. See the ADR for the format.
-- `.coqo/run.local.toml`: personal, never committed (Coqo adds it to `.git/info/exclude` when it creates it). A linked worktree without its own uses the main worktree's. A personal configuration with a shared one's name replaces it.
+A configuration is the **project's**: defined once, listed in every worktree of the repository (or the folder outside one). Only where a run runs changes: `cwd` is relative to the root of the worktree it runs in, and `${WORKTREE}` is that root, both resolved at launch.
+
+- **Saved in Coqo** (the default): `coqod`'s database, keyed by the project. What **Add configuration…** saves unless **Save to repo** is ticked.
+- **The repository's `.coqo/run.toml`**, to commit and share (opt-in in the form, or written by hand). Each worktree reads its own checkout's file; a checkout without one (an old branch) lists the main checkout's.
+- A configuration moves between the two with the form's **Save to repo** checkbox; nothing is lost on the way.
 
 ## The Run button (worktree strip)
 
@@ -19,14 +22,18 @@ At the end of the [worktree strip](workbench.md#worktree-strip), after its divid
 
 A popover (`coqo_ui::popup::popup`, radius 12), at least 280 px wide, rows edge to edge:
 
-- **Shared** and **Personal** section captions (11.5 px, `text_subtle`), each only with something under it.
-- **One 26 px row per configuration** (`menu_item`): a 7 px state dot (`green` running, `rose` ended with a failure, none otherwise), the name, and on the right, while it runs, its port (`:43121`, `text_subtle`) and a 22 px **Stop** icon button (`square`, tooltip "Stop"). A click on the row chooses the configuration and runs it (or shows its Run tab while it runs). The row's tooltip: the command, `before`, the directory, the env file, and "shared" or "personal".
-- **Problems** of either file, each one line in `rose` (the file and the message, whole in the tooltip): text that tells the user about a problem stays on screen.
-- A hairline, then **Edit run configurations** and **Edit personal run configurations**, which open the file in an editor tab, creating it first from a commented template when it is missing (the personal one also into `.git/info/exclude`). With no configurations at all, the list says "No run configurations" (`text_subtle`) above them.
+- **One list**: the file's configurations, then the ones saved in Coqo. No section captions; where each is saved is a small mark on its row.
+- **One 26 px row per configuration** (`menu_item`): a 7 px state dot (`green` running, `rose` ended with a failure, none otherwise), the name, and on the right: while it runs, its port (`:43121`, `text_subtle`); the **source mark**, a 12 px `text_subtle` icon (`file-code` for `.coqo/run.toml`, tooltip "In the repository's .coqo/run.toml, shared when committed"; `database` for Coqo, tooltip "Saved in Coqo for this project"); while it runs, a 22 px **Stop** icon button (`square`, tooltip "Stop"); and a 22 px **Edit** icon button (`file-pen`, tooltip "Edit") that opens the form on it. A click on the row chooses the configuration and runs it (or shows its Run tab while it runs). The row's tooltip: the command, `before` and the directory and env file.
+- **Problems** of the file (and a database that would not open), each one line in `rose` (the file and the message, whole in the tooltip): text that tells the user about a problem stays on screen.
+- A hairline, then **Add configuration…** (`plus`), which opens the form, and **Edit .coqo/run.toml** (`file-code`), which opens the worktree's file in an editor tab, creating it first (a copy of the main checkout's when the worktree was listing that one, else a commented template). With no configurations at all, the list says "No run configurations" (`text_subtle`) above them.
+
+### The form
+
+**Add configuration…** and a row's **Edit** put a form in the dropdown's place (360 px, the worktree form's look: an 11.5 px `text_subtle` caption over each field): **Name**, **Command**, **Directory in the worktree**, **Before**, **Env file**, **Env** (up to four lines, one `NAME=value` a line), then two checkboxes, **Give it a free port (PORT)** and **Save to repo (.coqo/run.toml)**. The second is unticked for a new configuration, and ticked when editing one from the file: changing it moves the configuration. Then **Delete** (only for one saved in Coqo; a file's is removed in the file, or moved first), **Cancel** and **Save** (primary). Enter saves and Escape cancels in a one-line field. A refused save (an empty name or command, a taken name, a bad env line) says why in `rose` under the checkboxes and keeps the form. Saving returns to the list; the focus goes back where it was before the form opened.
 
 ### Trust prompt
 
-Every run starts in its Run tab (the button, a dropdown row, **Rerun** and the tab's own **Run** all open or focus it first), so the trust prompt is there: when the daemon answers `RUN_UNTRUSTED` (a shared file not trusted yet, or changed since), the tab's body is a `sand` card (it needs a decision): "Run commands from this repository's .coqo/run.toml?", then each configuration of the file on one line (name, then `before && command` in the mono font, cut with the whole text in the tooltip), the sentence "They run as you, in this worktree.", and **Cancel** / **Trust and run** (primary). Trusting runs the configuration that was clicked; **Cancel** runs nothing, and the next **Run** asks again.
+Only the file's configurations ask; the ones saved in Coqo never do (the user wrote them). Every run starts in its Run tab (the button, a dropdown row, **Rerun** and the tab's own **Run** all open or focus it first), so the trust prompt is there: when the daemon answers `RUN_UNTRUSTED` (a shared file not trusted yet, or changed since), the tab's body is a `sand` card (it needs a decision): "Run commands from this repository's .coqo/run.toml?", then each configuration of the file on one line (name, then `before && command` in the mono font, cut with the whole text in the tooltip), the sentence "They run as you, in this worktree.", and **Cancel** / **Trust and run** (primary). Trusting runs the configuration that was clicked; **Cancel** runs nothing, and the next **Run** asks again.
 
 ## The Run tab
 
@@ -44,4 +51,4 @@ A worktree pill shows a 12 px `play` glyph after the branch while any of its run
 
 ## Palette
 
-**Run…** (`run.menu`, opens the strip's dropdown), **Rerun** (`run.rerun`, restarts the chosen configuration in this worktree, or runs it), **Stop run** (`run.stop`, stops it), **Edit run configurations** (`run.edit`), **Edit personal run configurations** (`run.edit_personal`). No default keys.
+**Run…** (`run.menu`, opens the strip's dropdown), **Rerun** (`run.rerun`, restarts the chosen configuration in this worktree, or runs it), **Stop run** (`run.stop`, stops it), **Add run configuration…** (`run.add`, opens the dropdown on the form), **Edit .coqo/run.toml** (`run.edit`). No default keys.

@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Reading run configurations (ADR 0066): `.coqo/run.toml` and
-//! `.coqo/run.local.toml`, their problems, env files and `${PORT}`.
+//! Run configurations (ADR 0066): the repository's `.coqo/run.toml` (read,
+//! and written with the user's comments kept), the ones saved in Coqo
+//! merged with it, their problems, env files, `${PORT}` and `${WORKTREE}`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use coqo_protocol::methods::run::{
-    PERSONAL_FILE, RunConfig, RunProblem, RunSource, SHARED_FILE, TrustCommand, TrustRequest,
+    RunConfig, RunConfigSpec, RunProblem, RunSource, SHARED_FILE, TrustCommand, TrustRequest,
 };
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
@@ -17,6 +18,10 @@ pub const MAX_NAME_CHARS: usize = 80;
 
 /// What `${PORT}` is spelled as.
 pub const PORT_VAR: &str = "${PORT}";
+
+/// The worktree a run runs in, absolute: in env values, replaced by it; in
+/// `command` and `before`, the shell expands it from `WORKTREE`.
+pub const WORKTREE_VAR: &str = "${WORKTREE}";
 
 /// One `[[config]]` table as written.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -68,7 +73,9 @@ impl Config {
         }
     }
 
-    fn check(&self) -> Result<(), String> {
+    /// Whether it can run: a name, a command, paths inside the worktree,
+    /// valid env names.
+    pub fn check(&self) -> Result<(), String> {
         let name = self.name.trim();
         if name.is_empty() {
             return Err("`name` is empty".into());
@@ -101,7 +108,62 @@ impl Config {
             env_file: self.env_file.clone(),
             env: self.env.keys().cloned().collect(),
             port: self.wants_port(),
+            spec: Some(self.spec()),
         }
+    }
+
+    /// As the protocol and the database carry it.
+    pub fn spec(&self) -> RunConfigSpec {
+        RunConfigSpec {
+            name: self.name.clone(),
+            command: self.command.clone(),
+            cwd: self.cwd.clone(),
+            before: self.before.clone(),
+            env_file: self.env_file.clone(),
+            env: self.env.clone(),
+            port: self.port,
+        }
+    }
+
+    /// From the form or the database: trimmed, empty optional fields none.
+    pub fn from_spec(spec: RunConfigSpec) -> Self {
+        let opt = |v: Option<String>| v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        Self {
+            name: spec.name.trim().to_owned(),
+            command: spec.command.trim().to_owned(),
+            cwd: opt(spec.cwd),
+            before: opt(spec.before),
+            env_file: opt(spec.env_file),
+            env: spec.env,
+            port: spec.port,
+        }
+    }
+
+    /// Its `[[config]]` table.
+    fn table(&self) -> toml_edit::Table {
+        let mut t = toml_edit::Table::new();
+        t["name"] = toml_edit::value(&self.name);
+        t["command"] = toml_edit::value(&self.command);
+        if let Some(cwd) = &self.cwd {
+            t["cwd"] = toml_edit::value(cwd);
+        }
+        if let Some(before) = &self.before {
+            t["before"] = toml_edit::value(before);
+        }
+        if let Some(file) = &self.env_file {
+            t["env_file"] = toml_edit::value(file);
+        }
+        if !self.env.is_empty() {
+            let mut env = toml_edit::InlineTable::new();
+            for (k, v) in &self.env {
+                env.insert(k, v.into());
+            }
+            t["env"] = toml_edit::value(env);
+        }
+        if self.port {
+            t["port"] = toml_edit::value(true);
+        }
+        t
     }
 }
 
@@ -245,15 +307,16 @@ pub struct Found {
     pub source: RunSource,
 }
 
-/// A worktree's configurations, read from disk.
+/// A worktree's configurations: its file's, merged with the project's
+/// saved in Coqo.
 #[derive(Debug, Default)]
 pub struct Loaded {
     pub configs: Vec<Found>,
     pub problems: Vec<RunProblem>,
-    /// The shared file's hash and commands, when it has configurations.
+    /// The file's hash and commands, when it has configurations.
     pub shared: Option<TrustRequest>,
-    /// The personal file read, if one.
-    pub personal_file: Option<PathBuf>,
+    /// The file read: the worktree's, or the main checkout's.
+    pub file: Option<PathBuf>,
 }
 
 impl Loaded {
@@ -267,80 +330,99 @@ impl Loaded {
             .map(|f| f.config.to_wire(f.source))
             .collect()
     }
-}
 
-/// Read `root`'s configurations. `main` is the main worktree of its
-/// repository, when that is another folder: its personal file serves a
-/// worktree that has none. `tracked` says whether git tracks a file (a
-/// tracked personal file is not personal, and is ignored).
-pub fn load(root: &Path, main: Option<&Path>, tracked: impl Fn(&Path, &str) -> bool) -> Loaded {
-    let mut out = Loaded::default();
-    if let Ok(bytes) = std::fs::read(root.join(SHARED_FILE)) {
-        let text = String::from_utf8_lossy(&bytes);
-        let parsed = parse(&text, SHARED_FILE);
-        out.problems.extend(parsed.problems);
-        if !parsed.configs.is_empty() {
-            out.shared = Some(TrustRequest {
-                hash: hash(&bytes),
-                commands: parsed
-                    .configs
-                    .iter()
-                    .map(|c| TrustCommand {
-                        name: c.name.clone(),
-                        command: c.command.clone(),
-                        before: c.before.clone(),
-                    })
-                    .collect(),
-            });
-        }
-        out.configs = parsed
-            .configs
-            .into_iter()
-            .map(|config| Found {
-                config,
-                source: RunSource::Shared,
-            })
-            .collect();
-    }
-    let candidates = std::iter::once(root).chain(main.filter(|m| *m != root));
-    for dir in candidates {
-        let path = dir.join(PERSONAL_FILE);
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let label = if dir == root {
-            PERSONAL_FILE.to_owned()
-        } else {
-            path.to_string_lossy().into_owned()
-        };
-        if tracked(dir, PERSONAL_FILE) {
-            out.problems.push(RunProblem {
-                file: label,
-                config: None,
-                message: "git tracks this file, so it is not personal: it is ignored. \
-                          Remove it from git (git rm --cached) to use it."
-                    .into(),
-            });
-            break;
-        }
-        let parsed = parse(&text, &label);
-        out.problems.extend(parsed.problems);
-        for config in parsed.configs {
+    /// Add the project's configurations saved in Coqo, after the file's.
+    /// One named like a file's replaces it in place, with a problem: the
+    /// file's is hidden until one of them is renamed.
+    pub fn merge(&mut self, saved: Vec<Config>) {
+        for config in saved {
             let found = Found {
                 config,
-                source: RunSource::Personal,
+                source: RunSource::Coqo,
             };
-            match out
+            match self
                 .configs
                 .iter_mut()
                 .find(|f| f.config.name == found.config.name)
             {
-                Some(slot) => *slot = found,
-                None => out.configs.push(found),
+                Some(slot) => {
+                    self.problems.push(RunProblem {
+                        file: SHARED_FILE.to_owned(),
+                        config: Some(found.config.name.clone()),
+                        message: "hidden by the configuration of this name saved in Coqo".into(),
+                    });
+                    *slot = found;
+                }
+                None => self.configs.push(found),
             }
         }
-        out.personal_file = Some(path);
-        break;
     }
+}
+
+/// Read the `.coqo/run.toml` a worktree at `root` uses: its own, or, when
+/// its checkout has none (an old branch), `home`'s, the project's main
+/// checkout (ADR 0066). Its configurations come first, in file order.
+pub fn load(root: &Path, home: &Path) -> Loaded {
+    let mut out = Loaded::default();
+    let found = std::iter::once(root)
+        .chain((home != root).then_some(home))
+        .find_map(|dir| Some((dir, std::fs::read(dir.join(SHARED_FILE)).ok()?)));
+    let Some((dir, bytes)) = found else {
+        return out;
+    };
+    let label = if dir == root {
+        SHARED_FILE.to_owned()
+    } else {
+        dir.join(SHARED_FILE).to_string_lossy().into_owned()
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let parsed = parse(&text, &label);
+    out.problems.extend(parsed.problems);
+    out.file = Some(dir.join(SHARED_FILE));
+    if !parsed.configs.is_empty() {
+        out.shared = Some(TrustRequest {
+            hash: hash(&bytes),
+            commands: parsed
+                .configs
+                .iter()
+                .map(|c| TrustCommand {
+                    name: c.name.clone(),
+                    command: c.command.clone(),
+                    before: c.before.clone(),
+                })
+                .collect(),
+        });
+    }
+    out.configs = parsed
+        .configs
+        .into_iter()
+        .map(|config| Found {
+            config,
+            source: RunSource::File,
+        })
+        .collect();
     out
+}
+
+/// Edit the `.coqo/run.toml` text `text` (empty for a new file): drop the
+/// `[[config]]` named `remove`, then append `add`. Comments and the other
+/// tables stay as written. Fails on a file that is not TOML (Coqo never
+/// rewrites what it cannot read) or one whose `config` is not tables.
+pub fn edit_file(text: &str, remove: Option<&str>, add: Option<&Config>) -> Result<String, String> {
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| format!("{SHARED_FILE} is not valid TOML: {e}"))?;
+    if doc.get("config").is_none() {
+        doc["config"] = toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new());
+    }
+    let list = doc["config"]
+        .as_array_of_tables_mut()
+        .ok_or_else(|| format!("`config` in {SHARED_FILE} is not `[[config]]` tables"))?;
+    if let Some(name) = remove {
+        list.retain(|t| t.get("name").and_then(toml_edit::Item::as_str) != Some(name));
+    }
+    if let Some(config) = add {
+        list.push(config.table());
+    }
+    Ok(doc.to_string())
 }

@@ -3,26 +3,32 @@
 //! The worktree strip's **Run** button and its dropdown (docs/design/run.md,
 //! "The Run button"): the chosen configuration's name, a click that runs it
 //! (or shows its Run tab while it runs), and a chevron that lists the
-//! worktree's configurations with their state, port and Stop, the files'
-//! problems, and the two Edit items. Every run starts in its Run tab, which
-//! asks to trust a shared file there.
+//! project's configurations (one list, a small icon for where each is
+//! saved) with their state, port, Stop and Edit, the file's problems,
+//! **Add configuration…** and **Edit .coqo/run.toml**. The add and edit
+//! form takes the list's place. Every run starts in its Run tab, which asks
+//! to trust the repository's file there.
 
 use coqo_protocol::methods::{
-    run::{self as rm, RunConfig, RunConfigs, RunInfo, RunSource, RunState},
+    run::{
+        self as rm, RunConfig, RunConfigSpec, RunConfigs, RunInfo, RunSource, RunState, SHARED_FILE,
+    },
     workspace::{WorkspaceId, WorkspaceInfo},
 };
 use coqo_ui::{
     ActiveTokens as _,
     dock::Dock,
     gpui::{
-        AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-        Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-        Task, Window, anchored, div, px,
+        AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+        ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
+        Styled as _, Subscription, Task, Window, anchored, div, px,
     },
+    input::{PromptInput, PromptInputEvent},
     popup::{below, popup},
     widgets::{
-        ButtonSize, FluentBuilder as _, Icon, TestSupportExt as _, icon, icon_button_sized,
-        menu_item, section_label, strip_icon_button, strip_pill, tooltip,
+        ButtonKind, ButtonSize, FluentBuilder as _, Icon, TestSupportExt as _, button_frame,
+        field_frame, icon, icon_button_sized, menu_item, section_label, strip_icon_button,
+        strip_pill, tooltip,
     },
 };
 use serde_json::{Value, json};
@@ -53,11 +59,17 @@ pub struct RunButton {
     error: Option<String>,
     /// The dropdown is open.
     open: bool,
+    /// The add or edit form, in the dropdown's place.
+    form: Option<Form>,
+    /// What had the focus when the form took it, given back when the form
+    /// goes (a dropped field must not keep it: actions would go nowhere).
+    return_focus: Option<coqo_ui::gpui::FocusHandle>,
     /// When a press outside closed the dropdown: the press's own click on
     /// the chevron must not open it again.
     closed_out_at: Option<std::time::Instant>,
     _subscriptions: Vec<Subscription>,
     _load: Option<Task<()>>,
+    _save: Option<Task<()>>,
 }
 
 impl RunButton {
@@ -67,6 +79,7 @@ impl RunButton {
             cx.subscribe(&workspaces, |this, _, event, cx| {
                 if *event == WorkspacesEvent::CurrentChanged {
                     this.open = false;
+                    this.form = None;
                     this.load(cx);
                 }
             }),
@@ -80,9 +93,12 @@ impl RunButton {
             configs: None,
             error: None,
             open: false,
+            form: None,
+            return_focus: None,
             closed_out_at: None,
             _subscriptions: subscriptions,
             _load: None,
+            _save: None,
         };
         this.load(cx);
         this
@@ -195,6 +211,7 @@ impl RunButton {
 
     fn close(&mut self, cx: &mut Context<Self>) {
         self.open = false;
+        self.form = None;
         cx.notify();
     }
 
@@ -313,25 +330,17 @@ impl RunButton {
                 this.closed_out_at = Some(std::time::Instant::now());
                 this.close(cx);
             }));
-        let configs = self.configs(cx);
-        let mut any = false;
-        for (source, caption) in [
-            (RunSource::Shared, "Shared"),
-            (RunSource::Personal, "Personal"),
-        ] {
-            let rows: Vec<&RunConfig> = configs
-                .map(|c| c.configs.iter().filter(|x| x.source == source).collect())
-                .unwrap_or_default();
-            if rows.is_empty() {
-                continue;
-            }
-            any = true;
-            card = card.child(section_label(caption, cx).px(px(12.)));
-            for config in rows {
-                card = card.child(self.render_row(config, cx));
-            }
+        if let Some(form) = &self.form {
+            return below(
+                anchored()
+                    .snap_to_window_with_margin(m.gap)
+                    .child(card.child(self.render_form(form, cx))),
+            )
+            .into_any_element();
         }
-        if !any {
+        let configs = self.configs(cx);
+        let rows: Vec<RunConfig> = configs.map(|c| c.configs.clone()).unwrap_or_default();
+        if rows.is_empty() {
             let text = if configs.is_none() && self.error.is_none() {
                 "Loading…"
             } else {
@@ -346,6 +355,9 @@ impl RunButton {
                     .text_color(p.text_subtle.hsla())
                     .child(text),
             );
+        }
+        for config in &rows {
+            card = card.child(self.render_row(config, cx));
         }
         let problems = configs.map(|c| c.problems.clone()).unwrap_or_default();
         for (ix, problem) in problems.into_iter().enumerate() {
@@ -391,23 +403,22 @@ impl RunButton {
                     .bg(p.border_strong.hsla()),
             )
             .child(
+                menu_item("run-menu-add", cx)
+                    .test_support()
+                    .text_color(p.text.hsla())
+                    .child(icon(Icon::Plus, px(14.), p.text.hsla()))
+                    .child("Add configuration…")
+                    .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
+            )
+            .child(
                 menu_item("run-menu-edit", cx)
                     .test_support()
                     .text_color(p.text.hsla())
-                    .child("Edit run configurations")
+                    .child(icon(Icon::FileCode, px(14.), p.text.hsla()))
+                    .child(format!("Edit {SHARED_FILE}"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.close(cx);
                         window.dispatch_action(Box::new(super::EditRunConfigs), cx);
-                    })),
-            )
-            .child(
-                menu_item("run-menu-edit-personal", cx)
-                    .test_support()
-                    .text_color(p.text.hsla())
-                    .child("Edit personal run configurations")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.close(cx);
-                        window.dispatch_action(Box::new(super::EditPersonalRunConfigs), cx);
                     })),
             );
         below(anchored().snap_to_window_with_margin(m.gap).child(card)).into_any_element()
@@ -431,18 +442,21 @@ impl RunButton {
         if let Some(file) = &config.env_file {
             lines.push(format!("Env file: {file}"));
         }
-        lines.push(
-            match config.source {
-                RunSource::Shared => "shared",
-                RunSource::Personal => "personal",
-            }
-            .to_owned(),
-        );
         let tip: SharedString = lines.join("\n").into();
+        let (glyph, where_): (Icon, SharedString) = match config.source {
+            RunSource::File => (
+                Icon::FileCode,
+                format!("In the repository's {SHARED_FILE}, shared when committed").into(),
+            ),
+            RunSource::Coqo => (Icon::Database, "Saved in Coqo for this project".into()),
+        };
         let id: SharedString = format!("run-menu-row-{}", config.name).into();
         let stop_id: SharedString = format!("run-menu-stop-{}", config.name).into();
+        let edit_id: SharedString = format!("run-menu-edit-{}", config.name).into();
+        let source_id: SharedString = format!("run-menu-source-{}", config.name).into();
         let name = config.name.clone();
         let stop_name = config.name.clone();
+        let edit = config.clone();
         menu_item(id, cx)
             .test_support()
             .text_color(p.text.hsla())
@@ -472,6 +486,14 @@ impl RunButton {
                     )
                 },
             )
+            .child(
+                div()
+                    .id(source_id)
+                    .test_support()
+                    .flex_none()
+                    .child(icon(glyph, px(12.), p.text_subtle.hsla()))
+                    .tooltip(move |_, cx| tooltip(where_.clone(), cx)),
+            )
             .when(running, |row| {
                 row.child(
                     icon_button_sized(stop_id, Icon::Square, ButtonSize::Small, cx)
@@ -483,14 +505,408 @@ impl RunButton {
                         })),
                 )
             })
+            .child(
+                icon_button_sized(edit_id, Icon::FilePen, ButtonSize::Small, cx)
+                    .test_support()
+                    .tooltip(|_, cx| tooltip("Edit", cx))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.edit(&edit, window, cx);
+                    })),
+            )
             .tooltip(move |_, cx| tooltip(tip.clone(), cx))
             .on_click(cx.listener(move |this, _, window, cx| this.pick(name.clone(), window, cx)))
             .into_any_element()
     }
+
+    /// Open the dropdown on a new configuration's form.
+    pub fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_menu(cx);
+        self.keep_focus(window, cx);
+        self.form = Some(Form::new(None, None, window, cx));
+        cx.notify();
+    }
+
+    /// Open the form on `config`.
+    pub fn edit(&mut self, config: &RunConfig, window: &mut Window, cx: &mut Context<Self>) {
+        let spec = config.spec.clone().unwrap_or_else(|| RunConfigSpec {
+            name: config.name.clone(),
+            command: config.command.clone(),
+            cwd: Some(config.cwd.clone()).filter(|c| c != "."),
+            before: config.before.clone(),
+            env_file: config.env_file.clone(),
+            ..RunConfigSpec::default()
+        });
+        self.keep_focus(window, cx);
+        self.form = Some(Form::new(Some(spec), Some(config.source), window, cx));
+        cx.notify();
+    }
+
+    /// Remember what has the focus, before a new form takes it.
+    fn keep_focus(&mut self, window: &Window, cx: &App) {
+        if self.form.is_none() {
+            self.return_focus = window.focused(cx);
+        }
+    }
+
+    /// The form on screen, if one.
+    #[cfg(test)]
+    pub fn form(&self) -> Option<&Form> {
+        self.form.as_ref()
+    }
+
+    fn cancel_form(&mut self, cx: &mut Context<Self>) {
+        self.form = None;
+        cx.notify();
+    }
+
+    fn toggle_form(&mut self, which: Toggle, cx: &mut Context<Self>) {
+        if let Some(form) = &mut self.form {
+            match which {
+                Toggle::Port => form.port = !form.port,
+                Toggle::ToFile => form.to_file = !form.to_file,
+            }
+            cx.notify();
+        }
+    }
+
+    /// Save the form: `run/save`, then the list again.
+    pub fn save_form(&mut self, cx: &mut Context<Self>) {
+        let (Some(form), Some(current)) = (&self.form, self.current(cx)) else {
+            return;
+        };
+        if form.busy {
+            return;
+        }
+        let spec = match form.spec(cx) {
+            Ok(spec) => spec,
+            Err(e) => {
+                if let Some(form) = &mut self.form {
+                    form.error = Some(e);
+                }
+                cx.notify();
+                return;
+            }
+        };
+        let params = rm::SaveParams {
+            workspace: current.id.clone(),
+            previous: form.previous.clone(),
+            config: spec,
+            to_file: form.to_file,
+        };
+        self.form_call::<rm::Save>(current.id, params, cx);
+    }
+
+    /// Remove the form's configuration saved in Coqo.
+    fn delete_form(&mut self, cx: &mut Context<Self>) {
+        let (Some(form), Some(current)) = (&self.form, self.current(cx)) else {
+            return;
+        };
+        let Some(name) = form.previous.clone() else {
+            return;
+        };
+        let params = rm::RunParams {
+            workspace: current.id.clone(),
+            config: name,
+        };
+        self.form_call::<rm::Delete>(current.id, params, cx);
+    }
+
+    fn form_call<M>(&mut self, workspace: WorkspaceId, params: M::Params, cx: &mut Context<Self>)
+    where
+        M: coqo_protocol::Method<Result = RunConfigs>,
+    {
+        let Some(daemon) = Daemon::global(cx) else {
+            return;
+        };
+        let call = daemon.read(cx).request::<M>(params);
+        if let Some(form) = &mut self.form {
+            form.busy = true;
+            form.error = None;
+        }
+        cx.notify();
+        self._save = Some(cx.spawn(async move |this, cx| {
+            let result = call.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(configs) => {
+                        this.configs = Some((workspace, configs));
+                        this.form = None;
+                    }
+                    Err(e) => {
+                        if let Some(form) = &mut this.form {
+                            form.busy = false;
+                            form.error = Some(match e {
+                                crate::daemon::DaemonError::Rpc(e) => e.message,
+                                e => e.to_string(),
+                            });
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn render_form(&self, form: &Form, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let field = |label: &'static str, input: Entity<PromptInput>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .child(
+                    div()
+                        .text_size(m.text_xs)
+                        .text_color(p.text_subtle.hsla())
+                        .child(label),
+                )
+                .child(field_frame(cx).w_full().child(input))
+        };
+        let check =
+            |id: &'static str, on: bool, label: &'static str, tip: &'static str, which: Toggle| {
+                div()
+                    .id(id)
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .cursor_pointer()
+                    .text_size(m.text_xs)
+                    .text_color(p.text_muted.hsla())
+                    .tooltip(move |_, cx| tooltip(tip, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_form(which, cx)))
+                    .child(
+                        div()
+                            .size(px(14.))
+                            .flex_none()
+                            .rounded(px(4.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(on, |d| d.bg(p.sage.hsla()))
+                            .when(!on, |d| d.border_1().border_color(p.border_strong.hsla()))
+                            .children(on.then(|| icon(Icon::Check, px(11.), p.ground.hsla()))),
+                    )
+                    .child(div().min_w_0().truncate().child(label))
+            };
+        let title = if form.previous.is_some() {
+            "Edit configuration"
+        } else {
+            "New configuration"
+        };
+        let deletable = form.previous.is_some() && form.source == Some(RunSource::Coqo);
+        div()
+            .id("run-form")
+            .test_support()
+            .w(px(360.))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .px(px(12.))
+            .py(px(4.))
+            .child(section_label(title, cx).px_0())
+            .child(field("Name", form.name.clone()))
+            .child(field("Command", form.command.clone()))
+            .child(field("Directory in the worktree", form.cwd.clone()))
+            .child(field(
+                "Before (runs first; the command runs if it succeeds)",
+                form.before.clone(),
+            ))
+            .child(field("Env file", form.env_file.clone()))
+            .child(field("Env (one NAME=value a line)", form.env.clone()))
+            .child(check(
+                "run-form-port",
+                form.port,
+                "Give it a free port (PORT)",
+                "A free port per worktree in PORT, even when the command doesn't say ${PORT}",
+                Toggle::Port,
+            ))
+            .child(check(
+                "run-form-to-file",
+                form.to_file,
+                "Save to repo (.coqo/run.toml)",
+                "Saved in the repository's .coqo/run.toml, to commit and share. \
+                 Otherwise Coqo keeps it for this project, in every worktree.",
+                Toggle::ToFile,
+            ))
+            .children(form.error.clone().map(|e| {
+                div()
+                    .id("run-form-error")
+                    .test_support()
+                    .text_size(m.text_xs)
+                    .text_color(p.rose.hsla())
+                    .child(e)
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .when(deletable, |d| {
+                        d.child(
+                            button_frame(ButtonKind::Quiet, false, cx)
+                                .id("run-form-delete")
+                                .test_support()
+                                .child("Delete")
+                                .on_click(cx.listener(|this, _, _, cx| this.delete_form(cx))),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .child(
+                        button_frame(ButtonKind::Quiet, false, cx)
+                            .id("run-form-cancel")
+                            .test_support()
+                            .child("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_form(cx))),
+                    )
+                    .child(
+                        button_frame(ButtonKind::Primary, false, cx)
+                            .id("run-form-save")
+                            .test_support()
+                            .child(if form.busy { "Saving…" } else { "Save" })
+                            .on_click(cx.listener(|this, _, _, cx| this.save_form(cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+/// A checkbox of the form.
+#[derive(Clone, Copy, Debug)]
+enum Toggle {
+    Port,
+    ToFile,
+}
+
+/// The add and edit form (docs/design/run.md, "The form").
+pub struct Form {
+    /// The configuration it edits; none for a new one.
+    previous: Option<String>,
+    /// Where the edited one is saved.
+    source: Option<RunSource>,
+    pub name: Entity<PromptInput>,
+    pub command: Entity<PromptInput>,
+    pub cwd: Entity<PromptInput>,
+    pub before: Entity<PromptInput>,
+    pub env_file: Entity<PromptInput>,
+    pub env: Entity<PromptInput>,
+    port: bool,
+    /// "Save to repo": unticked for a new one.
+    to_file: bool,
+    busy: bool,
+    error: Option<String>,
+    _events: Vec<Subscription>,
+}
+
+impl Form {
+    fn new(
+        spec: Option<RunConfigSpec>,
+        source: Option<RunSource>,
+        window: &mut Window,
+        cx: &mut Context<RunButton>,
+    ) -> Self {
+        let previous = spec.as_ref().map(|s| s.name.clone());
+        let spec = spec.unwrap_or_default();
+        let mut events = Vec::new();
+        let mut input =
+            |placeholder: &'static str, text: String, lines: usize, cx: &mut Context<RunButton>| {
+                let input = cx.new(|cx| {
+                    let mut i = PromptInput::new(placeholder, 1, lines, window, cx);
+                    if lines > 1 {
+                        i.set_submit_on_enter(false, cx);
+                    }
+                    i.set_text(&text, window, cx);
+                    i
+                });
+                events.push(cx.subscribe(
+                    &input,
+                    |this: &mut RunButton, _, event, cx| match event {
+                        PromptInputEvent::Submit => this.save_form(cx),
+                        PromptInputEvent::Cancel => this.cancel_form(cx),
+                        _ => {}
+                    },
+                ));
+                input
+            };
+        let env: String = spec
+            .env
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let name = input("API", spec.name.clone(), 1, cx);
+        let command = input("cargo run -- --port ${PORT}", spec.command.clone(), 1, cx);
+        let cwd = input(".", spec.cwd.clone().unwrap_or_default(), 1, cx);
+        let before = input(
+            "cargo build",
+            spec.before.clone().unwrap_or_default(),
+            1,
+            cx,
+        );
+        let env_file = input(".env", spec.env_file.clone().unwrap_or_default(), 1, cx);
+        let env = input("RUST_LOG=info", env, 4, cx);
+        let focus = coqo_ui::gpui::Focusable::focus_handle(name.read(cx), cx);
+        window.focus(&focus, cx);
+        Self {
+            previous,
+            source,
+            name,
+            command,
+            cwd,
+            before,
+            env_file,
+            env,
+            port: spec.port,
+            to_file: source == Some(RunSource::File),
+            busy: false,
+            error: None,
+            _events: events,
+        }
+    }
+
+    /// Whether "Save to repo" is ticked.
+    #[cfg(test)]
+    pub fn to_file_for_tests(&self) -> bool {
+        self.to_file
+    }
+
+    /// What the fields say, or why they can't be saved.
+    fn spec(&self, cx: &App) -> Result<RunConfigSpec, String> {
+        let text = |i: &Entity<PromptInput>| i.read(cx).text(cx).trim().to_owned();
+        let opt = |i: &Entity<PromptInput>| Some(text(i)).filter(|t| !t.is_empty());
+        let mut env = std::collections::BTreeMap::new();
+        for line in text(&self.env)
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+        {
+            let Some((k, v)) = line.split_once('=') else {
+                return Err(format!("\"{line}\" is not NAME=value"));
+            };
+            env.insert(k.trim().to_owned(), v.trim().to_owned());
+        }
+        Ok(RunConfigSpec {
+            name: text(&self.name),
+            command: text(&self.command),
+            cwd: opt(&self.cwd).filter(|c| c != "."),
+            before: opt(&self.before),
+            env_file: opt(&self.env_file),
+            env,
+            port: self.port,
+        })
+    }
 }
 
 impl Render for RunButton {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.form.is_none()
+            && let Some(focus) = self.return_focus.take()
+        {
+            window.focus(&focus, cx);
+        }
         if !self.shown(cx) {
             return div().id("run-strip").into_any_element();
         }
