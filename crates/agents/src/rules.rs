@@ -20,7 +20,8 @@
 //!
 //! Anything else (deletes, moves, fetches, MCP tools, …) is always asked,
 //! except the `coqo-editor` tools in [`ALWAYS_ALLOWED`]: the orchestrator's
-//! read-only tools and the two that ask the user themselves (ADR 0057),
+//! and the run tools' read-only ones, and the two that ask the user
+//! themselves (ADR 0057),
 //! which Coqo allows without asking. A call is one of them only when the
 //! agent's provider says which MCP tool it is (`ToolCall.mcp`, #1051); an
 //! agent that doesn't say is asked as usual.
@@ -47,6 +48,8 @@ use serde_json::Value;
 /// daemon. `start_agent` asks the user with a card of its own, so the
 /// harness's request would be a second card for the same start, and
 /// `send_to_agent` only reaches the caller's own children.
+/// The run tools that only read (#1320): the caller's runs, which the user
+/// sees in the Run tab anyway. `run_start` and `run_stop` are asked.
 /// Mods' tools can't take these names (theirs have a `__`).
 pub(crate) const ALWAYS_ALLOWED: &[&str] = &[
     "list_projects",
@@ -55,6 +58,9 @@ pub(crate) const ALWAYS_ALLOWED: &[&str] = &[
     "start_agent",
     "send_to_agent",
     "await_agent",
+    "run_list",
+    "run_logs",
+    "run_wait_ready",
 ];
 
 /// Whether the call is to one of [`ALWAYS_ALLOWED`].

@@ -94,6 +94,7 @@ nix = { version = "0.30", default-features = false, features = ["dir", "fs", "pr
 notify = "8"
 # Cross-platform PTYs (MIT, from wezterm).
 portable-pty = "0.9"
+regex = "1"
 rusqlite = "0.43"
 semver = "1"
 sha2 = "0.10"

@@ -442,6 +442,9 @@ impl RunButton {
         if let Some(file) = &config.env_file {
             lines.push(format!("Env file: {file}"));
         }
+        if let Some(ready) = &config.ready {
+            lines.push(format!("Ready when the output matches {ready}"));
+        }
         let tip: SharedString = lines.join("\n").into();
         let (glyph, where_): (Icon, SharedString) = match config.source {
             RunSource::File => (
@@ -717,6 +720,10 @@ impl RunButton {
             ))
             .child(field("Env file", form.env_file.clone()))
             .child(field("Env (one NAME=value a line)", form.env.clone()))
+            .child(field(
+                "Ready when the output matches (a regular expression)",
+                form.ready.clone(),
+            ))
             .child(check(
                 "run-form-port",
                 form.port,
@@ -793,6 +800,7 @@ pub struct Form {
     pub before: Entity<PromptInput>,
     pub env_file: Entity<PromptInput>,
     pub env: Entity<PromptInput>,
+    pub ready: Entity<PromptInput>,
     port: bool,
     /// "Save to repo": unticked for a new one.
     to_file: bool,
@@ -848,6 +856,12 @@ impl Form {
         );
         let env_file = input(".env", spec.env_file.clone().unwrap_or_default(), 1, cx);
         let env = input("RUST_LOG=info", env, 4, cx);
+        let ready = input(
+            "Listening on",
+            spec.ready.clone().unwrap_or_default(),
+            1,
+            cx,
+        );
         let focus = coqo_ui::gpui::Focusable::focus_handle(name.read(cx), cx);
         window.focus(&focus, cx);
         Self {
@@ -859,6 +873,7 @@ impl Form {
             before,
             env_file,
             env,
+            ready,
             port: spec.port,
             to_file: source == Some(RunSource::File),
             busy: false,
@@ -896,6 +911,7 @@ impl Form {
             env_file: opt(&self.env_file),
             env,
             port: self.port,
+            ready: opt(&self.ready),
         })
     }
 }

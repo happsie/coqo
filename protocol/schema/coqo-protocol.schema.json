@@ -18318,6 +18318,26 @@
       ],
       "type": "object"
     },
+    "RunAgent": {
+      "description": "The agent that started a run.",
+      "properties": {
+        "session": {
+          "description": "Its session id.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Its title when it started the run, if it had one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "type": "object"
+    },
     "RunCommandParams": {
       "description": "Params of `mods/runCommand`.",
       "properties": {
@@ -18383,6 +18403,13 @@
           "description": "Whether a run gets a port (`${PORT}` is used, or `port = true`).",
           "type": "boolean"
         },
+        "ready": {
+          "description": "The output pattern that says it is ready, if one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "source": {
           "$ref": "#/$defs/RunSource"
         },
@@ -18445,6 +18472,13 @@
         "port": {
           "description": "Give it a port even without `${PORT}`.",
           "type": "boolean"
+        },
+        "ready": {
+          "description": "A regular expression the output matches once the service is ready\n(`run_wait_ready`); without one, ready is the port accepting\nconnections.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -18592,6 +18626,17 @@
         }
       ],
       "properties": {
+        "agent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunAgent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The agent session that started it (an editor tool, `run_start`);\nnone when the user did."
+        },
         "command": {
           "description": "The command it runs, `${PORT}` left as written.",
           "type": "string"

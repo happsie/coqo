@@ -6079,6 +6079,14 @@ export type RunActionParams = {
   workspace?: string | null;
 };
 
+/** The agent that started a run. */
+export type RunAgent = {
+  /** Its session id. */
+  session: string;
+  /** Its title when it started the run, if it had one. */
+  title?: string | null;
+};
+
 /** Params of `mods/runCommand`. */
 export type RunCommandParams = {
   /** The command's id in its manifest. */
@@ -6105,6 +6113,8 @@ export type RunConfig = {
   name: string;
   /** Whether a run gets a port (`${PORT}` is used, or `port = true`). */
   port?: boolean;
+  /** The output pattern that says it is ready, if one. */
+  ready?: string | null;
   source: RunSource;
   /** The configuration as written (env values included), for the edit form. */
   spec?: RunConfigSpec | null;
@@ -6123,6 +6133,8 @@ export type RunConfigSpec = {
   name: string;
   /** Give it a port even without `${PORT}`. */
   port?: boolean;
+  /** A regular expression the output matches once the service is ready (`run_wait_ready`); without one, ready is the port accepting connections. */
+  ready?: string | null;
 };
 
 /** Result of [`Configs`]. */
@@ -6150,6 +6162,8 @@ export type RunEvent = {
 
 /** One run. */
 export type RunInfo = {
+  /** The agent session that started it (an editor tool, `run_start`); none when the user did. */
+  agent?: RunAgent | null;
   /** The command it runs, `${PORT}` left as written. */
   command: string;
   /** The configuration's name. */

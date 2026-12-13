@@ -329,7 +329,16 @@ impl RunTab {
             state_text(run)
         };
         let port = run.and_then(|r| r.port).filter(|_| running);
-        let command = run.map(|r| (r.command.clone(), r.cwd.clone()));
+        let command = run.map(|r| {
+            let mut tip = format!("{}\nin {}", r.command, r.cwd);
+            if let Some(agent) = &r.agent {
+                tip.push_str(&format!(
+                    "\nStarted by the agent {}",
+                    agent.title.as_deref().unwrap_or(&agent.session)
+                ));
+            }
+            (r.command.clone(), tip)
+        });
         header_row(cx)
             .child(status_dot(dot, false))
             .child(
@@ -368,8 +377,8 @@ impl RunTab {
                     .on_click(move |_, _, cx| cx.open_url(&url))
             }))
             .child(match command {
-                Some((command, cwd)) => {
-                    let tip: SharedString = format!("{command}\nin {cwd}").into();
+                Some((command, tip)) => {
+                    let tip: SharedString = tip.into();
                     div()
                         .id("run-tab-command")
                         .test_support()

@@ -207,6 +207,7 @@ mod tests {
             ended_at_ms: None,
             command: "true".into(),
             cwd: "/".into(),
+            agent: None,
         }
     }
 

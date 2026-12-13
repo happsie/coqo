@@ -39,6 +39,9 @@ pub struct Config {
     pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub port: bool,
+    /// A regular expression the output matches once the service is ready.
+    #[serde(default)]
+    pub ready: Option<String>,
 }
 
 impl Config {
@@ -95,7 +98,21 @@ impl Config {
                 return Err(format!("`{key}` is not a valid environment variable name"));
             }
         }
+        self.ready_pattern()?;
         Ok(())
+    }
+
+    /// The `ready` pattern, compiled; `None` without one.
+    pub fn ready_pattern(&self) -> Result<Option<regex::Regex>, String> {
+        self.ready
+            .as_deref()
+            .map(|r| {
+                regex::RegexBuilder::new(r)
+                    .size_limit(1 << 20)
+                    .build()
+                    .map_err(|e| format!("`ready` is not a valid regular expression: {e}"))
+            })
+            .transpose()
     }
 
     fn to_wire(&self, source: RunSource) -> RunConfig {
@@ -108,6 +125,7 @@ impl Config {
             env_file: self.env_file.clone(),
             env: self.env.keys().cloned().collect(),
             port: self.wants_port(),
+            ready: self.ready.clone(),
             spec: Some(self.spec()),
         }
     }
@@ -122,6 +140,7 @@ impl Config {
             env_file: self.env_file.clone(),
             env: self.env.clone(),
             port: self.port,
+            ready: self.ready.clone(),
         }
     }
 
@@ -136,6 +155,7 @@ impl Config {
             env_file: opt(spec.env_file),
             env: spec.env,
             port: spec.port,
+            ready: opt(spec.ready),
         }
     }
 
@@ -162,6 +182,9 @@ impl Config {
         }
         if self.port {
             t["port"] = toml_edit::value(true);
+        }
+        if let Some(ready) = &self.ready {
+            t["ready"] = toml_edit::value(ready);
         }
         t
     }

@@ -322,6 +322,7 @@ Hard rules, documented in `agent-claude` and in CONTRIBUTING: no claude.ai OAuth
 | `find_symbol` | Where definitions are in the whole workspace, by fuzzy name, kind and path glob, from Coqo's symbol index (unsaved edits included, bolt off); absolute path, 1-based line and container ([ADR 0043](adr/0043-workspace-symbol-index.md)) |
 | `find_references_approx` | An identifier's references by name and scope, without types, labelled approximate |
 | `map_symbols` | The change map of the existing symbols the agent names (file and name): their callers and callees, each `certain` or `likely`, what was left out, and names that are unknown or ambiguous, with the candidates ([ADR 0052](adr/0052-change-map.md), #1258) |
+| `run_list` / `run_start` / `run_stop` / `run_logs` / `run_wait_ready` | The user's run configurations in the caller's worktree: start and stop a run (its own port), read its output, wait until it is ready; never a repository file the user has not trusted ([ADR 0066](adr/0066-run-configurations.md), #1320) |
 | `request_review` | Asks the user to review the diff |
 | `trace_launch` / `trace_plan` / `scenario_begin` / `scenario_end` / `trace_query` | Live trace (§7.10) |
 | `maven_run` / `maven_test` | Build and test |

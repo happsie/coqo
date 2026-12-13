@@ -817,3 +817,268 @@ async fn env_stop(env: &Env, mut daemon: Daemon) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+// The agents' run tools (#1320), through `coqod mcp` as an agent runs it.
+// A real daemon mints session tokens only for agent sessions, so the
+// bridge gets the daemon token, as in `mcp.rs`; the tools then act on the
+// bridge's workspace, as they do for a session.
+
+/// The agent's end of a `coqod mcp` process.
+struct Agent {
+    child: Child,
+    stdin: std::process::ChildStdin,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+    next_id: u64,
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Agent {
+    /// `coqod mcp` for workspace `ws`, initialized.
+    fn spawn(env: &Env, ws: &WorkspaceInfo) -> Self {
+        let run = env.tmp.path().join("run");
+        let token = coqo_client::RuntimeDir::open(&run)
+            .unwrap()
+            .unwrap()
+            .read_token()
+            .unwrap()
+            .expect("a token file");
+        let mut child = Command::new(COQOD)
+            .args(["mcp", "--workspace", &ws.id.0, "--session", "s-agent"])
+            .env(RUNTIME_DIR_ENV, &run)
+            .env(coqo_client::SESSION_TOKEN_ENV, token.expose())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut agent = Self {
+            stdin: child.stdin.take().unwrap(),
+            stdout: std::io::BufReader::new(child.stdout.take().unwrap()),
+            child,
+            next_id: 1,
+        };
+        let init = agent.request(
+            "initialize",
+            serde_json::json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "test-agent", "version": "0" },
+            }),
+        );
+        assert_eq!(
+            init["result"]["serverInfo"]["name"], "coqo-editor",
+            "{init}"
+        );
+        agent.send(serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        agent
+    }
+
+    fn send(&mut self, message: serde_json::Value) {
+        use std::io::Write as _;
+        writeln!(self.stdin, "{message}").unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    fn request(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
+        use std::io::BufRead as _;
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(
+            serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
+        );
+        loop {
+            let mut line = String::new();
+            assert!(
+                self.stdout.read_line(&mut line).unwrap() > 0,
+                "stdout closed"
+            );
+            let message: serde_json::Value =
+                serde_json::from_str(&line).expect("only MCP on stdout");
+            if message["id"] == serde_json::json!(id) {
+                return message;
+            }
+        }
+    }
+
+    /// Call `tool`: its text, and whether it is an error.
+    fn call(&mut self, tool: &str, args: serde_json::Value) -> (String, bool) {
+        let reply = self.request(
+            "tools/call",
+            serde_json::json!({ "name": tool, "arguments": args }),
+        );
+        let result = &reply["result"];
+        let text = result["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        (text, result["isError"].as_bool().unwrap_or(false))
+    }
+
+    fn tool_names(&mut self) -> Vec<String> {
+        self.request("tools/list", serde_json::json!({}))["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+/// The run of `config` in `ws`, as `run/list` reports it.
+async fn listed_run(client: &Client, ws: &WorkspaceInfo, config: &str) -> Option<RunInfo> {
+    client
+        .request::<rm::List>(RunListParams {})
+        .await
+        .unwrap()
+        .runs
+        .into_iter()
+        .find(|r| r.workspace == ws.id && r.config == config)
+}
+
+#[tokio::test]
+async fn agents_start_wait_read_and_stop_a_run_through_coqod_mcp() {
+    let env = Env::new();
+    let daemon = env.start().await;
+    let client = env.client().await;
+    let repo = env.repo(SERVE);
+    let ws = open(&client, &repo).await;
+    let mut ready = spec(
+        "Api",
+        "echo booting; sleep 0.2; printf '\\033[32mlistening on %s\\033[0m\\n' \"$PORT\"; \
+         while :; do sleep 0.1; done",
+    );
+    ready.ready = Some(r"listening on \d+".into());
+    ready.port = true;
+    save(&client, &ws, ready, false).await;
+
+    let mut agent = Agent::spawn(&env, &ws);
+    let names = agent.tool_names();
+    for tool in [
+        "run_list",
+        "run_start",
+        "run_stop",
+        "run_logs",
+        "run_wait_ready",
+    ] {
+        assert!(names.iter().any(|n| n == tool), "{tool} in {names:?}");
+    }
+
+    let (list, error) = agent.call("run_list", serde_json::json!({}));
+    assert!(!error, "{list}");
+    assert!(list.contains("Serve"), "{list}");
+    assert!(list.contains("not trusted yet"), "{list}");
+    assert!(list.contains("Api: `echo booting"), "{list}");
+    assert!(list.contains("saved in Coqo"), "{list}");
+
+    let (started, error) = agent.call("run_start", serde_json::json!({"config": "Api"}));
+    assert!(!error, "{started}");
+    let run = listed_run(&client, &ws, "Api").await.expect("a run");
+    let port = run.port.expect("a port");
+    assert!(
+        started.contains(&format!("http://localhost:{port}")),
+        "{started}"
+    );
+    let by = run.agent.expect("started by the agent");
+    assert_eq!(by.session, "s-agent");
+
+    let (waited, error) = agent.call("run_wait_ready", serde_json::json!({"config": "Api"}));
+    assert!(!error, "{waited}");
+    assert!(waited.contains(&format!("listening on {port}")), "{waited}");
+
+    let (logs, error) = agent.call("run_logs", serde_json::json!({"config": "Api"}));
+    assert!(!error, "{logs}");
+    assert!(logs.contains("booting\nlistening on"), "{logs}");
+    // Colours are gone from the text.
+    assert!(!logs.contains('\u{1b}'), "{logs}");
+    assert!(logs.contains("pass since: 2"), "{logs}");
+    let (later, _) = agent.call("run_logs", serde_json::json!({"config": "Api", "since": 2}));
+    assert!(later.contains("No new lines"), "{later}");
+
+    // Starting it again leaves it running.
+    let (again, error) = agent.call("run_start", serde_json::json!({"config": "Api"}));
+    assert!(!error && again.contains("already running"), "{again}");
+    assert_eq!(
+        listed_run(&client, &ws, "Api").await.unwrap().terminal,
+        run.terminal
+    );
+
+    let (stopped, error) = agent.call("run_stop", serde_json::json!({"config": "Api"}));
+    assert!(!error && stopped.contains("Stopped Api"), "{stopped}");
+    assert_eq!(
+        listed_run(&client, &ws, "Api").await.unwrap().state,
+        RunState::Stopped
+    );
+
+    drop(agent);
+    env_stop(&env, daemon).await;
+}
+
+#[tokio::test]
+async fn agents_never_run_an_untrusted_file_and_hear_why_a_run_ended() {
+    let env = Env::new();
+    let daemon = env.start().await;
+    let client = env.client().await;
+    let repo = env.repo(SERVE);
+    let ws = open(&client, &repo).await;
+    let mut fails = spec("Fails", "echo boom; exit 3");
+    fails.ready = Some("never printed".into());
+    save(&client, &ws, fails, false).await;
+    let mut agent = Agent::spawn(&env, &ws);
+
+    // The file's configuration waits for the user's trust; the agent
+    // can't give it.
+    let (refused, error) = agent.call("run_start", serde_json::json!({"config": "Serve"}));
+    assert!(error, "{refused}");
+    assert!(refused.contains("has not trusted"), "{refused}");
+    assert!(refused.contains("Run button"), "{refused}");
+    assert!(listed_run(&client, &ws, "Serve").await.is_none());
+    let (restart, error) = agent.call(
+        "run_start",
+        serde_json::json!({"config": "Serve", "restart": true}),
+    );
+    assert!(error && restart.contains("has not trusted"), "{restart}");
+    assert!(listed_run(&client, &ws, "Serve").await.is_none());
+
+    // Once the user trusts it, the agent may run it.
+    trust(&client, &ws).await;
+    let (started, error) = agent.call("run_start", serde_json::json!({"config": "Serve"}));
+    assert!(!error, "{started}");
+    let (stopped, error) = agent.call("run_stop", serde_json::json!({"config": "Serve"}));
+    assert!(!error, "{stopped}");
+
+    // A run that exits before it is ready: the wait says so, with its
+    // output.
+    let (_, error) = agent.call("run_start", serde_json::json!({"config": "Fails"}));
+    assert!(!error);
+    let (waited, error) = agent.call(
+        "run_wait_ready",
+        serde_json::json!({"config": "Fails", "timeout_seconds": 20}),
+    );
+    assert!(error, "{waited}");
+    assert!(waited.contains("exited with code 3"), "{waited}");
+    assert!(waited.contains("boom"), "{waited}");
+
+    // Unknown names list the ones there are; another worktree is out of
+    // a session's reach unless the orchestrator's scope says otherwise.
+    let (unknown, error) = agent.call("run_logs", serde_json::json!({"config": "Nope"}));
+    assert!(error && unknown.contains("has not run"), "{unknown}");
+    let (unknown, error) = agent.call("run_start", serde_json::json!({"config": "Nope"}));
+    assert!(
+        error && unknown.contains("there are: Serve, Fails"),
+        "{unknown}"
+    );
+    let (elsewhere, error) = agent.call(
+        "run_list",
+        serde_json::json!({"worktree": "/somewhere/else"}),
+    );
+    assert!(error && elsewhere.contains("own worktree"), "{elsewhere}");
+
+    drop(agent);
+    env_stop(&env, daemon).await;
+}
