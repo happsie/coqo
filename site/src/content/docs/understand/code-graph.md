@@ -1,43 +1,39 @@
 ---
 title: Code graph
-description: A map of what a change touches, who calls it, and what it calls.
+description: A map of what your change touches, who calls it, and what it calls.
 ---
 
-The change map draws the code around a change. Use it to see how far a change reaches.
+The change map shows how far your uncommitted change reaches.
 
-## Open it
+To open it, click **Change map** under History in the Git pane, or run **Change map** from the command palette.
 
-In the Git pane, click **Change map**, or run **Change map** from the command palette.
+![The change map with callers, changed symbols and calls](../../../assets/understand/change-map-dark.png)
 
-## What it draws
+## Read it
 
-Three columns:
+- **Callers:** code that calls the changed symbols.
+- **Changed:** the symbols your change touches, grouped by file.
+- **Calls:** what the changed symbols call.
 
-- **Callers** on the left: code that calls the changed symbols.
-- **Changed symbols** in the middle, grouped by file.
-- **Callees** on the right: code the changed symbols call.
+Hover a card to light its links, and click it to open the symbol. The arrow on a caller or callee adds a layer.
 
-Hover a card to bring out its links. Click one to open the symbol. A caller card has a left arrow to show its own callers. A callee card has a right arrow to show what it calls.
-
-## Certain and likely links
-
-Every link says whether Coqo is sure of it.
+## Certain and likely
 
 - **Certain** links are solid.
-- **Likely** links are dashed, for example a call matched by name. Cards with only likely links carry a "likely" tag.
+- **Likely** links are dashed: matched by name, an import or the package. A card with only likely links says "likely".
 
-A call Coqo can only match by name, with several candidates, is left out and counted in the header.
+Calls that matched several symbols by name are left out, and a note counts them.
 
 ## Language servers
 
-If a language server is ready for a language, Coqo asks it too. It adds links the index cannot see and drops likely links the server does not confirm. Coqo never starts a server for this. Turn languages on in the bolt.
+When a language's server is ready, Coqo asks it too. It adds links and drops likely links it does not list. Coqo never starts a server for the map.
 
-A **disputed** link, in rose, is one the index calls certain but the server did not list.
+A **disputed** link, in rose, is one the index is sure of but the server did not list.
 
-The header says where links came from, per language: "Rust: index + language server · Kotlin: index, server not ready". **Refresh** asks again.
+A line under the header says where links came from, such as "Rust: index + language server" or "Kotlin: index, server not ready". **Refresh** builds the map again.
 
 ## Limits
 
-- At most 40 changed symbols (the most changed first), and 8 callers per symbol.
-- The search has an 8 second budget. The header says when time ran out.
-- A missing link is not proof that no call exists.
+- At most 40 changed symbols, and 8 callers per symbol.
+- The search stops after 8 seconds, and the note says so.
+- A missing link is no proof that no call exists.

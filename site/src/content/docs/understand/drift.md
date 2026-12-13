@@ -3,37 +3,41 @@ title: Drift check
 description: After the build, Coqo compares the code with the skeleton you approved.
 ---
 
-Drift is what differs between the approved [skeleton](/coqo/understand/skeleton/) and the code the agent wrote. Coqo reports it. It never blocks anything and never changes code.
+The drift check shows where the code differs from the [skeleton](/coqo/understand/skeleton/) you approved. It is a report. It never blocks anything and never changes code.
 
-## When it runs
+Coqo runs it when the agent publishes its [walkthrough](/coqo/understand/walkthrough/). The agent can explain an item. Its line shows in the item's tooltip.
 
-Coqo checks when the agent publishes its [walkthrough](/coqo/understand/walkthrough/). It compares the real change with the approved map: boxes, signatures and links. A change can also differ from the plan for a good reason, so the agent may add a one-line explanation, shown as "Claude: ...".
+![An approved skeleton with drift marks and the Drift list](../../../assets/understand/drift-dark.png)
 
-## Two certainties
+## Differs and can't confirm
 
-- **Differs.** Coqo found the difference.
-- **Can't confirm.** Coqo cannot tell. For example, the symbol index matched a call by name only, and no language server confirmed it. The reason is in the tooltip.
+- **Differs:** Coqo is sure. These read in sand.
+- **Can't confirm:** Coqo cannot tell, for example when a call was only matched by name. These read fainter. The tooltip says why.
 
-## What it reports
+## The marks
 
-| Finding | Meaning |
+| Mark | Meaning |
 | --- | --- |
-| "not written" | An approved box is missing from the code |
-| "another signature" | A signature differs from the approved one |
-| "not removed" | A box approved for removal still exists |
-| "missing" | A planned call does not exist |
-| "unplanned call" | A call exists that the skeleton did not plan |
-| "still called" | A call the change should remove is still there |
-| Changed symbol with no box | A symbol changed that the skeleton did not name |
-| Changed file outside every box | A hunk lies in no box |
+| not written | An approved box is not in the code |
+| not in the skeleton | A changed symbol has no box |
+| not removed | A box approved for removal is still there |
+| another signature | A signature is not the approved one |
+| planned call missing | A planned call is not in the code |
+| unplanned call | A box makes a call nobody planned |
+| call not removed | A call the change should remove is still there |
+| outside every box | A file with no box changed outside any symbol |
 
-It also lists approved steps that no walkthrough step covers, as "no walkthrough step".
+On the map, a link says "missing" or "still called".
+
+Each approved step also needs a walkthrough step inside its box. A step without one is marked "no walkthrough step" and counted as uncovered.
 
 ## Where it shows
 
-- **The skeleton map** marks boxes and links, and lists the findings under "Drift" in the side panel.
-- **The header chip** reads, for example, "4 differ · 1 can't confirm · 1 uncovered", or "No drift".
-- **The walkthrough player** has the same chip, with **Open the skeleton**.
-- **The session panel's Skeleton card** shows the counts.
+- **The approved skeleton:** marks on boxes and links, and a **Drift** list in the side panel.
+- **The header chip:** for example "4 differ · 1 can't confirm · 1 uncovered", or "No drift".
+- **The walkthrough player:** the same chip. Click it for the list and **Open the skeleton**.
+- **The session panel:** the skeleton's stage line ends with the count, for example "Approved r2 · 12 min ago · 2 drifts".
 
-Before any walkthrough exists, the panel says "Not checked yet". Click **Check now** to compare against the work tree, or **Check again** later.
+## Check by hand
+
+Before a walkthrough exists, the Drift list says "Not checked yet". Click **Check now** to compare the code with the map. After a check, the button reads **Check again**.

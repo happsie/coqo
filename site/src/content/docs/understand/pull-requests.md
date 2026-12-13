@@ -1,52 +1,45 @@
 ---
 title: Pull requests
-description: One inbox for pull requests across all your repositories, with review and a walkthrough for each.
+description: One inbox for the pull requests that need you, with review and a walkthrough for each.
 ---
 
-Pull requests is a place of its own in the window. Click its button on the rail, under Home. The inbox covers every signed-in account and every repository, cloned or not.
+Pull requests lists the open pull requests that involve you, in any repository. Click its button on the rail, under Home.
 
-![The inbox with sections, filters and local actions](../../../assets/understand/inbox-dark.png)
+Coqo works with GitHub: github.com and GitHub Enterprise Server.
+
+## Connect an account
+
+In Settings, open **Code hosts** and pick one:
+
+- **Sign in:** enter the code Coqo shows on GitHub's page.
+- **Use gh's login:** reuse the GitHub CLI's login.
+- **Paste token:** a classic token with the `repo` and `read:org` scopes.
+
+Coqo keeps its tokens in your OS keychain. For GitHub Enterprise Server, click **Add host** first.
 
 ## The inbox
 
-Pull requests are grouped as Review requested, Assigned, Yours and Mentioned. A row shows the title, repository, author, checks, `+/-` counts and age. An unread one has a blue dot.
+![The inbox with its sections, filters and row actions](../../../assets/understand/inbox-dark.png)
+
+Rows are grouped under Review requested, Assigned, Yours and Mentioned. A blue dot marks an unread one.
 
 - Filter by text, repository, **Ready**, **Drafts**, **CI failing** or **Waiting on me**.
-- The refresh button reloads now.
-- The rail badge counts review requests.
-
-The link at the end of a row depends on your machine:
-
-- **Open worktree:** a worktree has the branch.
-- **Open project:** you have the repository, not the branch.
-- **Clone owner/repo...:** the repository is not here. Pick a folder, and Coqo clones it with your own git.
-
-## Open a pull request
-
-Click a row. It opens as a tab next to **Inbox**, with tabs for Conversation, Files and Walkthrough. It opens on Files. Opening one creates no worktree and changes no branch.
-
-The header shows a local chip. **Check out locally** or **Update** prepares a worktree.
+- A row's link opens it locally: **Open worktree**, **Open project**, or **Clone owner/repo…**.
 
 ## Review
 
-Files uses the [diff view](/coqo/understand/diff-review/). Comments go into your pending review on the host, and nothing is posted until you submit.
+A row opens as a tab with **Conversation**, **Files** and **Walkthrough**.
 
-1. Click `+` beside a line, or select lines, and write a comment. **Suggest a change** is available on head lines.
+**Files** uses the [diff view](/coqo/understand/diff-review/). Comments wait in a pending review on GitHub.
+
+1. Click `+` beside a line and write a comment, or **Suggest a change**.
 2. Click **Add to my review**.
-3. In the footer, choose Comment, Approve or Request changes, add an optional summary, and click **Submit to GitHub**.
+3. In the footer, choose **Comment**, **Approve** or **Request changes**, then click **Submit to GitHub**.
 
-**Discard review** deletes the pending comments. Resolve and Unresolve take effect at once on the host.
+**Discard review** deletes them. **Resolve** and **Unresolve** act at once.
 
-## Walkthrough of a pull request
+**Check out locally** makes a worktree for the branch.
 
-The Walkthrough tab plays the PR's [walkthrough](/coqo/understand/walkthrough/). If none exists, click **Generate a walkthrough**. Coqo checks out the branch and asks your agent to write one. **Open walkthrough** in the header opens the tab.
+## Walkthrough
 
-## Code hosts and tokens
-
-Add accounts in Settings, under Code hosts. For each host you can:
-
-- **Sign in** with a device code.
-- **Use gh's login**, if the GitHub CLI is signed in.
-- **Paste token**, a classic personal access token with the `repo` and `read:org` scopes.
-
-Coqo keeps tokens in your OS keychain. A signed-out or rate-limited account shows a note in the inbox.
+The **Walkthrough** tab plays the pull request's [walkthrough](/coqo/understand/walkthrough/). If none exists, **Generate a walkthrough** asks your agent for one.
