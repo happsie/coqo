@@ -25,7 +25,7 @@ mod permission;
 mod question;
 mod queue;
 mod resize;
-mod skeletons;
+pub(crate) mod skeletons;
 mod status;
 mod summary;
 mod team;

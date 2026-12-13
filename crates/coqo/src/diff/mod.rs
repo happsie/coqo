@@ -477,11 +477,6 @@ impl DiffView {
         &self.viewer
     }
 
-    /// The shown file's lines on screen, as of the last frame (#851).
-    pub fn visible_lines(&self, cx: &App) -> Vec<LineRef> {
-        self.viewer.visible_lines(cx)
-    }
-
     #[cfg(test)]
     pub fn status(&self) -> &Status {
         &self.status
@@ -807,6 +802,7 @@ impl DiffView {
 
     /// Whether `path` is loaded or being loaded (a lazy source's files are
     /// only once shown).
+    #[allow(dead_code)] // The skeleton review used it; the map review may.
     pub fn is_requested(&self, path: &str) -> bool {
         self.loaded.contains_key(path) || self.fetching.contains_key(path)
     }
@@ -1098,6 +1094,7 @@ impl DiffView {
     /// own; a tick shows at once and is reported as
     /// [`DiffViewEvent::ViewedSet`], and the owner hands the marks in again
     /// once it has them (the skeleton review's seen marks, #851).
+    #[allow(dead_code)] // The skeleton review used it; kept for its successor.
     pub fn set_external_viewed(&mut self, viewed: HashSet<String>, cx: &mut Context<Self>) {
         if self.external_viewed.as_ref() != Some(&viewed) {
             self.external_viewed = Some(viewed);

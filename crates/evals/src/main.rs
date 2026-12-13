@@ -659,7 +659,7 @@ async fn run(
             .skeletons
             .iter()
             .find(|s| s.state == skm::SkeletonState::Proposed)
-            .map(|s| (s.shapes, s.flows, s.decisions));
+            .map(|s| (s.boxes, s.steps, s.decisions));
     }
     let snapshot = client
         .request::<agm::Get>(SessionParams {
@@ -670,7 +670,7 @@ async fn run(
     outcome.changed = changed_since(&before, &dir)?;
     if outcome.proposed() || !outcome.changed.is_empty() {
         eprintln!(
-            "  proposals (files changed at each): {:?}; stored (shapes, flows, decisions): {:?}; changed at the end: {:?}",
+            "  proposals (files changed at each): {:?}; stored (boxes, steps, decisions): {:?}; changed at the end: {:?}",
             outcome.proposals, outcome.stored, outcome.changed
         );
     }

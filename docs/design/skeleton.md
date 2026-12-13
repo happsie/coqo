@@ -4,7 +4,7 @@ This page covers how a proposed skeleton is reviewed: the **skeleton map** of [A
 
 The boards' example is invented: partial refunds in a Kotlin payments service. One existing method changes (`RefundService.refund`, which hands over to the new one), and three boxes are new: `refundPartial`, `RefundPolicy.check` in a new file, and the field `Payment.refundedAmount`. Three callers and four callees are computed; there are two decisions.
 
-> **As built today.** The map is designed, not built: the shipped review is still ADR 0054's code skeleton in the diff view, described under [As built today (ADR 0054)](#as-built-today-adr-0054) at the end. The sections before it describe the map review that the sub-issues of #1256 build. Until they land, this page does not claim it exists.
+> **As built today.** The daemon side of the map is built (#1266, #1267), and the map replaces the code skeleton outright: there is no switch-on step and no setting. The review tab is a plain placeholder (title, counts, decisions, Send back, Approve) until the map review of the sub-issues of #1256 lands. The code skeleton's review, described under [Before the map (ADR 0054)](#before-the-map-adr-0054) at the end, is gone.
 
 ## Colours
 
@@ -110,7 +110,7 @@ A box with parts shows them as folds:
 - **Ready to approve:** every decision `sage`; the footer reads "Every decision answered" with a `sage` check, Approve enabled.
 - **A large skeleton:** above 12 boxes in the change or 80 steps, a `sand` banner under the header: "A large skeleton: 14 boxes · 96 steps", "Smaller skeletons are easier to review well. You can still approve this one.", **Suggest a split**.
 - **A closed revision:** no actions; its state stays in the footer ("Approved. …", "Sent back. …", "A newer revision replaced this one.", "This skeleton was abandoned.").
-- **An older revision** (code, ADR 0054; text, ADR 0051): read only, with a banner "Written as code by an older Coqo" (or "as text") and "It can't be approved. Send it back, and the agent proposes it as a map."
+- **An older revision** (code, ADR 0054; text, ADR 0051): the map replaces those forms outright (the maintainer, 2026-12-13). A row stored by an older Coqo loads with no boxes; it can't be approved, only sent back, and the agent proposes it again as a map. There is no read-only review for it.
 - **A refusal** (`rose` banner): what the daemon said.
 - **Unchecked box:** a box in a language the index doesn't map shows "not checked" in `text_subtle` and has no computed links.
 
@@ -144,9 +144,9 @@ Drawn as sketches on board 9, to be redrawn for the map:
 - **Drift banner** (`sand`, flagged not blocked) in the walkthrough player and the diff review: "n differences from the skeleton you approved (r2).", one line per item (box missing, extra, signature changed, planned link missing, unplanned call, change outside; "can't confirm" items folded under their own line), each with the agent's explanation when it gave one; and "n approved steps no walkthrough step covers".
 - **Walkthrough grouped by box:** the player's steps grouped under the boxes they implement (`skeleton_refs`).
 
-## As built today (ADR 0054)
+## Before the map (ADR 0054)
 
-Until the map lands, the review is ADR 0054's code skeleton on the shared diff view (#851):
+Before the map, the review was ADR 0054's code skeleton on the shared diff view (#851), removed with #1266:
 
 ![The review on a 1440×900 screen: the side panel folded, a decision open at its line](screenshots/skeleton-review-dark.png)
 
@@ -159,4 +159,4 @@ Until the map lands, the review is ADR 0054's code skeleton on the shared diff v
 - **Footer:** the reason ("2 decisions to answer · 1 file not seen yet"), **Next unseen**, **Send back** (with a note field), **Approve and build →**.
 - **Seen:** every changed line of a file on screen for about a second, or the tick. Approve waits for every decision and every file seen; approving writes the files (`SKELETON_CONFLICT` if one is in the way).
 
-ADR 0064 replaces all of it except what its §11 keeps. Offscreen renders: `skeleton_screenshots` (ignored; needs a GPU).
+ADR 0064 replaced all of it except what its §11 keeps. Its offscreen renders went with it.

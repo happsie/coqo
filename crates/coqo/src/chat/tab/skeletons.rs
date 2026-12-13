@@ -4,8 +4,8 @@
 //!
 //! When the agent proposes a skeleton (`propose_skeleton`), the transcript
 //! gets a `skeleton` update and the chat shows a card, "Skeleton proposed:
-//! <title> · n elements", with the revision and where it stands. While it
-//! is under review the card counts "n of m decisions · n of k seen" and has
+//! <title> · n boxes", with the revision and where it stands. While it
+//! is under review the card counts "n of m decisions" and has
 //! a **Review** button that opens the review tab; an approved revision reads
 //! "rN · Approved" with an "Open rN" link (approval writes no files, ADR
 //! 0051). Each revision is a card of its own, so r2 sits under
@@ -34,13 +34,13 @@ use crate::{skeleton::OpenSkeletonReview, skeleton_status::skeletons_for};
 
 /// The card's headline.
 pub(crate) fn headline(s: &SkeletonSummary) -> String {
-    let n = s.elements();
-    let elements = if n == 1 {
-        "1 element".to_owned()
+    let n = s.boxes;
+    let boxes = if n == 1 {
+        "1 box".to_owned()
     } else {
-        format!("{n} elements")
+        format!("{n} boxes")
     };
-    format!("Skeleton proposed: {} · {elements}", s.title)
+    format!("Skeleton proposed: {} · {boxes}", s.title)
 }
 
 /// Where the revision stands, as the card names it.
@@ -54,33 +54,25 @@ pub(crate) fn state_label(state: SkeletonState) -> &'static str {
     }
 }
 
-/// "3 of 4 decisions · 5 of 7 seen" (a skeleton without decisions leaves
-/// the first part out).
+/// "3 of 4 decisions", or "n steps" for a skeleton without decisions.
 pub(crate) fn progress_label(s: &SkeletonSummary) -> String {
-    let seen = format!("{} of {} seen", s.seen, s.elements());
     if s.decisions == 0 {
-        seen
+        if s.steps == 1 {
+            "1 step".to_owned()
+        } else {
+            format!("{} steps", s.steps)
+        }
     } else {
-        format!("{} of {} decisions · {seen}", s.answered, s.decisions)
-    }
-}
-
-/// "1 file written", "5 files written".
-pub(crate) fn written_label(n: u32) -> String {
-    if n == 1 {
-        "1 file written".to_owned()
-    } else {
-        format!("{n} files written")
+        format!("{} of {} decisions", s.answered, s.decisions)
     }
 }
 
 /// The card's second line: the revision, its state, and what is left of
-/// the review (or what the approval wrote).
+/// the review.
 pub(crate) fn detail_label(s: &SkeletonSummary) -> String {
     let head = format!("r{} · {}", s.revision, state_label(s.state));
     match s.state {
         SkeletonState::Proposed => format!("{head} · {}", progress_label(s)),
-        SkeletonState::Approved => format!("{head} · {}", written_label(s.written)),
         _ => head,
     }
 }

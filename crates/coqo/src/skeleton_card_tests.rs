@@ -40,29 +40,28 @@ use crate::{
 };
 
 const MAIN: &str = "fn main() {}\n";
-const MAIN_STUB: &str = "fn main() {\n    run(1);\n}\n\nfn run(_amount: u64) {}\n";
-const POLICY: &str = "pub struct RefundPolicy;\n";
 
-/// A skeleton of two files and one decision.
+/// A skeleton of two new boxes and one decision.
 fn draft(title: &str) -> Value {
     json!({
         "title": title,
         "summary": "Refunds may be partial.",
-        "elements": [{
-            "id": "main",
-            "role": "The entry point runs a refund",
-            "path": "src/main.rs", "change": "modify",
-            "edits": [{ "old_text": MAIN, "new_text": MAIN_STUB }],
+        "boxes": [{
+            "id": "run",
+            "new": { "path": "src/main.rs", "name": "run", "kind": "function" },
+            "note": "Runs a refund",
+            "signature": "fn run(amount: u64)",
+            "steps": [{ "id": "s1", "text": "Refund the amount" }],
         }, {
             "id": "policy",
-            "role": "What is left to refund",
-            "path": "src/policy.rs", "change": "add", "content": POLICY,
+            "new": { "path": "src/policy.rs", "name": "RefundPolicy", "kind": "type" },
+            "note": "What is left to refund",
         }],
         "decisions": [{
             "id": "d1",
             "question": "Do pending refunds count?",
             "options": ["Pending and settled", "Settled only"],
-            "element_refs": ["policy"],
+            "box": "policy",
         }],
     })
 }
@@ -191,21 +190,13 @@ impl Ui {
         })
     }
 
-    /// The user has seen every element and answered the decision.
+    /// The user has answered the decision.
     fn review_it(&mut self, id: &SkeletonId, revision: u32) {
-        let (id, id2) = (id.clone(), id.clone());
+        let id = id.clone();
         self.daemon.with_client(async move |client| {
             client
-                .request::<skm::MarkSeen>(skm::MarkSeenParams {
-                    id,
-                    revision,
-                    elements: vec!["main".into(), "policy".into()],
-                })
-                .await
-                .unwrap();
-            client
                 .request::<skm::Answer>(skm::AnswerDecisionParams {
-                    id: id2,
+                    id,
                     revision,
                     decision: "d1".into(),
                     option: Some("Settled only".into()),
@@ -225,6 +216,7 @@ impl Ui {
                     revision,
                     mode: None,
                     note: None,
+                    with_notes: false,
                 })
                 .await
                 .unwrap()
@@ -239,7 +231,6 @@ impl Ui {
                     id,
                     revision,
                     note: Some("Smaller, please".into()),
-                    comments: Vec::new(),
                 })
                 .await
                 .unwrap()
@@ -312,8 +303,8 @@ fn the_card_shows_the_proposal_with_its_counts_and_review_opens_the_tab() {
     let cards = ui.cards(&chat);
     assert_eq!(cards.len(), 1);
     let (entry, headline, detail) = cards[0].clone();
-    assert_eq!(headline, "Skeleton proposed: Partial refunds · 2 elements");
-    assert_eq!(detail, "r1 · Proposed · 0 of 1 decisions · 0 of 2 seen");
+    assert_eq!(headline, "Skeleton proposed: Partial refunds · 2 boxes");
+    assert_eq!(detail, "r1 · Proposed · 0 of 1 decisions");
     assert!(ui.exists(("chat-skeleton", entry)));
     assert!(ui.exists(("chat-skeleton-review", entry)));
     assert!(!ui.review_open(&id));
@@ -325,11 +316,11 @@ fn the_card_shows_the_proposal_with_its_counts_and_review_opens_the_tab() {
 
     // The counts follow the review.
     ui.review_it(&id, 1);
-    ui.wait_for_card(&chat, 0, "r1 · Proposed · 1 of 1 decisions · 2 of 2 seen");
+    ui.wait_for_card(&chat, 0, "r1 · Proposed · 1 of 1 decisions");
 
-    // Approved: the stubs are written, and the card says so.
+    // Approved: the card says so.
     ui.approve(&id, 1);
-    ui.wait_for_card(&chat, 0, "r1 · Approved · 2 files written");
+    ui.wait_for_card(&chat, 0, "r1 · Approved");
     // Back in the chat (the review tab is in front).
     ui.chat(&session);
     ui.wait_for("no Review button", |ui| {
@@ -338,10 +329,6 @@ fn the_card_shows_the_proposal_with_its_counts_and_review_opens_the_tab() {
     ui.wait_for("the link to r1", |ui| {
         ui.exists(("chat-skeleton-open", entry))
     });
-    assert_eq!(
-        std::fs::read_to_string(ui.project.join("src/policy.rs")).unwrap(),
-        POLICY
-    );
 }
 
 #[test]
@@ -360,9 +347,9 @@ fn a_new_revision_gets_its_own_card_and_sending_back_updates_it() {
     let cards = ui.cards(&chat);
     assert_eq!(
         cards[1].1,
-        "Skeleton proposed: Partial refunds, smaller · 2 elements"
+        "Skeleton proposed: Partial refunds, smaller · 2 boxes"
     );
-    assert_eq!(cards[1].2, "r2 · Proposed · 0 of 1 decisions · 0 of 2 seen");
+    assert_eq!(cards[1].2, "r2 · Proposed · 0 of 1 decisions");
     ui.wait_for("only r2 can be reviewed", |ui| {
         !ui.exists(("chat-skeleton-review", cards[0].0))
             && ui.exists(("chat-skeleton-review", cards[1].0))

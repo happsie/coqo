@@ -1,6 +1,6 @@
 # 64. The skeleton as a map with steps, on Coqo's code graph, with no proposed code
 
-- **Status:** Accepted (design; the build is the sub-issues of #1256); amended by [0065](0065-no-acceptance-criteria.md): no acceptance criteria (`set_acceptance_criteria`, `criteria_refs` removed)
+- **Status:** Accepted (design; the build is the sub-issues of #1256); amended by [0065](0065-no-acceptance-criteria.md): no acceptance criteria (`set_acceptance_criteria`, `criteria_refs` removed). Amended 2026-12-13 by the maintainer: **the map replaces the older forms outright**. There is no switch-on step, no `skeleton.form` setting and no read-only support for older stored revisions (section 9).
 - **Date:** 2026-12-12
 - **Issue:** #1257 (epic #1256). Supersedes [ADR 0054](0054-code-skeletons.md) in part: the proposal as code, editing it as code, writing it on approval, the code review in the diff view, the "every element seen" gate and the code drift guard. 0054's plan-mode path, revisions, the stopped-turn and unheard-outcome rules (all from [ADR 0035](0035-skeleton-plan-mode.md) and [0036](0036-skeletons.md)) stay. Builds on [ADR 0052](0052-change-map.md) (the change map) and #1258 (the map from named symbols and the agent's graph tool), [ADR 0020](0020-walkthroughs.md) (walkthroughs and the coverage guard) and [ADR 0016](0016-anchored-questions.md) (questions and the user's threads).
 - **Design:** boards `project/SkelMap-Map`, `SkelMap-Box`, `SkelMap-Long`, `SkelMap-Focus` and `SkelMap-Feedback` on the private canvas (page **Skeleton map**), recorded in words in [docs/design/skeleton.md](../design/skeleton.md).
@@ -53,7 +53,6 @@ Ids are what feedback, "what changed in r2", the drift report and walkthrough re
 SkeletonDraft {
     title: String,                    // ≤ 200 chars
     summary: String,                  // markdown, ≤ 16 KiB: the intent
-    criteria_refs: Vec<String>,       // the session's acceptance criteria (ADR 0017)
     boxes: Vec<BoxDraft>,             // 1..=40: the change
     links: Vec<LinkDraft>,            // 0..=120: planned and removed links
     decisions: Vec<DecisionDraft>,    // 0..=20
@@ -111,8 +110,7 @@ ResponseDraft { feedback: String,                 // a feedback item's id
 
 ```rust
 Skeleton {
-    id, revision, workspace, title, summary, criteriaRefs,
-    form: SkeletonForm,               // map (this ADR); code (0054) and text (0051) load read-only
+    id, revision, workspace, title, summary,
     boxes: Vec<MapBox>,
     links: Vec<PlannedLink>,          // the agent's: planned and removed
     proposedGraph: ComputedGraph,     // Coqo's, as computed when the revision was stored and
@@ -254,7 +252,7 @@ DriftItem {
 
 | Rule | Refusal text |
 |---|---|
-| A draft in the old form (`elements`, `content`, `edits`, `stub`, `kind: shape/flow`) | "A skeleton is a map now: name the existing symbols you change in `boxes[].touches`, add new ones in `boxes[].new` with a signature, and describe the logic as `steps`. No code except signatures. See coqo://schemas/skeleton.json." |
+| A draft in the old form (`elements`, `content`, `edits`, `stub`, `kind: shape/flow`) | No refusal of its own (the maintainer, 2026-12-13): the normal ones, an unknown field `elements` and a missing `boxes`. The schema resource is the map's. |
 | A box with both or neither of `touches` and `new` | "Give either `touches` (an existing symbol) or `new` (one the change adds), not both." |
 | A touched symbol the index doesn't know | "`RefundService.refnd` is not a symbol in api/RefundService.kt. Did you mean `refund` (line 42)? Use the graph tool to find the symbol." (the nearest names by edit distance in that file, at most three) |
 | A touched name with several definitions and no `line` | "`refund` has 2 definitions in RefundService.kt (lines 42, 88): add `line` to say which." |
@@ -345,8 +343,9 @@ A decision with no fitting option takes a **free-text answer** *(not on a board 
 
 ### 9. Stored skeletons in the older forms
 
-- **Code revisions (ADR 0054)** still load, read-only, as text revisions (ADR 0051) do today: `form: code`. The review shows each file's stored proposed text against the working tree in the diff view (`SkeletonDiffSource`, kept for this only), with no editing and a banner, "Written as code by an older Coqo". It can be sent back (the prompt asks for a map) or left; it cannot be approved, and the daemon refuses (`SKELETON_NOT_REVIEWED` names the form). An approved code revision stays on record; it has no drift check.
-- **Text revisions (ADR 0051)** stay as they are.
+The map replaces the older forms outright (the maintainer, 2026-12-13: there are no users to keep them working for). There is no `form` field and no read-only review of older revisions:
+
+- **A row stored by an older Coqo** (code, ADR 0054; text, ADR 0051) still loads without an error: its fields the map does not have are ignored, so it is a revision with no boxes. It cannot be approved (the daemon refuses: "has no boxes (it is from an older Coqo): send it back for a new revision"); sending it back works, and the agent is asked to propose it again as a map.
 - A session's next proposal is the next revision of the same skeleton, in the map form.
 
 ### 10. Providers, plan mode and terminal mode
@@ -373,7 +372,7 @@ Declutter rule 1 says no action, state or information goes without the maintaine
 | Decisions list with "n of m answered", decision card (options, own words, Clear answer, Open in chat, Done) | Kept: the list in the side panel, the card under its step |
 | The proposing session's open questions ("2 questions" in the header, cards in the side panel) | Kept, in the header and the side panel |
 | "Claude Code in plan mode · read-only" chip | Kept in the header |
-| Refusal banner, older-form banner | Kept; the older-form banner also covers code revisions |
+| Refusal banner, older-form banner | The refusal banner is kept; older revisions have no review of their own (section 9) |
 | Closed revision's state line in the footer | Kept |
 | Send back with a note field; Approve's tooltip | Kept; Approve's tooltip says what approving records and that nothing is written |
 | The file list's change letters and +/− counts | The header's counts (in the change, new, callers, called) and each file group's "new file" |
@@ -388,7 +387,7 @@ Declutter rule 1 says no action, state or information goes without the maintaine
 - **No code before approval.** Approval writes nothing, cannot conflict, and leaves no stub in the worktree. The agent writes all of the code, from the approved record. This is ADR 0051's cost again (the agent writes the logic from words), paid for by the structure, the signatures and the drift check, which 0051 did not have.
 - **The drift check makes it a contract**, with step coverage as the walkthrough's job. Its precision is the graph's: more `cant_confirm` where the index can't see the calls (Rust's generic types, PHP's injected services, TS/JS typed receivers and JSX, #1260 to #1262) until the resolver fixes land, and fewer where a language server is ready (#1264).
 - **Proposals cost more structure, not more tokens than code did.** The ids and responses make revisions explicit. Coqo optimises understanding and confidence, not tokens.
-- **Removed:** the code draft and its checks, `skeletons/edit`'s `stub`, the `Approver`'s writes, 2305, `written`, `edits`, `review.seen` and its methods, the seen tracker, the `TODO(skeleton):` tint, the code editor in the review. The diff view stays for code revisions read-only.
+- **Removed:** the code draft and its checks, `skeletons/edit`'s `stub`, the `Approver`'s writes, 2305, `written`, `edits`, `review.seen` and its methods, the seen tracker, the `TODO(skeleton):` tint, the code editor in the review, the code review in the diff view (`SkeletonDiffSource`) and `SkeletonForm`.
 - **Protocol:** `skeletons/create` takes the new draft; `skeletons/feedback { id, revision, op: add | update | discard, item }`; `skeletons/approve` takes `withNotes`; `skeletons/sendBack` takes the note only (the items are stored); `skeletons/refreshGraph`; `skeletons/drift`; `questions/ask` with a skeleton target. The schema and the MCP resource are regenerated.
 
 ## Open questions
@@ -412,7 +411,7 @@ Each is this ADR's default until the maintainer says otherwise:
 10. **Questions in place** are ADR 0016's user threads with a skeleton target.
 11. **Large skeleton:** above 12 boxes or 80 steps.
 12. **r2 vs working tree** is dropped (nothing to diff).
-13. **Code revisions (0054)** show read-only in the diff view, cannot be approved; `SkeletonDiffSource` stays for them.
+13. **Code revisions (0054)** load as revisions without boxes, cannot be approved and can be sent back (replaced 2026-12-13 by the maintainer's decision; section 9).
 14. **The approved record** is also the MCP resource `coqo://skeletons/approved`.
 15. **The agent explains drift** with `drift_notes` in the walkthrough draft.
 16. **Step coverage** needs a walkthrough step anchored inside the box's real definition; a box or part id covers all its steps.
@@ -422,3 +421,15 @@ Each is this ADR's default until the maintainer says otherwise:
 20. **The graph is kept as proposed** and refreshed only when the user chooses Refresh; a difference is announced in the header, never applied under the user's eyes.
 21. **Computed links** use `text_subtle` (the boards' grey is not a token).
 22. **Limits:** 40 boxes, 120 links, 60 steps a box, 20 decisions.
+
+### As built (#1266, #1267)
+
+Choices the build made where this ADR is silent, each the simplest that holds, to be confirmed:
+
+19. **Approving with pending feedback needs `withNotes`.** Without it the daemon refuses, so no item the user did not see counted goes along.
+20. **A removed step** takes its branches and its failures with it; a decision at it becomes a decision on its box. **A removed box** takes its links and decisions; a step that called a removed link calls nothing.
+21. **A link edit's new end** is a box id or `path:Name` of an existing symbol, checked against the index when it is written and again at approval.
+22. **Feedback ids** are `f1`, `f2`, … across the skeleton's revisions; a discarded item never left the review, so its id is free again.
+23. **A planned link must start at a box** (as a removed one must): a call from a symbol outside the change is not the change's.
+24. **A step's `{ symbol }` call in an unchecked box** is refused: Coqo cannot see that box's calls, so it needs a planned link.
+25. **Link ends and graph nodes** are keyed `<root>:<path>:<Container.name>:<startLine>` (`GraphEnd::Node`); a box is `GraphEnd::Box(id)`.

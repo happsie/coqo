@@ -5,7 +5,8 @@
 use std::sync::Arc;
 
 use coqo_protocol::Client;
-use coqo_protocol::methods::workspace::WorkspaceId;
+use coqo_protocol::methods::skeletons;
+use coqo_protocol::methods::workspace::{self as wsm, WorkspaceId};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     ListResourcesResult, ListToolsResult, PaginatedRequestParams, ProgressNotificationParam,
@@ -48,6 +49,34 @@ pub(crate) const INSTRUCTIONS: &str = "Coqo is the desktop editor the user works
      them. With list_projects and start_agent you orchestrate agents in other worktrees: never \
      answer their questions or reviews, the user does; their notes arrive as prompts, so do not \
      poll; push or merge their branches only when the user asks, never with force.";
+
+impl EditorServer {
+    /// `coqo://skeletons/approved`: the session's latest approved skeleton,
+    /// as the agent's instructions (ADR 0064 §6).
+    async fn approved_skeleton(&self) -> Result<String, ErrorData> {
+        let internal =
+            |e: coqo_protocol::ProtocolError| ErrorData::internal_error(e.to_string(), None);
+        let found = self
+            .daemon
+            .request::<skeletons::Approved>(skeletons::ApprovedParams {
+                workspace: self.workspace.clone(),
+                session: self.session.to_string(),
+            })
+            .await
+            .map_err(internal)?;
+        let Some(s) = found.skeleton else {
+            return Ok("This session has no approved skeleton.".to_owned());
+        };
+        let ws = self
+            .daemon
+            .request::<wsm::Get>(wsm::WorkspaceParams {
+                id: self.workspace.clone(),
+            })
+            .await
+            .ok();
+        Ok(crate::tools::skeleton::outcome_text(&s, ws.as_ref()))
+    }
+}
 
 /// Serves the registry's tools to one agent.
 #[derive(Clone)]
@@ -198,6 +227,17 @@ impl ServerHandler for EditorServer {
                         .with_mime_type(r.mime_type)
                         .with_size(r.text.len() as u64)
                 })
+                .chain(std::iter::once(
+                    Resource::new(skeletons::APPROVED_URI, "skeleton-approved.md")
+                        .with_title("The approved skeleton")
+                        .with_description(
+                            "This session's latest approved skeleton as your instructions: \
+                             its boxes, numbered steps, calls, links, decisions with their \
+                             answers and the user's notes. Read it again after your context \
+                             was compacted.",
+                        )
+                        .with_mime_type("text/markdown"),
+                ))
                 .collect(),
         ))
     }
@@ -207,6 +247,16 @@ impl ServerHandler for EditorServer {
         request: ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
+        if request.uri == skeletons::APPROVED_URI {
+            let text = self.approved_skeleton().await?;
+            let contents = ResourceContents::TextResourceContents {
+                uri: skeletons::APPROVED_URI.to_owned(),
+                mime_type: Some("text/markdown".to_owned()),
+                text,
+                meta: None,
+            };
+            return Ok(ReadResourceResult::new(vec![contents]).into());
+        }
         let Some(r) = crate::resources::all()
             .iter()
             .find(|r| r.uri == request.uri)
