@@ -182,3 +182,23 @@ Haiku (`ANTHROPIC_MODEL=haiku`), Claude Code with Coqo's `coqo-skeleton` skill, 
 - Accepted on the first try: 3 of 8. First-try problems: `id` x18 (a step id reused across boxes), `schema` x12 (`signature` put on a `new` symbol instead of the box: rust and kotlin; the java and php first calls were missing `title`, `summary` and `boxes` with an unknown top-level field, which looks like a wrapped skeleton).
 - `map_symbols` came before the first proposal in 8 of 8.
 - Drift: 5 items over 8 builds (`box_missing` 1, `signature_changed` 1 differ; `link_missing` 2 and `link_unplanned` 1 can't be confirmed), every one explained in `drift_notes`; 2 approved steps uncovered (kotlin).
+
+### Second run (2026-12-13, after the id rule and the two leniencies)
+
+The same setup as the baseline, on the branch with part, step and failure ids unique only within their box, a draft wrapped in a sole `skeleton` key accepted, and `signature` inside `new` taken as the box's (ADR 0064, As built 48–51; plugin 0.12.0). Each language took 46–97 s. Nothing was tuned to these numbers. The tool results the eval keeps don't show the arguments, so this run doesn't say whether a leniency was used.
+
+| Language | Accepted on try | Try 1 refused by | `map_symbols` first | Boxes, steps, decisions | Drift (differs / can't confirm) | Uncovered | Explained |
+|---|---|---|---|---|---|---|---|
+| rust | 1 | none | yes | 5, 7, 1 | 0 / 1 (`link_missing`) | 0 | 1 of 1 |
+| typescript | 1 | none | yes | 2, 6, 2 | 0 / 0 | 0 | - |
+| tsx | 1 | none | yes | 2, 6, 2 | 0 / 0 | 0 | - |
+| javascript | 1 | none | yes | 3, 10, 1 | 0 / 0 | 0 | - |
+| java | 1 | none | yes | 4, 9, 1 | 1 / 0 (`signature_changed`) | 0 | 1 of 1 |
+| kotlin | 1 | none | yes | 2, 6, 1 | 0 / 0 | 0 | - |
+| go | 1 | none | yes | 4, 6, 2 | 0 / 1 (`link_unplanned`) | 0 | 1 of 1 |
+| php | 1 | none | yes | 3, 7, 2 | 0 / 1 (`link_unplanned`) | 0 | 1 of 1 |
+
+- Accepted on the first try: 8 of 8 (baseline 3 of 8). First-try problems: none (baseline `id` x18, `schema` x12).
+- `map_symbols` came before the first proposal in 8 of 8.
+- Drift: 4 items over 8 builds (`signature_changed` 1 differs; `link_missing` 1 and `link_unplanned` 2 can't be confirmed), every one explained in `drift_notes`; no approved step uncovered.
+- One run each, so a smoke test, not a score.
