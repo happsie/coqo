@@ -20,6 +20,7 @@
 
 use coqo_protocol::ProtocolError;
 use coqo_protocol::methods::codes;
+use coqo_protocol::methods::skeletons::{DriftKind, DriftReport};
 use coqo_protocol::methods::walkthroughs::{
     self as wtm, CreateParams, SCHEMA_JSON, SCHEMA_URI, StorageMode, Walkthrough,
     WalkthroughCoverage,
@@ -89,6 +90,80 @@ fn coverage_text(c: &WalkthroughCoverage, id: &str) -> String {
     text
 }
 
+/// Most drift items and uncovered steps spelled out in the result.
+const RESULT_DRIFT: usize = 30;
+
+/// The drift report, for the agent (ADR 0064 §8): `DRIFT: n items` with
+/// each item's id and line, then the approved steps no walkthrough step
+/// covers, and what to do. Flagged, never refused.
+pub fn drift_text(r: &DriftReport) -> String {
+    let skeleton = format!(
+        "the approved skeleton `{}` (revision {})",
+        r.skeleton, r.revision
+    );
+    if let Some(why) = &r.unavailable {
+        return format!("Drift against {skeleton} was not checked: {why}.");
+    }
+    if r.is_clean() {
+        return format!(
+            "Drift: none. The code matches {skeleton}, and a walkthrough step covers every approved step."
+        );
+    }
+    let plural = |n: usize, one: &str, many: &str| {
+        if n == 1 {
+            format!("{n} {one}")
+        } else {
+            format!("{n} {many}")
+        }
+    };
+    let mut parts = Vec::new();
+    if !r.items.is_empty() {
+        let mut counts = vec![
+            plural(r.differs(), "differs", "differ"),
+            format!("{} can't be confirmed", r.cant_confirm()),
+        ];
+        if r.explained() > 0 {
+            counts.push(format!("{} explained", r.explained()));
+        }
+        let mut text = format!(
+            "DRIFT: {} against {skeleton} ({}). The user sees each one, flagged, not blocked. For each, fix the code, or leave it and explain why in one line in `drift_notes` ({{\"item\": \"<id>\", \"text\": \"…\"}}), then publish again:",
+            plural(r.items.len(), "item", "items"),
+            counts.join(", "),
+        );
+        for i in r.items.iter().take(RESULT_DRIFT) {
+            text.push_str(&format!("\n- `{}` {}: {}", i.id, i.kind.as_str(), i.line()));
+            if let (Some(want), Some(have)) = (&i.expected, &i.actual)
+                && i.kind == DriftKind::SignatureChanged
+            {
+                text.push_str(&format!("\n    approved: {want}\n    in code:  {have}"));
+            }
+        }
+        if r.items.len() > RESULT_DRIFT {
+            text.push_str(&format!("\n- … and {} more", r.items.len() - RESULT_DRIFT));
+        }
+        parts.push(text);
+    }
+    if !r.uncovered.is_empty() {
+        let listed: Vec<String> = r
+            .uncovered
+            .iter()
+            .take(RESULT_DRIFT)
+            .map(|t| match (&t.step, &t.box_id) {
+                (Some(s), Some(b)) => format!("`{s}` (box `{b}`)"),
+                _ => format!("`{}`", t.id()),
+            })
+            .collect();
+        let more = r.uncovered.len().saturating_sub(RESULT_DRIFT);
+        parts.push(format!(
+            "UNCOVERED STEPS: {} of {skeleton} no walkthrough step covers: {}{}. Name each in `skeleton_refs` of a step anchored inside the definition its box became (a box or part id covers all its steps).",
+            plural(r.uncovered.len(), "approved step", "approved steps"),
+            listed.join(", "),
+            if more > 0 { format!(" and {more} more") } else { String::new() },
+        ));
+    }
+    parts.join("\n")
+}
+
 /// What the agent reads back.
 fn published(w: &Walkthrough) -> String {
     let incomplete = w
@@ -99,6 +174,12 @@ fn published(w: &Walkthrough) -> String {
     if let Some(c) = incomplete {
         // First, so it is not missed.
         text.push_str(&coverage_text(c, &w.id.0));
+        text.push_str("\n\n");
+    }
+    // Then the drift, so it is not missed either.
+    let drift = w.drift.as_ref().filter(|d| !d.is_clean());
+    if let Some(d) = drift {
+        text.push_str(&drift_text(d));
         text.push_str("\n\n");
     }
     let steps = format!(
@@ -139,6 +220,10 @@ fn published(w: &Walkthrough) -> String {
         text.push(' ');
         text.push_str(&coverage_text(c, &w.id.0));
     }
+    if let Some(d) = w.drift.as_ref().filter(|d| d.is_clean()) {
+        text.push(' ');
+        text.push_str(&drift_text(d));
+    }
     text
 }
 
@@ -152,6 +237,7 @@ fn structured(w: &Walkthrough) -> Value {
         "path": w.storage.path,
         "baseCommit": w.scope.base_commit,
         "coverage": w.coverage,
+        "drift": w.drift,
     })
 }
 
@@ -175,7 +261,13 @@ impl Tool for PublishWalkthroughTool {
                  the result lists any hunk that is not (set `require_coverage` to refuse the \
                  walkthrough instead), so explain those and publish again: a walkthrough with the \
                  same title and scope as one this session published (or `replaces` naming its id) \
-                 replaces it in place. The schema is also the resource {SCHEMA_URI}."
+                 replaces it in place. After building an approved skeleton, name in each step's \
+                 `skeleton_refs` the skeleton's boxes, parts or steps it explains, anchored inside \
+                 the definitions they became: Coqo compares the code with the approved skeleton \
+                 and the result leads with `DRIFT: n items` (what differs, what it can't confirm) \
+                 and any approved step no step covers. Nothing is refused: fix the code, or \
+                 explain each item you leave in one line in `drift_notes`, and publish again. The \
+                 schema is also the resource {SCHEMA_URI}."
             ),
         )
         .with_title("Publish walkthrough")
@@ -303,6 +395,87 @@ mod tests {
         ))));
         assert!(
             text.ends_with("Coverage was not checked: root 0 is not a git repository."),
+            "{text}"
+        );
+    }
+
+    fn drifted(drift: Value) -> Walkthrough {
+        let mut w = walkthrough(None);
+        w.drift = Some(serde_json::from_value(drift).unwrap());
+        w
+    }
+
+    fn report(items: Value, uncovered: Value) -> Value {
+        json!({
+            "skeleton": "partial-refunds-1a2b3c4d", "revision": 2,
+            "scope": { "kind": "worktree", "root": 0 },
+            "computedAt": 1, "items": items, "uncovered": uncovered,
+        })
+    }
+
+    #[test]
+    fn drift_leads_the_result_with_each_item_and_the_uncovered_steps() {
+        let w = drifted(report(
+            json!([{
+                "id": "d0a1b2c3d", "kind": "link_unplanned", "certainty": "differs",
+                "text": "Box `b1` (`refund`) calls `check`, which it did not call before and no link planned.",
+            }, {
+                "id": "d11111111", "kind": "signature_changed", "certainty": "differs",
+                "expected": "fn f(a: u64)", "actual": "fn f(a: u32)",
+                "text": "Box `b2` (`f`) has another signature than the approved one.",
+                "explanation": "u32 is what the ledger takes",
+            }, {
+                "id": "d22222222", "kind": "link_missing", "certainty": "cant_confirm",
+                "text": "Planned link `l1` `refund` \u{2192} `post` is not in the code.",
+                "reason": "`refund` names `post`, but the index could not tie a call to it, and no language server was ready",
+            }]),
+            json!([{ "box": "b1", "step": "s4" }]),
+        ));
+        let text = published(&w);
+        assert!(
+            text.starts_with("DRIFT: 3 items against the approved skeleton `partial-refunds-1a2b3c4d` (revision 2) (2 differ, 1 can't be confirmed, 1 explained). The user sees each one, flagged, not blocked."),
+            "{text}"
+        );
+        assert!(
+            text.contains("\n- `d0a1b2c3d` link_unplanned: Box `b1` (`refund`) calls `check`"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\n- `d11111111` signature_changed: Box `b2` (`f`) has another signature than the approved one. Explained: u32 is what the ledger takes\n    approved: fn f(a: u64)\n    in code:  fn f(a: u32)"),
+            "{text}"
+        );
+        assert!(text.contains("is not in the code. Can't confirm: `refund` names `post`, but the index could not tie a call to it, and no language server was ready."), "{text}");
+        assert!(
+            text.contains("\nUNCOVERED STEPS: 1 approved step of the approved skeleton `partial-refunds-1a2b3c4d` (revision 2) no walkthrough step covers: `s4` (box `b1`)."),
+            "{text}"
+        );
+        assert!(
+            text.contains("\n\nPublished walkthrough `circle-area-0a1b2c3d`"),
+            "{text}"
+        );
+
+        // After the coverage guard's lines, when those lead.
+        let mut w = w;
+        w.coverage = Some(
+            serde_json::from_value(json!({
+                "total": 1, "covered": 0, "trivial": 0,
+                "uncovered": [{ "root": 0, "path": "a.rs", "newRange": { "start": 0, "end": 0 },
+                    "added": 1, "removed": 0, "excerpt": "+x" }],
+            }))
+            .unwrap(),
+        );
+        let text = published(&w);
+        let coverage = text.find("COVERAGE INCOMPLETE").unwrap();
+        let drift = text.find("\n\nDRIFT: 3 items").unwrap();
+        assert!(coverage == 0 && drift > coverage, "{text}");
+    }
+
+    #[test]
+    fn no_drift_is_said_at_the_end() {
+        let text = published(&drifted(report(json!([]), json!([]))));
+        assert!(text.starts_with("Published walkthrough"), "{text}");
+        assert!(
+            text.ends_with("Drift: none. The code matches the approved skeleton `partial-refunds-1a2b3c4d` (revision 2), and a walkthrough step covers every approved step."),
             "{text}"
         );
     }

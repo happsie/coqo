@@ -47,6 +47,7 @@
 //! everything else takes the daemon token.
 
 mod approve;
+pub(crate) mod drift;
 mod feedback;
 pub(crate) mod graph;
 pub(crate) mod store;
@@ -67,12 +68,13 @@ use coqo_protocol::methods::agents::{
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::skeletons::{
     self as skm, AnswerDecisionParams, ApproveSkeletonParams, ApprovedParams, ApprovedResult,
-    CreateSkeletonParams, Decision, DecisionAnswer, FeedbackAction, FeedbackParams, FeedbackState,
-    MAX_ANSWER, ReviewGaps, SendBackSkeletonParams, Skeleton, SkeletonAuthor, SkeletonChange,
-    SkeletonChangeKind, SkeletonChangesParams, SkeletonId, SkeletonList, SkeletonListParams,
-    SkeletonOutcome, SkeletonParams, SkeletonProblems, SkeletonState, SkeletonSummary,
-    SkeletonVerdict, WatchSkeletonParams,
+    CreateSkeletonParams, Decision, DecisionAnswer, DriftParams, DriftReport, FeedbackAction,
+    FeedbackParams, FeedbackState, MAX_ANSWER, ReviewGaps, SendBackSkeletonParams, Skeleton,
+    SkeletonAuthor, SkeletonChange, SkeletonChangeKind, SkeletonChangesParams, SkeletonId,
+    SkeletonList, SkeletonListParams, SkeletonOutcome, SkeletonParams, SkeletonProblems,
+    SkeletonState, SkeletonSummary, SkeletonVerdict, WatchSkeletonParams,
 };
+use coqo_protocol::methods::walkthroughs as skm_scope;
 use coqo_protocol::methods::workspace::{WorkspaceId, WorkspaceInfo, WorkspaceParams};
 use coqo_protocol::{Access, ErrorObject, EventFeed, Router, SeqLog, Sequenced};
 use coqo_storage::Timestamp;
@@ -85,8 +87,8 @@ pub use self::approve::Approver;
 use self::store::{Store, StoreError};
 use crate::change_map::ChangeMaps;
 use crate::questions::{InputHold, QuestionService};
-use crate::walkthroughs::slug_id;
 use crate::walkthroughs::validate::Problems;
+use crate::walkthroughs::{WalkthroughService, slug_id};
 use crate::workspace::WorkspaceService;
 
 /// Changes kept for slow subscribers.
@@ -201,6 +203,9 @@ pub struct SkeletonService {
     /// The code graph, linked once the daemon has built it
     /// ([`SkeletonService::link_graph`]).
     maps: OnceLock<Arc<ChangeMaps>>,
+    /// The walkthroughs, for the drift check's step coverage
+    /// ([`SkeletonService::link_walkthroughs`]).
+    walkthroughs: OnceLock<Weak<WalkthroughService>>,
     /// How long a proposal waits for the symbol index, in milliseconds
     /// ([`graph::INDEX_WAIT`]; shorter in tests).
     index_wait: AtomicU64,
@@ -360,6 +365,7 @@ impl SkeletonService {
             revisions: broadcast::channel(WATCH_CHANNEL).0,
             workspaces,
             maps: OnceLock::new(),
+            walkthroughs: OnceLock::new(),
             index_wait: AtomicU64::new(
                 u64::try_from(graph::INDEX_WAIT.as_millis()).unwrap_or(u64::MAX),
             ),
@@ -389,6 +395,12 @@ impl SkeletonService {
     /// graph computed with it. Proposals before this are refused.
     pub fn link_graph(&self, maps: Arc<ChangeMaps>) {
         let _ = self.maps.set(maps);
+    }
+
+    /// Check drift against the walkthroughs of `walkthroughs` from now on
+    /// (`skeletons/drift`); they check it at publishing themselves.
+    pub fn link_walkthroughs(&self, walkthroughs: &Arc<WalkthroughService>) {
+        let _ = self.walkthroughs.set(Arc::downgrade(walkthroughs));
     }
 
     /// Wait at most `wait` for the symbol index from now on. For tests.
@@ -894,6 +906,150 @@ impl SkeletonService {
         })
     }
 
+    /// `session`'s latest approved revision, if it has one.
+    pub(crate) fn approved_of(
+        &self,
+        workspace: &WorkspaceId,
+        session: &str,
+    ) -> Result<Option<Skeleton>, ErrorObject> {
+        self.approved(ApprovedParams {
+            workspace: workspace.clone(),
+            session: session.to_owned(),
+        })
+        .map(|r| r.skeleton)
+    }
+
+    /// How the code of `scope` compares with `s`, an approved revision
+    /// (ADR 0064 §8), with `walk`'s steps for coverage and its notes.
+    pub(crate) async fn drift_for(
+        &self,
+        ws: &WorkspaceInfo,
+        s: &Skeleton,
+        scope: skm_scope::WalkthroughScope,
+        sides: Result<(coqo_git::Side, coqo_git::Side, bool), String>,
+        walk: Option<drift::Walk>,
+    ) -> DriftReport {
+        let unavailable = |why: String| DriftReport {
+            skeleton: s.id.clone(),
+            revision: s.revision,
+            scope: scope.clone(),
+            walkthrough: walk.as_ref().map(|w| w.id.clone()),
+            computed_at: Timestamp::now().0,
+            items: Vec::new(),
+            uncovered: Vec::new(),
+            sources: Vec::new(),
+            unavailable: Some(why),
+        };
+        let Some(approved) = s.outcome.as_ref().and_then(|o| o.approved.as_deref()) else {
+            return unavailable(format!(
+                "skeleton {} revision {} has no approved record",
+                s.id, s.revision
+            ));
+        };
+        let maps = match self.maps() {
+            Ok(m) => m,
+            Err(e) => return unavailable(e.message),
+        };
+        drift::check(
+            maps,
+            ws,
+            drift::Check {
+                skeleton: s.id.clone(),
+                approved,
+                scope: scope.clone(),
+                sides,
+                walk: walk.clone(),
+            },
+        )
+        .await
+    }
+
+    /// `skeletons/drift`: the approved revision against the code now, with
+    /// the session's latest walkthrough since the approval.
+    pub async fn drift(&self, p: DriftParams) -> Result<DriftReport, ErrorObject> {
+        let is_approved = |s: &Skeleton| {
+            s.outcome
+                .as_ref()
+                .is_some_and(|o| o.verdict == SkeletonVerdict::Approved && o.approved.is_some())
+        };
+        let s = match p.revision {
+            Some(r) => {
+                let s = self.record(&p.id, Some(r))?;
+                if !is_approved(&s) {
+                    return Err(invalid(format!(
+                        "skeleton {} revision {r} was not approved: drift is checked against an approved revision",
+                        p.id
+                    )));
+                }
+                s
+            }
+            None => {
+                let latest = self.record(&p.id, None)?;
+                let mut found = None;
+                for r in (1..=latest.revision).rev() {
+                    let s = self.record(&p.id, Some(r))?;
+                    if is_approved(&s) {
+                        found = Some(s);
+                        break;
+                    }
+                }
+                found.ok_or_else(|| {
+                    invalid(format!(
+                        "skeleton {} has no approved revision: drift is checked against an approved revision",
+                        p.id
+                    ))
+                })?
+            }
+        };
+        let ws = self
+            .workspaces
+            .get(WorkspaceParams {
+                id: s.workspace.clone(),
+            })
+            .await?;
+        let since = s.outcome.as_ref().map_or(0, |o| o.at);
+        let walkthrough = match self.walkthroughs.get().and_then(Weak::upgrade) {
+            Some(w) => {
+                w.latest_since(&s.workspace, &s.created_by.session, since)
+                    .await
+            }
+            None => None,
+        };
+        let (scope, sides, walk) = match walkthrough {
+            Some(w) => {
+                let sides = crate::walkthroughs::scope_sides(&ws, &w.scope).await;
+                (
+                    w.scope.clone(),
+                    sides,
+                    Some(crate::walkthroughs::walk_of(&w)),
+                )
+            }
+            None => {
+                let root = s
+                    .boxes
+                    .first()
+                    .map(|b| b.file().0)
+                    .or_else(|| ws.roots.first().map(|r| r.id))
+                    .unwrap_or(coqo_protocol::methods::workspace::RootId(0));
+                let scope = skm_scope::WalkthroughScope {
+                    kind: skm_scope::ScopeKind::Worktree,
+                    root,
+                    base: Some("HEAD".to_owned()),
+                    head: None,
+                    base_commit: None,
+                    head_commit: None,
+                };
+                let sides = Ok((
+                    coqo_git::Side::Rev("HEAD".to_owned()),
+                    coqo_git::Side::Worktree,
+                    true,
+                ));
+                (scope, sides, None)
+            }
+        };
+        Ok(self.drift_for(&ws, &s, scope, sides, walk).await)
+    }
+
     /// Change revision `id`/`revision` under review with `change`, store it
     /// and announce it.
     fn review(
@@ -1278,6 +1434,7 @@ pub fn register(router: Router, svc: Arc<SkeletonService>) -> Router {
     let feedback = Arc::clone(&svc);
     let approved = Arc::clone(&svc);
     let approve = Arc::clone(&svc);
+    let drift = Arc::clone(&svc);
     let send_back = Arc::clone(&svc);
     let watch = Arc::clone(&svc);
     let changes = Arc::clone(&svc);
@@ -1305,6 +1462,10 @@ pub fn register(router: Router, svc: Arc<SkeletonService>) -> Router {
         .method_with::<skm::Approve, _, _>(Access::daemon(), move |_ctx, p| {
             let s = Arc::clone(&approve);
             async move { s.approve(p).await }
+        })
+        .method_with::<skm::Drift, _, _>(Access::daemon(), move |_ctx, p| {
+            let s = Arc::clone(&drift);
+            async move { s.drift(p).await }
         })
         .method_with::<skm::SendBack, _, _>(Access::daemon(), move |_ctx, p| {
             let s = Arc::clone(&send_back);

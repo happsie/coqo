@@ -212,7 +212,7 @@ fn resolve<'a>(
     }
 }
 
-fn symbol_of(file: &FileKey, f: &FileDefinitions, d: &Definition) -> GraphSymbol {
+pub(crate) fn symbol_of(file: &FileKey, f: &FileDefinitions, d: &Definition) -> GraphSymbol {
     GraphSymbol {
         root: RootId(file.root),
         path: file.path.to_string(),

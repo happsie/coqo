@@ -57,7 +57,10 @@
 //!
 //! [`List`] a workspace's skeletons (the latest revision of each), [`Get`]
 //! one revision, [`Answer`] decisions and add [`Feedback`], then [`Approve`]
-//! or [`SendBack`]; and follow [`Changes`]. Each proposal and each outcome
+//! or [`SendBack`]; and follow [`Changes`]. After the build, [`Drift`] says
+//! how the code compares with the approved revision ([`DriftReport`], ADR
+//! 0064 §8); a walkthrough of the session carries the same report as it
+//! was when published. Each proposal and each outcome
 //! is also a `SessionUpdate::Skeleton` in the session's transcript.
 //!
 //! **Access:** a session token may [`Create`] and [`Watch`] skeletons of
@@ -1354,6 +1357,215 @@ pub struct ApprovedSkeleton {
     pub graph: ComputedGraph,
 }
 
+// ---- the drift check (ADR 0064 §8) ------------------------------------------------
+
+/// What a drift item says about the code against the approved map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum DriftKind {
+    /// A new box has no definition with its container and name in its
+    /// file, or a touched box was not changed (or is gone).
+    BoxMissing,
+    /// A changed symbol is no box: a new symbol, an existing one changed,
+    /// a private helper.
+    BoxExtra,
+    /// A box approved as `remove` still exists.
+    BoxNotRemoved,
+    /// A box's signature is not the approved one (or today's, for a touched
+    /// box whose signature was not to change), whitespace normalised.
+    SignatureChanged,
+    /// A planned link has no call from its `from` to its `to` in the code.
+    LinkMissing,
+    /// A box calls a symbol it did not call before and no link planned.
+    LinkUnplanned,
+    /// A removed link's call is still there.
+    LinkNotRemoved,
+    /// A file of no box changed outside any definition (or in a language
+    /// Coqo does not map).
+    ChangeOutside,
+}
+
+impl DriftKind {
+    /// Its name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BoxMissing => "box_missing",
+            Self::BoxExtra => "box_extra",
+            Self::BoxNotRemoved => "box_not_removed",
+            Self::SignatureChanged => "signature_changed",
+            Self::LinkMissing => "link_missing",
+            Self::LinkUnplanned => "link_unplanned",
+            Self::LinkNotRemoved => "link_not_removed",
+            Self::ChangeOutside => "change_outside",
+        }
+    }
+}
+
+/// How sure the drift check is of an item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum DriftCertainty {
+    /// A fact: the code differs from the approved map.
+    Differs,
+    /// It may differ: the item rests on a link the index only guessed, on
+    /// a call the index may have missed, on a search cut short, or on a
+    /// file Coqo does not map. `reason` says which.
+    CantConfirm,
+}
+
+/// One difference between the code and the approved map.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct DriftItem {
+    /// Stable across checks: a hash of its kind and what it is about (not
+    /// of line numbers), so an explanation sticks. `d` and 8 hex digits.
+    pub id: String,
+    /// What differs.
+    pub kind: DriftKind,
+    /// A fact, or can't confirm.
+    pub certainty: DriftCertainty,
+    /// The approved box or link it is about; absent for `box_extra` and
+    /// `change_outside`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<Target>,
+    /// The real symbol, when there is one (its lines as they are now).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<GraphSymbol>,
+    /// The root of `path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<RootId>,
+    /// Where to look, relative to the root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The lines, 0-based, `end` inclusive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<super::editor::LineRange>,
+    /// What the map says: a signature, a link's ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<String>,
+    /// What the code has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual: Option<String>,
+    /// The item in one sentence, for the agent and the user.
+    pub text: String,
+    /// `cant_confirm` only: why not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The agent's one-line explanation (`drift_notes` of its walkthrough).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explanation: Option<String>,
+}
+
+impl DriftItem {
+    /// The item in a line: its text, why it can't be confirmed, and the
+    /// agent's explanation.
+    pub fn line(&self) -> String {
+        let mut line = self.text.clone();
+        if let Some(r) = &self.reason {
+            line.push_str(&format!(" Can't confirm: {r}."));
+        }
+        if let Some(e) = &self.explanation {
+            line.push_str(&format!(" Explained: {e}"));
+        }
+        line
+    }
+}
+
+/// The agent's one-line explanation of a drift item, in its walkthrough
+/// (`drift_notes`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct DriftNote {
+    /// The drift item's id (`d1a2b3c4d`), from `publish_walkthrough`'s
+    /// result.
+    pub item: String,
+    /// One line: why the code differs from the approved skeleton.
+    #[cfg_attr(test, schemars(length(min = 1, max = 300)))]
+    pub text: String,
+}
+
+/// How a build compares with its approved skeleton (ADR 0064 §8): what
+/// differs, what can't be confirmed, and the approved steps no walkthrough
+/// step covers. A report, never a gate: nothing is refused or rewritten.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct DriftReport {
+    /// The skeleton.
+    pub skeleton: SkeletonId,
+    /// The approved revision compared with.
+    pub revision: u32,
+    /// The change compared: the walkthrough's scope, else the work tree of
+    /// the first box's root against `HEAD`.
+    pub scope: super::walkthroughs::WalkthroughScope,
+    /// The walkthrough whose steps cover the approved steps and whose
+    /// `drift_notes` explain items; absent when the session has published
+    /// none since the approval (then `uncovered` is empty: not checked).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub walkthrough: Option<super::walkthroughs::WalkthroughId>,
+    /// When, Unix milliseconds.
+    pub computed_at: i64,
+    /// What differs, boxes first, then links, then changes outside.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<DriftItem>,
+    /// Approved steps (`{ box, step }`) that no walkthrough step covers
+    /// with an anchor inside the definition its box became.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uncovered: Vec<Target>,
+    /// Per language, where the code's links came from (the index, a ready
+    /// language server).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<LanguageSource>,
+    /// Why it could not be computed (no diff, no index); then there are no
+    /// items.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
+}
+
+impl DriftReport {
+    /// Items that are facts.
+    pub fn differs(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|i| i.certainty == DriftCertainty::Differs)
+            .count()
+    }
+
+    /// Items that can't be confirmed.
+    pub fn cant_confirm(&self) -> usize {
+        self.items.len() - self.differs()
+    }
+
+    /// Items the agent explained.
+    pub fn explained(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|i| i.explanation.is_some())
+            .count()
+    }
+
+    /// Nothing differs, nothing unconfirmed, every step covered, and it
+    /// was computed.
+    pub fn is_clean(&self) -> bool {
+        self.unavailable.is_none() && self.items.is_empty() && self.uncovered.is_empty()
+    }
+}
+
+/// Params of [`Drift`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct DriftParams {
+    /// The skeleton.
+    pub id: SkeletonId,
+    /// An approved revision. Default: the latest approved one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u32>,
+}
+
 // ---- the skeleton as stored and served --------------------------------------------
 
 /// The user's answer to a decision: one of its options, their own words,
@@ -2127,6 +2339,22 @@ impl Method for Approved {
     const NAME: &'static str = "skeletons/approved";
     type Params = ApprovedParams;
     type Result = ApprovedResult;
+}
+
+/// `skeletons/drift`: how the code compares with an approved revision
+/// (ADR 0064 §8), computed now: against the session's latest walkthrough
+/// since the approval (its scope, its steps' `skeleton_refs`, its
+/// `drift_notes`), else the work tree of the first box's root against
+/// `HEAD`. A report, never a gate. An unknown skeleton is
+/// [`UNKNOWN_SKELETON`](super::codes::UNKNOWN_SKELETON); a skeleton with no
+/// approved revision (or a `revision` that was not approved) is invalid
+/// params.
+#[derive(Debug)]
+pub enum Drift {}
+impl Method for Drift {
+    const NAME: &'static str = "skeletons/drift";
+    type Params = DriftParams;
+    type Result = DriftReport;
 }
 
 /// `skeletons/create`: an agent proposes a skeleton (the bridge's

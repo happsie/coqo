@@ -73,6 +73,7 @@ use super::agents::SessionId;
 use super::editor::LineRange;
 use super::inbox::ChangeRef;
 use super::questions::{AnchorResolution, CodeAnchor};
+use super::skeletons::{DriftNote, DriftReport};
 use super::workspace::{RootId, WorkspaceId};
 use crate::method::{Method, Topic};
 
@@ -307,6 +308,14 @@ pub struct WalkthroughDraft {
     /// is a new walkthrough.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<String>,
+    /// After building an approved skeleton: one line per drift item
+    /// (`publish_walkthrough`'s result lists them, `DRIFT: n items`) that
+    /// you leave as it is, saying why the code differs from the skeleton.
+    /// Kept by item id when you publish again; fix the code instead where
+    /// the skeleton was right.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, schemars(length(max = 100)))]
+    pub drift_notes: Vec<DriftNote>,
 }
 
 /// What a walkthrough covers.
@@ -362,6 +371,12 @@ pub struct StepDraft {
     /// Steps (ids) to read before this one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
+    /// After building an approved skeleton: the ids of its boxes, parts or
+    /// steps this step explains (a box or part id covers all its steps, a
+    /// step id its branches too). Anchor the step inside the definition the
+    /// box became: every approved step must be covered so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skeleton_refs: Vec<String>,
 }
 
 /// Lines of a file a step is about, as the file is now (open buffers with
@@ -476,6 +491,9 @@ pub struct Step {
     /// Steps (ids) to read first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
+    /// The approved skeleton's boxes, parts or steps (ids) it explains.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skeleton_refs: Vec<String>,
 }
 
 /// A changed hunk the agent marked as needing no explanation.
@@ -569,6 +587,16 @@ pub struct Walkthrough {
     /// change request's local worktree or imported from it (#109).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr: Option<WalkthroughPr>,
+    /// The agent's explanations of drift items, by item id: the ones it
+    /// gave, and those it gave before (published again) that it did not
+    /// give again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drift_notes: Vec<DriftNote>,
+    /// How the change compares with the session's approved skeleton, as
+    /// computed when published (ADR 0064 §8); absent when the session has
+    /// no approved skeleton. `skeletons/drift` computes it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift: Option<DriftReport>,
 }
 
 /// The change request a walkthrough is of (a GitHub pull request), and the
@@ -1185,6 +1213,8 @@ mod tests {
             },
             step_states: BTreeMap::from([("s1".into(), StepState::Understood)]),
             pr: None,
+            drift_notes: Vec::new(),
+            drift: None,
         };
         let v = serde_json::to_value(&w).unwrap();
         assert_eq!(

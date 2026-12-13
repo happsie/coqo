@@ -2382,3 +2382,7 @@ async fn a_closed_session_abandons_the_proposal() {
     assert_eq!(snapshot(dir.path()), before, "abandoning writes nothing");
     daemon.stop().await;
 }
+
+// The drift check (ADR 0064 §8), in its own file.
+#[path = "drift_tests.rs"]
+mod drift_tests;

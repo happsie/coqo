@@ -423,6 +423,8 @@ pub(crate) struct FileDefinitions {
     /// The symbol index maps its language: its definitions are below.
     pub mapped: bool,
     pub definitions: Vec<Definition>,
+    /// Its text, when [`ChangeMaps::lookup`] was asked to keep it.
+    pub text: Option<String>,
 }
 
 /// What [`ChangeMaps::lookup`] found.
@@ -448,6 +450,47 @@ impl ChangeMaps {
         files: Vec<FileKey>,
         names: Vec<String>,
     ) -> Result<Lookup, ErrorObject> {
+        self.lookup_with(workspace, files, names, false).await
+    }
+
+    /// The changed hunks between `base` and `head` in `root` (untracked
+    /// files too, when `untracked`), as the coverage guard computes them;
+    /// `Err` says why not.
+    pub(crate) async fn hunks(
+        &self,
+        workspace: &WorkspaceId,
+        root: RootId,
+        base: Side,
+        head: Side,
+        untracked: bool,
+    ) -> Result<Vec<coverage::Changed>, String> {
+        let hunks = self
+            .git
+            .with_repo(workspace, root, move |repo| {
+                Ok(coverage::scope_hunks(repo, &base, &head, untracked))
+            })
+            .await;
+        match hunks {
+            Ok(Ok(h)) => Ok(h),
+            Ok(Err(HunksError::TooMany(n))) => Err(format!(
+                "{n} files changed; more than {} are not checked",
+                coverage::MAX_FILES
+            )),
+            Ok(Err(HunksError::Git(e))) => {
+                Err(format!("the diff could not be computed: {}", e.message))
+            }
+            Err(e) => Err(format!("git: {}", e.message)),
+        }
+    }
+
+    /// [`Self::lookup`], keeping each file's text when `keep_text`.
+    pub(crate) async fn lookup_with(
+        &self,
+        workspace: &WorkspaceId,
+        files: Vec<FileKey>,
+        names: Vec<String>,
+        keep_text: bool,
+    ) -> Result<Lookup, ErrorObject> {
         let (found, _) = self
             .symbols
             .with_index(workspace, move |_, read, index| {
@@ -462,7 +505,11 @@ impl ChangeMaps {
                         language_id: language.map(|l| l.id()),
                         mapped: coqo_symbols::indexed_language(path).is_some(),
                         definitions: Vec::new(),
+                        text: None,
                     };
+                    if keep_text {
+                        f.text.clone_from(&text);
+                    }
                     if let (Some(text), Some(language), true) = (text, language, f.mapped) {
                         let doc = coqo_syntax::Document::new(language, text);
                         f.definitions = coqo_symbols::signatures(&doc)

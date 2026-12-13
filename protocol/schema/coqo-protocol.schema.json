@@ -5444,6 +5444,286 @@
       ],
       "type": "object"
     },
+    "DriftCertainty": {
+      "description": "How sure the drift check is of an item.",
+      "oneOf": [
+        {
+          "const": "differs",
+          "description": "A fact: the code differs from the approved map.",
+          "type": "string"
+        },
+        {
+          "const": "cant_confirm",
+          "description": "It may differ: the item rests on a link the index only guessed, on\na call the index may have missed, on a search cut short, or on a\nfile Coqo does not map. `reason` says which.",
+          "type": "string"
+        }
+      ]
+    },
+    "DriftItem": {
+      "description": "One difference between the code and the approved map.",
+      "properties": {
+        "actual": {
+          "description": "What the code has.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "certainty": {
+          "$ref": "#/$defs/DriftCertainty",
+          "description": "A fact, or can't confirm."
+        },
+        "expected": {
+          "description": "What the map says: a signature, a link's ends.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "explanation": {
+          "description": "The agent's one-line explanation (`drift_notes` of its walkthrough).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Stable across checks: a hash of its kind and what it is about (not\nof line numbers), so an explanation sticks. `d` and 8 hex digits.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/DriftKind",
+          "description": "What differs."
+        },
+        "lines": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LineRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The lines, 0-based, `end` inclusive."
+        },
+        "path": {
+          "description": "Where to look, relative to the root.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "`cant_confirm` only: why not.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "root": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RootId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The root of `path`."
+        },
+        "symbol": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GraphSymbol"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The real symbol, when there is one (its lines as they are now)."
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Target2"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The approved box or link it is about; absent for `box_extra` and\n`change_outside`."
+        },
+        "text": {
+          "description": "The item in one sentence, for the agent and the user.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "certainty",
+        "text"
+      ],
+      "type": "object"
+    },
+    "DriftKind": {
+      "description": "What a drift item says about the code against the approved map.",
+      "oneOf": [
+        {
+          "const": "box_missing",
+          "description": "A new box has no definition with its container and name in its\nfile, or a touched box was not changed (or is gone).",
+          "type": "string"
+        },
+        {
+          "const": "box_extra",
+          "description": "A changed symbol is no box: a new symbol, an existing one changed,\na private helper.",
+          "type": "string"
+        },
+        {
+          "const": "box_not_removed",
+          "description": "A box approved as `remove` still exists.",
+          "type": "string"
+        },
+        {
+          "const": "signature_changed",
+          "description": "A box's signature is not the approved one (or today's, for a touched\nbox whose signature was not to change), whitespace normalised.",
+          "type": "string"
+        },
+        {
+          "const": "link_missing",
+          "description": "A planned link has no call from its `from` to its `to` in the code.",
+          "type": "string"
+        },
+        {
+          "const": "link_unplanned",
+          "description": "A box calls a symbol it did not call before and no link planned.",
+          "type": "string"
+        },
+        {
+          "const": "link_not_removed",
+          "description": "A removed link's call is still there.",
+          "type": "string"
+        },
+        {
+          "const": "change_outside",
+          "description": "A file of no box changed outside any definition (or in a language\nCoqo does not map).",
+          "type": "string"
+        }
+      ]
+    },
+    "DriftNote": {
+      "additionalProperties": false,
+      "description": "The agent's one-line explanation of a drift item, in its walkthrough\n(`drift_notes`).",
+      "properties": {
+        "item": {
+          "description": "The drift item's id (`d1a2b3c4d`), from `publish_walkthrough`'s\nresult.",
+          "type": "string"
+        },
+        "text": {
+          "description": "One line: why the code differs from the approved skeleton.",
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "text"
+      ],
+      "type": "object"
+    },
+    "DriftParams": {
+      "description": "Params of [`Drift`].",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/SkeletonId",
+          "description": "The skeleton."
+        },
+        "revision": {
+          "description": "An approved revision. Default: the latest approved one.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "DriftReport": {
+      "description": "How a build compares with its approved skeleton (ADR 0064 §8): what\ndiffers, what can't be confirmed, and the approved steps no walkthrough\nstep covers. A report, never a gate: nothing is refused or rewritten.",
+      "properties": {
+        "computedAt": {
+          "description": "When, Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "items": {
+          "description": "What differs, boxes first, then links, then changes outside.",
+          "items": {
+            "$ref": "#/$defs/DriftItem"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "description": "The approved revision compared with.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scope": {
+          "$ref": "#/$defs/WalkthroughScope",
+          "description": "The change compared: the walkthrough's scope, else the work tree of\nthe first box's root against `HEAD`."
+        },
+        "skeleton": {
+          "$ref": "#/$defs/SkeletonId",
+          "description": "The skeleton."
+        },
+        "sources": {
+          "description": "Per language, where the code's links came from (the index, a ready\nlanguage server).",
+          "items": {
+            "$ref": "#/$defs/LanguageSource"
+          },
+          "type": "array"
+        },
+        "unavailable": {
+          "description": "Why it could not be computed (no diff, no index); then there are no\nitems.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "uncovered": {
+          "description": "Approved steps (`{ box, step }`) that no walkthrough step covers\nwith an anchor inside the definition its box became.",
+          "items": {
+            "$ref": "#/$defs/Target2"
+          },
+          "type": "array"
+        },
+        "walkthrough": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WalkthroughId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The walkthrough whose steps cover the approved steps and whose\n`drift_notes` explain items; absent when the session has published\nnone since the approval (then `uncovered` is empty: not checked)."
+        }
+      },
+      "required": [
+        "skeleton",
+        "revision",
+        "scope",
+        "computedAt"
+      ],
+      "type": "object"
+    },
     "EdgeConfidence": {
       "description": "Whether an edge of a change map is a fact or a likely match.",
       "oneOf": [
@@ -21800,6 +22080,13 @@
           },
           "type": "array"
         },
+        "skeletonRefs": {
+          "description": "The approved skeleton's boxes, parts or steps (ids) it explains.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "title": {
           "description": "The step in a few words.",
           "type": "string"
@@ -21949,6 +22236,13 @@
             "$ref": "#/$defs/Risk"
           },
           "maxItems": 16,
+          "type": "array"
+        },
+        "skeleton_refs": {
+          "description": "After building an approved skeleton: the ids of its boxes, parts or\nsteps this step explains (a box or part id covers all its steps, a\nstep id its branches too). Anchor the step inside the definition the\nbox became: every approved step must be covered so.",
+          "items": {
+            "type": "string"
+          },
           "type": "array"
         },
         "title": {
@@ -25081,6 +25375,24 @@
           "$ref": "#/$defs/WalkthroughAuthor",
           "description": "Who published it."
         },
+        "drift": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DriftReport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the change compares with the session's approved skeleton, as\ncomputed when published (ADR 0064 §8); absent when the session has\nno approved skeleton. `skeletons/drift` computes it again."
+        },
+        "driftNotes": {
+          "description": "The agent's explanations of drift items, by item id: the ones it\ngave, and those it gave before (published again) that it did not\ngive again.",
+          "items": {
+            "$ref": "#/$defs/DriftNote"
+          },
+          "type": "array"
+        },
         "id": {
           "$ref": "#/$defs/WalkthroughId",
           "description": "Id."
@@ -25258,6 +25570,14 @@
       "additionalProperties": false,
       "description": "A code walkthrough as an agent publishes it with `publish_walkthrough`:\nthe change in the order a reader should follow it (entry point → flow →\ndata → logic → edge cases → tests), every step anchored to code. Coqo\nfills in the id, the author and the time. Lines are 1-based.",
       "properties": {
+        "drift_notes": {
+          "description": "After building an approved skeleton: one line per drift item\n(`publish_walkthrough`'s result lists them, `DRIFT: n items`) that\nyou leave as it is, saying why the code differs from the skeleton.\nKept by item id when you publish again; fix the code instead where\nthe skeleton was right.",
+          "items": {
+            "$ref": "#/$defs/DriftNote"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
         "replaces": {
           "description": "The id of this session's walkthrough this one replaces (publishing\nit again after a fix). Default: the session's latest walkthrough with\nthe same title and scope is replaced, if there is one; otherwise this\nis a new walkthrough.",
           "type": [
@@ -28913,6 +29233,17 @@
       },
       "result": {
         "$ref": "#/$defs/Skeleton"
+      }
+    },
+    "skeletons/drift": {
+      "description": "How the code compares with an approved skeleton: what differs, what can't be confirmed, and the steps no walkthrough step covers. A report, never a gate.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/DriftParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DriftReport"
       }
     },
     "skeletons/feedback": {

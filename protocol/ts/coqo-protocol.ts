@@ -1876,6 +1876,80 @@ export type DownloadResult = {
   text: string;
 };
 
+/** How sure the drift check is of an item. */
+export type DriftCertainty = "differs" | "cant_confirm";
+
+/** One difference between the code and the approved map. */
+export type DriftItem = {
+  /** What the code has. */
+  actual?: string | null;
+  /** A fact, or can't confirm. */
+  certainty: DriftCertainty;
+  /** What the map says: a signature, a link's ends. */
+  expected?: string | null;
+  /** The agent's one-line explanation (`drift_notes` of its walkthrough). */
+  explanation?: string | null;
+  /** Stable across checks: a hash of its kind and what it is about (not of line numbers), so an explanation sticks. `d` and 8 hex digits. */
+  id: string;
+  /** What differs. */
+  kind: DriftKind;
+  /** The lines, 0-based, `end` inclusive. */
+  lines?: LineRange | null;
+  /** Where to look, relative to the root. */
+  path?: string | null;
+  /** `cant_confirm` only: why not. */
+  reason?: string | null;
+  /** The root of `path`. */
+  root?: RootId | null;
+  /** The real symbol, when there is one (its lines as they are now). */
+  symbol?: GraphSymbol | null;
+  /** The approved box or link it is about; absent for `box_extra` and `change_outside`. */
+  target?: Target2 | null;
+  /** The item in one sentence, for the agent and the user. */
+  text: string;
+};
+
+/** What a drift item says about the code against the approved map. */
+export type DriftKind = "box_missing" | "box_extra" | "box_not_removed" | "signature_changed" | "link_missing" | "link_unplanned" | "link_not_removed" | "change_outside";
+
+/** The agent's one-line explanation of a drift item, in its walkthrough (`drift_notes`). */
+export type DriftNote = {
+  /** The drift item's id (`d1a2b3c4d`), from `publish_walkthrough`'s result. */
+  item: string;
+  /** One line: why the code differs from the approved skeleton. */
+  text: string;
+};
+
+/** Params of [`Drift`]. */
+export type DriftParams = {
+  /** The skeleton. */
+  id: SkeletonId;
+  /** An approved revision. Default: the latest approved one. */
+  revision?: number | null;
+};
+
+/** How a build compares with its approved skeleton (ADR 0064 §8): what differs, what can't be confirmed, and the approved steps no walkthrough step covers. A report, never a gate: nothing is refused or rewritten. */
+export type DriftReport = {
+  /** When, Unix milliseconds. */
+  computedAt: number;
+  /** What differs, boxes first, then links, then changes outside. */
+  items?: Array<DriftItem>;
+  /** The approved revision compared with. */
+  revision: number;
+  /** The change compared: the walkthrough's scope, else the work tree of the first box's root against `HEAD`. */
+  scope: WalkthroughScope;
+  /** The skeleton. */
+  skeleton: SkeletonId;
+  /** Per language, where the code's links came from (the index, a ready language server). */
+  sources?: Array<LanguageSource>;
+  /** Why it could not be computed (no diff, no index); then there are no items. */
+  unavailable?: string | null;
+  /** Approved steps (`{ box, step }`) that no walkthrough step covers with an anchor inside the definition its box became. */
+  uncovered?: Array<Target2>;
+  /** The walkthrough whose steps cover the approved steps and whose `drift_notes` explain items; absent when the session has published none since the approval (then `uncovered` is empty: not checked). */
+  walkthrough?: WalkthroughId | null;
+};
+
 /** Whether an edge of a change map is a fact or a likely match. */
 export type EdgeConfidence = "certain" | "likely";
 
@@ -7182,6 +7256,8 @@ export type Step = {
   kind: StepKind;
   /** What could go wrong. */
   risks?: Array<Risk>;
+  /** The approved skeleton's boxes, parts or steps (ids) it explains. */
+  skeletonRefs?: Array<string>;
   /** The step in a few words. */
   title: string;
   /** What the code does (markdown). */
@@ -7229,6 +7305,8 @@ export type StepDraft = {
   kind: StepKind;
   /** What could go wrong here. */
   risks?: Array<Risk>;
+  /** After building an approved skeleton: the ids of its boxes, parts or steps this step explains (a box or part id covers all its steps, a step id its branches too). Anchor the step inside the definition the box became: every approved step must be covered so. */
+  skeleton_refs?: Array<string>;
   /** The step in a few words. */
   title: string;
   /** What this code does (markdown). */
@@ -8097,6 +8175,10 @@ export type Walkthrough = {
   createdAt: number;
   /** Who published it. */
   createdBy: WalkthroughAuthor;
+  /** How the change compares with the session's approved skeleton, as computed when published (ADR 0064 §8); absent when the session has no approved skeleton. `skeletons/drift` computes it again. */
+  drift?: DriftReport | null;
+  /** The agent's explanations of drift items, by item id: the ones it gave, and those it gave before (published again) that it did not give again. */
+  driftNotes?: Array<DriftNote>;
   /** Id. */
   id: WalkthroughId;
   /** The change request it walks through, when it was published in that change request's local worktree or imported from it (#109). */
@@ -8157,6 +8239,8 @@ export type WalkthroughCoverage = {
 
 /** A code walkthrough as an agent publishes it with `publish_walkthrough`: the change in the order a reader should follow it (entry point → flow → data → logic → edge cases → tests), every step anchored to code. Coqo fills in the id, the author and the time. Lines are 1-based. */
 export type WalkthroughDraft = {
+  /** After building an approved skeleton: one line per drift item (`publish_walkthrough`'s result lists them, `DRIFT: n items`) that you leave as it is, saying why the code differs from the skeleton. Kept by item id when you publish again; fix the code instead where the skeleton was right. */
+  drift_notes?: Array<DriftNote>;
   /** The id of this session's walkthrough this one replaces (publishing it again after a fix). Default: the session's latest walkthrough with the same title and scope is replaced, if there is one; otherwise this is a new walkthrough. */
   replaces?: string | null;
   /** Refuse to publish while a changed hunk of the scope is neither in a step's anchors nor in `trivial_hunks` (each is listed). Default: publish, and list the uncovered hunks in the result and to the reader. */
@@ -9030,6 +9114,8 @@ export interface Requests {
   "skeletons/feedback": { params: FeedbackParams; result: Skeleton };
   /** A session's latest approved skeleton: the agent's instructions (the MCP resource coqo://skeletons/approved). (client→server) */
   "skeletons/approved": { params: ApprovedParams; result: ApprovedResult };
+  /** How the code compares with an approved skeleton: what differs, what can't be confirmed, and the steps no walkthrough step covers. A report, never a gate. (client→server) */
+  "skeletons/drift": { params: DriftParams; result: DriftReport };
   /** The user answered a decision of a skeleton under review. (client→server) */
   "skeletons/answer": { params: AnswerDecisionParams; result: SkeletonSummary };
   /** An agent proposes a skeleton (its next revision); every problem of a bad draft is reported at once. (client→server) */
