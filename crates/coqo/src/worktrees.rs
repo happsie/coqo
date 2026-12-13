@@ -60,9 +60,9 @@ use coqo_ui::{
     ActiveTokens as _,
     gpui::{
         AnyElement, App, AppContext as _, Context, ElementId, Entity, FontWeight, Global,
-        InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollHandle,
-        SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
-        anchored, div, prelude::FluentBuilder as _, px,
+        InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
+        Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+        Styled as _, Subscription, Task, Window, anchored, div, prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
     widgets::{
@@ -220,6 +220,9 @@ pub struct WorktreeSwitcher {
     busy: bool,
     error: Option<String>,
     form: Option<NewForm>,
+    /// Where the click that closed the base dropdown was, so the base
+    /// button it landed on doesn't open it again.
+    base_closed_by: Option<Point<Pixels>>,
     removal: Option<PendingRemoval>,
     _request: Option<Task<()>>,
     /// An add or a remove in flight. Apart from `_request`: a refresh must
@@ -295,6 +298,62 @@ impl PinnedWorktrees {
             }
             if let Err(err) = std::fs::write(file, bytes) {
                 eprintln!("coqo: couldn't save the pinned worktrees: {err}");
+            }
+        }
+    }
+}
+
+/// The worktrees the user hid from the strip, by folder (the pill's ×).
+/// A hidden worktree is still in the list; showing it again in a window
+/// brings its pill back. A GPUI global, kept in a file of the UI's data
+/// dir, as the pins are.
+#[derive(Debug, Clone, Default)]
+pub struct HiddenWorktrees {
+    paths: Vec<String>,
+    /// Where they are kept, once set (tests keep them in memory).
+    file: Option<std::path::PathBuf>,
+}
+
+impl Global for HiddenWorktrees {}
+
+/// Keep the hidden worktrees in `file` (and load what is there). Call once
+/// at start; tests leave it out.
+pub fn keep_hidden_in(file: std::path::PathBuf, cx: &mut App) {
+    let paths: Vec<String> = std::fs::read(&file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    cx.set_global(HiddenWorktrees {
+        paths,
+        file: Some(file),
+    });
+}
+
+impl HiddenWorktrees {
+    /// Whether the worktree at `path` is hidden from the strip.
+    pub fn is_hidden(path: &str, cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|h| h.paths.iter().any(|q| q == path))
+    }
+
+    /// Hide the worktree at `path` from the strip, or show it again.
+    pub fn set(path: &str, hidden: bool, cx: &mut App) {
+        let this = cx.default_global::<Self>();
+        let at = this.paths.iter().position(|q| q == path);
+        match (at, hidden) {
+            (None, true) => this.paths.push(path.to_owned()),
+            (Some(ix), false) => {
+                this.paths.remove(ix);
+            }
+            _ => return,
+        }
+        if let Some(file) = &this.file {
+            let bytes = serde_json::to_vec(&this.paths).unwrap_or_default();
+            if let Some(dir) = file.parent() {
+                std::fs::create_dir_all(dir).ok();
+            }
+            if let Err(err) = std::fs::write(file, bytes) {
+                eprintln!("coqo: couldn't save the hidden worktrees: {err}");
             }
         }
     }
@@ -393,6 +452,7 @@ impl WorktreeSwitcher {
             busy: false,
             error: None,
             form: None,
+            base_closed_by: None,
             removal: None,
             _request: None,
             _mutation: None,
@@ -691,6 +751,13 @@ impl WorktreeSwitcher {
             _events: events,
         });
         cx.notify();
+    }
+
+    /// Close the form's base dropdown, if it is open.
+    pub fn close_base_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.as_ref().is_some_and(|f| f.picker.is_some()) {
+            self.toggle_base_picker(window, cx);
+        }
     }
 
     /// Make `base` the form's base and close its dropdown.
@@ -1042,16 +1109,20 @@ const NAME_MAX: Pixels = px(200.);
 /// rail's project list has.
 const FADE: Pixels = px(18.);
 
+/// The list's width: a row's name, branch and agents, its changes, pin,
+/// lock and remove button.
+const LIST_WIDTH: f32 = 400.;
+
 /// The text "main worktree" says on the main worktree's pill.
 const MAIN_LABEL: &str = "main worktree";
 
 /// The room the strip has for its pills, with `name` the project's name:
 /// the window less its padding, the rail, the strip's padding, the name and
-/// its chevron, and the all-worktrees chevron, the plus and the divider.
+/// its chevron, and the all-worktrees chevron and the divider.
 fn pill_room(name: &str, window: &Window, cx: &App) -> Pixels {
     let m = &cx.tokens().metrics;
     let name = text_width(name, true, m.text_md, window).min(NAME_MAX) + px(4.);
-    let gaps = px(2.) * 5.;
+    let gaps = px(2.) * 4.;
     window.viewport_size().width
         - m.gap * 3.
         - m.rail_width
@@ -1059,7 +1130,7 @@ fn pill_room(name: &str, window: &Window, cx: &App) -> Pixels {
         - name
         - px(13.)
         - px(4.)
-        - m.strip_item * 2.
+        - m.strip_item
         - px(9.)
         - gaps
 }
@@ -1103,7 +1174,19 @@ pub fn pill_width(item: &StripItem, label: bool, window: &Window, cx: &App) -> P
         (Some(Badge::Error), _) | (None, Some(_)) => width += gap + px(7.),
         (None, None) => {}
     }
+    if hideable(item) {
+        width += gap + px(HIDE_SIZE);
+    }
     width
+}
+
+/// The size of a pill's hide cross.
+const HIDE_SIZE: f32 = 16.;
+
+/// Whether a pill has the hide cross: not the main worktree, not the one
+/// the window shows.
+fn hideable(item: &StripItem) -> bool {
+    !item.main && !item.shown
 }
 
 /// Whether the pills show "main worktree": while they all fit in `room`
@@ -1252,6 +1335,11 @@ impl WorktreeSwitcher {
                 }
             }
         }
+        // One the user hid leaves, unless the window shows it.
+        workspaces.retain(|w| {
+            let path = root_of(w);
+            path == shown_path || !HiddenWorktrees::is_hidden(&path, cx)
+        });
         // A worktree git no longer has (removed outside Coqo) leaves.
         let listed = self.worktrees();
         if !listed.is_empty() {
@@ -1333,6 +1421,11 @@ impl WorktreeSwitcher {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let name = self.project_name(current, cx);
+        // Showing a hidden worktree brings its pill back for good.
+        let root = root_of(current);
+        if HiddenWorktrees::is_hidden(&root, cx) {
+            HiddenWorktrees::set(&root, false, cx);
+        }
         let items = self.strip_items(cx);
         let label = main_label_fits(&items, pill_room(&name, window, cx), window, cx);
         // The lit pill comes into view when the window switches.
@@ -1349,7 +1442,6 @@ impl WorktreeSwitcher {
             .enumerate()
             .map(|(ix, item)| self.render_item(ix, item, label, cx))
             .collect();
-        let root = root_of(current);
         let list = self.open.then(|| {
             // What the card spends on rows: the window less the card's
             // header, footer, form or removal card and the strip above it.
@@ -1425,12 +1517,6 @@ impl WorktreeSwitcher {
                     )
                     .children(list),
             )
-            .child(
-                strip_icon_button("worktree-add", Icon::Plus, cx)
-                    .test_support()
-                    .tooltip(|_, cx| tooltip("New worktree", cx))
-                    .on_click(cx.listener(|this, _, window, cx| this.start_new(window, cx))),
-            )
             // The room after the divider is for what the strip holds next.
             .child(strip_divider(cx))
             .child(div().flex_1())
@@ -1457,8 +1543,38 @@ impl WorktreeSwitcher {
         let tip: SharedString =
             item_tooltip(&item, waiting, state.map(|(_, what)| what), cx).into();
         let path = item.path.clone();
+        let hide = hideable(&item).then(|| {
+            let path = item.path.clone();
+            let group: SharedString = format!("worktree-item-{ix}").into();
+            div()
+                .id(("worktree-item-hide", ix))
+                .test_support()
+                .flex_none()
+                .size(px(HIDE_SIZE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .opacity(0.)
+                .group_hover(group, |s| s.opacity(1.))
+                .hover(|s| s.bg(p.surface_strong.hsla()))
+                .child(icon(Icon::X, px(11.), p.text_muted.hsla()))
+                .tooltip(|_, cx| {
+                    tooltip(
+                        "Hide from the strip (it stays in the list of worktrees)",
+                        cx,
+                    )
+                })
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    HiddenWorktrees::set(&path, true, cx);
+                    cx.notify();
+                }))
+        });
+        let group: SharedString = format!("worktree-item-{ix}").into();
         strip_pill(("worktree-item", ix), item.shown, cx)
             .test_support()
+            .group(group)
             .child(
                 icon(
                     Icon::GitBranch,
@@ -1511,6 +1627,7 @@ impl WorktreeSwitcher {
                     .rounded_full()
                     .bg(color.hsla())
             }))
+            .children(hide)
             .tooltip(move |_, cx| tooltip(tip.clone(), cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let shown = this.current(cx).is_some_and(|w| root_of(&w) == path);
@@ -1579,10 +1696,17 @@ impl WorktreeSwitcher {
             .collect();
         let mut card = popup("worktree-popover", cx)
             .test_support()
-            .w(px(320.))
+            .w(px(LIST_WIDTH))
             .py(px(4.))
             .text_size(m.text_sm)
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
+            .whitespace_normal()
+            // The base dropdown hangs outside the card: a click in it is
+            // not a click out of the list (it closes the dropdown itself).
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if this.form.as_ref().is_none_or(|f| f.picker.is_none()) {
+                    this.close(cx)
+                }
+            }))
             .child(section_label("Worktrees", cx).px(px(12.)))
             .child(
                 // Long lists scroll inside the card; the card never grows
@@ -1677,11 +1801,13 @@ impl WorktreeSwitcher {
             .test_support()
             .flex()
             .items_center()
+            // Never squashed when the list scrolls: a row is as tall as
+            // its lines (a min height would let it shrink onto them).
+            .flex_none()
             .gap(px(8.))
-            .min_h(px(28.))
             .mx(px(4.))
             .px(px(8.))
-            .py(px(3.))
+            .py(px(6.))
             .rounded(px(6.))
             .cursor_pointer()
             .when(current, |d| d.bg(p.surface_selected.hsla()))
@@ -1705,6 +1831,7 @@ impl WorktreeSwitcher {
                 div()
                     .flex()
                     .flex_col()
+                    .gap(px(2.))
                     .flex_1()
                     .min_w_0()
                     .child(
@@ -1712,8 +1839,10 @@ impl WorktreeSwitcher {
                             .flex()
                             .items_center()
                             .gap(px(6.))
+                            .min_w_0()
                             .child(
                                 div()
+                                    .min_w_0()
                                     .truncate()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.text.hsla())
@@ -1722,6 +1851,8 @@ impl WorktreeSwitcher {
                             .when(wt.main, |d| {
                                 d.child(
                                     div()
+                                        .flex_none()
+                                        .whitespace_nowrap()
                                         .text_size(m.text_xs)
                                         .text_color(p.text_subtle.hsla())
                                         .child("main worktree"),
@@ -1733,14 +1864,17 @@ impl WorktreeSwitcher {
                             .flex()
                             .items_center()
                             .gap(px(6.))
+                            .min_w_0()
                             .text_size(m.text_xs)
                             .text_color(p.text_subtle.hsla())
-                            .child(icon(Icon::GitBranch, px(11.), p.text_subtle.hsla()))
-                            .child(div().truncate().child(branch))
+                            .child(icon(Icon::GitBranch, px(11.), p.text_subtle.hsla()).flex_none())
+                            .child(div().min_w_0().truncate().child(branch))
                             .children(state.map(|(color, label)| {
                                 div()
                                     .id(("worktree-agent", ix))
                                     .test_support()
+                                    .flex_none()
+                                    .whitespace_nowrap()
                                     .flex()
                                     .items_center()
                                     .gap(px(4.))
@@ -1773,6 +1907,7 @@ impl WorktreeSwitcher {
                 div()
                     .id(("worktree-changes", ix))
                     .test_support()
+                    .flex_none()
                     .min_w(px(18.))
                     .h(px(18.))
                     .px(px(5.))
@@ -1972,7 +2107,16 @@ impl WorktreeSwitcher {
                 .child(shown),
         )
         .child(icon(Icon::ChevronDown, px(12.), p.text_subtle.hsla()))
-        .on_click(cx.listener(|this, _, window, cx| this.toggle_base_picker(window, cx)));
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                // The click that just closed the dropdown doesn't reopen it.
+                if this.base_closed_by.take() == Some(e.position) {
+                    return;
+                }
+                this.toggle_base_picker(window, cx)
+            }),
+        );
         let picker =
             form.picker.as_ref().map(|picker| {
                 let typed = picker.filter.read(cx).text(cx).trim().to_owned();
@@ -2036,6 +2180,11 @@ impl WorktreeSwitcher {
                 // switcher (#795).
                 dropdown("worktree-base-picker", cx)
                     .test_support()
+                    // A click anywhere else closes the dropdown, and only it.
+                    .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                        this.base_closed_by = Some(e.position);
+                        this.close_base_picker(window, cx);
+                    }))
                     .child(
                         div()
                             .px(px(4.))

@@ -141,38 +141,50 @@ impl ChatTab {
                         .child(icon(Icon::ListEnd, px(13.), p.text_subtle.hsla()))
                         .tooltip(|_, cx| tooltip("Queued: sent when this turn ends", cx)),
                 )
+                // The bubble sits in a column that takes the row's room and
+                // keeps it to the right, as a sent message's: a bubble
+                // squeezed in the row itself wraps at its narrowest, one
+                // character a line.
                 .child(
                     div()
-                        .id(("chat-queued-bubble", ix))
-                        .test_support()
+                        .flex_1()
                         .min_w_0()
-                        .max_w(px(COLUMN * 0.8))
                         .flex()
                         .flex_col()
-                        .gap_2()
-                        .px(px(14.))
-                        .py(px(10.))
-                        .rounded_tl(px(14.))
-                        .rounded_tr(px(14.))
-                        .rounded_bl(px(14.))
-                        .rounded_br(px(4.))
-                        .bg(p.sage.alpha(0.16))
-                        .line_height(px(21.))
-                        .opacity(QUEUED_OPACITY)
-                        .when_some(images, |d, images| {
-                            d.child(
-                                div().flex().child(
-                                    div()
-                                        .px(px(6.))
-                                        .py(px(1.))
-                                        .rounded(px(6.))
-                                        .bg(p.sage.alpha(0.22))
-                                        .text_size(m.text_sm)
-                                        .child(images),
-                                ),
-                            )
-                        })
-                        .when(!text.is_empty(), |d| d.child(text)),
+                        .items_end()
+                        .child(
+                            div()
+                                .id(("chat-queued-bubble", ix))
+                                .test_support()
+                                .min_w_0()
+                                .max_w(px(COLUMN * 0.8))
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .px(px(14.))
+                                .py(px(10.))
+                                .rounded_tl(px(14.))
+                                .rounded_tr(px(14.))
+                                .rounded_bl(px(14.))
+                                .rounded_br(px(4.))
+                                .bg(p.sage.alpha(0.16))
+                                .line_height(px(21.))
+                                .opacity(QUEUED_OPACITY)
+                                .when_some(images, |d, images| {
+                                    d.child(
+                                        div().flex().child(
+                                            div()
+                                                .px(px(6.))
+                                                .py(px(1.))
+                                                .rounded(px(6.))
+                                                .bg(p.sage.alpha(0.22))
+                                                .text_size(m.text_sm)
+                                                .child(images),
+                                        ),
+                                    )
+                                })
+                                .when(!text.is_empty(), |d| d.child(text)),
+                        ),
                 )
         });
         Some(

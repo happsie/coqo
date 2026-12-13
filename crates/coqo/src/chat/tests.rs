@@ -2566,6 +2566,11 @@ fn messages_sent_during_a_turn_queue_and_go_one_per_turn() {
         for ix in 0..2usize {
             assert!(window.try_find(("chat-queued-bubble", ix)).is_some());
             assert!(window.try_find(("chat-queued-icon", ix)).is_some());
+            // On one line, as wide as its text: never a character a line
+            // (#1297).
+            let bubble = window.find(("chat-queued-bubble", ix)).bounds();
+            assert!(bubble.size.height <= px(45.), "one line: {bubble:?}");
+            assert!(bubble.size.width >= px(60.), "its text's width: {bubble:?}");
         }
     });
 

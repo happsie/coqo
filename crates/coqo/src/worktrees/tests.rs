@@ -537,6 +537,39 @@ fn the_base_is_picked_from_a_dropdown_of_branches() {
     ui.click(("worktree-base-item", 0usize));
     assert_eq!(ui.form_base().as_deref(), Some("release"));
     assert!(!ui.shows("worktree-base-picker"), "a pick closes it");
+    assert!(ui.shows("worktree-new-form"), "and only it");
+
+    // The base button opens the dropdown and closes it again (the click
+    // that closes it doesn't reopen it).
+    ui.click("worktree-base");
+    ui.wait_for("the dropdown", |ui| ui.shows("worktree-base-picker"));
+    ui.click("worktree-base");
+    assert!(!ui.shows("worktree-base-picker"), "the button closes it");
+    assert!(ui.shows("worktree-new-form"));
+    // Another branch, then one low in the list, under the card's edge: each
+    // is picked and the list stays (#1297: a click there closed the list).
+    ui.click("worktree-base");
+    ui.wait_for("the branches", |ui| {
+        ui.shows(("worktree-base-item", 2usize))
+    });
+    ui.click(("worktree-base-item", 0usize));
+    assert_eq!(ui.form_base().as_deref(), Some("docs"));
+    assert!(ui.shows("worktree-new-form"), "the list stays");
+    ui.click("worktree-base");
+    ui.wait_for("the branches", |ui| {
+        ui.shows(("worktree-base-item", 2usize))
+    });
+    let (item, card) = ui.frame(|window, _| {
+        (
+            window.find(("worktree-base-item", 2usize)).bounds(),
+            window.find("worktree-popover").bounds(),
+        )
+    });
+    assert!(item.bottom() > card.bottom(), "it hangs out of the card");
+    ui.click(("worktree-base-item", 2usize));
+    assert_eq!(ui.form_base().as_deref(), Some("release"));
+    assert!(ui.shows("worktree-new-form"), "the list stays");
+    assert!(!ui.shows("worktree-base-picker"));
 
     // Enter in the branch field (focused again) creates it on that base.
     let input = ui
@@ -1159,19 +1192,19 @@ fn a_refresh_during_an_add_still_switches_to_the_new_worktree() {
 #[test]
 fn the_strip_follows_every_way_of_switching() {
     let mut ui = open(&ScriptedProvider::new());
-    // One worktree: the project's name, its one item, the chevron and the
-    // plus.
+    // One worktree: the project's name, its one item and the chevron (no
+    // plus: the list ends with New worktree…, #1297).
     ui.wait_for("the main worktree's item", |ui| {
         ui.strip() == [("main".to_owned(), true)]
     });
     ui.frame(|window, _| {
         assert_eq!(window.find("workspace-name").label(), Some("shop"));
-        for id in ["worktree-switcher", "worktree-add"] {
-            assert!(window.find(id).visible(), "{id}");
-        }
+        assert!(window.find("worktree-switcher").visible());
+        assert!(window.try_find("worktree-add").is_none());
     });
-    // The strip's plus opens the form.
-    ui.click("worktree-add");
+    // The list's last row opens the form.
+    ui.open_list(1);
+    ui.click("worktree-new");
     ui.wait_for("the form", |ui| ui.shows("worktree-new-form"));
     ui.close_list();
     // A new worktree gets an item, lit.
@@ -1189,8 +1222,19 @@ fn the_strip_follows_every_way_of_switching() {
     ui.wait_for("main, from the strip", |ui| {
         ui.strip() == [main(true), feature(false)]
     });
-    // From the list.
+    // From the list. Its rows are as tall as their lines and never
+    // overlap (#1297).
     ui.open_list(2);
+    ui.frame(|window, _| {
+        let (a, b) = (
+            window.find(("worktree-row", 0usize)).bounds(),
+            window.find(("worktree-row", 1usize)).bounds(),
+        );
+        assert!(a.bottom() <= b.top() + px(0.5), "{a:?} {b:?}");
+        for r in [a, b] {
+            assert!(r.size.height >= px(40.), "two lines: {r:?}");
+        }
+    });
     let row = ui.row_of("feature-strip");
     ui.click(("worktree-row", row));
     ui.wait_for("the feature, from the list", |ui| {
@@ -1223,6 +1267,26 @@ fn the_strip_follows_every_way_of_switching() {
     ui.wait_for("the feature again, from the rail", |ui| {
         ui.strip() == [main(false), feature(true)]
     });
+
+    // Hidden with its ×, its item goes, and the window still has it in the
+    // list; showing it again brings the item back (#1297). The shown and
+    // the main worktree have no ×.
+    ui.click(("worktree-item", 0usize));
+    ui.wait_for("main", |ui| ui.strip() == [main(true), feature(false)]);
+    assert!(!ui.shows(("worktree-item-hide", 0usize)));
+    // The × shows while the pointer is on the pill.
+    ui.frame(|window, cx| window.hover(("worktree-item", 1usize), cx));
+    ui.frame(|_, _| {});
+    ui.click(("worktree-item-hide", 1usize));
+    ui.wait_for("the feature hidden", |ui| ui.strip() == [main(true)]);
+    ui.open_list(2);
+    let row = ui.row_of("feature-strip");
+    ui.click(("worktree-row", row));
+    ui.wait_for("the feature back, lit", |ui| {
+        ui.strip() == [main(false), feature(true)]
+    });
+    ui.click(("worktree-item", 0usize));
+    ui.wait_for("it stays", |ui| ui.strip() == [main(true), feature(false)]);
 
     // Removed, its item goes (the window shows the main worktree).
     ui.open_list(2);
