@@ -1021,13 +1021,9 @@ impl SymbolService {
     }
 
     /// Wait until `workspace`'s index has caught up with its files once, at
-    /// most `timeout`. For tests.
-    #[cfg(test)]
-    pub(crate) async fn wait_ready(
-        self: &Arc<Self>,
-        workspace: &WorkspaceId,
-        timeout: Duration,
-    ) -> bool {
+    /// most `timeout`: the index's own ready signal, for tests (its
+    /// results carry `indexing` until then).
+    pub async fn wait_ready(self: &Arc<Self>, workspace: &WorkspaceId, timeout: Duration) -> bool {
         let Ok(ws) = self.index_of(workspace).await else {
             return false;
         };
