@@ -2679,7 +2679,9 @@ async fn the_user_asks_about_a_step_and_the_prompt_names_it_with_no_code_attache
     assert_eq!(q.author, qm::QuestionAuthor::User);
     assert_eq!(q.thread.len(), 1);
     // The prompt names the step and its box in their current words, says
-    // the skeleton is under review and nothing is written; no code.
+    // the skeleton is under review and nothing is written; no code. The
+    // turn runs in its own task, so the provider has it once the turn ended.
+    idle().await;
     let prompt = provider
         .calls()
         .into_iter()
@@ -2729,7 +2731,6 @@ async fn the_user_asks_about_a_step_and_the_prompt_names_it_with_no_code_attache
             .iter()
             .any(|l| l.id == q.id && l.skeleton.as_ref() == Some(&step))
     );
-    idle().await;
 
     // Code and a skeleton at once, a link, a step that isn't there: refused.
     let code = qm::NewAnchor {
