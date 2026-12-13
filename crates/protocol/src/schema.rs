@@ -31,7 +31,7 @@ use crate::message::{ErrorObject, codes};
 use crate::method::{Method, NotificationMethod, Topic, builtin};
 use crate::methods::{
     self, agents, alerts, buffer, codehosts, editor, fs, git, inbox, intellisense, langservers,
-    lsp, mcp, mods, pr_walkthrough, pr_worktree, prs, questions, scratch, search, secrets,
+    lsp, mcp, mods, pr_walkthrough, pr_worktree, prs, questions, run, scratch, search, secrets,
     settings, skeletons, symbols, syntax, terminal, themes, threads, update, walkthroughs,
     workspace,
 };
@@ -1083,6 +1083,38 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "Store a walkthrough committed in a change request in its local worktree's workspace, linked to it (1610 before prs/checkout).",
         ),
+        request::<run::Configs>(
+            g,
+            "client→server",
+            "A workspace's run configurations (.coqo/run.toml and .coqo/run.local.toml), their files' problems, and the shared file's trust request while it is not trusted.",
+        ),
+        request::<run::Start>(
+            g,
+            "client→server",
+            "Run a configuration in a workspace, in a daemon terminal (a running one is returned unchanged; 2902 while the shared file is not trusted).",
+        ),
+        request::<run::Stop>(
+            g,
+            "client→server",
+            "Stop a run (SIGTERM, then SIGKILL after a grace period); answers once it has exited.",
+        ),
+        request::<run::Restart>(
+            g,
+            "client→server",
+            "Stop a run if it runs, then start its configuration again, read afresh, in a new terminal.",
+        ),
+        request::<run::Clear>(g, "client→server", "Empty a run's screen and scrollback."),
+        request::<run::Trust>(
+            g,
+            "client→server",
+            "Trust a workspace's shared run configurations file in the content with the given hash, for its project.",
+        ),
+        request::<run::List>(
+            g,
+            "client→server",
+            "Every run of every workspace, with the run/changes seq.",
+        ),
+        topic::<run::Changes>(g, "Runs starting, ending and going away (resumable)."),
         request::<scratch::Get>(
             g,
             "client→server",
@@ -2538,6 +2570,13 @@ fn schema_covers_the_application_methods() {
         secrets::Status::NAME,
         secrets::Set::NAME,
         secrets::Delete::NAME,
+        run::Configs::NAME,
+        run::Start::NAME,
+        run::Stop::NAME,
+        run::Restart::NAME,
+        run::Clear::NAME,
+        run::Trust::NAME,
+        run::List::NAME,
         scratch::Get::NAME,
         scratch::Put::NAME,
         scratch::Delete::NAME,
@@ -2601,6 +2640,7 @@ fn schema_covers_the_application_methods() {
         mods::View::NAME,
         mods::StatusItems::NAME,
         mods::Proposals::NAME,
+        run::Changes::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "topic", "{name}");
         assert!(methods[name].get("event").is_some(), "{name} has no event");
