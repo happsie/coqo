@@ -1,6 +1,7 @@
 ---
 title: Getting started
 description: From a fresh install to your first reviewed change.
+tableOfContents: false
 ---
 
 Coqo runs your own Claude Code or Codex. You ask for a change, then read what it did.
