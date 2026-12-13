@@ -2,8 +2,10 @@
 
 //! Run configurations in the UI (ADR 0066, docs/design/run.md): the Run
 //! tab ([`tab::RunTab`], kind `run`), every run kept current
-//! ([`activity::RunActivity`]), and the palette's commands. The runs
-//! themselves live in `coqod` (`run/*`), per worktree.
+//! ([`activity::RunActivity`]), the strip's Run button with its list and
+//! its add and edit form ([`strip::RunButton`]), and the palette's
+//! commands. Configurations are the project's (saved in `coqod`, or in the
+//! repository's `.coqo/run.toml`); the runs live in `coqod`, per worktree.
 //!
 //! The worktree's **chosen** configuration (the workspace state's
 //! [`SELECTED_KEY`]) is the last one run from the UI in it: **Rerun** and
@@ -17,7 +19,7 @@ pub mod tab;
 mod tests;
 
 use coqo_protocol::methods::{
-    run::{PERSONAL_FILE, SHARED_FILE, TrustRequest},
+    run::{SHARED_FILE, TrustRequest},
     workspace::{WorkspaceId, WorkspaceInfo},
 };
 use coqo_ui::{
@@ -55,18 +57,19 @@ coqo_ui::gpui::actions!(
         Rerun,
         /// Stop the chosen configuration's run.
         StopRun,
-        /// Open `.coqo/run.toml`, creating it from a template.
+        /// Open the Run dropdown on a new configuration's form.
+        AddRunConfig,
+        /// Open the repository's `.coqo/run.toml`, creating it first.
         EditRunConfigs,
-        /// Open `.coqo/run.local.toml`, creating it from a template.
-        EditPersonalRunConfigs,
     ]
 );
 
 /// What a new `.coqo/run.toml` holds.
 pub const SHARED_TEMPLATE: &str = "\
 # Run configurations, shared through the repository: everyone who clones it
-# gets them, and each runs in the worktree it is started from.
-# Personal ones go in .coqo/run.local.toml, which is never committed.
+# gets them, and each runs in the worktree it is started from. The ones you
+# add in Coqo are saved in Coqo for this project unless you choose this file.
+# ${WORKTREE} is the root of the worktree a run runs in.
 #
 # [[config]]
 # name = \"API\"                              # unique; shown on the Run button
@@ -75,18 +78,6 @@ pub const SHARED_TEMPLATE: &str = "\
 # before = \"cargo build\"                    # optional; the command runs if it succeeds
 # env_file = \".env\"                         # optional, relative to the worktree root
 # env = { RUST_LOG = \"info\" }
-";
-
-/// What a new `.coqo/run.local.toml` holds.
-pub const PERSONAL_TEMPLATE: &str = "\
-# Your own run configurations, never committed (Coqo lists this file in
-# .git/info/exclude). A worktree without its own uses the main worktree's.
-# One named like a shared configuration replaces it here.
-#
-# [[config]]
-# name = \"API (my database)\"
-# command = \"cargo run -- --port ${PORT}\"
-# env = { DATABASE_URL = \"postgres://localhost/mine\" }
 ";
 
 /// Set up run configurations: the tab kind, the runs, the commands. Called
@@ -104,18 +95,8 @@ pub fn init(cx: &mut App) {
             crate::commands::Command::new("run.menu", "Run…", "Run", RunMenu),
             crate::commands::Command::new("run.rerun", "Rerun", "Run", Rerun),
             crate::commands::Command::new("run.stop", "Stop run", "Run", StopRun),
-            crate::commands::Command::new(
-                "run.edit",
-                "Edit run configurations",
-                "Run",
-                EditRunConfigs,
-            ),
-            crate::commands::Command::new(
-                "run.edit_personal",
-                "Edit personal run configurations",
-                "Run",
-                EditPersonalRunConfigs,
-            ),
+            crate::commands::Command::new("run.add", "Add run configuration…", "Run", AddRunConfig),
+            crate::commands::Command::new("run.edit", "Edit .coqo/run.toml", "Run", EditRunConfigs),
         ],
     );
     crate::shell::window_actions::register(cx, "run", window_actions);
@@ -145,14 +126,14 @@ fn window_actions(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stateful<Div> {
             stop(&workspace, &config, cx);
         }
     }))
-    .on_action(cx.listener(|shell, _: &EditRunConfigs, window, cx| {
-        edit(shell, false, window, cx);
+    .on_action(cx.listener(|shell, _: &AddRunConfig, window, cx| {
+        if let Some(button) = shell.switcher().read(cx).run_button().cloned() {
+            button.update(cx, |b, cx| b.add(window, cx));
+        }
     }))
-    .on_action(
-        cx.listener(|shell, _: &EditPersonalRunConfigs, window, cx| {
-            edit(shell, true, window, cx);
-        }),
-    )
+    .on_action(cx.listener(|shell, _: &EditRunConfigs, window, cx| {
+        edit(shell, window, cx);
+    }))
 }
 
 /// The window's workspace and its chosen configuration: the one last run
@@ -232,64 +213,44 @@ pub fn stop(workspace: &WorkspaceId, config: &str, cx: &mut App) {
     .detach();
 }
 
-/// The file a workspace's configurations are edited in, created from its
-/// template if missing (the personal one also listed in the repository's
-/// `.git/info/exclude`). Returns its path relative to the first root.
-pub fn ensure_file(info: &WorkspaceInfo, personal: bool) -> std::io::Result<&'static str> {
+/// The worktree's `.coqo/run.toml`, relative to its root, created if
+/// missing: as a copy of the main checkout's when the worktree listed that
+/// one (an old branch without its own), else from the template.
+pub fn ensure_file(info: &WorkspaceInfo) -> std::io::Result<&'static str> {
     let root = info
         .roots
         .first()
         .map(|r| std::path::PathBuf::from(&r.path))
         .ok_or_else(|| std::io::Error::other("the workspace has no root"))?;
-    let (rel, template) = if personal {
-        (PERSONAL_FILE, PERSONAL_TEMPLATE)
-    } else {
-        (SHARED_FILE, SHARED_TEMPLATE)
-    };
-    let path = root.join(rel);
+    let path = root.join(SHARED_FILE);
     if !path.exists() {
+        let main = info
+            .project
+            .as_ref()
+            .and_then(|p| p.main_worktree.as_deref())
+            .map(|m| std::path::Path::new(m).join(SHARED_FILE))
+            .filter(|m| *m != path);
+        let text = match main.and_then(|m| std::fs::read(m).ok()) {
+            Some(bytes) => bytes,
+            None => SHARED_TEMPLATE.as_bytes().to_vec(),
+        };
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(&path, template)?;
+        std::fs::write(&path, text)?;
     }
-    if personal && let Some(project) = &info.project {
-        exclude(std::path::Path::new(&project.id), PERSONAL_FILE)?;
-    }
-    Ok(rel)
+    Ok(SHARED_FILE)
 }
 
-/// List `pattern` in the repository's `info/exclude` (`common` is its git
-/// common directory), once.
-pub fn exclude(common: &std::path::Path, pattern: &str) -> std::io::Result<()> {
-    let file = common.join("info").join("exclude");
-    let text = std::fs::read_to_string(&file).unwrap_or_default();
-    let line = format!("/{pattern}");
-    if text
-        .lines()
-        .any(|l| l.trim() == line || l.trim() == pattern)
-    {
-        return Ok(());
-    }
-    std::fs::create_dir_all(common.join("info"))?;
-    let mut text = text;
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
-    }
-    text.push_str(&line);
-    text.push('\n');
-    std::fs::write(file, text)
-}
-
-/// Open the window's shared (or personal) configurations file.
-pub fn edit(shell: &Shell, personal: bool, window: &mut Window, cx: &mut App) {
+/// Open the window's worktree's `.coqo/run.toml` in an editor tab.
+pub fn edit(shell: &Shell, window: &mut Window, cx: &mut App) {
     let Some(info) = shell.workspaces().read(cx).current().cloned() else {
         return;
     };
     let Some(root) = info.roots.first().map(|r| r.id) else {
         return;
     };
-    match ensure_file(&info, personal) {
+    match ensure_file(&info) {
         Ok(rel) => {
             crate::files::finder::open_file(
                 shell.dock(),
@@ -306,7 +267,7 @@ pub fn edit(shell: &Shell, personal: bool, window: &mut Window, cx: &mut App) {
         Err(e) => {
             drop(window.prompt(
                 gpui::PromptLevel::Warning,
-                "Couldn't create the run configurations file",
+                "Couldn't create .coqo/run.toml",
                 Some(&e.to_string()),
                 &["OK"],
                 cx,

@@ -507,6 +507,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         workspaces_for_runs.clone(),
         terminals.clone(),
         ctx.data.root(),
+        &ctx.data.global_db(),
     );
     runs.follow_removals(workspaces_for_runs.closings(), ctx.shutdown.clone());
     let router = run::register(router, runs);

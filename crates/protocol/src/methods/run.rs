@@ -4,8 +4,11 @@
 //!
 //! A **run configuration** says how a service of the project runs: a name,
 //! a command, a directory in the worktree, env vars, an optional pre-run
-//! step and an optional port. Shared ones are in the worktree's
-//! `.coqo/run.toml` (committed), personal ones in `.coqo/run.local.toml`.
+//! step and an optional port. A configuration is the **project's**: every
+//! worktree of the repository lists the same ones. They are saved in
+//! `coqod`'s database by default (`run/save`), or, when the user chooses,
+//! in the repository's `.coqo/run.toml` to commit and share them; `run/move`
+//! moves one between the two.
 //!
 //! A **run** is one configuration running in one workspace (a worktree),
 //! keyed by (workspace, configuration name), in a daemon terminal: it
@@ -14,7 +17,8 @@
 //! to [`RunInfo::terminal`] with `terminal/snapshot` and `terminal/output`.
 //!
 //! - [`Configs`] (`run/configs`): a workspace's configurations, their
-//!   files' problems, and whether the shared file needs the user's trust.
+//!   file's problems, and whether the file needs the user's trust.
+//! - [`Save`], [`Move`], [`Delete`]: add, change, move and remove one.
 //! - [`Start`], [`Stop`], [`Restart`], [`Clear`]: one run.
 //! - [`Trust`] (`run/trust`): trust the shared file's content.
 //! - [`List`] (`run/list`) and [`Changes`] (`run/changes`): every run of
@@ -31,20 +35,44 @@ use crate::method::{Method, Topic};
 
 pub use super::codes::{RUN_INVALID_CONFIG, RUN_START_FAILED, RUN_UNKNOWN_CONFIG, RUN_UNTRUSTED};
 
-/// The shared file, relative to the worktree root.
+/// The repository's file, relative to the worktree root.
 pub const SHARED_FILE: &str = ".coqo/run.toml";
-/// The personal file, relative to the worktree root.
-pub const PERSONAL_FILE: &str = ".coqo/run.local.toml";
 
-/// Where a configuration comes from.
+/// Where a configuration is saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum RunSource {
-    /// `.coqo/run.toml`, committed with the repository.
-    Shared,
-    /// `.coqo/run.local.toml`, the user's own.
-    Personal,
+    /// `.coqo/run.toml` in the repository, to commit and share. Its
+    /// commands wait for the user's trust.
+    File,
+    /// `coqod`'s database, for the project: the default. The user wrote
+    /// them, so they need no trust.
+    Coqo,
+}
+
+/// A configuration as the user writes it, in the add and edit form or a
+/// `[[config]]` table.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RunConfigSpec {
+    pub name: String,
+    pub command: String,
+    /// Relative to the root of the worktree it runs in; none for the root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    /// Relative to the root of the worktree it runs in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_file: Option<String>,
+    /// `${PORT}` and `${WORKTREE}` are filled in.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub env: std::collections::BTreeMap<String, String>,
+    /// Give it a port even without `${PORT}`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub port: bool,
 }
 
 /// One run configuration, as a client shows it.
@@ -65,12 +93,16 @@ pub struct RunConfig {
     /// The env file, relative to the worktree root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_file: Option<String>,
-    /// The names of the inline env vars (never their values).
+    /// The names of the inline env vars (their values are in `spec`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env: Vec<String>,
     /// Whether a run gets a port (`${PORT}` is used, or `port = true`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub port: bool,
+    /// The configuration as written (env values included), for the edit
+    /// form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec: Option<RunConfigSpec>,
 }
 
 /// A problem with a configuration file.
@@ -78,8 +110,9 @@ pub struct RunConfig {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RunProblem {
-    /// The file, relative to the worktree root (the main worktree's for a
-    /// personal file read from there).
+    /// The file, relative to the worktree root (absolute for the main
+    /// checkout's, read by a checkout without one), or `coqo` for the
+    /// database.
     pub file: String,
     /// The configuration it is about, if one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -115,18 +148,18 @@ pub struct TrustCommand {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RunConfigs {
-    /// Shared first, in file order, then personal; a personal one with a
-    /// shared one's name replaces it in place.
+    /// The file's first, in file order, then the ones saved in Coqo; one
+    /// saved in Coqo with a file's one's name replaces it in place (with a
+    /// problem).
     pub configs: Vec<RunConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<RunProblem>,
     /// The worktree root the files are read from.
     pub root: String,
-    /// Where the personal configurations come from, relative to `root`, or
-    /// absolute when it is the main worktree's file; absent when there is
-    /// none.
+    /// The file the configurations were read from: `root`'s, the main
+    /// checkout's (absolute) when `root` has none, or absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub personal_file: Option<String>,
+    pub file: Option<String>,
     /// Present while the shared file holds configurations the user has not
     /// trusted (in this content).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -147,6 +180,34 @@ pub struct RunParams {
     pub workspace: WorkspaceId,
     /// The configuration's name.
     pub config: String,
+}
+
+/// Params of [`Save`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SaveParams {
+    pub workspace: WorkspaceId,
+    /// The name of the configuration this replaces, saved in Coqo or in
+    /// the file (it may be renamed, and move with `toFile`); none for a
+    /// new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
+    pub config: RunConfigSpec,
+    /// Save it to the repository's `.coqo/run.toml` instead of Coqo.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub to_file: bool,
+}
+
+/// Params of [`Move`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct MoveParams {
+    pub workspace: WorkspaceId,
+    /// The configuration's name.
+    pub config: String,
+    /// Where it goes.
+    pub to: RunSource,
 }
 
 /// Params of [`Trust`].
@@ -296,6 +357,43 @@ impl Method for Trust {
     const NAME: &'static str = "run/trust";
     type Params = TrustParams;
     type Result = ();
+}
+
+/// `run/save`: add or change a configuration of the workspace's project
+/// (every worktree of it lists it). Saved in Coqo, or with `toFile` in the
+/// worktree's `.coqo/run.toml`; a changed one leaves the store it was in
+/// when `toFile` says the other. Answers the
+/// configurations as `run/configs` would. [`RUN_INVALID_CONFIG`] for a
+/// configuration that does not check out or a name taken by another.
+#[derive(Debug)]
+pub enum Save {}
+impl Method for Save {
+    const NAME: &'static str = "run/save";
+    type Params = SaveParams;
+    type Result = RunConfigs;
+}
+
+/// `run/move`: move a configuration from Coqo to the worktree's
+/// `.coqo/run.toml` or back, under the same name. Answers the
+/// configurations. [`RUN_UNKNOWN_CONFIG`] when it is not where it moves
+/// from.
+#[derive(Debug)]
+pub enum Move {}
+impl Method for Move {
+    const NAME: &'static str = "run/move";
+    type Params = MoveParams;
+    type Result = RunConfigs;
+}
+
+/// `run/delete`: remove a configuration saved in Coqo (a file's is removed
+/// in its file). Answers the configurations. [`RUN_UNKNOWN_CONFIG`] when
+/// Coqo has none of that name. Its runs go on.
+#[derive(Debug)]
+pub enum Delete {}
+impl Method for Delete {
+    const NAME: &'static str = "run/delete";
+    type Params = RunParams;
+    type Result = RunConfigs;
 }
 
 /// `run/list`: every run, with the `run/changes` seq.

@@ -14,8 +14,8 @@ use std::time::Duration;
 use coqo_client::{CONFIG_DIR_ENV, DATA_DIR_ENV, DaemonPaths, RUNTIME_DIR_ENV, connect};
 use coqo_protocol::daemon::{Shutdown, ShutdownParams};
 use coqo_protocol::methods::run::{
-    self as rm, ConfigsParams, RunEvent, RunInfo, RunListParams, RunParams, RunSource, RunState,
-    TrustParams, TrustRequest,
+    self as rm, ConfigsParams, MoveParams, RunConfigSpec, RunConfigs, RunEvent, RunInfo,
+    RunListParams, RunParams, RunSource, RunState, SaveParams, TrustParams, TrustRequest,
 };
 use coqo_protocol::methods::terminal::{self as tm, TerminalRef};
 use coqo_protocol::methods::workspace::{self as wsm, OpenParams, WorkspaceInfo, WorkspaceParams};
@@ -263,10 +263,13 @@ async fn a_run_starts_prints_and_stops_once_trusted() {
     let c = &configs.configs[0];
     assert_eq!(
         (c.name.as_str(), c.source, c.cwd.as_str()),
-        ("Serve", RunSource::Shared, "app")
+        ("Serve", RunSource::File, "app")
     );
     assert!(c.port);
-    assert_eq!(c.env, ["URL"], "names only, never values");
+    assert_eq!(c.env, ["URL"]);
+    // The whole of it, for the edit form.
+    let spec = c.spec.as_ref().unwrap();
+    assert_eq!(spec.env["URL"], "http://localhost:${PORT}/");
     let request = configs.trust.clone().expect("not trusted yet");
     assert_eq!(request.commands[0].before.as_deref(), Some("echo building"));
 
@@ -529,19 +532,62 @@ async fn a_run_that_exits_reports_its_code_and_clear_empties_it() {
     assert_eq!(err.rpc().unwrap().code, rm::RUN_UNKNOWN_CONFIG);
 }
 
+fn spec(name: &str, command: &str) -> RunConfigSpec {
+    RunConfigSpec {
+        name: name.into(),
+        command: command.into(),
+        ..RunConfigSpec::default()
+    }
+}
+
+async fn save(
+    client: &Client,
+    ws: &WorkspaceInfo,
+    config: RunConfigSpec,
+    to_file: bool,
+) -> RunConfigs {
+    client
+        .request::<rm::Save>(SaveParams {
+            workspace: ws.id.clone(),
+            previous: None,
+            config,
+            to_file,
+        })
+        .await
+        .unwrap()
+}
+
+fn listed(configs: &RunConfigs) -> Vec<(&str, RunSource)> {
+    configs
+        .configs
+        .iter()
+        .map(|c| (c.name.as_str(), c.source))
+        .collect()
+}
+
 #[tokio::test]
-async fn personal_configurations_need_no_trust_and_a_missing_env_file_is_reported() {
+async fn configurations_saved_in_coqo_need_no_trust_and_a_missing_env_file_is_reported() {
     let env = Env::new();
     let repo = env.repo(SERVE);
-    std::fs::write(
-        repo.join(".coqo/run.local.toml"),
-        "[[config]]\nname = \"Mine\"\ncommand = \"echo mine; sleep 30\"\n\
-         [[config]]\nname = \"NoEnv\"\ncommand = \"true\"\nenv_file = \"missing.env\"\n",
-    )
-    .unwrap();
     let _daemon = env.start().await;
     let client = env.client().await;
     let ws = open(&client, &repo).await;
+    save(&client, &ws, spec("Mine", "echo mine; sleep 30"), false).await;
+    let mut no_env = spec("NoEnv", "true");
+    no_env.env_file = Some("missing.env".into());
+    let configs = save(&client, &ws, no_env, false).await;
+    assert_eq!(
+        listed(&configs),
+        [
+            ("Serve", RunSource::File),
+            ("Mine", RunSource::Coqo),
+            ("NoEnv", RunSource::Coqo)
+        ]
+    );
+    assert!(configs.trust.is_some(), "the file still asks");
+    // Never written to the repository.
+    let file = std::fs::read_to_string(repo.join(".coqo/run.toml")).unwrap();
+    assert!(!file.contains("Mine"), "{file}");
     let params = |config: &str| RunParams {
         workspace: ws.id.clone(),
         config: config.into(),
@@ -556,6 +602,206 @@ async fn personal_configurations_need_no_trust_and_a_missing_env_file_is_reporte
     assert_eq!(err.code, rm::RUN_INVALID_CONFIG);
     assert!(err.message.contains("missing.env"), "{err:?}");
     client.request::<rm::Stop>(params("Mine")).await.unwrap();
+
+    // A taken name, an empty command.
+    for config in [spec("Serve", "x"), spec("Empty", " ")] {
+        let err = client
+            .request::<rm::Save>(SaveParams {
+                workspace: ws.id.clone(),
+                previous: None,
+                config,
+                to_file: false,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.rpc().unwrap().code, rm::RUN_INVALID_CONFIG);
+    }
+
+    // Edited (renamed in place) and deleted.
+    let configs = client
+        .request::<rm::Save>(SaveParams {
+            workspace: ws.id.clone(),
+            previous: Some("NoEnv".into()),
+            config: spec("Fine", "true"),
+            to_file: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        listed(&configs),
+        [
+            ("Serve", RunSource::File),
+            ("Mine", RunSource::Coqo),
+            ("Fine", RunSource::Coqo)
+        ]
+    );
+    let configs = client.request::<rm::Delete>(params("Mine")).await.unwrap();
+    assert_eq!(
+        listed(&configs),
+        [("Serve", RunSource::File), ("Fine", RunSource::Coqo)]
+    );
+    let err = client
+        .request::<rm::Delete>(params("Serve"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.rpc().unwrap().code, rm::RUN_UNKNOWN_CONFIG);
+}
+
+/// Saved to the repository's file, and moved back and forth: the user's
+/// own edits through Coqo keep a trusted file trusted, and nothing is lost.
+#[tokio::test]
+async fn a_configuration_moves_between_coqo_and_the_file() {
+    let env = Env::new();
+    let repo = env.repo(SERVE);
+    let _daemon = env.start().await;
+    let client = env.client().await;
+    let ws = open(&client, &repo).await;
+    trust(&client, &ws).await;
+    let mut worker = spec("Worker", "echo working");
+    worker.cwd = Some("app".into());
+    let configs = save(&client, &ws, worker.clone(), true).await;
+    assert_eq!(
+        listed(&configs),
+        [("Serve", RunSource::File), ("Worker", RunSource::File)]
+    );
+    assert!(
+        configs.trust.is_none(),
+        "still trusted after Coqo's own edit"
+    );
+    let text = std::fs::read_to_string(repo.join(".coqo/run.toml")).unwrap();
+    assert!(
+        text.contains("trap 'echo got TERM"),
+        "the rest stays: {text}"
+    );
+    assert!(text.contains("name = \"Worker\""), "{text}");
+
+    let to = |name: &str, to: RunSource| MoveParams {
+        workspace: ws.id.clone(),
+        config: name.into(),
+        to,
+    };
+    let configs = client
+        .request::<rm::Move>(to("Worker", RunSource::Coqo))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed(&configs),
+        [("Serve", RunSource::File), ("Worker", RunSource::Coqo)]
+    );
+    assert_eq!(configs.configs[1].spec.as_ref(), Some(&worker));
+    let text = std::fs::read_to_string(repo.join(".coqo/run.toml")).unwrap();
+    assert!(!text.contains("Worker"), "{text}");
+    let configs = client
+        .request::<rm::Move>(to("Serve", RunSource::Coqo))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed(&configs),
+        [("Worker", RunSource::Coqo), ("Serve", RunSource::Coqo)]
+    );
+    let configs = client
+        .request::<rm::Move>(to("Serve", RunSource::File))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed(&configs),
+        [("Serve", RunSource::File), ("Worker", RunSource::Coqo)]
+    );
+    assert!(configs.trust.is_none());
+    let err = client
+        .request::<rm::Move>(to("Serve", RunSource::File))
+        .await
+        .unwrap_err();
+    assert_eq!(err.rpc().unwrap().code, rm::RUN_UNKNOWN_CONFIG);
+
+    // The edit form's checkbox: saving a file's configuration to Coqo,
+    // renamed, moves it.
+    let mut edited = configs.configs[0].spec.clone().unwrap();
+    edited.name = "Served".into();
+    let configs = client
+        .request::<rm::Save>(SaveParams {
+            workspace: ws.id.clone(),
+            previous: Some("Serve".into()),
+            config: edited,
+            to_file: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        listed(&configs),
+        [("Worker", RunSource::Coqo), ("Served", RunSource::Coqo)]
+    );
+    let text = std::fs::read_to_string(repo.join(".coqo/run.toml")).unwrap();
+    assert!(!text.contains("Serve"), "{text}");
+}
+
+/// One project, configurations defined once (the maintainer's rule, ADR
+/// 0066): one saved in Coqo from the main checkout is listed in a linked
+/// worktree, and a run of it there resolves `cwd` and `${WORKTREE}`
+/// against that worktree.
+#[tokio::test]
+async fn saved_configurations_are_the_projects_and_run_in_each_worktree() {
+    let env = Env::new();
+    let repo = env.repo(SERVE);
+    let feature = env.worktree(&repo, "feature");
+    let _daemon = env.start().await;
+    let client = env.client().await;
+    let main_ws = open(&client, &repo).await;
+    let mut where_ = spec(
+        "Where",
+        "echo \"in $(pwd) for ${WORKTREE} with $AT\"; sleep 30",
+    );
+    where_.cwd = Some("app".into());
+    where_.env.insert("AT".into(), "${WORKTREE}/app".into());
+    save(&client, &main_ws, where_, false).await;
+
+    let ws = open(&client, &feature).await;
+    let root = ws.roots[0].path.clone();
+    let configs = client
+        .request::<rm::Configs>(ConfigsParams {
+            workspace: ws.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        listed(&configs),
+        [("Serve", RunSource::File), ("Where", RunSource::Coqo)]
+    );
+    let run = client
+        .request::<rm::Start>(RunParams {
+            workspace: ws.id.clone(),
+            config: "Where".into(),
+        })
+        .await
+        .unwrap();
+    let want = format!("in {root}/app for {root} with {root}/app");
+    wait_for_output(&client, &run, &want).await;
+    client
+        .request::<rm::Stop>(RunParams {
+            workspace: ws.id.clone(),
+            config: "Where".into(),
+        })
+        .await
+        .unwrap();
+}
+
+/// A checkout without `.coqo/run.toml` (an old branch) lists the main
+/// checkout's shared configurations.
+#[tokio::test]
+async fn a_checkout_without_the_shared_file_uses_the_main_checkouts() {
+    let env = Env::new();
+    let repo = env.repo(SERVE);
+    let old = env.worktree(&repo, "old");
+    git(&old, &["rm", "-q", ".coqo/run.toml"]);
+    assert!(!old.join(".coqo/run.toml").exists());
+    let _daemon = env.start().await;
+    let client = env.client().await;
+    let ws = open(&client, &old).await;
+    trust(&client, &ws).await;
+    let run = client.request::<rm::Start>(serve(&ws)).await.unwrap();
+    let root = ws.roots[0].path.clone();
+    wait_for_output(&client, &run, &format!("in {root}/app as hello-old")).await;
+    client.request::<rm::Stop>(serve(&ws)).await.unwrap();
 }
 
 /// Stop `daemon` with `force` (a run keeps it busy) and wait for it.

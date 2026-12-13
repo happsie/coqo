@@ -1086,7 +1086,7 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
         request::<run::Configs>(
             g,
             "client→server",
-            "A workspace's run configurations (.coqo/run.toml and .coqo/run.local.toml), their files' problems, and the shared file's trust request while it is not trusted.",
+            "A workspace's run configurations (the project's, saved in Coqo, and the repository's .coqo/run.toml), the file's problems, and its trust request while it is not trusted.",
         ),
         request::<run::Start>(
             g,
@@ -1108,6 +1108,21 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             g,
             "client→server",
             "Trust a workspace's shared run configurations file in the content with the given hash, for its project.",
+        ),
+        request::<run::Save>(
+            g,
+            "client→server",
+            "Add or change a run configuration of the project, in Coqo or the repository's file.",
+        ),
+        request::<run::Move>(
+            g,
+            "client→server",
+            "Move a run configuration between Coqo and the repository's file.",
+        ),
+        request::<run::Delete>(
+            g,
+            "client→server",
+            "Remove a run configuration saved in Coqo.",
         ),
         request::<run::List>(
             g,
@@ -2578,6 +2593,9 @@ fn schema_covers_the_application_methods() {
         run::Restart::NAME,
         run::Clear::NAME,
         run::Trust::NAME,
+        run::Save::NAME,
+        run::Move::NAME,
+        run::Delete::NAME,
         run::List::NAME,
         scratch::Get::NAME,
         scratch::Put::NAME,

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use coqo_protocol::methods::run::{PERSONAL_FILE, RunSource, SHARED_FILE};
+use coqo_protocol::methods::run::{RunSource, SHARED_FILE};
 
 use super::config::{self, Config, parse, parse_env_file};
 use super::trust::TrustStore;
@@ -169,8 +169,24 @@ fn write(root: &Path, file: &str, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
+fn names(loaded: &config::Loaded) -> Vec<(&str, RunSource, &str)> {
+    loaded
+        .configs
+        .iter()
+        .map(|f| (f.config.name.as_str(), f.source, f.config.command.as_str()))
+        .collect()
+}
+
+fn spec(name: &str, command: &str) -> Config {
+    Config {
+        name: name.into(),
+        command: command.into(),
+        ..Config::default()
+    }
+}
+
 #[test]
-fn personal_configurations_add_and_replace() {
+fn saved_configurations_follow_the_files_and_hide_a_namesake() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     write(
@@ -178,94 +194,112 @@ fn personal_configurations_add_and_replace() {
         SHARED_FILE,
         "[[config]]\nname = \"API\"\ncommand = \"shared\"\n[[config]]\nname = \"Web\"\ncommand = \"web\"\n",
     );
-    write(
-        root,
-        PERSONAL_FILE,
-        "[[config]]\nname = \"API\"\ncommand = \"mine\"\n[[config]]\nname = \"Mine\"\ncommand = \"x\"\n",
-    );
-    let loaded = config::load(root, None, |_, _| false);
-    let got: Vec<(&str, RunSource, &str)> = loaded
-        .configs
-        .iter()
-        .map(|f| (f.config.name.as_str(), f.source, f.config.command.as_str()))
-        .collect();
+    let mut loaded = config::load(root, root);
+    loaded.merge(vec![spec("API", "mine"), spec("Mine", "x")]);
     assert_eq!(
-        got,
+        names(&loaded),
         [
-            ("API", RunSource::Personal, "mine"),
-            ("Web", RunSource::Shared, "web"),
-            ("Mine", RunSource::Personal, "x"),
+            ("API", RunSource::Coqo, "mine"),
+            ("Web", RunSource::File, "web"),
+            ("Mine", RunSource::Coqo, "x"),
         ]
     );
-    // The trust request lists the shared file's commands, not the overrides.
+    // The hidden one is said, in words.
+    assert_eq!(loaded.problems.len(), 1);
+    assert_eq!(loaded.problems[0].config.as_deref(), Some("API"));
+    // The trust request lists the file's commands, not Coqo's.
     let shared = loaded.shared.unwrap();
     assert_eq!(shared.commands[0].command, "shared");
     assert_eq!(
         shared.hash,
         config::hash(&std::fs::read(root.join(SHARED_FILE)).unwrap())
     );
-    assert_eq!(loaded.personal_file, Some(root.join(PERSONAL_FILE)));
+    assert_eq!(loaded.file, Some(root.join(SHARED_FILE)));
+    // Each carries its spec, for the edit form.
+    let wire = config::Loaded {
+        configs: vec![
+            config::Found {
+                config: spec("A", "a"),
+                source: RunSource::File,
+            },
+            config::Found {
+                config: spec("B", "b"),
+                source: RunSource::Coqo,
+            },
+        ],
+        ..Default::default()
+    }
+    .wire();
+    assert_eq!(wire[0].spec.as_ref().unwrap().command, "a");
+    assert_eq!(wire[1].spec.as_ref().unwrap().command, "b");
 }
 
 #[test]
-fn a_linked_worktree_uses_the_main_worktrees_personal_file() {
+fn a_checkout_without_the_file_uses_the_main_checkouts() {
     let dir = tempfile::tempdir().unwrap();
     let main = dir.path().join("main");
     let linked = dir.path().join("linked");
     std::fs::create_dir_all(&linked).unwrap();
     write(
         &main,
-        PERSONAL_FILE,
-        "[[config]]\nname = \"Mine\"\ncommand = \"x\"\n",
+        SHARED_FILE,
+        "[[config]]\nname = \"API\"\ncommand = \"main's\"\n",
     );
-    let loaded = config::load(&linked, Some(&main), |_, _| false);
-    assert_eq!(loaded.configs.len(), 1);
-    assert_eq!(loaded.personal_file, Some(main.join(PERSONAL_FILE)));
-    assert!(loaded.shared.is_none());
-    // Its own file wins.
+    let loaded = config::load(&linked, &main);
+    assert_eq!(names(&loaded), [("API", RunSource::File, "main's")]);
+    assert_eq!(loaded.file, Some(main.join(SHARED_FILE)));
+    assert_eq!(
+        loaded.shared.unwrap().hash,
+        config::hash(&std::fs::read(main.join(SHARED_FILE)).unwrap())
+    );
+    // Its own checkout's file is its branch's: that one counts.
     write(
         &linked,
-        PERSONAL_FILE,
-        "[[config]]\nname = \"Own\"\ncommand = \"y\"\n",
+        SHARED_FILE,
+        "[[config]]\nname = \"Web\"\ncommand = \"branch's\"\n",
     );
-    let loaded = config::load(&linked, Some(&main), |_, _| false);
-    assert_eq!(loaded.configs[0].config.name, "Own");
+    let loaded = config::load(&linked, &main);
+    assert_eq!(names(&loaded), [("Web", RunSource::File, "branch's")]);
 }
 
 #[test]
-fn a_tracked_personal_file_is_ignored() {
-    let dir = tempfile::tempdir().unwrap();
-    write(
-        dir.path(),
-        PERSONAL_FILE,
-        "[[config]]\nname = \"Mine\"\ncommand = \"x\"\n",
-    );
-    let loaded = config::load(dir.path(), None, |_, file| file == PERSONAL_FILE);
-    assert!(loaded.configs.is_empty());
-    assert_eq!(loaded.problems.len(), 1);
-    assert!(loaded.problems[0].message.contains("git tracks"));
+fn editing_the_file_keeps_comments_and_other_tables() {
+    let text = "# Our services\n\n[[config]]\nname = \"API\" # the backend\ncommand = \"api\"\n\n\
+                [[config]]\nname = \"Web\"\ncommand = \"web\"\n";
+    let mut add = spec("Worker", "work --port ${PORT}");
+    add.cwd = Some("svc".into());
+    add.env.insert("A".into(), "b ${WORKTREE}".into());
+    let out = config::edit_file(text, Some("Web"), Some(&add)).unwrap();
+    assert!(out.starts_with("# Our services\n"), "{out}");
+    assert!(out.contains("name = \"API\" # the backend"), "{out}");
+    let parsed = parse(&out, SHARED_FILE);
+    assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+    let got: Vec<&str> = parsed.configs.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(got, ["API", "Worker"]);
+    assert_eq!(parsed.configs[1], add);
+    // A new file.
+    let out = config::edit_file("", None, Some(&spec("API", "api"))).unwrap();
+    assert_eq!(parse(&out, SHARED_FILE).configs, [spec("API", "api")]);
+    // Never rewrites what it cannot read.
+    assert!(config::edit_file("not toml [", None, Some(&add)).is_err());
 }
 
 #[test]
-fn git_tracks_only_committed_files() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let git = |args: &[&str]| {
-        let ok = std::process::Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(args)
-            .output()
-            .unwrap()
-            .status
-            .success();
-        assert!(ok, "git {args:?}");
-    };
-    git(&["init", "-q"]);
-    write(root, PERSONAL_FILE, "x");
-    assert!(!super::git_tracks(root, PERSONAL_FILE));
-    git(&["add", PERSONAL_FILE]);
-    assert!(super::git_tracks(root, PERSONAL_FILE));
+fn the_store_keeps_each_projects_list_in_order() {
+    let store = super::store::RunStore::in_memory();
+    store.save("p", None, &spec("API", "a")).unwrap();
+    store.save("p", None, &spec("Web", "w")).unwrap();
+    store.save("q", None, &spec("Other", "o")).unwrap();
+    // A rename keeps its place.
+    let mut renamed = spec("Backend", "b");
+    renamed.env.insert("K".into(), "v".into());
+    store.save("p", Some("API"), &renamed).unwrap();
+    let got = store.list("p").unwrap();
+    assert_eq!(got, [renamed, spec("Web", "w")]);
+    assert!(store.remove("p", "Web").unwrap());
+    assert!(!store.remove("p", "Web").unwrap());
+    assert_eq!(store.list("p").unwrap().len(), 1);
+    assert_eq!(store.list("q").unwrap(), [spec("Other", "o")]);
 }
 
 #[test]

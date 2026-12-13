@@ -12,7 +12,7 @@ use std::{
 };
 
 use coqo_protocol::methods::{
-    run::{RunInfo, RunState},
+    run::{RunConfigSpec, RunInfo, RunSource, RunState, SaveParams},
     workspace::WorkspaceId,
 };
 use coqo_ui::{
@@ -37,6 +37,15 @@ use crate::{
 /// Prints its port once, then waits.
 const ECHO: &str = "[[config]]\nname = \"Echo\"\n\
     command = \"echo hello from ${PORT}; while :; do sleep 0.1; done\"\n";
+
+/// [`ECHO`] as the form saves it.
+fn echo() -> RunConfigSpec {
+    RunConfigSpec {
+        name: "Echo".into(),
+        command: "echo hello from ${PORT}; while :; do sleep 0.1; done".into(),
+        ..RunConfigSpec::default()
+    }
+}
 
 struct Ui {
     cx: TestAppContext,
@@ -184,6 +193,35 @@ impl Ui {
         self.run(tab).unwrap()
     }
 
+    /// Save `spec` for the window's project in Coqo (`run/save`).
+    fn save(&mut self, spec: RunConfigSpec) {
+        let workspace = self.workspace().unwrap();
+        let call = self.cx.read(|cx| {
+            Daemon::global(cx)
+                .unwrap()
+                .read(cx)
+                .request::<coqo_protocol::methods::run::Save>(SaveParams {
+                    workspace,
+                    previous: None,
+                    config: spec,
+                    to_file: false,
+                })
+        });
+        let done = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let put = done.clone();
+        self.cx
+            .executor()
+            .spawn(async move {
+                *put.lock().unwrap() = Some(call.await.map(drop).map_err(|e| e.to_string()));
+            })
+            .detach();
+        self.wait_for("the configuration saved", |_| {
+            done.lock().unwrap().is_some()
+        });
+        let result = done.lock().unwrap().take().unwrap();
+        result.expect("saved");
+    }
+
     fn wait_output(&mut self, tab: &Entity<RunTab>, text: &str) {
         let what = format!("{text:?} in the tab");
         self.wait_for(&what, |ui| ui.output(tab).is_some_and(|o| o.contains(text)));
@@ -193,8 +231,8 @@ impl Ui {
 #[test]
 fn the_run_tab_shows_the_output_and_stops_runs_restarts_and_clears() {
     let fixture = Fixture::new();
-    write(&fixture.project, ".coqo/run.local.toml", ECHO);
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    ui.save(echo());
     let tab = ui.start("Echo");
     let run = ui.wait_running(&tab);
     let port = run.port.expect("a port");
@@ -302,9 +340,10 @@ fn a_shared_file_asks_for_trust_in_the_tab_first() {
 #[test]
 fn a_run_tab_comes_back_with_the_layout_running_then_not_running_after_a_daemon_restart() {
     let mut fixture = Fixture::new();
-    write(&fixture.project, ".coqo/run.local.toml", ECHO);
     let store = MemoryLayoutStore::default();
     let mut ui = open_ui(&fixture, store.clone());
+    // Saved in Coqo: still there after the daemon restarts.
+    ui.save(echo());
     let tab = ui.start("Echo");
     let run = ui.wait_running(&tab);
     ui.wait_output(&tab, "hello from");
@@ -344,13 +383,13 @@ fn a_run_tab_comes_back_with_the_layout_running_then_not_running_after_a_daemon_
 }
 
 #[test]
-fn edit_creates_the_files_from_templates_and_excludes_the_personal_one() {
+fn edit_creates_the_file_from_the_main_checkouts_or_the_template() {
     use coqo_protocol::methods::workspace::{ProjectInfo, RootId, WorkspaceInfo, WorkspaceRoot};
     let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main");
     let root = dir.path().join("wt");
-    let common = dir.path().join("repo.git");
     std::fs::create_dir_all(&root).unwrap();
-    let info = WorkspaceInfo {
+    let info = |root: &std::path::Path| WorkspaceInfo {
         id: WorkspaceId("w".into()),
         name: "wt".into(),
         roots: vec![WorkspaceRoot {
@@ -362,35 +401,33 @@ fn edit_creates_the_files_from_templates_and_excludes_the_personal_one() {
         last_opened_at: 0,
         open: true,
         project: Some(ProjectInfo {
-            id: common.to_string_lossy().into_owned(),
+            id: main.join(".git").to_string_lossy().into_owned(),
             name: "repo".into(),
-            main_worktree: None,
+            main_worktree: Some(main.to_string_lossy().into_owned()),
         }),
         rail_position: None,
         home: false,
         color: None,
         icon: None,
     };
-    assert_eq!(super::ensure_file(&info, false).unwrap(), ".coqo/run.toml");
-    let shared = std::fs::read_to_string(root.join(".coqo/run.toml")).unwrap();
-    assert_eq!(shared, super::SHARED_TEMPLATE);
+    // The main checkout has none: the template.
+    assert_eq!(super::ensure_file(&info(&main)).unwrap(), ".coqo/run.toml");
+    let text = std::fs::read_to_string(main.join(".coqo/run.toml")).unwrap();
+    assert_eq!(text, super::SHARED_TEMPLATE);
     // An existing file is left as it is.
-    std::fs::write(root.join(".coqo/run.toml"), "# mine\n").unwrap();
-    super::ensure_file(&info, false).unwrap();
+    std::fs::write(main.join(".coqo/run.toml"), "# ours\n").unwrap();
+    super::ensure_file(&info(&main)).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(main.join(".coqo/run.toml")).unwrap(),
+        "# ours\n"
+    );
+    // A worktree without one starts from the main checkout's, which it
+    // listed: nothing it showed goes away.
+    super::ensure_file(&info(&root)).unwrap();
     assert_eq!(
         std::fs::read_to_string(root.join(".coqo/run.toml")).unwrap(),
-        "# mine\n"
+        "# ours\n"
     );
-    assert!(
-        !common.join("info/exclude").exists(),
-        "only for the personal file"
-    );
-
-    super::ensure_file(&info, true).unwrap();
-    assert!(root.join(".coqo/run.local.toml").exists());
-    super::ensure_file(&info, true).unwrap();
-    let exclude = std::fs::read_to_string(common.join("info/exclude")).unwrap();
-    assert_eq!(exclude, "/.coqo/run.local.toml\n", "listed once");
 }
 
 // ---- the strip's Run button (#1317) -----------------------------------------
@@ -444,12 +481,14 @@ impl Ui {
 #[test]
 fn the_strip_button_runs_the_chosen_configuration_and_its_dropdown_lists_them() {
     let fixture = Fixture::new();
+    // The file's only configuration is broken: a problem, nothing to trust.
     write(
         &fixture.project,
-        ".coqo/run.local.toml",
-        format!("{ECHO}[[config]]\nname = \"Broken\"\n"),
+        ".coqo/run.toml",
+        "[[config]]\nname = \"Broken\"\n",
     );
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    ui.save(echo());
     // A folder in no repository has it too, after the folder's name.
     ui.wait_for("the run button", |ui| ui.has("run-button"));
     assert!(ui.has("folder-header"));
@@ -465,7 +504,9 @@ fn the_strip_button_runs_the_chosen_configuration_and_its_dropdown_lists_them() 
         ui.has(("run-menu-problem", 0usize)),
         "the bad configuration's problem"
     );
-    assert!(ui.has("run-menu-edit") && ui.has("run-menu-edit-personal"));
+    assert!(ui.has("run-menu-add") && ui.has("run-menu-edit"));
+    // One list: where it is saved is an icon with a tooltip.
+    assert!(ui.has("run-menu-source-Echo") && ui.has("run-menu-edit-Echo"));
     ui.inside_window("run-menu-card");
 
     // A row chooses its configuration, runs it and shows its tab.
@@ -558,12 +599,6 @@ fn a_worktree_pill_shows_what_its_worktree_runs() {
     let repo = coqo_git::testing::Fixture::init(&fixture.tmp.path().join("shop"));
     repo.write("README.md", "# Shop\n");
     repo.commit_all("feat: start the shop");
-    // Personal: the linked worktree uses the main worktree's.
-    write(
-        repo.path(),
-        ".coqo/run.local.toml",
-        format!("{ECHO}[[config]]\nname = \"Fail\"\ncommand = \"exit 3\"\n"),
-    );
     let feature = fixture.tmp.path().join("shop-feature");
     repo.git(&[
         "worktree",
@@ -580,6 +615,14 @@ fn a_worktree_pill_shows_what_its_worktree_runs() {
         (900., 600.),
     );
     let main = ui.workspace().unwrap();
+    // Saved once, from the main checkout: the project's, so the feature
+    // worktree runs them too.
+    ui.save(echo());
+    ui.save(RunConfigSpec {
+        name: "Fail".into(),
+        command: "exit 3".into(),
+        ..RunConfigSpec::default()
+    });
     let workspaces = ui.cx.read(|cx| ui.shell.read(cx).workspaces().clone());
     ui.cx
         .update(|cx| workspaces.update(cx, |w, cx| w.open_path(feature.clone(), cx)));
@@ -633,4 +676,115 @@ fn a_worktree_pill_shows_what_its_worktree_runs() {
     assert_eq!(ui.pill_runs(&main), None);
     // The pills and the Run button still fit the small window.
     ui.inside_window("run-menu");
+}
+
+// ---- the add and edit form (#1328) ------------------------------------------
+
+impl Ui {
+    fn form_type(
+        &mut self,
+        field: fn(&super::strip::Form) -> &Entity<coqo_ui::input::PromptInput>,
+        text: &str,
+    ) {
+        let button = self.button();
+        let input = self
+            .cx
+            .read(|cx| button.read(cx).form().map(|f| field(f).clone()))
+            .expect("the form");
+        let text = text.to_owned();
+        self.frame(|window, cx| input.update(cx, |i, cx| i.set_text(&text, window, cx)));
+        self.settle();
+    }
+
+    fn listed(&mut self) -> Vec<(String, RunSource)> {
+        let button = self.button();
+        self.cx.read(|cx| {
+            button
+                .read(cx)
+                .configs(cx)
+                .map(|c| {
+                    c.configs
+                        .iter()
+                        .map(|c| (c.name.clone(), c.source))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+    }
+}
+
+#[test]
+fn the_form_adds_edits_moves_and_deletes_a_configuration() {
+    let fixture = Fixture::new();
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    ui.wait_for("the run button", |ui| ui.has("run-button"));
+    ui.open_menu();
+    ui.click("run-menu-add");
+    assert!(ui.has("run-form"));
+    // Saved in Coqo unless the user ticks the box.
+    let button = ui.button();
+    let to_file = ui
+        .cx
+        .read(|cx| button.read(cx).form().map(|f| f.to_file_for_tests()));
+    assert_eq!(to_file, Some(false));
+    // A form that doesn't check out says why and stays.
+    ui.form_type(|f| &f.name, "Echo");
+    ui.click("run-form-save");
+    ui.wait_for("the error", |ui| ui.has("run-form-error"));
+    ui.form_type(
+        |f| &f.command,
+        "echo hello from $WORKTREE; while :; do sleep 0.1; done",
+    );
+    ui.form_type(|f| &f.env, "GREETING=hi\nNOT A PAIR");
+    ui.click("run-form-save");
+    ui.wait_for("the env error", |ui| ui.has("run-form-error"));
+    ui.form_type(|f| &f.env, "GREETING=hi");
+    ui.click("run-form-save");
+    ui.wait_for("the list again", |ui| !ui.has("run-form"));
+    assert_eq!(ui.listed(), [("Echo".to_owned(), RunSource::Coqo)]);
+    assert!(ui.has("run-menu-source-Echo"));
+    assert!(!fixture.project.join(".coqo/run.toml").exists());
+
+    // Moved to the repository's file with the box: no trust to ask, Coqo
+    // wrote it.
+    ui.click("run-menu-edit-Echo");
+    assert!(ui.has("run-form") && ui.has("run-form-delete"));
+    ui.click("run-form-to-file");
+    ui.click("run-form-save");
+    ui.wait_for("in the file", |ui| {
+        ui.listed() == [("Echo".to_owned(), RunSource::File)]
+    });
+    let text = std::fs::read_to_string(fixture.project.join(".coqo/run.toml")).unwrap();
+    assert!(text.contains("GREETING = \"hi\""), "{text}");
+    ui.click("run-menu-row-Echo");
+    ui.wait_for("its tab", |ui| ui.run_tabs().len() == 1);
+    let tab = ui.run_tabs().remove(0);
+    ui.wait_running(&tab);
+    ui.wait_output(&tab, "hello from /");
+    assert!(!ui.has("run-tab-trust"));
+
+    // Back to Coqo, renamed, then deleted.
+    ui.open_menu();
+    ui.click("run-menu-edit-Echo");
+    // A file's has no Delete: it is removed in its file (or moved first).
+    assert!(!ui.has("run-form-delete"));
+    ui.click("run-form-to-file");
+    ui.form_type(|f| &f.name, "Echo 2");
+    ui.click("run-form-save");
+    ui.wait_for("back in Coqo", |ui| {
+        ui.listed() == [("Echo 2".to_owned(), RunSource::Coqo)]
+    });
+    let text = std::fs::read_to_string(fixture.project.join(".coqo/run.toml")).unwrap();
+    assert!(!text.contains("Echo"), "{text}");
+    ui.click("run-menu-edit-Echo 2");
+    ui.click("run-form-delete");
+    ui.wait_for("gone", |ui| ui.listed().is_empty());
+
+    // The palette's Add opens the form.
+    ui.click("run-menu");
+    ui.frame(|window, cx| window.dispatch_action(Box::new(super::AddRunConfig), cx));
+    ui.settle();
+    assert!(ui.has("run-form"));
+    ui.click("run-form-cancel");
+    assert!(!ui.has("run-form") && ui.menu_open());
 }
