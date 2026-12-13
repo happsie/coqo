@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The worktree strip's **Run** button and its dropdown (docs/design/run.md,
-//! "The Run button"): the chosen configuration's name, a click that runs it
+//! The top bar's **Run** button and its dropdown, right next to the bolt
+//! (docs/design/run.md, "The Run button"): a play icon (the chosen
+//! configuration's name is in its tooltip), a click that runs it
 //! (or shows its Run tab while it runs), and a chevron that lists the
 //! project's configurations (one list, a small icon for where each is
 //! saved) with their state, port, Stop and Edit, the file's problems,
@@ -31,8 +32,7 @@ use coqo_ui::{
     popup::{below, popup},
     widgets::{
         ButtonKind, ButtonSize, FluentBuilder as _, Icon, TestSupportExt as _, button_frame,
-        field_frame, icon, icon_button_sized, menu_item, section_label, strip_icon_button,
-        strip_pill, tooltip,
+        field_frame, icon, icon_button_sized, menu_item, section_label, tooltip,
     },
 };
 use serde_json::{Value, json};
@@ -42,9 +42,6 @@ use crate::{
     daemon::Daemon,
     workspace::{Workspaces, WorkspacesEvent},
 };
-
-/// The most of the strip the chosen configuration's name takes.
-const NAME_MAX: Pixels = px(160.);
 
 /// How long after a press outside closed the dropdown its chevron's
 /// click (the same press) leaves it closed.
@@ -113,27 +110,9 @@ impl RunButton {
         this
     }
 
-    /// The strip's room the button and its chevron take (none where they
-    /// don't show), for the pills to leave.
-    pub fn width(&self, window: &Window, cx: &App) -> Pixels {
-        use coqo_ui::widgets::{STRIP_PILL_GAP, STRIP_PILL_PAD};
-        if !self.shown(cx) {
-            return px(0.);
-        }
-        let m = &cx.tokens().metrics;
-        let label = self.chosen(cx).unwrap_or_else(|| "Run".into());
-        let run = window.text_style().to_run(label.len());
-        let text = window
-            .text_system()
-            .shape_line(label.into(), m.text_md, &[run], None)
-            .width
-            .min(NAME_MAX);
-        px(STRIP_PILL_PAD * 2. + 13. + STRIP_PILL_GAP + 2. + 2.) + text + m.strip_item
-    }
-
     /// The window shows a worktree or folder (not Home, Pull requests or
     /// no workspace).
-    fn shown(&self, cx: &App) -> bool {
+    pub fn shown(&self, cx: &App) -> bool {
         self.current(cx)
             .is_some_and(|w| !w.home && !self.workspaces.read(cx).shows_pull_requests())
     }
@@ -325,7 +304,6 @@ impl RunButton {
                 .find(|x| x.name == c)
                 .cloned()
         });
-        let label: SharedString = chosen.clone().unwrap_or_else(|| "Run".into()).into();
         let tip: SharedString = match &chosen {
             None => "Run configurations".into(),
             Some(name) => {
@@ -345,19 +323,22 @@ impl RunButton {
                 lines.join("\n").into()
             }
         };
-        let glyph = if running { p.green } else { p.text_subtle };
-        strip_pill("run-button", false, cx)
+        let glyph = if running { p.green } else { p.text_muted };
+        let hover = p.surface_strong.hsla();
+        // The bolt's look: a plain icon button, the icon's colour carries
+        // the state; the name and command are in the tooltip.
+        div()
+            .id("run-button")
             .test_support()
-            .child(icon(Icon::Play, px(13.), glyph.hsla()))
-            .child(
-                div()
-                    .max_w(NAME_MAX)
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .text_color(p.text_muted.hsla())
-                    .text_size(m.text_md)
-                    .child(label),
-            )
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(m.icon_button)
+            .rounded(m.radius_control)
+            .cursor_pointer()
+            .hover(move |d| d.bg(hover))
+            .child(icon(Icon::Play, px(15.), glyph.hsla()))
             .tooltip(move |_, cx| tooltip(tip.clone(), cx))
             .on_click(cx.listener(|this, _, window, cx| this.click(window, cx)))
             .into_any_element()
@@ -1074,23 +1055,24 @@ impl Render for RunButton {
             window.focus(&focus, cx);
         }
         if !self.shown(cx) {
-            return div().id("run-strip").into_any_element();
+            return div().id("run-top-bar").into_any_element();
         }
         let menu = self.open.then(|| self.render_menu(cx));
         div()
-            .id("run-strip")
+            .id("run-top-bar")
             .test_support()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(2.))
+            .relative()
             .child(self.render_button(cx))
             .child(
                 div()
                     .relative()
                     .flex_none()
                     .child(
-                        strip_icon_button("run-menu", Icon::ChevronDown, cx)
+                        icon_button_sized("run-menu", Icon::ChevronDown, ButtonSize::Small, cx)
                             .test_support()
                             .tooltip(|_, cx| tooltip("Run configurations", cx))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),

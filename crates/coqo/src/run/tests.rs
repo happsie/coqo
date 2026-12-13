@@ -430,19 +430,11 @@ fn edit_creates_the_file_from_the_main_checkouts_or_the_template() {
     );
 }
 
-// ---- the strip's Run button (#1317) -----------------------------------------
+// ---- the top bar's Run button (#1317, #1340) -----------------------------------------
 
 impl Ui {
     fn button(&mut self) -> Entity<super::RunButton> {
-        self.cx.read(|cx| {
-            self.shell
-                .read(cx)
-                .switcher()
-                .read(cx)
-                .run_button()
-                .cloned()
-                .expect("the run button")
-        })
+        self.cx.read(|cx| self.shell.read(cx).run_button().clone())
     }
 
     fn chosen(&mut self) -> Option<String> {
@@ -479,7 +471,7 @@ impl Ui {
 }
 
 #[test]
-fn the_strip_button_runs_the_chosen_configuration_and_its_dropdown_lists_them() {
+fn the_top_bar_button_runs_the_chosen_configuration_and_its_dropdown_lists_them() {
     let fixture = Fixture::new();
     // The file's only configuration is broken: a problem, nothing to trust.
     write(
@@ -551,7 +543,7 @@ fn the_strip_button_runs_the_chosen_configuration_and_its_dropdown_lists_them() 
 }
 
 #[test]
-fn the_strip_button_fits_a_small_window_and_a_shared_file_asks_for_trust() {
+fn the_top_bar_button_sits_next_to_the_bolt_and_a_shared_file_asks_for_trust() {
     let fixture = Fixture::new();
     let repo = coqo_git::testing::Fixture::init(&fixture.tmp.path().join("shop"));
     repo.write("README.md", "# Shop\n");
@@ -564,12 +556,25 @@ fn the_strip_button_fits_a_small_window_and_a_shared_file_asks_for_trust() {
         (900., 600.),
     );
     ui.wait_for("the strip with the run button", |ui| {
-        ui.has(("worktree-item", 0usize)) && ui.has("run-button")
+        ui.has(("worktree-item", 0usize)) && ui.has("run-button") && ui.has("bolt")
     });
-    // After the pills and the all-worktrees chevron, inside the window.
-    let chevron = ui.bounds("worktree-switcher");
+    // In the top bar, right before the bolt (its chevron between), at the
+    // same height and inside the window; the strip no longer has it.
     let button = ui.bounds("run-button");
-    assert!(button.left() > chevron.right(), "{chevron:?} {button:?}");
+    let menu = ui.bounds("run-menu");
+    let bolt = ui.bounds("bolt");
+    assert!(button.right() <= menu.left(), "{button:?} {menu:?}");
+    let gap = bolt.left() - menu.right();
+    assert!(gap >= px(0.) && gap <= px(12.), "{menu:?} {bolt:?}");
+    assert_eq!(button.center().y, bolt.center().y, "{button:?} {bolt:?}");
+    let strip = ui.bounds("worktree-strip");
+    assert!(
+        button.bottom() <= strip.top()
+            || button.top() >= strip.bottom()
+            || button.left() >= strip.right()
+            || button.right() <= strip.left(),
+        "{strip:?} {button:?}"
+    );
     ui.inside_window("run-button");
     ui.inside_window("run-menu");
 

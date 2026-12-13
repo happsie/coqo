@@ -26,10 +26,11 @@ use coqo_ui::{
     ActiveTokens as _,
     dock::{AnyTab, Dock, register_tab_kind},
     gpui::{
-        App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement as _,
-        ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-        Window, div, px,
+        AnyElement, App, AppContext as _, Context, Div, Empty, Entity, FontWeight,
+        InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Stateful,
+        StatefulInteractiveElement as _, Styled as _, Window, div, px,
     },
+    slots::{Slot, Slots},
     widgets::{TestSupportExt as _, tooltip},
 };
 
@@ -100,11 +101,13 @@ pub fn init(cx: &mut App) {
         ],
     );
     crate::shell::window_actions::register(cx, "run", window_actions);
+    // Right before the bolt: you run in the worktree the bolt is about.
+    Slots::register(cx, Slot::TopBarEnd, "run", -1, top_bar_item);
 }
 
 fn window_actions(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stateful<Div> {
     el.on_action(cx.listener(|shell, _: &RunMenu, _, cx| {
-        if let Some(button) = shell.switcher().read(cx).run_button().cloned() {
+        if let Some(button) = Some(shell.run_button().clone()) {
             button.update(cx, |b, cx| b.open_menu(cx));
         }
     }))
@@ -127,7 +130,7 @@ fn window_actions(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stateful<Div> {
         }
     }))
     .on_action(cx.listener(|shell, _: &AddRunConfig, window, cx| {
-        if let Some(button) = shell.switcher().read(cx).run_button().cloned() {
+        if let Some(button) = Some(shell.run_button().clone()) {
             button.update(cx, |b, cx| b.add(window, cx));
         }
     }))
@@ -334,4 +337,18 @@ pub fn trust_card(id: &'static str, request: &TrustRequest, cx: &App) -> Statefu
                 .text_color(p.text_muted.hsla())
                 .child("They run as you, in this worktree."),
         )
+}
+
+/// The top bar's Run button in `window`: nothing where the window shows no
+/// worktree (Home, Pull requests).
+fn top_bar_item(window: &mut Window, cx: &mut App) -> AnyElement {
+    let Some(shell) = Shell::of_window(window.window_handle(), cx) else {
+        return Empty.into_any_element();
+    };
+    let button = shell.read(cx).run_button().clone();
+    if button.read(cx).shown(cx) {
+        button.into_any_element()
+    } else {
+        Empty.into_any_element()
+    }
 }
