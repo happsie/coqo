@@ -725,6 +725,7 @@ async fn a_thread_the_user_starts_prompts_the_session_with_the_code() {
             session: id.clone(),
             body: " Why **3.14**? ".into(),
             anchors: anchors.clone(),
+            skeleton: None,
         })
         .await
         .unwrap();
@@ -916,6 +917,7 @@ async fn a_thread_the_user_starts_prompts_the_session_with_the_code() {
             session: id.clone(),
             body: "Now?".into(),
             anchors,
+            skeleton: None,
         })
         .await;
     assert_eq!(code(r), codes::SESSION_BUSY);

@@ -523,7 +523,7 @@ export type ApprovedSkeleton = {
   /** Every decision, answered. */
   decisions?: Array<Decision>;
   /** What the user rewrote, so the agent knows whose words they are. */
-  edited?: Array<Target2>;
+  edited?: Array<Target>;
   /** The graph as the user reviewed it. */
   graph: ComputedGraph;
   /** The planned and removed links, the same. */
@@ -548,12 +548,14 @@ export type Ask = {
 
 /** Params of [`Ask`]. */
 export type AskParams = {
-  /** The code it is about: 1 to [`MAX_ANCHORS`] locations, as for [`Create`]. */
-  anchors: Array<NewAnchor>;
+  /** The code it is about: 1 to [`MAX_ANCHORS`] locations, as for [`Create`]; none when it is about a skeleton (`skeleton`). */
+  anchors?: Array<NewAnchor>;
   /** The question, markdown. */
   body: string;
   /** The agent session to ask; it must not be running a turn. */
   session: SessionId;
+  /** Instead of code: a box or step of a skeleton revision under review (ADR 0064 §7). The prompt names the box and the step in their current words; nothing is written. */
+  skeleton?: SkeletonPlace | null;
   /** The workspace. */
   workspace: WorkspaceId;
 };
@@ -1322,7 +1324,7 @@ export type ComputedGraph = {
   /** How long it took. */
   elapsedMs?: number;
   /** A refresh only (`skeletons/refreshGraph`): the touched boxes whose symbol, and the links whose existing end, are no longer in the code. */
-  gone?: Array<Target2>;
+  gone?: Array<Target>;
   /** Callers and callees of the touched boxes, and every existing symbol a planned or removed link ends at. */
   nodes?: Array<GraphNode>;
   /** Per language, where the links came from (#1264). */
@@ -1924,7 +1926,7 @@ export type DriftItem = {
   /** The real symbol, when there is one (its lines as they are now). */
   symbol?: GraphSymbol | null;
   /** The approved box or link it is about; absent for `box_extra` and `change_outside`. */
-  target?: Target2 | null;
+  target?: Target | null;
   /** The item in one sentence, for the agent and the user. */
   text: string;
 };
@@ -1965,7 +1967,7 @@ export type DriftReport = {
   /** Why it could not be computed (no diff, no index); then there are no items. */
   unavailable?: string | null;
   /** Approved steps (`{ box, step }`) that no walkthrough step covers with an anchor inside the definition its box became. */
-  uncovered?: Array<Target2>;
+  uncovered?: Array<Target>;
   /** The walkthrough whose steps cover the approved steps and whose `drift_notes` explain items; absent when the session has published none since the approval (then `uncovered` is empty: not checked). */
   walkthrough?: WalkthroughId | null;
 };
@@ -2158,7 +2160,7 @@ export type FeedbackItem = {
   /** Pending, sent or applied. */
   state: FeedbackState;
   /** What it is about. */
-  target: Target2;
+  target: Target;
 };
 
 /** What [`Feedback`] does. */
@@ -2177,7 +2179,7 @@ export type FeedbackParams = {
   /** The revision under review. */
   revision: number;
   /** What it is about, for `add`: a box (and its `note` or `signature`), a step or part of a box, a planned or removed link, or a decision (comments only). */
-  target?: Target2 | null;
+  target?: Target | null;
 };
 
 /** Where a feedback item is. */
@@ -2239,7 +2241,7 @@ export type FileDiagnostics = {
   /** The server. */
   server: string;
   /** The file. */
-  target: Target;
+  target: Target2;
   /** The server's URI for it. */
   uri: string;
 };
@@ -2269,7 +2271,7 @@ export type FileEdits = {
   /** The edits, in the file's coordinates before any of them. */
   edits: Array<RangeEdit>;
   /** The file. */
-  target: Target;
+  target: Target2;
   /** The server's URI for it. */
   uri: string;
 };
@@ -2566,7 +2568,7 @@ export type GraphChanges = {
   /** Calls gone between boxes and nodes still there. */
   edgesGone?: number;
   /** Touched boxes and links no longer in the code (the new graph's `gone`). */
-  gone?: Array<Target2>;
+  gone?: Array<Target>;
   /** Languages whose language server answers now and didn't, by name. */
   serversReady?: Array<string>;
   /** Certain calls that are only likely now. */
@@ -2727,7 +2729,7 @@ export type HierarchyItem = {
   /** The server that made it. */
   server: string;
   /** Where it is. */
-  target: Target;
+  target: Target2;
   /** The server's URI for it. */
   uri: string;
 };
@@ -3472,7 +3474,7 @@ export type Location = {
   /** The id of the server that answered. */
   server: string;
   /** Where. */
-  target: Target;
+  target: Target2;
   /** The server's URI for it, verbatim (for [`VirtualDocument`] and for stitching results of several servers). */
   uri: string;
 };
@@ -5339,8 +5341,8 @@ export type PutScratchParams = {
 
 /** A question or note, as the daemon keeps it. */
 export type Question = {
-  /** The code it is about, at least one. */
-  anchors: Array<QuestionAnchor>;
+  /** The code it is about: at least one, unless it is about a skeleton under review ([`skeleton`](Self::skeleton)), which has no code yet. */
+  anchors?: Array<QuestionAnchor>;
   /** The answer, once answered. */
   answer?: QuestionAnswer2 | null;
   /** Who asked: an agent, the user ([`Ask`]) or a mod. */
@@ -5367,6 +5369,8 @@ export type Question = {
   session: SessionId;
   /** How important a note is (annotations only). */
   severity?: Severity | null;
+  /** A thread the user started on a skeleton's box or step (ADR 0064 §7, #1277): the map, not the code. */
+  skeleton?: SkeletonPlace | null;
   /** Open, answered or dismissed. */
   status: QuestionStatus;
   /** A thread the user started: their messages, oldest first, each with the turn that answers it. Empty for an agent's question. */
@@ -5611,7 +5615,7 @@ export type RelatedInfo = {
   /** The range. */
   range: TextRange;
   /** Where. */
-  target: Target;
+  target: Target2;
   /** The server's URI. */
   uri: string;
 };
@@ -5983,13 +5987,13 @@ export type ReviewRequest = {
 /** What changed between a revision and the one before, by id. */
 export type RevisionDelta = {
   /** Boxes, parts, steps, links and decisions new in this revision. */
-  added?: Array<Target2>;
+  added?: Array<Target>;
   /** The revision before. */
   against: number;
   /** Those whose words, call, signature, members, place (box, part, parent step), or a decision's question or options, changed. */
-  changed?: Array<Target2>;
+  changed?: Array<Target>;
   /** Those of the revision before that are gone. */
-  removed?: Array<Target2>;
+  removed?: Array<Target>;
 };
 
 /** Something that could go wrong with a step's code. */
@@ -7097,6 +7101,16 @@ export type SkeletonParams = {
   revision?: number | null;
 };
 
+/** Where on a skeleton a user's thread is (ADR 0064 §7): a box, or a step of a box, of one revision. */
+export type SkeletonPlace = {
+  /** The revision asked about. */
+  revision: number;
+  /** The skeleton. */
+  skeleton: SkeletonId;
+  /** The box (and step). */
+  target: Target;
+};
+
 /** One thing wrong with a draft. */
 export type SkeletonProblem = {
   /** What is wrong and how to fix it. */
@@ -7540,8 +7554,24 @@ export type SyntaxParams = {
   buffer: BufferId;
 };
 
-/** Where a location is. */
+/** What a feedback item, a delta entry or a drift item is about. Exactly one shape: `{ box, field? }`, `{ box, step }`, `{ box, part }`, `{ link }` or `{ decision }`. */
 export type Target = {
+  /** The box (id). */
+  box?: string | null;
+  /** A decision (id). */
+  decision?: string | null;
+  /** With `box` only: its `note` (the default) or its `signature`. */
+  field?: BoxField | null;
+  /** A planned or removed link (id). */
+  link?: string | null;
+  /** A part of the box (id). */
+  part?: string | null;
+  /** A step of the box (id). */
+  step?: string | null;
+};
+
+/** Where a location is. */
+export type Target2 = {
   kind: "workspace";
   /** `/`-separated path relative to the root. */
   path: string;
@@ -7563,22 +7593,6 @@ export type Target = {
   name: string;
   /** The URI scheme (`jdt`, `jar`, …). */
   scheme: string;
-};
-
-/** What a feedback item, a delta entry or a drift item is about. Exactly one shape: `{ box, field? }`, `{ box, step }`, `{ box, part }`, `{ link }` or `{ decision }`. */
-export type Target2 = {
-  /** The box (id). */
-  box?: string | null;
-  /** A decision (id). */
-  decision?: string | null;
-  /** With `box` only: its `note` (the default) or its `signature`. */
-  field?: BoxField | null;
-  /** A planned or removed link (id). */
-  link?: string | null;
-  /** A part of the box (id). */
-  part?: string | null;
-  /** A step of the box (id). */
-  step?: string | null;
 };
 
 /** A terminal's size in cells. */
@@ -8631,7 +8645,7 @@ export type WorkspaceSymbol = {
   /** The server that found it. */
   server: string;
   /** Where it is. */
-  target: Target;
+  target: Target2;
   /** The server's URI for it. */
   uri: string;
 };

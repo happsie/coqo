@@ -51,6 +51,7 @@ use serde::{Deserialize, Serialize};
 use super::agents::SessionId;
 use super::buffer::BufferId;
 use super::editor::LineRange;
+use super::skeletons::{SkeletonId, Target};
 use super::workspace::{RootId, WorkspaceId};
 use crate::method::{Method, Topic};
 
@@ -400,8 +401,14 @@ pub struct Question {
     /// note).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<QuestionOption>,
-    /// The code it is about, at least one.
+    /// The code it is about: at least one, unless it is about a skeleton
+    /// under review ([`skeleton`](Self::skeleton)), which has no code yet.
+    #[serde(default)]
     pub anchors: Vec<QuestionAnchor>,
+    /// A thread the user started on a skeleton's box or step (ADR 0064 §7,
+    /// #1277): the map, not the code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skeleton: Option<SkeletonPlace>,
     /// Open, answered or dismissed.
     pub status: QuestionStatus,
     /// The answer, once answered.
@@ -547,8 +554,27 @@ pub struct AskParams {
     /// The question, markdown.
     pub body: String,
     /// The code it is about: 1 to [`MAX_ANCHORS`] locations, as for
-    /// [`Create`].
+    /// [`Create`]; none when it is about a skeleton (`skeleton`).
+    #[serde(default)]
     pub anchors: Vec<NewAnchor>,
+    /// Instead of code: a box or step of a skeleton revision under review
+    /// (ADR 0064 §7). The prompt names the box and the step in their
+    /// current words; nothing is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skeleton: Option<SkeletonPlace>,
+}
+
+/// Where on a skeleton a user's thread is (ADR 0064 §7): a box, or a step
+/// of a box, of one revision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct SkeletonPlace {
+    /// The skeleton.
+    pub skeleton: SkeletonId,
+    /// The revision asked about.
+    pub revision: u32,
+    /// The box (and step).
+    pub target: Target,
 }
 
 /// Params of [`Reply`].
@@ -575,6 +601,9 @@ pub struct ThreadPrompt {
     pub first: bool,
     /// The user's message, markdown.
     pub body: String,
+    /// About a skeleton under review (ADR 0064 §7): `places` is one
+    /// place, the box and step in words, and nothing is attached.
+    pub on_skeleton: bool,
 }
 
 impl ThreadPrompt {
@@ -582,13 +611,43 @@ impl ThreadPrompt {
     const PINNED: &'static str = " (attached; pinned in my editor as thread #";
     const ASK_END: &'static str = "). Please answer here. If a note on the code itself would \
         help, you can also `annotate` the same lines.\n\n";
+    const SKELETON_PINNED: &'static str = " (pinned on the skeleton map in my editor as thread #";
+    const SKELETON_END: &'static str = "). The skeleton is still under review and nothing is \
+        written: please answer here, without writing code or proposing a new revision.\n\n";
+    /// What a skeleton place has in it ([`Self::place_on_skeleton`]).
+    const OF_SKELETON: &'static str = " of the skeleton \"";
     const FOLLOW_UP: &'static str = "Follow-up on thread #";
     const ABOUT: &'static str = " about ";
     const FOLLOW_UP_END: &'static str = ":\n\n";
 
+    /// A skeleton place in words: `step 2.1 "Refund each item" in box
+    /// RefundService.refundPartial of the skeleton "Partial refunds" (r2)`,
+    /// or the box alone.
+    pub fn place_on_skeleton(
+        title: &str,
+        revision: u32,
+        box_name: &str,
+        step: Option<(&str, &str)>,
+    ) -> String {
+        let at = match step {
+            Some((number, text)) => format!("step {number} \"{text}\" in box {box_name}"),
+            None => format!("box {box_name}"),
+        };
+        format!("{at}{}{title}\" (r{revision})", Self::OF_SKELETON)
+    }
+
     /// The prompt's text.
     pub fn to_text(&self) -> String {
         let (places, id) = (self.places.join(", "), self.thread);
+        if self.first && self.on_skeleton {
+            return format!(
+                "{}{places}{}{id}{}{}",
+                Self::ASK,
+                Self::SKELETON_PINNED,
+                Self::SKELETON_END,
+                self.body
+            );
+        }
         if self.first {
             format!(
                 "{}{places}{}{id}{}{}",
@@ -610,15 +669,34 @@ impl ThreadPrompt {
 
     /// The thread prompt `text` is, if it is one.
     pub fn parse(text: &str) -> Option<Self> {
-        let places = |s: &str| s.split(", ").map(str::to_owned).collect();
+        // A skeleton place is one place, whatever its words hold.
+        let places = |s: &str| {
+            if s.contains(Self::OF_SKELETON) {
+                vec![s.to_owned()]
+            } else {
+                s.split(", ").map(str::to_owned).collect()
+            }
+        };
         if let Some(rest) = text.strip_prefix(Self::ASK) {
-            let (at, rest) = rest.split_once(Self::PINNED)?;
-            let (id, body) = rest.split_once(Self::ASK_END)?;
+            let (at, rest, on_skeleton) = match rest.split_once(Self::PINNED) {
+                Some((at, rest)) => (at, rest, false),
+                None => {
+                    let (at, rest) = rest.split_once(Self::SKELETON_PINNED)?;
+                    (at, rest, true)
+                }
+            };
+            let end = if on_skeleton {
+                Self::SKELETON_END
+            } else {
+                Self::ASK_END
+            };
+            let (id, body) = rest.split_once(end)?;
             return Some(Self {
                 thread: QuestionId(id.parse().ok()?),
                 places: places(at),
                 first: true,
                 body: body.to_owned(),
+                on_skeleton,
             });
         }
         let rest = text.strip_prefix(Self::FOLLOW_UP)?;
@@ -629,6 +707,7 @@ impl ThreadPrompt {
             places: places(at),
             first: false,
             body: body.to_owned(),
+            on_skeleton: at.contains(Self::OF_SKELETON),
         })
     }
 }
@@ -811,6 +890,7 @@ mod tests {
             created_at: 1,
             closed_at: Some(2),
             origin: None,
+            skeleton: None,
             seq: 9,
         };
         let v = serde_json::to_value(&q).unwrap();
@@ -863,6 +943,7 @@ mod tests {
                 places: vec!["src/cart.rs:16-17".into(), "src/a, b.rs:3".into()],
                 first,
                 body: "Why cap it?\n\nAnd where: (here).".into(),
+                on_skeleton: false,
             };
             let text = prompt.to_text();
             assert_eq!(
@@ -878,6 +959,7 @@ mod tests {
             places: vec!["src/cart.rs:6-7".into()],
             first: true,
             body: "Why?".into(),
+            on_skeleton: false,
         }
         .to_text();
         assert_eq!(
@@ -890,6 +972,43 @@ mod tests {
         assert_eq!(
             ThreadPrompt::parse("Follow-up on thread #x about a:\n\nb"),
             None
+        );
+    }
+
+    #[test]
+    fn a_thread_prompt_on_a_skeleton_step_names_it_and_says_nothing_is_written() {
+        let place = ThreadPrompt::place_on_skeleton(
+            "Partial refunds",
+            2,
+            "RefundService.refundPartial",
+            Some(("2.1", "Refund each item, then the rest")),
+        );
+        for first in [true, false] {
+            let prompt = ThreadPrompt {
+                thread: QuestionId(7),
+                places: vec![place.clone()],
+                first,
+                body: "Why each item?".into(),
+                on_skeleton: true,
+            };
+            let text = prompt.to_text();
+            assert_eq!(ThreadPrompt::parse(&text), Some(prompt));
+        }
+        let text = ThreadPrompt {
+            thread: QuestionId(7),
+            places: vec![place],
+            first: true,
+            body: "Why each item?".into(),
+            on_skeleton: true,
+        }
+        .to_text();
+        assert_eq!(
+            text,
+            "I'm asking about step 2.1 \"Refund each item, then the rest\" in box \
+             RefundService.refundPartial of the skeleton \"Partial refunds\" (r2) (pinned on \
+             the skeleton map in my editor as thread #7). The skeleton is still under review \
+             and nothing is written: please answer here, without writing code or proposing a \
+             new revision.\n\nWhy each item?"
         );
     }
 

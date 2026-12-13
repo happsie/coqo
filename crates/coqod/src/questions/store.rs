@@ -11,7 +11,7 @@ use coqo_anchors::Anchor;
 use coqo_protocol::methods::agents::SessionId;
 use coqo_protocol::methods::questions::{
     NoteOrigin, QuestionAnswer, QuestionAuthor, QuestionId, QuestionKind, QuestionOption,
-    QuestionStatus, Severity, ThreadMessage,
+    QuestionStatus, Severity, SkeletonPlace, ThreadMessage,
 };
 use coqo_protocol::methods::workspace::{RootId, WorkspaceId};
 use coqo_storage::{GlobalDb, StorageError};
@@ -68,6 +68,8 @@ pub(crate) struct Record {
     pub closed_at: Option<i64>,
     /// The chat message a finding was made from.
     pub origin: Option<NoteOrigin>,
+    /// A user's thread on a skeleton's box or step (#1277).
+    pub skeleton: Option<SkeletonPlace>,
     /// The change seq of this state.
     pub seq: u64,
 }
@@ -85,6 +87,7 @@ pub(crate) struct NewRecord {
     pub anchors: Vec<StoredAnchor>,
     pub created_at: i64,
     pub origin: Option<NoteOrigin>,
+    pub skeleton: Option<SkeletonPlace>,
 }
 
 fn i64_of(v: u64) -> i64 {
@@ -116,8 +119,8 @@ fn parse_json<T: DeserializeOwned>(col: usize, s: &str) -> rusqlite::Result<T> {
 }
 
 const SELECT: &str = "SELECT id, workspace, session, kind, severity, body, options, anchors, \
-                      status, answer, created_at, closed_at, change_seq, author, thread, origin \
-                      FROM questions";
+                      status, answer, created_at, closed_at, change_seq, author, thread, origin, \
+                      skeleton FROM questions";
 
 fn record_row(row: &Row<'_>) -> rusqlite::Result<Record> {
     let kind: String = row.get(3)?;
@@ -129,6 +132,7 @@ fn record_row(row: &Row<'_>) -> rusqlite::Result<Record> {
     let author: String = row.get(13)?;
     let thread: Option<String> = row.get(14)?;
     let origin: Option<String> = row.get(15)?;
+    let skeleton: Option<String> = row.get(16)?;
     Ok(Record {
         id: QuestionId(u64_of(row.get(0)?)),
         workspace: WorkspaceId(row.get(1)?),
@@ -149,6 +153,7 @@ fn record_row(row: &Row<'_>) -> rusqlite::Result<Record> {
         created_at: row.get(10)?,
         closed_at: row.get(11)?,
         origin: origin.as_deref().map(|o| parse_json(15, o)).transpose()?,
+        skeleton: skeleton.as_deref().map(|s| parse_json(16, s)).transpose()?,
         seq: u64_of(row.get(12)?),
     })
 }
@@ -182,8 +187,8 @@ impl Store {
         let conn = self.db.connection();
         conn.execute(
             "INSERT INTO questions (workspace, session, kind, severity, body, options, anchors, \
-             status, created_at, change_seq, author, origin) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             status, created_at, change_seq, author, origin, skeleton) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 new.workspace.0,
                 new.session.0,
@@ -197,6 +202,10 @@ impl Store {
                 i64_of(seq),
                 name_of(&new.author),
                 new.origin.as_ref().map(serde_json::to_string).transpose()?,
+                new.skeleton
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
             ],
         )?;
         let id = QuestionId(u64_of(conn.last_insert_rowid()));
@@ -216,6 +225,7 @@ impl Store {
             created_at: new.created_at,
             closed_at: None,
             origin: new.origin,
+            skeleton: new.skeleton.clone(),
             seq,
         })
     }
@@ -395,6 +405,7 @@ mod tests {
             }],
             created_at: 10,
             origin: None,
+            skeleton: None,
         }
     }
 

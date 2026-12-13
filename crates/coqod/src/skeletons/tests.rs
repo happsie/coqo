@@ -2489,3 +2489,151 @@ async fn refresh_graph_refuses_a_revision_no_longer_under_review() {
     );
     t.daemon.stop().await;
 }
+
+// Questions in place on a step (ADR 0064 §7, #1277).
+
+#[tokio::test]
+async fn the_user_asks_about_a_step_and_the_prompt_names_it_with_no_code_attached() {
+    use coqo_agents::testing::Call;
+    use coqo_protocol::methods::agents::ContentBlock;
+    use coqo_protocol::methods::questions::{self as qm, AskParams, SkeletonPlace};
+
+    let data = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new();
+    let daemon = Daemon::start_with(data.path(), provider.clone()).await;
+    let ui = daemon.ui().await;
+    let (dir, ws) = project(&ui).await;
+    let session = session(&ui, &dir, &ws).await;
+    let agent = daemon.agent(&ws, &session).await;
+    let s = propose(&agent, &ws, &session, draft()).await.unwrap();
+    let idle = async || {
+        until("the turn to end", async || {
+            (!ui.request::<agm::Get>(SessionParams {
+                session: agm::SessionId(session.clone()),
+            })
+            .await
+            .unwrap()
+            .running)
+                .then_some(())
+        })
+        .await
+    };
+    let place = |target: Target| SkeletonPlace {
+        skeleton: s.id.clone(),
+        revision: s.revision,
+        target,
+    };
+    let step = place(Target {
+        step: Some("s3".into()),
+        ..Target::of_box("b1")
+    });
+    let ask = |on: SkeletonPlace, anchors: Vec<qm::NewAnchor>| AskParams {
+        workspace: ws.id.clone(),
+        session: agm::SessionId(session.clone()),
+        body: "Why OverRefund and not a partial refund?".into(),
+        anchors,
+        skeleton: Some(on),
+    };
+
+    let q = ui
+        .request::<qm::Ask>(ask(step.clone(), vec![]))
+        .await
+        .unwrap();
+    assert_eq!(q.skeleton.as_ref(), Some(&step));
+    assert!(q.anchors.is_empty());
+    assert_eq!(q.author, qm::QuestionAuthor::User);
+    assert_eq!(q.thread.len(), 1);
+    // The prompt names the step and its box in their current words, says
+    // the skeleton is under review and nothing is written; no code.
+    let prompt = provider
+        .calls()
+        .into_iter()
+        .find_map(|c| match c {
+            Call::Prompt(content) => Some(content),
+            _ => None,
+        })
+        .expect("the session was prompted");
+    // (The review's own note comes first, as with every prompt meanwhile.)
+    assert!(
+        prompt
+            .iter()
+            .all(|b| matches!(b, ContentBlock::Text { .. })),
+        "{prompt:?}"
+    );
+    let ContentBlock::Text { text } = prompt.last().unwrap() else {
+        panic!("{prompt:?}")
+    };
+    assert!(
+        text.starts_with(
+            "I'm asking about step 2.1 \"Return OverRefund\" in box process_refund of the skeleton \"Partial refunds\" (r1)"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("still under review and nothing is written"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("Why OverRefund and not a partial refund?"),
+        "{text}"
+    );
+    // Listed with the workspace's questions, on the skeleton.
+    let listed = ui
+        .request::<qm::List>(qm::ListParams {
+            workspace: ws.id.clone(),
+            root: None,
+            path: None,
+            session: None,
+            include_closed: false,
+        })
+        .await
+        .unwrap();
+    assert!(
+        listed
+            .questions
+            .iter()
+            .any(|l| l.id == q.id && l.skeleton.as_ref() == Some(&step))
+    );
+    idle().await;
+
+    // Code and a skeleton at once, a link, a step that isn't there: refused.
+    let code = qm::NewAnchor {
+        root: ws.roots[0].id,
+        path: "src/orders.rs".into(),
+        lines: coqo_protocol::methods::editor::LineRange { start: 0, end: 0 },
+    };
+    for (on, anchors) in [
+        (step.clone(), vec![code]),
+        (place(Target::of_link("l1")), vec![]),
+        (
+            place(Target {
+                step: Some("s99".into()),
+                ..Target::of_box("b1")
+            }),
+            vec![],
+        ),
+    ] {
+        let e = rpc(ui.request::<qm::Ask>(ask(on, anchors)).await);
+        assert_eq!(
+            e.code,
+            coqo_protocol::codes::INVALID_PARAMS,
+            "{}",
+            e.message
+        );
+    }
+
+    // An open thread never blocks Approve, and is no feedback.
+    answer_all(&ui, &s).await;
+    let approved = ui.request::<skm::Approve>(approve(&s)).await.unwrap();
+    assert_eq!(approved.state, SkeletonState::Approved);
+    assert!(approved.feedback.is_empty());
+    // A revision no longer under review takes no new thread.
+    idle().await;
+    let e = rpc(ui.request::<qm::Ask>(ask(step, vec![])).await);
+    assert!(
+        e.message.contains("no longer under review"),
+        "{}",
+        e.message
+    );
+    daemon.stop().await;
+}

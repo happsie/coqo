@@ -1325,7 +1325,7 @@
         "edited": {
           "description": "What the user rewrote, so the agent knows whose words they are.",
           "items": {
-            "$ref": "#/$defs/Target2"
+            "$ref": "#/$defs/Target"
           },
           "type": "array"
         },
@@ -1393,7 +1393,8 @@
       "description": "Params of [`Ask`].",
       "properties": {
         "anchors": {
-          "description": "The code it is about: 1 to [`MAX_ANCHORS`] locations, as for\n[`Create`].",
+          "default": [],
+          "description": "The code it is about: 1 to [`MAX_ANCHORS`] locations, as for\n[`Create`]; none when it is about a skeleton (`skeleton`).",
           "items": {
             "$ref": "#/$defs/NewAnchor"
           },
@@ -1407,6 +1408,17 @@
           "$ref": "#/$defs/SessionId",
           "description": "The agent session to ask; it must not be running a turn."
         },
+        "skeleton": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkeletonPlace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Instead of code: a box or step of a skeleton revision under review\n(ADR 0064 §7). The prompt names the box and the step in their\ncurrent words; nothing is written."
+        },
         "workspace": {
           "$ref": "#/$defs/WorkspaceId",
           "description": "The workspace."
@@ -1415,8 +1427,7 @@
       "required": [
         "workspace",
         "session",
-        "body",
-        "anchors"
+        "body"
       ],
       "type": "object"
     },
@@ -3791,7 +3802,7 @@
         "gone": {
           "description": "A refresh only (`skeletons/refreshGraph`): the touched boxes whose\nsymbol, and the links whose existing end, are no longer in the code.",
           "items": {
-            "$ref": "#/$defs/Target2"
+            "$ref": "#/$defs/Target"
           },
           "type": "array"
         },
@@ -5604,7 +5615,7 @@
         "target": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Target2"
+              "$ref": "#/$defs/Target"
             },
             {
               "type": "null"
@@ -5759,7 +5770,7 @@
         "uncovered": {
           "description": "Approved steps (`{ box, step }`) that no walkthrough step covers\nwith an anchor inside the definition its box became.",
           "items": {
-            "$ref": "#/$defs/Target2"
+            "$ref": "#/$defs/Target"
           },
           "type": "array"
         },
@@ -6342,7 +6353,7 @@
           "description": "Pending, sent or applied."
         },
         "target": {
-          "$ref": "#/$defs/Target2",
+          "$ref": "#/$defs/Target",
           "description": "What it is about."
         }
       },
@@ -6414,7 +6425,7 @@
         "target": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Target2"
+              "$ref": "#/$defs/Target"
             },
             {
               "type": "null"
@@ -6661,7 +6672,7 @@
           "type": "string"
         },
         "target": {
-          "$ref": "#/$defs/Target",
+          "$ref": "#/$defs/Target2",
           "description": "The file."
         },
         "uri": {
@@ -6757,7 +6768,7 @@
           "type": "array"
         },
         "target": {
-          "$ref": "#/$defs/Target",
+          "$ref": "#/$defs/Target2",
           "description": "The file."
         },
         "uri": {
@@ -7655,7 +7666,7 @@
         "gone": {
           "description": "Touched boxes and links no longer in the code (the new graph's\n`gone`).",
           "items": {
-            "$ref": "#/$defs/Target2"
+            "$ref": "#/$defs/Target"
           },
           "type": "array"
         },
@@ -8133,7 +8144,7 @@
           "type": "string"
         },
         "target": {
-          "$ref": "#/$defs/Target",
+          "$ref": "#/$defs/Target2",
           "description": "Where it is."
         },
         "uri": {
@@ -10341,7 +10352,7 @@
           "type": "string"
         },
         "target": {
-          "$ref": "#/$defs/Target",
+          "$ref": "#/$defs/Target2",
           "description": "Where."
         },
         "uri": {
@@ -16254,7 +16265,8 @@
       "description": "A question or note, as the daemon keeps it.",
       "properties": {
         "anchors": {
-          "description": "The code it is about, at least one.",
+          "default": [],
+          "description": "The code it is about: at least one, unless it is about a skeleton\nunder review ([`skeleton`](Self::skeleton)), which has no code yet.",
           "items": {
             "$ref": "#/$defs/QuestionAnchor"
           },
@@ -16346,6 +16358,17 @@
           ],
           "description": "How important a note is (annotations only)."
         },
+        "skeleton": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkeletonPlace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A thread the user started on a skeleton's box or step (ADR 0064 §7,\n#1277): the map, not the code."
+        },
         "status": {
           "$ref": "#/$defs/QuestionStatus",
           "description": "Open, answered or dismissed."
@@ -16372,7 +16395,6 @@
         "session",
         "kind",
         "body",
-        "anchors",
         "status",
         "createdAt",
         "seq"
@@ -17039,7 +17061,7 @@
           "description": "The range."
         },
         "target": {
-          "$ref": "#/$defs/Target",
+          "$ref": "#/$defs/Target2",
           "description": "Where."
         },
         "uri": {
@@ -18037,7 +18059,7 @@
         "added": {
           "description": "Boxes, parts, steps, links and decisions new in this revision.",
           "items": {
-            "$ref": "#/$defs/Target2"
+            "$ref": "#/$defs/Target"
           },
           "type": "array"
         },
@@ -18050,14 +18072,14 @@
         "changed": {
           "description": "Those whose words, call, signature, members, place (box, part,\nparent step), or a decision's question or options, changed.",
           "items": {
-            "$ref": "#/$defs/Target2"
+            "$ref": "#/$defs/Target"
           },
           "type": "array"
         },
         "removed": {
           "description": "Those of the revision before that are gone.",
           "items": {
-            "$ref": "#/$defs/Target2"
+            "$ref": "#/$defs/Target"
           },
           "type": "array"
         }
@@ -21580,6 +21602,31 @@
       ],
       "type": "object"
     },
+    "SkeletonPlace": {
+      "description": "Where on a skeleton a user's thread is (ADR 0064 §7): a box, or a step\nof a box, of one revision.",
+      "properties": {
+        "revision": {
+          "description": "The revision asked about.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skeleton": {
+          "$ref": "#/$defs/SkeletonId",
+          "description": "The skeleton."
+        },
+        "target": {
+          "$ref": "#/$defs/Target",
+          "description": "The box (and step)."
+        }
+      },
+      "required": [
+        "skeleton",
+        "revision",
+        "target"
+      ],
+      "type": "object"
+    },
     "SkeletonProblem": {
       "description": "One thing wrong with a draft.",
       "properties": {
@@ -23138,6 +23185,58 @@
       "type": "object"
     },
     "Target": {
+      "description": "What a feedback item, a delta entry or a drift item is about. Exactly\none shape: `{ box, field? }`, `{ box, step }`, `{ box, part }`,\n`{ link }` or `{ decision }`.",
+      "properties": {
+        "box": {
+          "description": "The box (id).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "decision": {
+          "description": "A decision (id).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "field": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoxField"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "With `box` only: its `note` (the default) or its `signature`."
+        },
+        "link": {
+          "description": "A planned or removed link (id).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "part": {
+          "description": "A part of the box (id).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "step": {
+          "description": "A step of the box (id).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Target2": {
       "description": "Where a location is.",
       "oneOf": [
         {
@@ -23224,58 +23323,6 @@
           "type": "object"
         }
       ]
-    },
-    "Target2": {
-      "description": "What a feedback item, a delta entry or a drift item is about. Exactly\none shape: `{ box, field? }`, `{ box, step }`, `{ box, part }`,\n`{ link }` or `{ decision }`.",
-      "properties": {
-        "box": {
-          "description": "The box (id).",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "decision": {
-          "description": "A decision (id).",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "field": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/BoxField"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "With `box` only: its `note` (the default) or its `signature`."
-        },
-        "link": {
-          "description": "A planned or removed link (id).",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "part": {
-          "description": "A part of the box (id).",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "step": {
-          "description": "A step of the box (id).",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
     },
     "TermSize": {
       "description": "A terminal's size in cells.",
@@ -26711,7 +26758,7 @@
           "type": "string"
         },
         "target": {
-          "$ref": "#/$defs/Target",
+          "$ref": "#/$defs/Target2",
           "description": "Where it is."
         },
         "uri": {

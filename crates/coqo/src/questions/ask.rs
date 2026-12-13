@@ -257,6 +257,7 @@ impl AskPopover {
                                 session,
                                 body,
                                 anchors,
+                                skeleton: None,
                             },
                             cx,
                         )

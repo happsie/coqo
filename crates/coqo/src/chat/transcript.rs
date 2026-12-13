@@ -1413,6 +1413,7 @@ mod tests {
             closed_at: None,
             origin: None,
             seq: 1,
+            skeleton: None,
         };
         let answered = Question {
             status: QuestionStatus::Answered,

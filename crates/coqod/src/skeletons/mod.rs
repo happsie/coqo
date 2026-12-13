@@ -267,6 +267,53 @@ impl std::fmt::Debug for SkeletonService {
     }
 }
 
+impl crate::questions::SkeletonPlaces for SkeletonService {
+    fn place(
+        &self,
+        p: &coqo_protocol::methods::questions::SkeletonPlace,
+        asking: bool,
+    ) -> Result<String, String> {
+        let s = self
+            .record(&p.skeleton, Some(p.revision))
+            .map_err(|e| e.message)?;
+        if asking && s.state != SkeletonState::Proposed {
+            return Err(format!(
+                "revision {} of the skeleton is no longer under review",
+                s.revision
+            ));
+        }
+        let t = &p.target;
+        let Some(box_id) = t.box_id.as_deref().filter(|_| {
+            t.link.is_none() && t.decision.is_none() && t.part.is_none() && t.field.is_none()
+        }) else {
+            return Err("ask about a box of the skeleton or one of its steps".into());
+        };
+        let b = s
+            .map_box(box_id)
+            .ok_or_else(|| format!("the skeleton has no box `{box_id}`"))?;
+        let step = match &t.step {
+            Some(id) => {
+                let (number, step) = b
+                    .body
+                    .numbered()
+                    .into_iter()
+                    .find(|(_, st)| st.id == *id)
+                    .ok_or_else(|| format!("box `{box_id}` has no step `{id}`"))?;
+                Some((number, step.text.clone()))
+            }
+            None => None,
+        };
+        Ok(
+            coqo_protocol::methods::questions::ThreadPrompt::place_on_skeleton(
+                &s.title,
+                s.revision,
+                &b.qualified(),
+                step.as_ref().map(|(n, text)| (n.as_str(), text.as_str())),
+            ),
+        )
+    }
+}
+
 impl InputHold for SkeletonService {
     fn waits(&self, session: &SessionId) -> Option<String> {
         self.open_of(session).last().map(waiting_reason)
@@ -384,6 +431,9 @@ impl SkeletonService {
         if let Some(q) = &svc.questions {
             let hold: Weak<dyn InputHold> = Arc::downgrade(&svc) as Weak<dyn InputHold>;
             q.hold_with(hold);
+            let places: Weak<dyn crate::questions::SkeletonPlaces> =
+                Arc::downgrade(&svc) as Weak<dyn crate::questions::SkeletonPlaces>;
+            q.skeletons_with(places);
         }
         if let Some(sessions) = &svc.sessions {
             let notes: Weak<dyn PromptNotes> = Arc::downgrade(&svc) as Weak<dyn PromptNotes>;

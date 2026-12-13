@@ -914,6 +914,7 @@ impl WalkthroughPlayer {
             session: w.created_by.session.clone(),
             body: super::question_body(w, ix, &text),
             anchors,
+            skeleton: None,
         };
         let step_id = step.id.clone();
         let Some(store) = self.questions.clone() else {

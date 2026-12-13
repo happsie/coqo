@@ -584,6 +584,15 @@ pub const GLOBAL_MIGRATIONS: &[Migration] = &[
             ALTER TABLE agent_sessions ADD COLUMN walkthrough_mode TEXT;
         ",
     },
+    Migration {
+        version: 31,
+        name: "question on a skeleton",
+        // A user's thread on a skeleton's box or step (#1277, ADR 0064
+        // §7): the JSON `SkeletonPlace`, NULL for a question on code.
+        sql: "
+            ALTER TABLE questions ADD COLUMN skeleton TEXT;
+        ",
+    },
 ];
 
 /// Schema of a per-workspace database, `workspaces/<id>/workspace.db`.
