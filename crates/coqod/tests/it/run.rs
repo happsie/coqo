@@ -749,7 +749,9 @@ async fn saved_configurations_are_the_projects_and_run_in_each_worktree() {
     let main_ws = open(&client, &repo).await;
     let mut where_ = spec(
         "Where",
-        "echo \"in $(pwd) for ${WORKTREE} with $AT\"; sleep 30",
+        // To a file, not the screen: these paths are long enough on macOS
+        // that the screen wraps the line.
+        "echo \"in $(pwd) for ${WORKTREE} with $AT\" > where.txt; echo written; sleep 30",
     );
     where_.cwd = Some("app".into());
     where_.env.insert("AT".into(), "${WORKTREE}/app".into());
@@ -775,7 +777,9 @@ async fn saved_configurations_are_the_projects_and_run_in_each_worktree() {
         .await
         .unwrap();
     let want = format!("in {root}/app for {root} with {root}/app");
-    wait_for_output(&client, &run, &want).await;
+    wait_for_output(&client, &run, "written").await;
+    let wrote = std::fs::read_to_string(format!("{root}/app/where.txt")).unwrap();
+    assert_eq!(wrote.trim_end(), want);
     client
         .request::<rm::Stop>(RunParams {
             workspace: ws.id.clone(),
