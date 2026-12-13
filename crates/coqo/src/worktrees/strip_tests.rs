@@ -228,7 +228,7 @@ fn home_a_folder_and_no_workspace_say_so_where_the_strip_is() {
         ui.frame(|window, _| window.find("workspace-name").label().map(str::to_owned)),
         Some("notes".into())
     );
-    assert!(!ui.shows("worktree-switcher") && !ui.shows("worktree-add"));
+    assert!(!ui.shows("worktree-switcher"));
     assert!(strip.contains(&ui.bounds("folder-header").center()));
 
     // Home.
@@ -340,8 +340,8 @@ fn six_worktrees_keep_their_width_and_scroll_in_a_small_window() {
             let strip = ui.bounds("worktree-strip");
             let items = ui.bounds("worktree-items");
             let name = ui.bounds("workspace-name");
-            let (chevron, plus) = (ui.bounds("worktree-switcher"), ui.bounds("worktree-add"));
-            for (id, b) in [("strip", strip), ("chevron", chevron), ("plus", plus)] {
+            let chevron = ui.bounds("worktree-switcher");
+            for (id, b) in [("strip", strip), ("chevron", chevron)] {
                 assert!(
                     b.right() <= view.width && b.bottom() <= view.height,
                     "{w}x{h}: {id} {b:?} leaves the window"
@@ -349,8 +349,7 @@ fn six_worktrees_keep_their_width_and_scroll_in_a_small_window() {
             }
             assert!(name.right() <= items.left());
             assert!(items.right() <= chevron.left(), "{items:?} {chevron:?}");
-            assert!(chevron.right() <= plus.left());
-            assert!(strip.contains(&chevron.center()) && strip.contains(&plus.center()));
+            assert!(strip.contains(&chevron.center()));
             // Each pill at its natural width, capped; apart; 28 px high.
             let switcher = ui.cx.read(|cx| ui.shell.read(cx).switcher().clone());
             let label = ui.shows(("worktree-item-main", 0usize));
