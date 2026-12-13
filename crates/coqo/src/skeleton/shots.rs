@@ -102,4 +102,19 @@ fn skeleton_map_screenshots() {
             r.select(Some("partial".into()), cx);
         }),
     );
+    shoot(
+        "box-panel",
+        fixture::refunds(),
+        (1440., 900.),
+        Box::new(|r, window, cx| r.open_decision("d-min", window, cx)),
+    );
+    shoot(
+        "focus",
+        fixture::refunds(),
+        (1440., 900.),
+        Box::new(|r, _, cx| {
+            r.select(Some("partial".into()), cx);
+            r.set_focus_mode(true, cx);
+        }),
+    );
 }

@@ -12,6 +12,8 @@
 
 mod canvas;
 mod chrome;
+pub(super) mod focus;
+mod panel;
 #[cfg(test)]
 pub use chrome::{SPLIT_NOTE, counts as chrome_counts};
 mod side;
@@ -91,6 +93,12 @@ pub struct SkeletonReview {
     /// Folded files of a compact map, by [`super::map::file_key`].
     folded: BTreeSet<String>,
     side_folded: bool,
+    /// Parts (and the folding sections) the user opened or closed, by id.
+    part_open: std::collections::HashMap<String, bool>,
+    /// Which steps a box with parts shows.
+    filter: panel::StepFilter,
+    /// The open box has the whole tab.
+    focus_mode: bool,
     /// The decision whose card is open.
     decision: Option<String>,
     /// The open decision card's own-words field.
@@ -138,6 +146,9 @@ impl SkeletonReview {
             hovered: None,
             folded: BTreeSet::new(),
             side_folded: false,
+            part_open: std::collections::HashMap::new(),
+            filter: panel::StepFilter::All,
+            focus_mode: false,
             decision: None,
             own_words: None,
             note: None,
@@ -217,6 +228,9 @@ impl SkeletonReview {
             self.hovered = None;
             self.decision = None;
             self.own_words = None;
+            self.part_open.clear();
+            self.filter = panel::StepFilter::All;
+            self.focus_mode = false;
         }
         // A selection that no longer exists goes.
         if self
@@ -243,6 +257,11 @@ impl SkeletonReview {
     }
 
     #[cfg(test)]
+    pub fn hovered(&self) -> Option<&Hover> {
+        self.hovered.as_ref()
+    }
+
+    #[cfg(test)]
     pub fn selected(&self) -> Option<&str> {
         self.selected.as_deref()
     }
@@ -264,8 +283,17 @@ impl SkeletonReview {
     }
 
     /// Select (open) box `id`, or nothing.
+    /// Opening a box folds the side panel to its strip, to give the box
+    /// room; closing it leaves Focus.
     pub fn select(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         if self.selected != id {
+            if self.selected.is_none() && id.is_some() {
+                self.side_folded = true;
+            }
+            if id.is_none() {
+                self.focus_mode = false;
+            }
+            self.filter = panel::StepFilter::All;
             self.selected = id;
             cx.notify();
         }
@@ -325,7 +353,8 @@ impl SkeletonReview {
         let open = s.state == SkeletonState::Proposed;
         self.decision = Some(id.to_owned());
         if let Some(b) = d.box_id.clone() {
-            self.selected = Some(b);
+            let step = d.step.clone();
+            self.open_box_at(&b, step.as_deref(), cx);
         }
         self.own_words = open.then(|| {
             let input = cx.new(|cx| {
@@ -593,12 +622,30 @@ impl Render for SkeletonReview {
         };
         let header = self.render_header(&s, cx);
         let banners = self.render_banners(&s, cx);
-        let side = self.render_side(&s, cx);
-        let map = self.render_map(&s, cx);
+        let open = self
+            .selected
+            .as_deref()
+            .and_then(|id| s.map_box(id))
+            .cloned();
+        let body = match &open {
+            Some(b) if self.focus_mode => self.render_focus(&s, b, cx),
+            _ => {
+                let side = self.render_side(&s, cx);
+                let map = self.render_map(&s, cx);
+                let panel = open.as_ref().map(|b| self.render_box_panel(&s, b, cx));
+                div()
+                    .size_full()
+                    .flex()
+                    .child(side)
+                    .child(map)
+                    .children(panel)
+                    .into_any_element()
+            }
+        };
         let footer = self.render_footer(&s, cx);
         root.child(header)
             .children(banners)
-            .child(div().flex_1().min_h_0().flex().child(side).child(map))
+            .child(div().flex_1().min_h_0().flex().child(body))
             .child(footer)
     }
 }

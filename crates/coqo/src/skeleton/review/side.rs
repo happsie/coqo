@@ -254,12 +254,20 @@ impl SkeletonReview {
     /// Whether the open decision's card sits in the side panel (no box
     /// panel shows it).
     fn shows_card_in_side(&self) -> bool {
-        true
+        let Some(s) = &self.skeleton else {
+            return true;
+        };
+        let in_box = self
+            .decision
+            .as_deref()
+            .and_then(|id| s.decisions.iter().find(|d| d.id == id))
+            .and_then(|d| d.box_id.as_deref());
+        in_box.is_none() || in_box != self.selected.as_deref()
     }
 
     /// A decision's one-line row: its mark, the question and the answer's
     /// letter (or `open`); the rest in the tooltip.
-    fn render_decision_row(&self, d: &Decision, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_decision_row(&self, d: &Decision, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.tokens().palette.clone();
         let answered = d.answer.is_some();
         let selected = self.decision.as_deref() == Some(d.id.as_str());

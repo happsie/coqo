@@ -104,6 +104,17 @@ impl View {
     }
 }
 
+impl View {
+    /// Whether `id` is drawn inside `within`.
+    fn inside(&mut self, id: &str, within: &str) -> bool {
+        let (id, within) = (el(id), el(within));
+        self.frame(|window, _| {
+            window.try_find(within.clone()).is_some()
+                && window.within(within).try_find(id).is_some()
+        })
+    }
+}
+
 fn el(name: &str) -> ElementId {
     ElementId::Name(name.to_owned().into())
 }
@@ -336,6 +347,129 @@ fn compact_without_a_selection_draws_no_link_handles_and_with_one_its_own_links(
         .find(|&i| !all[i].touches_box("partial"))
         .unwrap();
     assert!(!v.exists(("skeleton-link", other)));
+}
+
+// ---- #1269: the box panel, parts, Focus --------------------------------------------
+
+#[test]
+fn opening_a_box_shows_its_panel_with_signature_steps_failures_and_data() {
+    let mut v = show(fixture::refunds());
+    assert!(!v.exists(el("skeleton-box-panel")));
+    v.click(el("skeleton-box-partial"));
+    assert!(v.exists(el("skeleton-box-panel")));
+    for part in ["skeleton-signature", "skeleton-failures", "skeleton-data"] {
+        assert!(v.inside(part, "skeleton-box-panel"), "{part}");
+    }
+    assert!(
+        v.exists(el("skeleton-side-folded")),
+        "the side panel folds to give the box room"
+    );
+    v.click(el("skeleton-box-close"));
+    assert!(!v.exists(el("skeleton-box-panel")));
+}
+
+#[test]
+fn parts_fold_and_the_part_with_an_open_decision_starts_open() {
+    let mut v = show(fixture::refunds());
+    v.click(el("skeleton-box-partial"));
+    // d-min is open, at s5 in part 2: that part is open, the others folded.
+    assert!(v.exists(el("skeleton-step-s5")));
+    assert!(
+        v.exists(el("skeleton-step-s6b")),
+        "branches show under their step"
+    );
+    assert!(!v.exists(el("skeleton-step-s1")));
+    v.click(el("skeleton-part-p1"));
+    assert!(v.exists(el("skeleton-step-s1")));
+    v.click(el("skeleton-part-p2"));
+    assert!(!v.exists(el("skeleton-step-s5")));
+}
+
+#[test]
+fn a_filter_shows_only_its_steps_across_parts() {
+    let mut v = show(fixture::refunds());
+    v.click(el("skeleton-box-partial"));
+    v.click(el("skeleton-filter-failures"));
+    for step in ["s7", "s8", "s11"] {
+        assert!(v.exists(el(&format!("skeleton-step-{step}"))), "{step}");
+    }
+    assert!(!v.exists(el("skeleton-step-s5")));
+    v.click(el("skeleton-filter-calls"));
+    assert!(v.exists(el("skeleton-step-s1")) && v.exists(el("skeleton-step-s9")));
+    assert!(!v.exists(el("skeleton-step-s2")));
+    v.click(el("skeleton-filter-all"));
+    assert!(v.exists(el("skeleton-step-s5")));
+}
+
+#[test]
+fn hovering_a_step_that_calls_lights_its_link_on_the_map() {
+    let mut v = show(fixture::refunds());
+    v.click(el("skeleton-box-partial"));
+    v.hover(el("skeleton-step-s7"));
+    let s = fixture::refunds();
+    let all = map::links(&s);
+    let hovered = v.read(|r, _| r.hovered().cloned());
+    let Some(review::Hover::Link(i)) = hovered else {
+        panic!("no link lit: {hovered:?}");
+    };
+    assert_eq!(all[i].planned.as_deref(), Some("l-psp"));
+}
+
+#[test]
+fn a_decision_card_sits_under_its_step_in_the_box() {
+    let mut v = show(fixture::refunds());
+    v.click(el("skeleton-box-partial"));
+    assert!(v.inside("skeleton-decision-d-min", "skeleton-box-panel"));
+    v.click(el("skeleton-decision-d-min"));
+    assert!(v.inside("skeleton-decision-card-d-min", "skeleton-box-panel"));
+    assert!(v.exists(el("skeleton-answer-d-min-0")));
+    assert!(v.exists(el("skeleton-own-words")));
+}
+
+#[test]
+fn opening_a_decision_from_the_side_opens_its_box_at_its_part() {
+    let mut v = show(fixture::refunds());
+    v.click(el("skeleton-decision-d-who"));
+    assert_eq!(
+        v.read(|r, _| r.selected().map(str::to_owned)).as_deref(),
+        Some("check")
+    );
+    assert!(v.inside("skeleton-decision-card-d-who", "skeleton-box-panel"));
+}
+
+#[test]
+fn focus_gives_the_box_the_tab_and_steps_through_the_boxes() {
+    let mut v = show(fixture::refunds());
+    v.click(el("skeleton-box-partial"));
+    v.click(el("skeleton-focus"));
+    assert!(v.read(|r, _| r.is_focus_mode()));
+    assert!(!v.exists(el("skeleton-map")));
+    for part in [
+        "skeleton-focus-neighbours",
+        "skeleton-focus-steps",
+        "skeleton-focus-shape",
+    ] {
+        assert!(v.exists(el(part)), "{part}");
+    }
+    assert!(v.exists(el("skeleton-neighbour-called-by-0")));
+    assert!(v.exists(el("skeleton-neighbour-touches-0")));
+    let selected = |v: &mut View| v.read(|r, _| r.selected().map(str::to_owned));
+    v.click(el("skeleton-focus-next"));
+    assert_eq!(selected(&mut v).as_deref(), Some("check"));
+    v.click(el("skeleton-focus-previous"));
+    v.click(el("skeleton-focus-previous"));
+    assert_eq!(selected(&mut v).as_deref(), Some("refund"));
+    // A neighbour that is a box of the change focuses it.
+    let s = fixture::refunds();
+    let k = review::focus::neighbours(&s, s.map_box("refund").unwrap())
+        .iter()
+        .filter(|n| n.side == review::focus::Side::Calls)
+        .position(|n| n.name == "RefundService.refundPartial")
+        .unwrap();
+    v.click(el(&format!("skeleton-neighbour-calls-{k}")));
+    assert_eq!(selected(&mut v).as_deref(), Some("partial"));
+    v.click(el("skeleton-focus-back"));
+    assert!(v.exists(el("skeleton-map")) && v.exists(el("skeleton-box-panel")));
 }
 
 // ---- against a real daemon ---------------------------------------------------------
