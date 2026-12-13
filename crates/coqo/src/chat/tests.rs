@@ -536,6 +536,18 @@ fn streams_the_agent_reply_into_the_tab_and_the_sidebar() {
         ui.listed()[0].state == AgentState::Done
     });
     let row = format!("chat-row-{}", ui.listed()[0].id);
+    // The row's dot is the sage of the worktree's and the rail's "done" dot
+    // (the same rule: the session's last turn ended); a chat that has not
+    // run is a quiet grey, so sage tells which chat finished.
+    ui.frame(|_, cx| {
+        let p = coqo_ui::ActiveTokens::tokens(cx).palette.clone();
+        assert_eq!(super::dot_color(AgentState::Done, &p), p.sage);
+        assert_eq!(super::dot_color(AgentState::Idle, &p), p.text_subtle);
+        assert_ne!(
+            super::dot_color(AgentState::Done, &p),
+            super::dot_color(AgentState::Idle, &p)
+        );
+    });
     ui.frame(|window, _| {
         assert!(window.try_find("chat-send").is_some());
         assert!(window.try_find(name(&row)).is_some(), "the sidebar row");

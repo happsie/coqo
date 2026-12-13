@@ -21,7 +21,7 @@ use coqo_ui::{
     widgets::TestSupportExt as _,
 };
 
-use super::{CORNER_FOLD_MIN, CORNER_SEARCH_FULL_MIN, DEFAULT_WORKSPACE, Shell};
+use super::{CORNER_FOLD_MIN, DEFAULT_WORKSPACE, Shell};
 use crate::welcome;
 
 /// A second tab kind, so tests mix kinds. Keyed by name.
@@ -181,7 +181,7 @@ fn renders_board_one_chrome() {
     h.frame(|window, _| {
         for id in [
             "top-bar",
-            "command-search",
+            "commands-button",
             "bolt",
             "daemon-status",
             "workspace-rail",
@@ -606,7 +606,7 @@ fn mods_fill_the_status_bar_and_top_bar_slots() {
         let branch = window.find("test-branch").bounds();
         let top = window.find("top-bar").bounds();
         assert!(top.contains(&branch.center()));
-        assert!(branch.left() > window.find("command-search").bounds().right());
+        assert!(branch.left() > window.find("commands-button").bounds().right());
         assert!(branch.right() < window.find("bolt").bounds().left());
     });
 }
@@ -617,8 +617,8 @@ fn controls_group(h: &mut Harness) -> NodeId {
     h.settle();
     let groups = h.groups();
     let owners: Vec<NodeId> = h.frame(|window, _| {
-        assert_eq!(window.find_all("command-search").len(), 1);
-        let search = window.find("command-search").bounds().center();
+        assert_eq!(window.find_all("commands-button").len(), 1);
+        let search = window.find("commands-button").bounds().center();
         groups
             .iter()
             .copied()
@@ -640,7 +640,7 @@ fn the_controls_end_the_tab_strip_and_no_workspace_is_said() {
         h.frame(|window, _| {
             let strip = window.find(("tab-strip", group.0)).bounds();
             let mut left = px(0.);
-            for id in ["command-search", "bolt", "daemon-status"] {
+            for id in ["commands-button", "bolt", "daemon-status"] {
                 let b = window.find(id).bounds();
                 assert!(strip.contains(&b.center()), "{id} {b:?} is off the strip");
                 assert!(b.left() >= left, "{id} is out of order");
@@ -660,7 +660,7 @@ fn the_controls_end_the_tab_strip_and_no_workspace_is_said() {
             assert!(name.bounds().bottom() <= window.find("sidebar").bounds().top());
         });
         // The search is a compact button that opens the palette.
-        h.frame(|window, cx| window.click("command-search", cx));
+        h.frame(|window, cx| window.click("commands-button", cx));
         h.settle();
         assert!(h.frame(|window, _| window.try_find("command-palette").is_some()));
         h.press("escape");
@@ -672,7 +672,7 @@ fn the_controls_end_the_tab_strip_and_no_workspace_is_said() {
                 window.find("empty-state-title").label(),
                 Some("No workspace open")
             );
-            assert!(window.find("command-search").visible());
+            assert!(window.find("commands-button").visible());
             assert!(window.find("bolt").visible());
             assert!(window.find("daemon-status").visible());
             // The strip stays, and still says so.
@@ -737,7 +737,7 @@ fn a_tab_dropped_on_the_search_joins_the_end_of_its_strip() {
     };
     assert!(!in_right(&mut h).contains(&a));
     let from = h.bounds(("tab", a.0)).center();
-    let to = h.bounds("command-search").center();
+    let to = h.bounds("commands-button").center();
     h.drag(from, to);
     let tabs = in_right(&mut h);
     assert_eq!(tabs.last(), Some(&a), "{tabs:?}");
@@ -756,22 +756,22 @@ fn many_tabs_scroll_without_covering_the_search() {
     let active = h.dock(|d, _, _| d.active_tab().unwrap());
     h.frame(|window, _| {
         let tabs = window.find(("tab-scroll", group.0)).bounds();
-        let search = window.find("command-search").bounds();
+        let search = window.find("commands-button").bounds();
         let tab = window.find(("tab", active.0)).bounds();
         assert!(
             tabs.right() <= search.left(),
             "{tabs:?} runs under {search:?}"
         );
         assert!(tab.right() <= search.left() && tab.left() >= tabs.left());
-        // Wide enough for the whole button, "Search" and its keys.
-        assert!(search.size.width > px(60.));
+        // An icon alone, at the size of its neighbours.
+        assert_eq!(search.size.width, px(30.));
     });
 }
 
-/// A narrow corner group folds the search to its icon, then a mod's slot
-/// items into a `⋯` menu; the bolt and coqod's control stay.
+/// A narrow corner group keeps the Commands button as it is, then folds a
+/// mod's slot items into a `⋯` menu; the bolt and coqod's control stay.
 #[test]
-fn a_narrow_group_folds_the_search_then_the_slot_items() {
+fn a_narrow_group_keeps_the_commands_button_then_folds_the_slot_items() {
     let mut h = open(Appearance::Dark);
     h.cx.update(|cx| {
         Slots::register(cx, Slot::TopBarStart, "test.branch", 0, |_, _| {
@@ -786,13 +786,10 @@ fn a_narrow_group_folds_the_search_then_the_slot_items() {
     h.dock(|d, window, cx| d.split(Edge::Right, window, cx));
     let group = controls_group(&mut h);
     let strip = h.bounds(("tab-strip", group.0)).size.width;
-    assert!(
-        strip < CORNER_SEARCH_FULL_MIN && strip >= CORNER_FOLD_MIN,
-        "{strip:?}"
-    );
+    assert!(strip >= CORNER_FOLD_MIN, "{strip:?}");
     h.frame(|window, _| {
-        // Folded to a square of the field height.
-        assert_eq!(window.find("command-search").bounds().size.width, px(30.));
+        // Never more than its icon.
+        assert_eq!(window.find("commands-button").bounds().size.width, px(30.));
         assert!(window.find("test-branch").visible());
         assert!(window.try_find("corner-more").is_none());
     });
@@ -858,12 +855,12 @@ fn the_frame_fits_a_small_window() {
     h.frame(|window, _| {
         let view = window.viewport_size();
         let top = window.find("top-bar").bounds();
-        let search = window.find("command-search").bounds();
+        let search = window.find("commands-button").bounds();
         let sidebar = window.find("sidebar").bounds();
         let status = window.find("status-bar").bounds();
         for (id, b) in [
             ("top-bar", top),
-            ("command-search", search),
+            ("commands-button", search),
             ("sidebar", sidebar),
             ("status-bar", status),
         ] {
@@ -1291,8 +1288,8 @@ fn a_narrow_sidebar_moves_mod_panes_into_more_and_keeps_core_titles_whole() {
     });
 }
 
-/// The frame's controls are the boards' sizes (#1211): the search button holds
-/// its key cap with room to spare, the chrome icon buttons are 30 px and a
+/// The frame's controls are the boards' sizes (#1211): the Commands button is
+/// an icon button like the bolt, the chrome icon buttons are 30 px and a
 /// tab's close button is at least 22 px.
 #[test]
 fn the_frames_controls_are_the_boards_sizes() {
@@ -1302,12 +1299,11 @@ fn the_frames_controls_are_the_boards_sizes() {
     let tab = h.dock(|d, _, _| d.active_tab().unwrap());
     let m =
         h.cx.read(|cx| coqo_ui::ActiveTokens::tokens(cx).metrics.clone());
-    let search = h.bounds("command-search");
-    assert_eq!(search.size.height, m.field_height, "{search:?}");
-    let kbd_height = m.kbd_height;
-    assert!(
-        search.size.height - px(2.) >= kbd_height + px(6.),
-        "the key cap ({kbd_height:?}) sits well inside the search button {search:?}"
+    let commands = h.bounds("commands-button");
+    assert_eq!(
+        (commands.size.width, commands.size.height),
+        (m.icon_button, m.icon_button),
+        "{commands:?}"
     );
     let bolt = h.bounds("bolt");
     assert_eq!(
@@ -1321,4 +1317,33 @@ fn the_frames_controls_are_the_boards_sizes() {
     // Pane tabs are 30 px squares; a count never widens one.
     let files = h.bounds("sidebar-files");
     assert_eq!(files.size.width, m.icon_button, "{files:?}");
+}
+
+/// The palette is not only a search, so its button is not a search field: an
+/// icon alone, a tooltip that names it, and a click opens the palette.
+#[test]
+fn the_commands_button_is_an_icon_with_a_tooltip_and_opens_the_palette() {
+    let mut h = open(Appearance::Dark);
+    h.settle();
+    h.frame(|window, _| {
+        let button = window.find("commands-button").bounds();
+        assert_eq!(button.size.width, px(30.));
+        assert_eq!(button.size.height, px(30.));
+        // No search field look, no words, no key cap on the strip.
+        assert!(window.try_find("command-search").is_none());
+    });
+    h.frame(|window, cx| window.hover("commands-button", cx));
+    h.cx.executor().advance_clock(Duration::from_secs(1));
+    h.cx.run_until_parked();
+    h.frame(|window, _| {
+        let tip = window
+            .find("tooltip")
+            .label()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(tip.starts_with("Commands"), "{tip}");
+    });
+    h.frame(|window, cx| window.click("commands-button", cx));
+    h.settle();
+    assert!(h.frame(|window, _| window.try_find("command-palette").is_some()));
 }
