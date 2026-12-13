@@ -223,7 +223,10 @@ fn test_macos() -> bool {
 
 /// Direct calls to `UNUserNotificationCenter`. Only call them with a bundle
 /// identifier: the framework aborts the process without one.
+// The completion handlers get raw pointers from macOS; reading them needs
+// `unsafe` (each use has its SAFETY note).
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
 pub mod probe {
     use std::ptr::NonNull;
     use std::sync::mpsc;
