@@ -6150,6 +6150,12 @@ export type RunConfigs = {
   trust?: TrustRequest | null;
 };
 
+/** Result of [`Detect`]. */
+export type RunDetected = {
+  /** Suggestions in the order found, without the ones the project has already (the same command in the same directory). */
+  suggestions: Array<RunSuggestion>;
+};
+
 /** An event of [`Changes`]. */
 export type RunEvent = {
   kind: "changed";
@@ -6228,6 +6234,14 @@ export type RunProblem = {
 
 /** Where a configuration is saved. */
 export type RunSource = "file" | "coqo";
+
+/** A configuration Coqo found in the worktree's build files, for the user to accept (saved with [`Save`]). It is never saved or run by itself. */
+export type RunSuggestion = {
+  /** The file it was found in, relative to the worktree root (`package.json`, `web/package.json`, `Procfile`, ...). */
+  from: string;
+  /** The configuration it would be, its name unique in the project. */
+  spec: RunConfigSpec;
+};
 
 /** Params of [`Save`]. */
 export type SaveParams = {
@@ -9322,6 +9336,8 @@ export interface Requests {
   "run/move": { params: MoveParams; result: RunConfigs };
   /** Remove a run configuration saved in Coqo. (client→server) */
   "run/delete": { params: RunParams2; result: RunConfigs };
+  /** Run configurations the worktree's build files suggest; reads only. (client→server) */
+  "run/detect": { params: ConfigsParams; result: RunDetected };
   /** Every run of every workspace, with the run/changes seq. (client→server) */
   "run/list": { params: RunListParams; result: RunList };
   /** A scratch file of a workspace: its title, text and language (1004 if unknown). (client→server) */

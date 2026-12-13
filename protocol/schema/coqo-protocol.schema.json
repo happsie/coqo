@@ -18532,6 +18532,22 @@
       ],
       "type": "object"
     },
+    "RunDetected": {
+      "description": "Result of [`Detect`].",
+      "properties": {
+        "suggestions": {
+          "description": "Suggestions in the order found, without the ones the project has\nalready (the same command in the same directory).",
+          "items": {
+            "$ref": "#/$defs/RunSuggestion"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "suggestions"
+      ],
+      "type": "object"
+    },
     "RunEvent": {
       "description": "An event of [`Changes`].",
       "oneOf": [
@@ -18810,6 +18826,24 @@
           "type": "string"
         }
       ]
+    },
+    "RunSuggestion": {
+      "description": "A configuration Coqo found in the worktree's build files, for the user\nto accept (saved with [`Save`]). It is never saved or run by itself.",
+      "properties": {
+        "from": {
+          "description": "The file it was found in, relative to the worktree root\n(`package.json`, `web/package.json`, `Procfile`, ...).",
+          "type": "string"
+        },
+        "spec": {
+          "$ref": "#/$defs/RunConfigSpec",
+          "description": "The configuration it would be, its name unique in the project."
+        }
+      },
+      "required": [
+        "spec",
+        "from"
+      ],
+      "type": "object"
     },
     "SaveParams": {
       "description": "Params of [`Save`].",
@@ -29677,6 +29711,17 @@
       },
       "result": {
         "$ref": "#/$defs/RunConfigs"
+      }
+    },
+    "run/detect": {
+      "description": "Run configurations the worktree's build files suggest; reads only.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ConfigsParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RunDetected"
       }
     },
     "run/list": {

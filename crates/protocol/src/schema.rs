@@ -1124,6 +1124,11 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "Remove a run configuration saved in Coqo.",
         ),
+        request::<run::Detect>(
+            g,
+            "client→server",
+            "Run configurations the worktree's build files suggest; reads only.",
+        ),
         request::<run::List>(
             g,
             "client→server",
