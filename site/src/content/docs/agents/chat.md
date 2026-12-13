@@ -3,39 +3,38 @@ title: Chat
 description: Talk to an agent about your project, and control how it works.
 ---
 
-A chat is a tab. It shows one agent session and has a composer at the bottom.
+A chat is a tab where you work with one agent.
+
+![A chat asking to create a test file, above the composer](../../../assets/agents/chat-dark.png)
 
 ## Send a message
 
-Type in the composer. Type `@` to mention a file. Type `/` for commands and skills. Click **Send**.
+- Type `@` to mention a file, or `/` for the agent's commands and skills.
+- Click **Send**. **Stop** ends the agent's turn.
+- A message sent during a turn waits, and goes when the turn ends.
+- Paste or drop images: PNG, JPEG, GIF or WebP, up to 20.
 
-While the agent works, a message you send waits in a queue and goes out when the turn ends. Click **Stop** to end the turn.
+## The composer
 
-To add an image, paste it or drop it on the tab. PNG, JPEG, GIF and WebP work, up to 20 per message.
+A strip above the prompt shows the state and progress. The footer has:
 
-## The status strip
+- **The agent.** You can change it until the first message.
+- **The model chip**, such as "Opus · High", for model and effort.
+- **Session settings** (the sliders icon): the agent's modes and options, **Skeleton** and **Walkthrough**.
+- **The context meter.** Hover it for the numbers.
+- **Show tool calls** or **Hide tool calls** (the wrench icon).
+- **Continue in the terminal** (Claude Code only). It moves the session to `claude` in a terminal tab, and back.
 
-The strip above the composer shows the state, the agent's status line and its progress.
+## Skeleton and Walkthrough
 
-## The footer
-
-- **Agent and model.** The model chip opens a menu with the model and effort.
-- **Session settings.** The slider chip shows the current mode. Its menu has the agent's modes and the Skeleton and Walkthrough choices.
-- **Context meter.** A small bar shows how full the context is. Hover it for the numbers.
-- **Icons.** One shows or hides tool calls. The other continues the chat in the terminal.
-
-## Modes
-
-The agent's own modes are listed in Session settings. Claude Code's plan mode is one of them.
-
-Skeleton and Walkthrough each have three choices:
+Each has three choices:
 
 - **Always:** every change gets one.
 - **Auto:** the agent decides.
 - **Never:** the agent is not offered the tool.
 
-Read [the skeleton](/coqo/understand/skeleton/) and [the walkthrough](/coqo/understand/walkthrough/).
+The defaults are in Settings → **Skeleton** and **Walkthrough**. Read [the skeleton](/coqo/understand/skeleton/) and [the walkthrough](/coqo/understand/walkthrough/).
 
 ## Permission cards
 
-When the agent wants to run a command or edit a file, a card shows what it wants. Choose a button to answer. Tick "Remember for this workspace" to save the answer as a rule.
+When the agent wants to run a command or change a file, a card asks you. Tick **Remember for this workspace** to save your answer as a rule. The session panel lists rules under **Remembered permissions**.

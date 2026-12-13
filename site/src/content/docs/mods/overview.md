@@ -3,7 +3,7 @@ title: Mods overview
 description: Mods are programs that add panes, tabs, commands, status items and agent tools to Coqo.
 ---
 
-A mod is a program, in any language, that Coqo runs and supervises. It draws its views with Coqo's own widgets, so they match the theme. Mods are optional and none are built in.
+A mod adds your own panes, tabs, commands and agent tools to Coqo. It is a program, in any language, that Coqo starts and restarts. No mods are built in.
 
 ## What a mod can add
 
@@ -11,21 +11,17 @@ A mod is a program, in any language, that Coqo runs and supervises. It draws its
 - **Tabs** in the dock.
 - **Commands** in the palette.
 - **Status items** in the status bar.
-- **Tools** for agents in Coqo.
-- **Settings**, which Coqo draws and stores. Secrets go in your OS keychain.
+- **Tools** that agents in Coqo can call.
+- **Settings**, which Coqo draws and stores.
 
-With your permission, a mod can also read files, git state and agent chats, raise alerts, ask questions in your code, stage and commit, write files, or propose edits for you to accept. See [Install and permissions](/coqo/mods/install-and-permissions/).
+A mod draws its panes and tabs with Coqo's own widgets, so they follow your theme. Coqo puts "Mod · " and the mod's name above every mod view and on its status items. A mod cannot hide it.
 
-Every mod view starts with a **Mod** marker and the mod's name. Coqo draws it, so a mod cannot hide it.
+With your permission, a mod can also read files, git and agent chats, raise alerts, pin questions in your code, stage and commit, change files, or propose changes for you to accept. See [Install and permissions](/coqo/mods/install-and-permissions/).
 
 ## Mods are not Claude plugins
 
-Mods have nothing to do with Claude Code plugins, skills or hooks. Coqo never installs or bundles those. A mod cannot read Claude's credentials, add Claude settings, or drive an agent session.
+Mods have nothing to do with Claude Code plugins, skills or hooks. Coqo never installs those for you. A mod cannot read a `.claude` folder through Coqo or write to one.
 
 ## Safety
 
-A mod runs as you. It can do what any program you start can do. The permissions limit what it can ask Coqo for. They do not sandbox the program. Install mods you trust.
-
-## Find a mod
-
-Settings → Mods → **Browse** lists GitHub repositories with the `coqo-mods` topic. Coqo does not review them.
+A mod runs as you, like any program you start. Its permissions limit what it can ask Coqo for. They do not sandbox the program. Install only mods you trust.

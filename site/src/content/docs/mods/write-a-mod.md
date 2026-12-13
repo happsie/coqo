@@ -34,25 +34,25 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   else if (m.method === "view/open")
     send({ method: "view/render", params: {
       instance: m.params.instance,
-      tree: { type: "text", text: `Hello from ${m.params.workspace}` },
+      tree: { type: "text", text: "Hello from a mod" },
     } });
   else if (m.id !== undefined)
     send({ id: m.id, error: { code: -32601, message: `${m.method} isn't handled` } });
 }).on("close", () => process.exit(0));
 ```
 
-Load it with Settings → Mods → **Install mod** → **From a local folder (development)…**, then **Turn on**. The pane appears in the sidebar.
+Load it with Settings → **Mods** → **Install mod** → **From a local folder (development)…**, then **Turn on**.
 
 ## The manifest
 
 - `api`, `id`, `name`, `version` and `run` are required. `api` is `1`.
-- `id` has two or more dot-separated parts, such as `acme.deploys`. It never changes.
-- `permissions.coqo` lists what the mod asks Coqo for.
-- `[[panes]]`, `[[tabs]]`, `[[commands]]`, `[[status_items]]`, `[[tools]]` and `[[settings]]` declare what it adds. They are fixed while the mod runs.
+- `id` has two or more dot-separated parts of lowercase letters, digits and `-`, such as `acme.deploys`. It never changes.
+- `coqo` under `[permissions]` lists what the mod asks Coqo for, such as `["workspace.read", "git.read"]`. See [Install and permissions](/coqo/mods/install-and-permissions/).
+- `[[panes]]`, `[[tabs]]`, `[[commands]]`, `[[status_items]]`, `[[tools]]` and `[[settings]]` declare what it adds. Each pane, tab and command needs an `id` and a `title`.
 
 ## Views
 
-Coqo sends `view/open` when a pane or tab is shown. Reply with `view/render` and a tree. Each tree replaces the last. The node types are `stack`, `section`, `heading`, `text`, `markdown`, `code`, `badge`, `progress`, `list`, `row`, `table`, `empty`, `button`, `input` and `select`. A mod never sets colours or fonts.
+Coqo sends `view/open` when a pane or tab is shown. Send `view/render` with that `instance` and a tree. Each tree replaces the last. The node types are `stack`, `section`, `heading`, `text`, `markdown`, `code`, `badge`, `progress`, `list`, `row`, `table`, `empty`, `button`, `input` and `select`. A mod never sets colours or fonts.
 
 ## Events
 

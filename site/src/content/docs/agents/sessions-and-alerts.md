@@ -3,40 +3,38 @@ title: Sessions and alerts
 description: See every agent at once and find out when one needs you.
 ---
 
-Agents keep working when you switch project or close the window. Coqo shows what each one is doing and tells you when one needs you.
+Agents keep working when you switch project or close the window. Coqo shows what each one does and tells you when one needs you.
+
+![The agents overview with a Welcome back banner and five sessions across three projects](../../../assets/agents/agents-dark.png)
 
 ## States
 
-| State | Meaning |
+| Dot | State |
 |---|---|
-| Idle | Ready for a prompt. |
-| Working | Working on a prompt. |
-| Needs input | Waiting for your answer. |
-| Needs permission | Waiting for your permission. |
-| Blocked | Cannot go on without you. |
-| Error | The last turn failed. |
-| Done | Finished the last turn. |
+| Grey | Idle: ready for a prompt. |
+| Pulsing blue | Working. |
+| Sand | Needs input, needs permission, or blocked. |
+| Red | Error: the last turn failed. |
+| Green | Done: finished its turn. |
 
 ## Where you see them
 
-- The **Chats** list at the bottom of the sidebar, with a dot per chat.
-- Badges on the rail.
-- The **Agents** tab. Open it with the four-squares button on the rail. It lists every session in every project. Filter by **All**, **Needs you**, **Working** or **Done**.
+- **Chats** at the bottom of the sidebar lists the project's chats, with a dot each.
+- The agents overview lists every session in every project. Open it with the four-squares button on the rail. Filter by **All**, **Needs you**, **Working** or **Done**.
+- An overview row offers the next step, such as **Answer**, **Allow once**, **Deny** or **Walkthrough**.
 
-A row's button answers directly: **Answer**, **Review**, **Allow once**, **Deny** or **Walkthrough**.
+After you have been away, a "Welcome back" banner sums up what the agents did.
 
-A "Welcome back" banner sums up what happened while you were away.
+## Closed chats
 
-## Closed and ended chats
-
-Closed chats are in **History** under Chats. Click one to reopen it. If the agent cannot resume a chat, click "Start a new chat with this context".
+Closed chats are under **History** in the Chats list. Click one to open it, and **Reopen** to continue it. If the agent cannot resume it, the chat says so and offers **Start a new chat with this context**.
 
 ## The session panel
 
-The panel at the right of a chat has cards for Plan, Walkthroughs, Skeleton, Team and Remembered permissions. It shows only the cards that have something in them.
+The panel at the right of a chat shows cards for **Team**, **Plan**, **Walkthroughs**, **Skeleton** and **Remembered permissions**. A card shows only when it has something in it.
 
 ## Alerts
 
-The bell on the rail opens the alert center. A badge counts unread alerts. Click an alert to open its chat or file. "Do not disturb" stops toasts.
+The bell on the rail opens the alert center. Its badge counts unread alerts. Click an alert to go where it points, such as the chat or the question's code. **Do not disturb** silences pop-ups and system notifications.
 
-Settings → Alerts turns System notifications on or off, per kind.
+Settings → **Alerts** turns **System notifications** on or off, for each kind: permission requests, questions, skeleton reviews, blocked or failed agents, finished turns and other alerts.
