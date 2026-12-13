@@ -1347,3 +1347,42 @@ fn the_commands_button_is_an_icon_with_a_tooltip_and_opens_the_palette() {
     h.settle();
     assert!(h.frame(|window, _| window.try_find("command-palette").is_some()));
 }
+
+/// Every group's strip has the plus after its tabs, with the three rows,
+/// at 1440x900 and 900x600 (#1311).
+#[test]
+fn every_strip_has_a_plus_with_the_three_rows() {
+    for (w, hgt) in [(1440., 900.), (900., 600.)] {
+        let mut h = open(Appearance::Dark);
+        h.cx.simulate_window_resize(h.window, size(px(w), px(hgt)));
+        h.dock(|d, window, cx| {
+            d.open_tab(note("a.md", cx), window, cx);
+            d.split(Edge::Right, window, cx);
+        });
+        h.settle();
+        for g in h.groups() {
+            let strip = h.bounds(("tab-strip", g.0));
+            let tabs = h.bounds(("tab-scroll", g.0));
+            let plus = h.bounds(("new-tab", g.0));
+            assert!(strip.contains(&plus.center()), "plus on the strip at {w}");
+            assert!(
+                plus.left() >= tabs.right() - px(0.5),
+                "after the tabs at {w}"
+            );
+            assert!(plus.right() <= px(w), "inside the window at {w}");
+            h.frame(|window, cx| window.click(("new-tab", g.0), cx));
+            h.settle();
+            h.frame(|window, _| {
+                let view = window.viewport_size();
+                for id in ["new-tab-chat", "new-tab-terminal", "new-tab-scratch"] {
+                    let b = window.find(id).bounds();
+                    assert!(
+                        b.left() >= px(0.) && b.right() <= view.width && b.bottom() <= view.height,
+                        "{id} {b:?} in the window at {w}"
+                    );
+                }
+            });
+            h.frame(|window, cx| window.click(("new-tab", g.0), cx));
+        }
+    }
+}

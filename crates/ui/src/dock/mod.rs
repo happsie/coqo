@@ -23,6 +23,8 @@ mod view;
 #[cfg(test)]
 mod cluster_tests;
 #[cfg(test)]
+mod plus_tests;
+#[cfg(test)]
 mod scroll_tests;
 #[cfg(test)]
 mod shown_tests;
@@ -32,7 +34,7 @@ pub use tree::{
     CloseWhich, Cluster, ClusterColor, ClusterId, ClusterTarget, Edge, NodeId, PaneNode, PaneTree,
     SplitAxis, TabGroup, TabId, TabState, TabTarget,
 };
-pub use view::{Dock, DockEvent, DraggedTab, DropZone};
+pub use view::{Dock, DockEvent, DraggedTab, DropZone, NewTabEntry};
 
 use gpui_kit::App;
 
