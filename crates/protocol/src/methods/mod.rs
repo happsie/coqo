@@ -42,6 +42,8 @@
 //!   and the user's pending review.
 //! - [`search`]: `search/*`, project search and replace (the `coqo.search`
 //!   service).
+//! - [`run`]: `run/*`, run configurations (`.coqo/run.toml`) and their
+//!   runs, per worktree, in daemon terminals (ADR 0066).
 //! - [`scratch`]: `scratch/*`, scratch files: untitled note tabs the daemon
 //!   keeps in the workspace's own database until they are closed or saved.
 //! - [`symbols`]: `symbols/*`, the workspace symbol index: search by name,
@@ -81,6 +83,7 @@ pub mod pr_walkthrough;
 pub mod pr_worktree;
 pub mod prs;
 pub mod questions;
+pub mod run;
 pub mod scratch;
 pub mod search;
 pub mod secrets;
@@ -399,4 +402,15 @@ pub mod codes {
     pub const MOD_FORBIDDEN: i64 = 2809;
     /// The mod has too many calls, subscriptions, proposals or alerts open.
     pub const MOD_BUSY: i64 = 2810;
+
+    /// The workspace has no run configuration with this name (ADR 0066).
+    pub const RUN_UNKNOWN_CONFIG: i64 = 2901;
+    /// The shared run configurations' file is not trusted in its current
+    /// content. `data` is a `TrustRequest`: show it, then `run/trust`.
+    pub const RUN_UNTRUSTED: i64 = 2902;
+    /// The configuration can't run as written: a problem in its file, a
+    /// missing env file, or a directory outside the worktree.
+    pub const RUN_INVALID_CONFIG: i64 = 2903;
+    /// The run's process could not be started.
+    pub const RUN_START_FAILED: i64 = 2904;
 }

@@ -3917,6 +3917,18 @@
       ],
       "description": "A value for `sessions/setConfigOption`: a select entry's `value`, or a\nboolean for a toggle."
     },
+    "ConfigsParams": {
+      "description": "Names a workspace.",
+      "properties": {
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId"
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "type": "object"
+    },
     "Conflict": {
       "description": "An unmerged path.",
       "oneOf": [
@@ -18309,6 +18321,278 @@
       ],
       "type": "object"
     },
+    "RunConfig": {
+      "description": "One run configuration, as a client shows it.",
+      "properties": {
+        "before": {
+          "description": "The pre-run step, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "command": {
+          "description": "The command line, as written (before `${PORT}` is filled in).",
+          "type": "string"
+        },
+        "cwd": {
+          "description": "The working directory, relative to the worktree root (`.` for it).",
+          "type": "string"
+        },
+        "env": {
+          "description": "The names of the inline env vars (never their values).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "envFile": {
+          "description": "The env file, relative to the worktree root.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Its name, unique in the workspace: also its id.",
+          "type": "string"
+        },
+        "port": {
+          "description": "Whether a run gets a port (`${PORT}` is used, or `port = true`).",
+          "type": "boolean"
+        },
+        "source": {
+          "$ref": "#/$defs/RunSource"
+        }
+      },
+      "required": [
+        "name",
+        "source",
+        "command",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    "RunConfigs": {
+      "description": "Result of [`Configs`].",
+      "properties": {
+        "configs": {
+          "description": "Shared first, in file order, then personal; a personal one with a\nshared one's name replaces it in place.",
+          "items": {
+            "$ref": "#/$defs/RunConfig"
+          },
+          "type": "array"
+        },
+        "personalFile": {
+          "description": "Where the personal configurations come from, relative to `root`, or\nabsolute when it is the main worktree's file; absent when there is\nnone.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "problems": {
+          "items": {
+            "$ref": "#/$defs/RunProblem"
+          },
+          "type": "array"
+        },
+        "root": {
+          "description": "The worktree root the files are read from.",
+          "type": "string"
+        },
+        "trust": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TrustRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Present while the shared file holds configurations the user has not\ntrusted (in this content)."
+        }
+      },
+      "required": [
+        "configs",
+        "root"
+      ],
+      "type": "object"
+    },
+    "RunEvent": {
+      "description": "An event of [`Changes`].",
+      "oneOf": [
+        {
+          "description": "A run started, ended, or was stopped; carries it whole.",
+          "properties": {
+            "kind": {
+              "const": "changed",
+              "type": "string"
+            },
+            "run": {
+              "$ref": "#/$defs/RunInfo"
+            }
+          },
+          "required": [
+            "kind",
+            "run"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A run was forgotten (its workspace was removed).",
+          "properties": {
+            "config": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "removed",
+              "type": "string"
+            },
+            "workspace": {
+              "$ref": "#/$defs/WorkspaceId"
+            }
+          },
+          "required": [
+            "kind",
+            "workspace",
+            "config"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RunInfo": {
+      "description": "One run.",
+      "oneOf": [
+        {
+          "properties": {
+            "state": {
+              "const": "running",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The process ended by itself. `code` is `None` when a signal ended it.",
+          "properties": {
+            "code": {
+              "default": null,
+              "format": "int32",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "state": {
+              "const": "exited",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The user stopped it (`run/stop`, `run/restart`).",
+          "properties": {
+            "state": {
+              "const": "stopped",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "command": {
+          "description": "The command it runs, `${PORT}` left as written.",
+          "type": "string"
+        },
+        "config": {
+          "description": "The configuration's name.",
+          "type": "string"
+        },
+        "cwd": {
+          "description": "The absolute directory it runs in.",
+          "type": "string"
+        },
+        "endedAtMs": {
+          "description": "When it ended, in Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "startedAtMs": {
+          "description": "When it started, in Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "terminal": {
+          "$ref": "#/$defs/TerminalId",
+          "description": "The terminal holding its output."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId"
+        }
+      },
+      "required": [
+        "workspace",
+        "config",
+        "terminal",
+        "startedAtMs",
+        "command",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    "RunList": {
+      "description": "Result of [`List`].",
+      "properties": {
+        "runs": {
+          "description": "Every run of every workspace (the latest per configuration).",
+          "items": {
+            "$ref": "#/$defs/RunInfo"
+          },
+          "type": "array"
+        },
+        "seq": {
+          "description": "The `run/changes` seq this list reflects.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "runs",
+        "seq"
+      ],
+      "type": "object"
+    },
+    "RunListParams": {
+      "description": "Params of [`List`] and [`Changes`] (none yet).",
+      "type": "object"
+    },
     "RunParams": {
       "description": "Params of [`Run`].",
       "properties": {
@@ -18345,6 +18629,62 @@
         "query"
       ],
       "type": "object"
+    },
+    "RunParams2": {
+      "description": "Names one run: a configuration in a workspace.",
+      "properties": {
+        "config": {
+          "description": "The configuration's name.",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId"
+        }
+      },
+      "required": [
+        "workspace",
+        "config"
+      ],
+      "type": "object"
+    },
+    "RunProblem": {
+      "description": "A problem with a configuration file.",
+      "properties": {
+        "config": {
+          "description": "The configuration it is about, if one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file": {
+          "description": "The file, relative to the worktree root (the main worktree's for a\npersonal file read from there).",
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "message"
+      ],
+      "type": "object"
+    },
+    "RunSource": {
+      "description": "Where a configuration comes from.",
+      "oneOf": [
+        {
+          "const": "shared",
+          "description": "`.coqo/run.toml`, committed with the repository.",
+          "type": "string"
+        },
+        {
+          "const": "personal",
+          "description": "`.coqo/run.local.toml`, the user's own.",
+          "type": "string"
+        }
+      ]
     },
     "SaveParams": {
       "description": "Params of [`Save`].",
@@ -24725,6 +25065,66 @@
       ],
       "type": "object"
     },
+    "TrustCommand": {
+      "description": "One configuration's commands, for the trust prompt.",
+      "properties": {
+        "before": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "command": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "command"
+      ],
+      "type": "object"
+    },
+    "TrustParams": {
+      "description": "Params of [`Trust`].",
+      "properties": {
+        "hash": {
+          "description": "[`TrustRequest::hash`], as the user saw it.",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId"
+        }
+      },
+      "required": [
+        "workspace",
+        "hash"
+      ],
+      "type": "object"
+    },
+    "TrustRequest": {
+      "description": "What trusting the shared file means: its content's hash and the\ncommands it holds, to show the user before any of them runs.",
+      "properties": {
+        "commands": {
+          "description": "Every configuration of the file, in its order.",
+          "items": {
+            "$ref": "#/$defs/TrustCommand"
+          },
+          "type": "array"
+        },
+        "hash": {
+          "description": "SHA-256 of the file's bytes, in lowercase hex: pass it to [`Trust`].",
+          "type": "string"
+        }
+      },
+      "required": [
+        "hash",
+        "commands"
+      ],
+      "type": "object"
+    },
     "TypeHierarchyResult": {
       "description": "Result of [`Supertypes`] and [`Subtypes`].",
       "properties": {
@@ -29081,6 +29481,94 @@
       },
       "result": {
         "$ref": "#/$defs/SentReview"
+      }
+    },
+    "run/changes": {
+      "description": "Runs starting, ending and going away (resumable).",
+      "direction": "server→client",
+      "event": {
+        "$ref": "#/$defs/RunEvent"
+      },
+      "kind": "topic",
+      "params": {
+        "$ref": "#/$defs/RunListParams"
+      }
+    },
+    "run/clear": {
+      "description": "Empty a run's screen and scrollback.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/RunParams2"
+      },
+      "result": {
+        "type": "null"
+      }
+    },
+    "run/configs": {
+      "description": "A workspace's run configurations (.coqo/run.toml and .coqo/run.local.toml), their files' problems, and the shared file's trust request while it is not trusted.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ConfigsParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RunConfigs"
+      }
+    },
+    "run/list": {
+      "description": "Every run of every workspace, with the run/changes seq.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/RunListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RunList"
+      }
+    },
+    "run/restart": {
+      "description": "Stop a run if it runs, then start its configuration again, read afresh, in a new terminal.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/RunParams2"
+      },
+      "result": {
+        "$ref": "#/$defs/RunInfo"
+      }
+    },
+    "run/start": {
+      "description": "Run a configuration in a workspace, in a daemon terminal (a running one is returned unchanged; 2902 while the shared file is not trusted).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/RunParams2"
+      },
+      "result": {
+        "$ref": "#/$defs/RunInfo"
+      }
+    },
+    "run/stop": {
+      "description": "Stop a run (SIGTERM, then SIGKILL after a grace period); answers once it has exited.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/RunParams2"
+      },
+      "result": {
+        "$ref": "#/$defs/RunInfo"
+      }
+    },
+    "run/trust": {
+      "description": "Trust a workspace's shared run configurations file in the content with the given hash, for its project.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/TrustParams"
+      },
+      "result": {
+        "type": "null"
       }
     },
     "scratch/delete": {

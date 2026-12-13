@@ -47,6 +47,16 @@ const SCROLLBACK: usize = 10_000;
 /// How long a closed terminal's process gets to exit after SIGHUP before SIGKILL.
 const KILL_GRACE: Duration = Duration::from_millis(1500);
 
+/// How [`Terminal::stop`] ends a process. Either way SIGKILL follows if it
+/// is still running after the grace period.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// SIGHUP, as a closed terminal window does; 1.5 s to go.
+    Hangup,
+    /// SIGTERM, as a service manager does, with this long to go.
+    Terminate(Duration),
+}
+
 /// A terminal. Cheap to clone; every clone is the same terminal.
 #[derive(Clone)]
 pub struct Terminal(Arc<Inner>);
@@ -402,6 +412,16 @@ impl Terminal {
         })
     }
 
+    /// Empty the screen and the scrollback, as `clear` and `ESC [3J` do, in
+    /// the emulator only: the process is not told. Every attached view gets
+    /// the cleared screen with the next frame.
+    pub fn clear(&self) {
+        let mut guard = self.0.lock();
+        let st = &mut *guard;
+        st.parser.advance(&mut st.term, b"\x1b[H\x1b[2J\x1b[3J");
+        self.0.mark_dirty(st);
+    }
+
     /// End the process: SIGHUP to its process group and the PTY's foreground
     /// group (a job the shell started), then SIGKILL if it is still running
     /// after a grace period. Subscriptions end.
@@ -413,18 +433,29 @@ impl Terminal {
     /// End the process like [`kill`](Self::kill), but keep the terminal
     /// attached: subscriptions go on and see it exit.
     pub fn terminate(&self) {
+        self.stop(Stop::Hangup);
+    }
+
+    /// End the process as `how` says, keeping the terminal attached (as
+    /// [`terminate`](Self::terminate) does): a run's stop (ADR 0066) asks
+    /// with SIGTERM and gives a service longer to shut down.
+    pub fn stop(&self, how: Stop) {
         if matches!(self.status(), TerminalStatus::Exited { .. }) {
             return;
         }
         #[cfg(unix)]
         {
+            let (signal, grace) = match how {
+                Stop::Hangup => (nix::sys::signal::Signal::SIGHUP, KILL_GRACE),
+                Stop::Terminate(grace) => (nix::sys::signal::Signal::SIGTERM, grace),
+            };
             let groups = self.process_groups();
-            signal_groups(&groups, nix::sys::signal::Signal::SIGHUP);
+            signal_groups(&groups, signal);
             let mut status = self.watch_status();
             let _ = std::thread::Builder::new()
                 .name(format!("term-{}-kill", self.0.id.0))
                 .spawn(move || {
-                    let deadline = Instant::now() + KILL_GRACE;
+                    let deadline = Instant::now() + grace;
                     while Instant::now() < deadline {
                         if matches!(*status.borrow_and_update(), TerminalStatus::Exited { .. }) {
                             return;
@@ -436,6 +467,7 @@ impl Terminal {
         }
         #[cfg(not(unix))]
         {
+            let _ = how;
             let _ = lock(&self.0.killer).kill();
         }
     }

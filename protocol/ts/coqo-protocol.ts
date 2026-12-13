@@ -1353,6 +1353,11 @@ export type ConfigOptionValue = {
 /** A value for `sessions/setConfigOption`: a select entry's `value`, or a boolean for a toggle. */
 export type ConfigValue = boolean | string;
 
+/** Names a workspace. */
+export type ConfigsParams = {
+  workspace: WorkspaceId;
+};
+
 /** An unmerged path. */
 export type Conflict = "bothDeleted" | "addedByUs" | "deletedByThem" | "addedByThem" | "deletedByUs" | "bothAdded" | "bothModified";
 
@@ -6075,6 +6080,84 @@ export type RunCommandParams = {
   workspace?: string | null;
 };
 
+/** One run configuration, as a client shows it. */
+export type RunConfig = {
+  /** The pre-run step, if any. */
+  before?: string | null;
+  /** The command line, as written (before `${PORT}` is filled in). */
+  command: string;
+  /** The working directory, relative to the worktree root (`.` for it). */
+  cwd: string;
+  /** The names of the inline env vars (never their values). */
+  env?: Array<string>;
+  /** The env file, relative to the worktree root. */
+  envFile?: string | null;
+  /** Its name, unique in the workspace: also its id. */
+  name: string;
+  /** Whether a run gets a port (`${PORT}` is used, or `port = true`). */
+  port?: boolean;
+  source: RunSource;
+};
+
+/** Result of [`Configs`]. */
+export type RunConfigs = {
+  /** Shared first, in file order, then personal; a personal one with a shared one's name replaces it in place. */
+  configs: Array<RunConfig>;
+  /** Where the personal configurations come from, relative to `root`, or absolute when it is the main worktree's file; absent when there is none. */
+  personalFile?: string | null;
+  problems?: Array<RunProblem>;
+  /** The worktree root the files are read from. */
+  root: string;
+  /** Present while the shared file holds configurations the user has not trusted (in this content). */
+  trust?: TrustRequest | null;
+};
+
+/** An event of [`Changes`]. */
+export type RunEvent = {
+  kind: "changed";
+  run: RunInfo;
+} | {
+  config: string;
+  kind: "removed";
+  workspace: WorkspaceId;
+};
+
+/** One run. */
+export type RunInfo = {
+  /** The command it runs, `${PORT}` left as written. */
+  command: string;
+  /** The configuration's name. */
+  config: string;
+  /** The absolute directory it runs in. */
+  cwd: string;
+  /** When it ended, in Unix milliseconds. */
+  endedAtMs?: number | null;
+  port?: number | null;
+  /** When it started, in Unix milliseconds. */
+  startedAtMs: number;
+  /** The terminal holding its output. */
+  terminal: TerminalId;
+  workspace: WorkspaceId;
+} & ({
+  state: "running";
+} | {
+  code?: number | null;
+  state: "exited";
+} | {
+  state: "stopped";
+});
+
+/** Result of [`List`]. */
+export type RunList = {
+  /** Every run of every workspace (the latest per configuration). */
+  runs: Array<RunInfo>;
+  /** The `run/changes` seq this list reflects. */
+  seq: number;
+};
+
+/** Params of [`List`] and [`Changes`] (none yet). */
+export type RunListParams = Record<string, unknown>;
+
 /** Params of [`Run`]. */
 export type RunParams = {
   /** Stop after this many matches (default [`DEFAULT_MAX_MATCHES`], at most [`MAX_MATCHES`]); [`SearchSummary::limit_hit`] then says there are more. */
@@ -6086,6 +6169,25 @@ export type RunParams = {
   /** The workspace to search. */
   workspace: WorkspaceId;
 };
+
+/** Names one run: a configuration in a workspace. */
+export type RunParams2 = {
+  /** The configuration's name. */
+  config: string;
+  workspace: WorkspaceId;
+};
+
+/** A problem with a configuration file. */
+export type RunProblem = {
+  /** The configuration it is about, if one. */
+  config?: string | null;
+  /** The file, relative to the worktree root (the main worktree's for a personal file read from there). */
+  file: string;
+  message: string;
+};
+
+/** Where a configuration comes from. */
+export type RunSource = "shared" | "personal";
 
 /** Params of [`Save`]. */
 export type SaveParams = {
@@ -8006,6 +8108,28 @@ export type TrivialHunkDraft = {
   start_line?: number | null;
 };
 
+/** One configuration's commands, for the trust prompt. */
+export type TrustCommand = {
+  before?: string | null;
+  command: string;
+  name: string;
+};
+
+/** Params of [`Trust`]. */
+export type TrustParams = {
+  /** [`TrustRequest::hash`], as the user saw it. */
+  hash: string;
+  workspace: WorkspaceId;
+};
+
+/** What trusting the shared file means: its content's hash and the commands it holds, to show the user before any of them runs. */
+export type TrustRequest = {
+  /** Every configuration of the file, in its order. */
+  commands: Array<TrustCommand>;
+  /** SHA-256 of the file's bytes, in lowercase hex: pass it to [`Trust`]. */
+  hash: string;
+};
+
 /** Result of [`Supertypes`] and [`Subtypes`]. */
 export type TypeHierarchyResult = {
   /** The super- or subtypes. */
@@ -9130,6 +9254,20 @@ export interface Requests {
   "prs/walkthrough": { params: PrParams2; result: FindResult2 };
   /** Store a walkthrough committed in a change request in its local worktree's workspace, linked to it (1610 before prs/checkout). (client→server) */
   "prs/importWalkthrough": { params: ImportParams; result: ImportResult };
+  /** A workspace's run configurations (.coqo/run.toml and .coqo/run.local.toml), their files' problems, and the shared file's trust request while it is not trusted. (client→server) */
+  "run/configs": { params: ConfigsParams; result: RunConfigs };
+  /** Run a configuration in a workspace, in a daemon terminal (a running one is returned unchanged; 2902 while the shared file is not trusted). (client→server) */
+  "run/start": { params: RunParams2; result: RunInfo };
+  /** Stop a run (SIGTERM, then SIGKILL after a grace period); answers once it has exited. (client→server) */
+  "run/stop": { params: RunParams2; result: RunInfo };
+  /** Stop a run if it runs, then start its configuration again, read afresh, in a new terminal. (client→server) */
+  "run/restart": { params: RunParams2; result: RunInfo };
+  /** Empty a run's screen and scrollback. (client→server) */
+  "run/clear": { params: RunParams2; result: null };
+  /** Trust a workspace's shared run configurations file in the content with the given hash, for its project. (client→server) */
+  "run/trust": { params: TrustParams; result: null };
+  /** Every run of every workspace, with the run/changes seq. (client→server) */
+  "run/list": { params: RunListParams; result: RunList };
   /** A scratch file of a workspace: its title, text and language (1004 if unknown). (client→server) */
   "scratch/get": { params: ScratchParams; result: ScratchFile };
   /** Create a scratch file or replace its title, text and language (the UI's untitled note tabs). (client→server) */
@@ -9270,6 +9408,8 @@ export interface Topics {
   "inbox/changes": { params: null; event: InboxChanged };
   /** What the daemon is doing to change requests' worktrees (live only). */
   "prs/progress": { params: null; event: ProgressEvent };
+  /** Runs starting, ending and going away (resumable). */
+  "run/changes": { params: RunListParams; event: RunEvent };
   /** The installed mods or a mod's state changed; list again (live only). */
   "mods/changes": { params: ListParams8; event: ModsChanged };
   /** A mod's log lines: the last 2,000 kept first, then each new one. */

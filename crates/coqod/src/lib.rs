@@ -101,6 +101,7 @@ pub mod pr_worktree;
 pub mod provenance;
 pub mod questions;
 pub mod routes;
+pub mod run;
 pub mod scratch;
 pub mod search;
 pub mod secrets;
