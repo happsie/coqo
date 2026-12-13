@@ -174,6 +174,8 @@ const MODULES: &[Module] = &[
     }),
     ("git", crate::git::init),
     ("worktrees", worktrees::init),
+    // Run configurations (ADR 0066): the Run tab, the runs, the commands.
+    ("run", crate::run::init),
     ("search", crate::search::init),
     ("codenav", crate::codenav::init),
     ("alerts", |cx| {
