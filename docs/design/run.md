@@ -40,7 +40,7 @@ A dock tab (kind `run`, icon `play`, title the configuration's name), one per co
 
 ## On the worktree pills
 
-A worktree pill shows a 12 px `play` glyph after the branch while any of its runs runs (`green`), or `rose` when one ended with a failure (not stopped by the user) since it was last started. The pill's tooltip adds a line: "Running: API · :43121, Worker" and, for a failed one, "Web exited with code 1". It never shows for a worktree with no runs.
+A worktree pill shows a 12 px `play` glyph after the branch while any of its runs runs (`green`), or `rose` when one ended with a failure (not stopped by the user) since it was last started. The pill's tooltip adds a line: "Running: API · :43121, Worker" and, for a failed one, "Web exited with code 1". It never shows for a worktree with no runs, nor for one whose runs were stopped or exited with code 0. The pill's width counts the glyph, so the strip's fit rules hold.
 
 ## Palette
 
