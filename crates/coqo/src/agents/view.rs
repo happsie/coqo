@@ -51,6 +51,9 @@ use crate::{
 
 /// How often the waiting times are redrawn, and the daemon's status (its
 /// memory) fetched again.
+/// The widest the agents list grows, like the chat's reading column.
+const LIST_COLUMN: f32 = 960.;
+
 const TICK: Duration = Duration::from_secs(30);
 
 /// A new agents overview tab.
@@ -1291,15 +1294,28 @@ impl Render for AgentsTab {
             .child(
                 div()
                     .id("agents-list")
+                    .test_support()
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .items_center()
                     .p(px(8.))
                     .overflow_y_scroll()
-                    .children(cards)
-                    .children(empty),
+                    // A centred column, so on a wide window a row's two
+                    // ends stay close (the chat's reading column).
+                    .child(
+                        div()
+                            .id("agents-column")
+                            .test_support()
+                            .w_full()
+                            .max_w(px(LIST_COLUMN))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .children(cards)
+                            .children(empty),
+                    ),
             )
     }
 }

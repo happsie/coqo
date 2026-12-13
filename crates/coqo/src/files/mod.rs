@@ -34,6 +34,7 @@ pub mod history;
 pub mod navigation;
 pub mod ops;
 pub mod preview;
+pub mod recent;
 pub mod scratch;
 pub mod symbols;
 pub mod tree;
@@ -137,6 +138,7 @@ pub fn init(cx: &mut App) {
     crate::shell::window_actions::register(cx, "files.scratch", scratch::window_actions);
     editor::init(cx);
     finder::init(cx);
+    recent::init(cx);
     scratch::init(cx);
     symbols::init(cx);
     register_tab_kind(cx, editor::KIND, |state, window, cx| {

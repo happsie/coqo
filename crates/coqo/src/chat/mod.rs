@@ -297,11 +297,21 @@ pub fn init(cx: &mut App) {
     }
 }
 
-/// An agent state's status dot: sage when idle or done, sand when it needs
-/// the user, rose on error, a pulsing blue while working.
+/// The colour of a state's list dot: sage only for a session that finished
+/// its turn (the same dot the worktree and the rail show for it), a quiet
+/// `text_subtle` for one that has not run, so sage tells which chat is done.
+pub(crate) fn dot_color(state: AgentState, p: &coqo_ui::Palette) -> Rgb {
+    match state {
+        AgentState::Idle => p.text_subtle,
+        other => state_color(other, p),
+    }
+}
+
+/// An agent state's status dot: sage when done, a quiet grey when idle, sand
+/// when it needs the user, rose on error, a pulsing blue while working.
 pub fn agent_dot(state: AgentState, id: impl Into<ElementId>, cx: &App) -> AnyElement {
     let p = &cx.tokens().palette;
-    let color = state_color(state, p);
+    let color = dot_color(state, p);
     let dot = status_dot(color, false).size(coqo_ui::gpui::px(7.));
     if state == AgentState::Working {
         dot.with_animation(
@@ -368,6 +378,7 @@ pub fn attention_label(state: AgentState, p: &coqo_ui::Palette) -> Option<(&'sta
 /// Open (or show) the chat tab of `session`.
 pub fn open_session(dock: WeakEntity<Dock>, session: SessionId, window: &mut Window, cx: &mut App) {
     let Some(dock) = dock.upgrade() else { return };
+    touch_recent(&session, window, cx);
     if let Some(id) = dock.read(cx).find_tab(KIND, &session.0, cx) {
         dock.update(cx, |dock, cx| dock.activate_tab(id, window, cx));
         return;
@@ -376,6 +387,21 @@ pub fn open_session(dock: WeakEntity<Dock>, session: SessionId, window: &mut Win
     dock.update(cx, |dock, cx| {
         dock.open_tab(AnyTab::new(tab), window, cx);
     });
+}
+
+/// The recently opened list (`Ctrl/Cmd+E`) learns the chat was opened, in
+/// the session's workspace, else the window's.
+fn touch_recent(session: &SessionId, window: &Window, cx: &mut App) {
+    let workspace = list::ChatList::global(cx)
+        .and_then(|l| l.read(cx).info(session).and_then(|i| i.workspace.clone()))
+        .map(coqo_protocol::methods::workspace::WorkspaceId)
+        .or_else(|| {
+            Workspaces::for_window(window, cx)
+                .and_then(|w| w.read(cx).current().map(|c| c.id.clone()))
+        });
+    if let Some(workspace) = workspace {
+        crate::files::finder::RecentFiles::touch_chat(&workspace, &session.0, cx);
+    }
 }
 
 /// Show the session's chat scrolled to its agent message `message` (the
@@ -732,6 +758,7 @@ fn show_started(
         return;
     }
     let shown = dock.read(cx).active_tab() == Some(id);
+    touch_recent(&session, window, cx);
     let tab = cx.new(|cx| tab::ChatTab::new(session, window, cx));
     dock.update(cx, |dock, cx| {
         dock.replace_tab(id, AnyTab::new(tab), cx);

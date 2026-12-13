@@ -137,6 +137,18 @@ pub fn keep_recent_in(path: PathBuf, cx: &mut App) {
     .detach();
 }
 
+/// The root of the entries that are chats, not files.
+const CHAT_ROOT: RootId = RootId(u32::MAX);
+
+/// One entry of the recently opened list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecentEntry {
+    /// A file: its root and path.
+    File(RootId, String),
+    /// A chat: its session's id.
+    Chat(String),
+}
+
 /// One recently opened file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecentFile {
@@ -183,13 +195,39 @@ impl RecentFiles {
         Self::save(cx);
     }
 
+    /// The chat `session` of `workspace` was opened just now. Chats share
+    /// the list (and so the order and the file) with files: an entry whose
+    /// root is [`CHAT_ROOT`] and whose path is the session's id.
+    pub fn touch_chat(workspace: &WorkspaceId, session: &str, cx: &mut App) {
+        Self::touch(workspace, CHAT_ROOT, session, cx);
+    }
+
+    /// `workspace`'s recently opened files and chats, most recent first.
+    pub fn all_of(workspace: &WorkspaceId, cx: &App) -> Vec<RecentEntry> {
+        cx.try_global::<RecentFiles>()
+            .map(|r| {
+                r.entries
+                    .iter()
+                    .filter(|e| e.workspace == *workspace)
+                    .map(|e| {
+                        if e.root == CHAT_ROOT {
+                            RecentEntry::Chat(e.path.clone())
+                        } else {
+                            RecentEntry::File(e.root, e.path.clone())
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// `workspace`'s recently opened files, most recent first.
     pub fn of(workspace: &WorkspaceId, cx: &App) -> Vec<(RootId, String)> {
         cx.try_global::<RecentFiles>()
             .map(|r| {
                 r.entries
                     .iter()
-                    .filter(|e| e.workspace == *workspace)
+                    .filter(|e| e.workspace == *workspace && e.root != CHAT_ROOT)
                     .map(|e| (e.root, e.path.clone()))
                     .collect()
             })
@@ -428,7 +466,7 @@ pub(super) fn root_names(scope: &PaletteScope, cx: &App) -> Vec<(RootId, SharedS
 }
 
 /// A palette row for `path`.
-fn item(
+pub(super) fn item(
     root: RootId,
     path: &str,
     positions: &[u32],
@@ -517,6 +555,8 @@ pub fn open_file(
     cx: &mut App,
 ) -> Option<Entity<FileEditor>> {
     let key = editor::key(workspace, root, path);
+    // The list (and Ctrl/Cmd+E) has it first next time, open already or not.
+    RecentFiles::touch(workspace, root, path, cx);
     let open = dock.read(cx).find_tab(editor::KIND, &key, cx);
     let new_tab = |window: &mut Window, cx: &mut App| {
         let (workspace, path) = (workspace.clone(), path.to_owned());
@@ -525,7 +565,6 @@ pub fn open_file(
     let tab = match (open, split) {
         (Some(id), false) => {
             dock.update(cx, |dock, cx| dock.activate_tab(id, window, cx));
-            RecentFiles::touch(workspace, root, path, cx);
             dock.read(cx)
                 .tab(id)
                 .and_then(AnyTab::downcast::<FileEditor>)
@@ -536,7 +575,6 @@ pub fn open_file(
                 dock.activate_tab(id, window, cx);
                 dock.split(Edge::Right, window, cx);
             });
-            RecentFiles::touch(workspace, root, path, cx);
             let dock = dock.read(cx);
             dock.active_tab()
                 .and_then(|id| dock.tab(id))

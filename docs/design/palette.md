@@ -1,21 +1,22 @@
 # Command palette and keybindings
 
-The command palette opens from the command search button at the end of the dock's top-right tab strip (design board 1; there is no top bar, #1163). Every command, its keys and the user's `keybindings.toml` are covered here. The code is in `crates/coqo/src/commands/`, and the decisions are in [ADR 0023](../adr/0023-commands-and-keybindings.md).
+The command palette opens from the **Commands** button (an icon, not a search field) at the end of the dock's top-right tab strip (design board 1; there is no top bar, #1163). Every command, its keys and the user's `keybindings.toml` are covered here. The code is in `crates/coqo/src/commands/`, and the decisions are in [ADR 0023](../adr/0023-commands-and-keybindings.md).
 
 ![The default mode: every kind of result in sections](screenshots/palette-dark.png)
 
 ## Opening it
 
 - **`Ctrl Shift P`** (`⌘⇧P` on macOS) opens it on the commands. The field starts with `>`.
-- **`Ctrl K`** (`⌘K`, the key the search field shows) and a **click on the search field** open it in its default mode: [one mixed search](#the-default-mode-one-search-in-sections).
+- **`Ctrl K`** (`⌘K`) and a **click on the Commands button** open it in its default mode: [one mixed search](#the-default-mode-one-search-in-sections).
+- **`Ctrl E`** (`⌘E`, also **Open recent…** in the palette) opens it in the [Recent mode](#recent-files-and-chats).
 - **`Ctrl P`** (`⌘P`, Go to file) opens the default mode limited to files: the [file finder](#the-file-finder).
 - Pressing the same key again closes it. Pressing the other one switches mode.
 - **Esc** or a click outside closes it, and the focus goes back to where it was.
 
 ## Layout
 
-- **Card:** a popover (`surface`, `border_strong` hairline, 14 px radius, deep shadow). It hangs 44 px below the top of the command search, as wide as the search (at least 420 px), and above everything else in the window.
-- **Placement:** the card is centred on the window, its top 44 px under the window's padding (below the tab strip), whichever group's strip holds the search button and however narrow it is.
+- **Card:** a popover (`surface`, `border_strong` hairline, 14 px radius, deep shadow). It hangs 44 px below the top of the window's padding, 420 px wide at least, and above everything else in the window.
+- **Placement:** the card is centred on the window, its top 44 px under the window's padding (below the tab strip), whichever group's strip holds the Commands button and however narrow it is.
 - **Chips:** a row of mode chips at the top of the card, above the field: All, Files, Commands, Settings, Agents, Text (and Symbols once a provider registers). A click on one switches the mode and keeps the query. The lit chip follows the field, so typing a prefix lights its chip. They are controls, not key hints, and explain no keys. Go to file lights Files.
 - **Field:** a search icon in `text_muted` and a one-line field at `text_md`, 14 px side padding, with a `border` hairline under it. The placeholder belongs to the default mode ("Search files by name (add :line to go to a line)").
 - **Rows:** 10 px padding and a `radius_control` corner.
@@ -46,6 +47,7 @@ The field's first character picks the provider (`commands::PaletteProvider`):
 | none | Default: every mode in sections (All); Files alone is the Files chip and Go to file | #162 |
 | `#` | Settings | The settings schema and the Settings tab's pages |
 | `&` | Agents | Open agent sessions |
+| `~` | Recent | Recently opened files and chats; a chip, but no section of the mixed list |
 | `%` | Text | One row that opens the Search pane with the query |
 | `@` | Symbols | The workspace's definitions (#301) |
 
@@ -72,6 +74,10 @@ With no prefix the palette asks every provider and lists the answers in sections
 ![The symbol mode: "palprov" finds PaletteProvider first, with the kind icons and files](screenshots/symbols-dark.png)
 
 ![Typing "key": commands, settings and the text row](screenshots/palette-query-dark.png)
+
+## Recent files and chats
+
+`Ctrl E` (`⌘E`) opens the palette with `~` in the field (`crates/coqo/src/files/recent.rs`): the files and the chats of the window's workspace that were opened last, **most recent first**, in one list. A file's row is the finder's (its glyph, name, folder); a chat's leads with the chat icon, then its title, and its state at the right in `text_subtle`. Typing filters on the file's path or the chat's title (best match first, then most recent). **Enter** or a click opens the file in the editor (its tab is shown if it is open) or the chat's tab, and moves it to the top. A chat that has closed is not listed. Chats share the finder's list (`RecentFiles`, `<data dir>/ui/recent-files.json`, the last 100 across workspaces): every chat tab opened (from CHATS, the palette, an agent's link, a new chat) counts. Empty: "Nothing opened here yet".
 
 ## The file finder
 
@@ -105,6 +111,7 @@ commands::register(cx, [
 | `command_palette.open` | (opens the palette on `>`) | `Ctrl Shift P` | anywhere |
 | `command_palette.search` | (opens the default mode) | `Ctrl K` | anywhere |
 | `files.find` | Go to file… | `Ctrl P` | anywhere |
+| `files.recent` | Open recent… | `Ctrl E` | anywhere |
 | `command_palette.reload_keybindings` | Reload keybindings | | anywhere |
 | `workspace.open_folder` | Open folder… | `Ctrl O` | anywhere |
 | `window.new` | New window | `Ctrl Alt N` | anywhere |
@@ -133,7 +140,7 @@ commands::register(cx, [
 | `walkthrough.toggle_understood` | Mark step understood | `U` | `WalkthroughPlayer` |
 | `walkthrough.toggle_diff` | Show the step in the editor or the diff | `D` | `WalkthroughPlayer` |
 
-The key cap on the search button shows the current key, including the user's. The empty state and the Welcome tab show no keys.
+The Commands button's tooltip shows the current key, including the user's. The empty state and the Welcome tab show no keys.
 
 ## `keybindings.toml`
 

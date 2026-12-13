@@ -216,7 +216,7 @@ fn a_mouse_down_outside_closes_the_palette() {
         "workspace-rail",
         // The search that opened it: the click closes it, and does not
         // open it again.
-        "command-search",
+        "commands-button",
     ] {
         ui.press(OPEN_SEARCH_KEY);
         assert!(ui.palette_open(), "open before {target}");
@@ -381,7 +381,7 @@ fn the_palette_runs_a_fuzzy_match_where_the_focus_was() {
 #[test]
 fn the_header_search_opens_the_default_mode_and_arrows_move() {
     let mut ui = open_ui();
-    ui.frame(|window, cx| window.click("command-search", cx));
+    ui.frame(|window, cx| window.click("commands-button", cx));
     ui.settle();
     assert!(ui.palette_open());
     // The default mode is the file finder (#162); `>` switches to the
@@ -438,7 +438,7 @@ fn a_click_suggests_the_shortcut_in_the_status_bar_and_a_key_does_not() {
     };
 
     // A click on what the shortcut does: the status bar names it.
-    ui.frame(|window, cx| window.click("command-search", cx));
+    ui.frame(|window, cx| window.click("commands-button", cx));
     ui.settle();
     assert!(ui.palette_open());
     assert_eq!(shown(&mut ui), Some(search));
