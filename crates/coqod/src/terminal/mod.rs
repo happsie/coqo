@@ -49,7 +49,7 @@ use coqo_protocol::{Access, ErrorObject, Router};
 use crate::{Activity, DaemonContext};
 
 pub use agent::{AgentTerminalService, CliTerminalService, SessionTitle};
-pub use session::Terminal;
+pub use session::{Stop, Terminal};
 
 /// What to run in a new terminal.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -224,10 +224,16 @@ impl Terminals {
             (TerminalId(r.next), r.activity.clone())
         };
         let busy = activity.map(|a| {
-            let program = spec
-                .program
-                .as_ref()
-                .map_or_else(|| "shell".into(), |p| p.to_string_lossy());
+            // What `daemon/shutdown` lists: the title says more than a
+            // run's `/bin/sh` (ADR 0066).
+            let program = spec.title.as_deref().map_or_else(
+                || {
+                    spec.program
+                        .as_ref()
+                        .map_or_else(|| "shell".into(), |p| p.to_string_lossy())
+                },
+                Into::into,
+            );
             a.busy(format!("terminal {id} ({program})"))
         });
         let terminal = Terminal::spawn(id, spec, busy)?;

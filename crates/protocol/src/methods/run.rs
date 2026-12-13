@@ -1,0 +1,363 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! `run/*`: run configurations and their runs (ADR 0066, #1315).
+//!
+//! A **run configuration** says how a service of the project runs: a name,
+//! a command, a directory in the worktree, env vars, an optional pre-run
+//! step and an optional port. Shared ones are in the worktree's
+//! `.coqo/run.toml` (committed), personal ones in `.coqo/run.local.toml`.
+//!
+//! A **run** is one configuration running in one workspace (a worktree),
+//! keyed by (workspace, configuration name), in a daemon terminal: it
+//! survives the UI, and the same configuration runs in two worktrees at
+//! once, each with its own port. A client shows a run's output by attaching
+//! to [`RunInfo::terminal`] with `terminal/snapshot` and `terminal/output`.
+//!
+//! - [`Configs`] (`run/configs`): a workspace's configurations, their
+//!   files' problems, and whether the shared file needs the user's trust.
+//! - [`Start`], [`Stop`], [`Restart`], [`Clear`]: one run.
+//! - [`Trust`] (`run/trust`): trust the shared file's content.
+//! - [`List`] (`run/list`) and [`Changes`] (`run/changes`): every run of
+//!   every workspace, kept current with the `seq` pattern of
+//!   `sessions/list`.
+//!
+//! Every route takes the **daemon token** only.
+
+use serde::{Deserialize, Serialize};
+
+use super::terminal::TerminalId;
+use super::workspace::WorkspaceId;
+use crate::method::{Method, Topic};
+
+pub use super::codes::{RUN_INVALID_CONFIG, RUN_START_FAILED, RUN_UNKNOWN_CONFIG, RUN_UNTRUSTED};
+
+/// The shared file, relative to the worktree root.
+pub const SHARED_FILE: &str = ".coqo/run.toml";
+/// The personal file, relative to the worktree root.
+pub const PERSONAL_FILE: &str = ".coqo/run.local.toml";
+
+/// Where a configuration comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum RunSource {
+    /// `.coqo/run.toml`, committed with the repository.
+    Shared,
+    /// `.coqo/run.local.toml`, the user's own.
+    Personal,
+}
+
+/// One run configuration, as a client shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RunConfig {
+    /// Its name, unique in the workspace: also its id.
+    pub name: String,
+    pub source: RunSource,
+    /// The command line, as written (before `${PORT}` is filled in).
+    pub command: String,
+    /// The pre-run step, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    /// The working directory, relative to the worktree root (`.` for it).
+    pub cwd: String,
+    /// The env file, relative to the worktree root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_file: Option<String>,
+    /// The names of the inline env vars (never their values).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<String>,
+    /// Whether a run gets a port (`${PORT}` is used, or `port = true`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub port: bool,
+}
+
+/// A problem with a configuration file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RunProblem {
+    /// The file, relative to the worktree root (the main worktree's for a
+    /// personal file read from there).
+    pub file: String,
+    /// The configuration it is about, if one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<String>,
+    pub message: String,
+}
+
+/// What trusting the shared file means: its content's hash and the
+/// commands it holds, to show the user before any of them runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct TrustRequest {
+    /// SHA-256 of the file's bytes, in lowercase hex: pass it to [`Trust`].
+    pub hash: String,
+    /// Every configuration of the file, in its order.
+    pub commands: Vec<TrustCommand>,
+}
+
+/// One configuration's commands, for the trust prompt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct TrustCommand {
+    pub name: String,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+}
+
+/// Result of [`Configs`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RunConfigs {
+    /// Shared first, in file order, then personal; a personal one with a
+    /// shared one's name replaces it in place.
+    pub configs: Vec<RunConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<RunProblem>,
+    /// The worktree root the files are read from.
+    pub root: String,
+    /// Where the personal configurations come from, relative to `root`, or
+    /// absolute when it is the main worktree's file; absent when there is
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal_file: Option<String>,
+    /// Present while the shared file holds configurations the user has not
+    /// trusted (in this content).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust: Option<TrustRequest>,
+}
+
+/// Names a workspace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ConfigsParams {
+    pub workspace: WorkspaceId,
+}
+
+/// Names one run: a configuration in a workspace.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct RunParams {
+    pub workspace: WorkspaceId,
+    /// The configuration's name.
+    pub config: String,
+}
+
+/// Params of [`Trust`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct TrustParams {
+    pub workspace: WorkspaceId,
+    /// [`TrustRequest::hash`], as the user saw it.
+    pub hash: String,
+}
+
+/// A run's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum RunState {
+    Running,
+    /// The process ended by itself. `code` is `None` when a signal ended it.
+    Exited {
+        #[serde(default)]
+        code: Option<i32>,
+    },
+    /// The user stopped it (`run/stop`, `run/restart`).
+    Stopped,
+}
+
+impl RunState {
+    pub fn is_running(self) -> bool {
+        matches!(self, Self::Running)
+    }
+
+    /// It ended by itself with a failure (not stopped by the user).
+    pub fn failed(self) -> bool {
+        matches!(self, Self::Exited { code } if code != Some(0))
+    }
+}
+
+/// One run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RunInfo {
+    pub workspace: WorkspaceId,
+    /// The configuration's name.
+    pub config: String,
+    /// The terminal holding its output.
+    pub terminal: TerminalId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(flatten)]
+    pub state: RunState,
+    /// When it started, in Unix milliseconds.
+    pub started_at_ms: u64,
+    /// When it ended, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at_ms: Option<u64>,
+    /// The command it runs, `${PORT}` left as written.
+    pub command: String,
+    /// The absolute directory it runs in.
+    pub cwd: String,
+}
+
+/// Result of [`List`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct RunList {
+    /// Every run of every workspace (the latest per configuration).
+    pub runs: Vec<RunInfo>,
+    /// The `run/changes` seq this list reflects.
+    pub seq: u64,
+}
+
+/// Params of [`List`] and [`Changes`] (none yet).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct RunListParams {}
+
+/// An event of [`Changes`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum RunEvent {
+    /// A run started, ended, or was stopped; carries it whole.
+    Changed { run: RunInfo },
+    /// A run was forgotten (its workspace was removed).
+    Removed {
+        workspace: WorkspaceId,
+        config: String,
+    },
+}
+
+/// `run/configs`: a workspace's run configurations.
+#[derive(Debug)]
+pub enum Configs {}
+impl Method for Configs {
+    const NAME: &'static str = "run/configs";
+    type Params = ConfigsParams;
+    type Result = RunConfigs;
+}
+
+/// `run/start`: run a configuration in a workspace. A run of it that is
+/// running already is returned unchanged. [`RUN_UNTRUSTED`] (its data a
+/// [`TrustRequest`]) for a shared configuration whose file is not trusted.
+#[derive(Debug)]
+pub enum Start {}
+impl Method for Start {
+    const NAME: &'static str = "run/start";
+    type Params = RunParams;
+    type Result = RunInfo;
+}
+
+/// `run/stop`: stop a run (SIGTERM, then SIGKILL after a grace period);
+/// answers once it has exited. A run that isn't running is returned as it
+/// is.
+#[derive(Debug)]
+pub enum Stop {}
+impl Method for Stop {
+    const NAME: &'static str = "run/stop";
+    type Params = RunParams;
+    type Result = RunInfo;
+}
+
+/// `run/restart`: stop the run if it runs, then start the configuration
+/// again, read afresh, in a new terminal.
+#[derive(Debug)]
+pub enum Restart {}
+impl Method for Restart {
+    const NAME: &'static str = "run/restart";
+    type Params = RunParams;
+    type Result = RunInfo;
+}
+
+/// `run/clear`: empty a run's screen and scrollback.
+#[derive(Debug)]
+pub enum Clear {}
+impl Method for Clear {
+    const NAME: &'static str = "run/clear";
+    type Params = RunParams;
+    type Result = ();
+}
+
+/// `run/trust`: trust the workspace's shared file in the content whose
+/// hash is given (for its whole project).
+#[derive(Debug)]
+pub enum Trust {}
+impl Method for Trust {
+    const NAME: &'static str = "run/trust";
+    type Params = TrustParams;
+    type Result = ();
+}
+
+/// `run/list`: every run, with the `run/changes` seq.
+#[derive(Debug)]
+pub enum List {}
+impl Method for List {
+    const NAME: &'static str = "run/list";
+    type Params = RunListParams;
+    type Result = RunList;
+}
+
+/// `run/changes`: runs starting, ending and going away.
+#[derive(Debug)]
+pub enum Changes {}
+impl Topic for Changes {
+    const NAME: &'static str = "run/changes";
+    type Params = RunListParams;
+    type Event = RunEvent;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn run_info_wire_form() {
+        let info = RunInfo {
+            workspace: WorkspaceId("w1".into()),
+            config: "API".into(),
+            terminal: TerminalId(7),
+            port: Some(43121),
+            state: RunState::Exited { code: Some(1) },
+            started_at_ms: 10,
+            ended_at_ms: Some(20),
+            command: "cargo run".into(),
+            cwd: "/r".into(),
+        };
+        let v = serde_json::to_value(&info).unwrap();
+        assert_eq!(
+            v,
+            json!({
+                "workspace": "w1", "config": "API", "terminal": 7, "port": 43121,
+                "state": "exited", "code": 1, "startedAtMs": 10, "endedAtMs": 20,
+                "command": "cargo run", "cwd": "/r",
+            })
+        );
+        assert_eq!(serde_json::from_value::<RunInfo>(v).unwrap(), info);
+        assert!(info.state.failed());
+        assert!(!RunState::Stopped.failed());
+        assert!(!RunState::Exited { code: Some(0) }.failed());
+    }
+
+    #[test]
+    fn events_are_tagged() {
+        let ev = RunEvent::Removed {
+            workspace: WorkspaceId("w".into()),
+            config: "Web".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&ev).unwrap(),
+            json!({"kind": "removed", "workspace": "w", "config": "Web"})
+        );
+    }
+}

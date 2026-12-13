@@ -24,6 +24,7 @@ mod mods;
 mod orchestrator_plain;
 mod provenance;
 mod real_codex;
+mod run;
 mod security;
 mod spawn_race;
 mod symbols_lsp;

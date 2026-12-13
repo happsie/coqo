@@ -392,6 +392,30 @@ The workspace symbol index ([ADR 0043](../docs/adr/0043-workspace-symbol-index.m
 | 1701 | `UNKNOWN_WALKTHROUGH` | No walkthrough has that id. |
 | 1702 | `INVALID_WALKTHROUGH` | The walkthrough draft has problems; `data` is `{problems: [{path, message}]}`, every problem with its JSON path. |
 
+### Runs (`run/*`)
+
+Run configurations and their runs ([ADR 0066](../docs/adr/0066-run-configurations.md); types in `coqo_protocol::methods::run`). Configurations are read from the workspace's first root: `.coqo/run.toml` (shared) and `.coqo/run.local.toml` (personal; in a linked worktree without one, the main worktree's). A run is one configuration in one workspace, keyed by `{workspace, config}` (the configuration's name), running in a daemon terminal: show its output by attaching to `RunInfo.terminal` as above. Daemon token only.
+
+| Method | Params → result |
+|---|---|
+| `run/configs` | `{workspace}` → `{configs, problems?, root, personalFile?, trust?}`. A configuration is `{name, source: "shared" \| "personal", command, before?, cwd, envFile?, env (names only), port}`; `trust` is `{hash, commands}` while the shared file is not trusted in its current content. |
+| `run/start` | `{workspace, config}` → `RunInfo`. A running run is returned unchanged. `2902` with the `trust` as `data` while the shared file is not trusted. |
+| `run/stop` | `{workspace, config}` → `RunInfo` once it has exited (SIGTERM to its process group, SIGKILL after 5 s). |
+| `run/restart` | `{workspace, config}` → the new `RunInfo`: stops it if it runs, reads the configuration again, starts it in a new terminal (the old one is closed). |
+| `run/clear` | `{workspace, config}`: empties the run's screen and scrollback. |
+| `run/trust` | `{workspace, hash}`: trusts the shared file in that content, for the workspace's project. |
+| `run/list` | `{}` → `{runs, seq}`: every run of every workspace, the latest per key. |
+| topic `run/changes` | params `{}`. Events: `{kind: "changed", run}` and `{kind: "removed", workspace, config}` (its workspace was removed). Resume from `run/list`'s `seq`. |
+
+`RunInfo` is `{workspace, config, terminal, port?, state: "running" \| "exited" (with `code`) \| "stopped", startedAtMs, endedAtMs?, command, cwd}`. A run with a port got it from Coqo (`PORT` in its environment, `${PORT}` replaced in its env values); a restart keeps it while it is free.
+
+| Code | Name | Meaning |
+|---|---|---|
+| 2901 | `RUN_UNKNOWN_CONFIG` | No configuration (or no run) with that name in the workspace. |
+| 2902 | `RUN_UNTRUSTED` | The shared file is not trusted; `data` is `{hash, commands}`. Show it, then `run/trust`. |
+| 2903 | `RUN_INVALID_CONFIG` | The configuration has a problem, its env file is missing, or its directory is outside the worktree. |
+| 2904 | `RUN_START_FAILED` | The process could not be started (or no port was free). |
+
 ### Walkthroughs (`walkthroughs/*`)
 
 Code walkthroughs agents publish after a change (PLAN §7.6, [ADR 0020](../docs/adr/0020-walkthroughs.md)). Agents write the draft that [`schema/walkthrough.schema.json`](schema/walkthrough.schema.json) describes (generated from `WalkthroughDraft`; also the MCP resource `coqo://schemas/walkthrough.json`).

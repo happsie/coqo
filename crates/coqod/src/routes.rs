@@ -41,7 +41,7 @@ use crate::walkthroughs::{self, WalkthroughService};
 use crate::workspace::{self, WorkspaceService};
 use crate::{
     agents, alerts, code_hosts, file_ops, inbox, intellisense, langservers, lsp, lsp_tools,
-    methods, mods, orchestrator, path_moves, pr_create, pr_view, pr_walkthrough, pr_worktree,
+    methods, mods, orchestrator, path_moves, pr_create, pr_view, pr_walkthrough, pr_worktree, run,
     scratch, secrets, terminal, themes, updates,
 };
 
@@ -458,6 +458,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     let router = lsp::register(router, lsp_service);
     path_moves::follow_outside_renames(&workspaces, Arc::clone(&moves));
     let workspaces_for_symbols = Arc::clone(&workspaces);
+    let workspaces_for_runs = Arc::clone(&workspaces);
     let router = file_ops::register(router, workspaces, Arc::clone(&buffers), moves);
     let router = syntax::register(router, SyntaxService::new(Arc::clone(&buffers)));
     // The workspace symbol index (#301): follows every file index.
@@ -494,6 +495,14 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
             terminals.clone(),
             title,
         )));
+    // Run configurations (ADR 0066): each run is one of these terminals.
+    let runs = run::RunService::new(
+        workspaces_for_runs.clone(),
+        terminals.clone(),
+        ctx.data.root(),
+    );
+    runs.follow_removals(workspaces_for_runs.closings(), ctx.shutdown.clone());
+    let router = run::register(router, runs);
     let router = terminal::register(router, terminals);
     Ok(router)
 }
