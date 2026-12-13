@@ -158,6 +158,8 @@ export type AddWorktreeParams = {
   path?: string | null;
   /** The root whose repository gets the worktree. */
   root: RootId;
+  /** Bring `base` up to date from its upstream first (#1305): its remote is fetched and a new branch starts from the upstream's latest commit (the local base is fast-forwarded when it is checked out nowhere). A base with no upstream, a tag or a commit is used as it is. A failed fetch, or a base that diverged from its upstream, is an error and no worktree is made. Ignored for an existing branch. */
+  updateBase?: boolean;
   /** The workspace. */
   workspace: WorkspaceId;
 };

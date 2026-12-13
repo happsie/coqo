@@ -161,6 +161,10 @@
           "$ref": "#/$defs/RootId",
           "description": "The root whose repository gets the worktree."
         },
+        "updateBase": {
+          "description": "Bring `base` up to date from its upstream first (#1305): its remote\nis fetched and a new branch starts from the upstream's latest commit\n(the local base is fast-forwarded when it is checked out nowhere). A\nbase with no upstream, a tag or a commit is used as it is. A failed\nfetch, or a base that diverged from its upstream, is an error and\nno worktree is made. Ignored for an existing branch.",
+          "type": "boolean"
+        },
         "workspace": {
           "$ref": "#/$defs/WorkspaceId",
           "description": "The workspace."

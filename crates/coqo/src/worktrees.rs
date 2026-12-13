@@ -116,6 +116,10 @@ struct NewForm {
     base: String,
     /// The base's dropdown, while it is open.
     picker: Option<BasePicker>,
+    /// "Pull <base> first": bring the base up to date from its upstream
+    /// before the worktree is made (#1305). Starts as
+    /// `git.update_base_on_new_worktree` says.
+    update_base: bool,
     _events: Vec<Subscription>,
 }
 
@@ -685,6 +689,14 @@ impl WorktreeSwitcher {
             .first()
             .and_then(|r| r.status.as_ref()?.head.branch.clone())
             .unwrap_or_default();
+        let workspace = self.current(cx).map(|w| w.id);
+        let update_base = crate::settings::get(cx)
+            .value(
+                crate::settings::UPDATE_BASE_ON_NEW_WORKTREE,
+                workspace.as_ref(),
+            )
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         let branch = cx.new(|cx| PromptInput::new("Branch name", 1, 1, window, cx));
         let events = vec![cx.subscribe(&branch, |this, _, event, cx| match event {
             PromptInputEvent::Submit => this.create(cx),
@@ -700,6 +712,7 @@ impl WorktreeSwitcher {
             branch,
             base,
             picker: None,
+            update_base,
             _events: events,
         });
         cx.notify();
@@ -772,6 +785,20 @@ impl WorktreeSwitcher {
         cx.notify();
     }
 
+    /// Whether the form's "Pull <base> first" is ticked, while it is open.
+    #[cfg(test)]
+    pub fn form_update_base(&self) -> Option<bool> {
+        self.form.as_ref().map(|f| f.update_base)
+    }
+
+    /// Tick or untick the form's "Pull <base> first".
+    pub fn toggle_update_base(&mut self, cx: &mut Context<Self>) {
+        if let Some(form) = &mut self.form {
+            form.update_base = !form.update_base;
+            cx.notify();
+        }
+    }
+
     /// Add the worktree the form describes, then switch to it.
     pub fn create(&mut self, cx: &mut Context<Self>) {
         let Some(form) = &self.form else {
@@ -779,6 +806,7 @@ impl WorktreeSwitcher {
         };
         let branch = form.branch.read(cx).text(cx).trim().to_owned();
         let base = form.base.trim().to_owned();
+        let update_base = form.update_base && !base.is_empty();
         if branch.is_empty() || self.busy {
             return;
         }
@@ -793,6 +821,7 @@ impl WorktreeSwitcher {
                 branch,
                 base: (!base.is_empty()).then_some(base),
                 path: None,
+                update_base,
             });
         self.busy = true;
         self.error = None;
@@ -2215,6 +2244,54 @@ impl WorktreeSwitcher {
             .into_any_element()
     }
 
+    /// "Pull <base> first", a checkbox under the base (#1305); none while
+    /// the base is `HEAD`.
+    fn render_update_base(&self, form: &NewForm, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let base = form.base.trim();
+        if base.is_empty() {
+            return None;
+        }
+        let p = cx.tokens().palette.clone();
+        let m = cx.tokens().metrics.clone();
+        let on = form.update_base;
+        let tip = format!(
+            "Fetch {base}'s remote and start from its latest commit there. A base with no \
+             upstream, a tag or a commit is used as it is."
+        );
+        Some(
+            div()
+                .id("worktree-update-base")
+                .test_support()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .cursor_pointer()
+                .text_size(m.text_xs)
+                .text_color(p.text_muted.hsla())
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_update_base(cx)))
+                .tooltip(move |_, cx| tooltip(tip.clone(), cx))
+                .child(
+                    div()
+                        .size(px(14.))
+                        .flex_none()
+                        .rounded(px(4.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(on, |d| d.bg(p.sage.hsla()))
+                        .when(!on, |d| d.border_1().border_color(p.border_strong.hsla()))
+                        .children(on.then(|| icon(Icon::Check, px(11.), p.ground.hsla()))),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(format!("Pull {base} first")),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_form(&self, form: &NewForm, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
@@ -2246,6 +2323,7 @@ impl WorktreeSwitcher {
             .child(section_label("New worktree", cx).px_0())
             .child(field("Branch", form.branch.clone()))
             .child(self.render_base(form, cx))
+            .children(self.render_update_base(form, cx))
             .children(dir.map(|dir| {
                 div()
                     .text_size(m.text_xs)

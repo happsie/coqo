@@ -450,3 +450,118 @@ async fn clone_takes_the_ssh_url_when_known_remotes_use_ssh() {
     assert!(cloned.ssh);
     assert!(second.join("a.txt").is_file());
 }
+
+// ---- a new worktree from an updated base (#1305) -------------------------------
+
+fn add_worktree(
+    ws: &WorkspaceInfo,
+    branch: &str,
+    base: &str,
+    update: bool,
+) -> gm::AddWorktreeParams {
+    gm::AddWorktreeParams {
+        workspace: ws.id.clone(),
+        root: ws.roots[0].id,
+        branch: branch.into(),
+        base: Some(base.into()),
+        path: None,
+        update_base: update,
+    }
+}
+
+#[tokio::test]
+async fn a_new_worktree_starts_from_the_updated_base() {
+    let r = remote();
+    // `side` tracks origin/main and is checked out nowhere.
+    r.us.git(&["branch", "-q", "--track", "side", "origin/main"]);
+    let ours = r.us.git(&["rev-parse", "main"]).trim().to_owned();
+    r.they_push(2);
+    let theirs = r.remote_rev("main");
+    assert_ne!(ours, theirs);
+    let h = harness(true).await;
+    let ws = h.open(r.us.path()).await;
+
+    // Off: the local base as it is.
+    let stale = h
+        .call::<gm::AddWorktree>(add_worktree(&ws, "stale", "main", false))
+        .await;
+    assert_eq!(stale.worktree.head.as_deref(), Some(ours.as_str()));
+
+    // On, with `main` checked out here: the remote's commit, and the
+    // checked-out branch is left alone.
+    let fresh = h
+        .call::<gm::AddWorktree>(add_worktree(&ws, "fresh", "main", true))
+        .await;
+    assert_eq!(fresh.worktree.head.as_deref(), Some(theirs.as_str()));
+    assert_eq!(r.us.git(&["rev-parse", "main"]).trim(), ours);
+    // The new branch doesn't track the base's upstream.
+    assert!(
+        r.us.try_git(&["rev-parse", "--abbrev-ref", "fresh@{upstream}"], None)
+            .is_err()
+    );
+
+    // On, with a base checked out nowhere: it is fast-forwarded.
+    let side = h
+        .call::<gm::AddWorktree>(add_worktree(&ws, "from-side", "side", true))
+        .await;
+    assert_eq!(side.worktree.head.as_deref(), Some(theirs.as_str()));
+    assert_eq!(r.us.git(&["rev-parse", "side"]).trim(), theirs);
+}
+
+#[tokio::test]
+async fn a_base_without_an_upstream_is_used_as_it_is() {
+    let r = remote();
+    r.us.git(&["branch", "-q", "--no-track", "local-only", "main"]);
+    let ours = r.us.git(&["rev-parse", "main"]).trim().to_owned();
+    r.they_push(1);
+    let h = harness(true).await;
+    let ws = h.open(r.us.path()).await;
+
+    let added = h
+        .call::<gm::AddWorktree>(add_worktree(&ws, "x", "local-only", true))
+        .await;
+    assert_eq!(added.worktree.head.as_deref(), Some(ours.as_str()));
+    // A tag or a commit too.
+    r.us.git(&["tag", "v1", "main"]);
+    let tagged = h
+        .call::<gm::AddWorktree>(add_worktree(&ws, "y", "v1", true))
+        .await;
+    assert_eq!(tagged.worktree.head.as_deref(), Some(ours.as_str()));
+}
+
+#[tokio::test]
+async fn a_base_that_cant_be_updated_makes_no_worktree() {
+    let r = remote();
+    let h = harness(true).await;
+    let ws = h.open(r.us.path()).await;
+    let dir = r.tmp.path().canonicalize().unwrap().join("us-worktrees");
+
+    // Diverged: never forced, nothing made.
+    r.we_commit(1, "mine");
+    r.they_push(1);
+    let err = h
+        .fail::<gm::AddWorktree>(add_worktree(&ws, "diverged", "main", true))
+        .await;
+    assert_eq!(err.code, codes::GIT_DIVERGED, "{err:?}");
+    assert!(!dir.join("diverged").exists());
+    assert!(
+        r.us.try_git(
+            &["rev-parse", "--verify", "-q", "refs/heads/diverged"],
+            None
+        )
+        .is_err()
+    );
+
+    // A fetch that fails: refused, then made without the update.
+    r.us.git(&["reset", "-q", "--hard", "origin/main"]);
+    let missing = r.tmp.path().join("gone.git");
+    r.us.git(&["remote", "set-url", "origin", missing.to_str().unwrap()]);
+    let err = h
+        .fail::<gm::AddWorktree>(add_worktree(&ws, "offline", "main", true))
+        .await;
+    assert_eq!(err.code, codes::GIT_FAILED, "{err:?}");
+    assert!(!dir.join("offline").exists());
+    h.call::<gm::AddWorktree>(add_worktree(&ws, "offline", "main", false))
+        .await;
+    assert!(dir.join("offline").is_dir());
+}

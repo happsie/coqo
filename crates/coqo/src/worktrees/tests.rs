@@ -1294,3 +1294,68 @@ fn the_strip_follows_every_way_of_switching() {
     ui.click(("worktree-remove", row));
     ui.wait_for("the item to go", |ui| ui.strip() == [main(true)]);
 }
+
+/// "Pull <base> first" (#1305) starts as the setting says, flips for one
+/// worktree, and its flag reaches the daemon: ticked, the new worktree
+/// starts from the remote's newer commit, not the stale local base.
+#[test]
+fn pull_the_base_first_follows_the_setting_and_reaches_the_daemon() {
+    let mut ui = open_with(&ScriptedProvider::new(), |repo| {
+        let root = repo.path().parent().unwrap();
+        let bare = coqo_git::testing::bare(&root.join("origin.git"));
+        repo.git(&["remote", "add", "origin", bare.to_str().unwrap()]);
+        repo.git(&["push", "-q", "-u", "origin", "main"]);
+        // Someone else pushes a commit the local main lacks.
+        let them = Repo::clone_of(&bare, &root.join("them"));
+        them.write("THEIRS.md", "theirs\n");
+        them.commit_all("feat: theirs");
+        them.git(&["push", "-q", "origin", "main"]);
+    });
+    let update = |ui: &Ui| ui.cx.read(|cx| ui.switcher().read(cx).form_update_base());
+
+    // The setting off: unticked.
+    ui.cx.update(|cx| {
+        crate::settings::set_local(cx, crate::settings::UPDATE_BASE_ON_NEW_WORKTREE, false)
+    });
+    ui.open_list(1);
+    ui.wait_for("the git status on main", |ui| {
+        ui.head_branch().as_deref() == Some("main")
+    });
+    ui.click("worktree-new");
+    assert!(ui.shows("worktree-update-base"));
+    assert_eq!(update(&ui), Some(false));
+    ui.close_list();
+
+    // On (the default): ticked; a click unticks it and ticks it again.
+    ui.cx.update(|cx| {
+        crate::settings::set_local(cx, crate::settings::UPDATE_BASE_ON_NEW_WORKTREE, true)
+    });
+    ui.open_list(1);
+    ui.click("worktree-new");
+    assert_eq!(update(&ui), Some(true));
+    ui.click("worktree-update-base");
+    assert_eq!(update(&ui), Some(false));
+    ui.click("worktree-update-base");
+    assert_eq!(update(&ui), Some(true));
+
+    let input = ui
+        .cx
+        .read(|cx| ui.switcher().read(cx).form_branch())
+        .unwrap();
+    ui.cx
+        .update_window(ui.window, |_, window, cx| {
+            input.update(cx, |i, cx| i.set_text("fresh", window, cx));
+        })
+        .unwrap();
+    ui.press("enter");
+    ui.wait_for("the new worktree's workspace", |ui| {
+        ui.current_folder()
+            .is_some_and(|f| f.file_name().unwrap().to_string_lossy() == "fresh")
+    });
+    let folder = ui.current_folder().unwrap();
+    assert!(folder.join("THEIRS.md").exists(), "from the remote's main");
+    assert!(
+        !ui.repo.path().join("THEIRS.md").exists(),
+        "the checked-out main is left alone"
+    );
+}
