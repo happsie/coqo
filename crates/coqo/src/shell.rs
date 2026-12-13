@@ -1938,6 +1938,40 @@ fn region(id: &'static str, el: Div) -> AnyElement {
     el.id(id).test_support().into_any_element()
 }
 
+/// The rows of the plus button on every tab strip: a new chat, terminal or
+/// scratch file, through the actions the palette has (#1311).
+fn new_tab_menu() -> Vec<coqo_ui::dock::NewTabEntry> {
+    use coqo_ui::dock::NewTabEntry;
+    fn entry(
+        id: &'static str,
+        label: &'static str,
+        icon: Icon,
+        action: impl Fn() -> Box<dyn coqo_ui::gpui::Action> + 'static,
+    ) -> NewTabEntry {
+        NewTabEntry {
+            id,
+            label: label.into(),
+            icon,
+            run: Rc::new(move |window, cx| {
+                let action = action();
+                commands::hint::dispatched(action.as_ref(), window, cx);
+                window.dispatch_action(action, cx);
+            }),
+        }
+    }
+    vec![
+        entry("chat", "New chat", Icon::MessageCircle, || {
+            Box::new(chat::NewChat)
+        }),
+        entry("terminal", "New terminal", Icon::Terminal, || {
+            Box::new(crate::terminal::NewTerminal)
+        }),
+        entry("scratch", "New scratch file", Icon::FileText, || {
+            Box::new(files::scratch::NewScratchFile)
+        }),
+    ]
+}
+
 /// A dock showing `layout` (or empty), with the workbench's empty state and
 /// new-tab behaviour.
 fn new_dock(layout: Option<&WorkbenchLayout>, window: &mut Window, cx: &mut App) -> Entity<Dock> {
@@ -1949,6 +1983,7 @@ fn new_dock(layout: Option<&WorkbenchLayout>, window: &mut Window, cx: &mut App)
         dock.set_empty_state(empty_state);
         dock.set_new_tab(|_, cx| welcome::new(cx));
         dock.set_corner_items(corner_items);
+        dock.set_new_tab_menu(new_tab_menu());
         dock
     })
 }
@@ -1969,6 +2004,7 @@ fn new_place_dock(
         dock.set_empty_state(place_empty_state);
         dock.set_new_tab(|_, cx| welcome::new(cx));
         dock.set_corner_items(corner_items);
+        dock.set_new_tab_menu(new_tab_menu());
         dock
     })
 }

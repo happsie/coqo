@@ -112,6 +112,20 @@ struct ClusterRename {
 
 type ElementFactory = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 type TabFactory = Rc<dyn Fn(&mut Window, &mut App) -> AnyTab>;
+/// A row of the strip's plus menu ([`Dock::set_new_tab_menu`]).
+#[derive(Clone)]
+#[allow(missing_debug_implementations)]
+pub struct NewTabEntry {
+    /// The row's test id suffix and name.
+    pub id: &'static str,
+    pub label: SharedString,
+    pub icon: Icon,
+    /// Opens the tab. The group is active when it runs, so the tab lands there.
+    pub run: NewTabRun,
+}
+
+/// What a plus-menu row runs.
+pub type NewTabRun = Rc<dyn Fn(&mut Window, &mut App)>;
 type CornerFactory = Rc<dyn Fn(Option<Pixels>, &mut Window, &mut App) -> AnyElement>;
 
 /// The main tab area: tab groups in resizable splits.
@@ -127,6 +141,10 @@ pub struct Dock {
     /// Each group's tab strip scroll, and the tab it last scrolled into view.
     tab_scroll: RefCell<HashMap<NodeId, (ScrollHandle, Option<TabId>)>>,
     menu: Option<DockMenu>,
+    /// The rows of the plus button's menu; none, no button.
+    new_tab_menu: Vec<NewTabEntry>,
+    /// The group whose plus menu is open.
+    plus_open: Option<NodeId>,
     renaming: Option<ClusterRename>,
     /// Items at the end of the top-right group's strip ([`Dock::set_corner_items`]).
     corner: Option<CornerFactory>,
@@ -173,6 +191,8 @@ impl Dock {
             new_tab: None,
             tab_scroll: RefCell::new(HashMap::new()),
             menu: None,
+            new_tab_menu: Vec::new(),
+            plus_open: None,
             renaming: None,
             corner: None,
             corner_width: Rc::new(Cell::new(None)),
@@ -264,6 +284,12 @@ impl Dock {
     /// the group is empty).
     pub fn set_new_tab(&mut self, build: impl Fn(&mut Window, &mut App) -> AnyTab + 'static) {
         self.new_tab = Some(Rc::new(build));
+    }
+
+    /// The rows of the menu the plus button on every group's strip opens
+    /// (tooltip "New tab"). Each runs with the clicked group made active.
+    pub fn set_new_tab_menu(&mut self, entries: Vec<NewTabEntry>) {
+        self.new_tab_menu = entries;
     }
 
     pub fn tree(&self) -> &PaneTree {
@@ -747,6 +773,7 @@ impl Dock {
             .clone()
             .filter(|_| gid == self.corner_group())
             .map(|render| render(self.corner_width.get(), window, cx));
+        let plus = self.render_plus(gid, cx);
         let strip = div()
             .id(("tab-strip", gid.0))
             .test_support()
@@ -762,6 +789,7 @@ impl Dock {
                 this.drop_on_strip(drag.tab, gid, window, cx);
             }))
             .child(tabs.child(div().flex_1()))
+            .children(plus)
             .when_some(corner, |strip, items| {
                 // The corner's strip is measured for its items: when its width
                 // changes, the dock draws again so they can fold or unfold.
@@ -878,6 +906,76 @@ impl Dock {
             .child(strip)
             .child(content)
             .into_any_element()
+    }
+
+    /// The plus button after a group's tabs and, while its menu is open, the
+    /// menu under it (a floating `popup`).
+    fn render_plus(&self, gid: NodeId, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.new_tab_menu.is_empty() {
+            return None;
+        }
+        let p = cx.tokens().palette.clone();
+        let button = crate::widgets::icon_button(("new-tab", gid.0), Icon::Plus, false, cx)
+            .test_support()
+            .tooltip(|_, cx| crate::widgets::tooltip("New tab", cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.active_group = gid;
+                this.menu = None;
+                this.plus_open = if this.plus_open == Some(gid) {
+                    None
+                } else {
+                    Some(gid)
+                };
+                cx.notify();
+            }));
+        let menu = (self.plus_open == Some(gid)).then(|| {
+            let mut card = crate::popup::popup(("new-tab-menu", gid.0), cx)
+                .test_support()
+                .py(px(4.))
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.plus_open = None;
+                    cx.notify();
+                }));
+            for entry in &self.new_tab_menu {
+                let run = entry.run.clone();
+                card = card.child(
+                    crate::widgets::menu_item(
+                        SharedString::from(format!("new-tab-{}", entry.id)),
+                        cx,
+                    )
+                    .test_support()
+                    .child(icon(entry.icon, px(14.), p.text.hsla()))
+                    .child(entry.label.clone())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.plus_open = None;
+                        this.active_group = gid;
+                        cx.notify();
+                        // Not inside this dock's update: the action opens
+                        // its tab through the dock.
+                        let run = run.clone();
+                        window.defer(cx, move |window, cx| run(window, cx));
+                    })),
+                );
+            }
+            // Hung under the button, over the panels, kept inside the window:
+            // the rightmost group's button sits at the window's edge.
+            deferred(
+                div().absolute().top_full().right_0().mt(px(4.)).child(
+                    anchored()
+                        .snap_to_window_with_margin(px(8.))
+                        .child(card.w(px(200.))),
+                ),
+            )
+            .with_priority(4)
+        });
+        Some(
+            div()
+                .relative()
+                .flex_none()
+                .child(button)
+                .children(menu)
+                .into_any_element(),
+        )
     }
 
     fn render_tab(
