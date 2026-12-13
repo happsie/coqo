@@ -21,6 +21,8 @@
 //! - [`Save`], [`Move`], [`Delete`]: add, change, move and remove one.
 //! - [`Start`], [`Stop`], [`Restart`], [`Clear`]: one run.
 //! - [`Trust`] (`run/trust`): trust the shared file's content.
+//! - [`Detect`] (`run/detect`): configurations Coqo suggests from the
+//!   worktree's build files, to save with [`Save`] once the user accepts.
 //! - [`List`] (`run/list`) and [`Changes`] (`run/changes`): every run of
 //!   every workspace, kept current with the `seq` pattern of
 //!   `sessions/list`.
@@ -294,6 +296,28 @@ pub struct RunAgent {
     pub title: Option<String>,
 }
 
+/// A configuration Coqo found in the worktree's build files, for the user
+/// to accept (saved with [`Save`]). It is never saved or run by itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RunSuggestion {
+    /// The configuration it would be, its name unique in the project.
+    pub spec: RunConfigSpec,
+    /// The file it was found in, relative to the worktree root
+    /// (`package.json`, `web/package.json`, `Procfile`, ...).
+    pub from: String,
+}
+
+/// Result of [`Detect`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct RunDetected {
+    /// Suggestions in the order found, without the ones the project has
+    /// already (the same command in the same directory).
+    pub suggestions: Vec<RunSuggestion>,
+}
+
 /// Result of [`List`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -418,6 +442,18 @@ impl Method for Delete {
     const NAME: &'static str = "run/delete";
     type Params = RunParams;
     type Result = RunConfigs;
+}
+
+/// `run/detect`: run configurations suggested by the worktree's build
+/// files (`package.json` scripts, cargo binaries, Spring Boot under Maven
+/// or Gradle, `docker compose`, Makefile targets, `Procfile` entries).
+/// Reads files only; runs and writes nothing.
+#[derive(Debug)]
+pub enum Detect {}
+impl Method for Detect {
+    const NAME: &'static str = "run/detect";
+    type Params = ConfigsParams;
+    type Result = RunDetected;
 }
 
 /// `run/list`: every run, with the `run/changes` seq.

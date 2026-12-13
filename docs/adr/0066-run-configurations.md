@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-13
-- **Issue:** #1314 (epic #1313; PLAN §7.1, "tasks/run configurations"); revised by #1328 (configurations are the project's, saved in coqod by default); agent tools added by #1320
+- **Issue:** #1314 (epic #1313; PLAN §7.1, "tasks/run configurations"); revised by #1328 (configurations are the project's, saved in coqod by default); agent tools added by #1320; detected suggestions by #1319
 
 ## Context
 
@@ -109,6 +109,7 @@ All routes take the daemon token only. Agents reach runs through the run tools b
 | `run/restart` | `{ workspace, config }` | `RunInfo` of the new run |
 | `run/clear` | `{ workspace, config }` | `()` |
 | `run/trust` | `{ workspace, hash }` | `()`: trust the `.coqo/run.toml` whose content has that hash |
+| `run/detect` | `{ workspace }` | `RunDetected { suggestions }`: configurations the worktree's build files suggest, each a `spec` and the file it came from, without the ones the project has (#1319) |
 | `run/list` | `{}` | `RunList { runs, seq }`: every run of every workspace |
 | `run/changes` (topic) | `{}` | `RunEvent`: `changed` with a `RunInfo`, or `removed` with the workspace and configuration |
 
@@ -153,10 +154,27 @@ Managed runs are Coqo's own (one per worktree, a port each, the same run the use
 - **Output.** The terminal keeps the screen; for agents each run also keeps its output as lines (`run/output.rs`, through a tap on the PTY reader): escape sequences removed, a carriage return without a newline starting the line again, the newest 10 000 lines, numbered from the run's start so `since` holds after old lines go. **Clear** empties it too; the numbering goes on.
 - **Permissions.** `run_list`, `run_logs` and `run_wait_ready` only read what the Run tab shows, and Coqo allows them without asking (`rules::ALWAYS_ALLOWED`); `run_start` and `run_stop` go through the agent's permission request like other MCP tools.
 
+### Detected suggestions (v2, #1319)
+
+Coqo suggests configurations from the worktree's build files, in a **Detected** section of the ▶ dropdown. `run/detect` (`crates/coqod/src/run/detect.rs`) reads the worktree root and the folders up to two levels under it (hidden folders, `node_modules`, `target`, `build`, `dist` and other output skipped; at most 400 folders):
+
+| Found | Suggestion |
+|---|---|
+| `package.json` with a `dev`, `start` or `serve` script | `npm run <script>` (`pnpm`, `yarn` or `bun` when its lock file is there) in that folder, with a port (`PORT`, which most dev servers read) |
+| `Cargo.toml` of a package with `src/main.rs` or `[[bin]]` | `cargo run` in that folder; in a cargo workspace `cargo run -p <package>` from the root; `--bin <name>` when it has several |
+| `pom.xml` with `spring-boot-maven-plugin` | `mvn spring-boot:run` (or the module's or root's `mvnw`) in that folder, `SERVER_PORT = "${PORT}"` |
+| `build.gradle(.kts)` with `org.springframework.boot` | `gradle bootRun` (or `gradlew`) in that folder, `SERVER_PORT = "${PORT}"` |
+| `compose.yaml` or `docker-compose.yml` at the root | `docker compose up` |
+| a root Makefile target named `run`, `dev`, `serve`, `server`, `start`, `up` or `watch` | `make <target>` |
+| a root `Procfile` entry | its command, with a port when it says `$PORT` |
+
+- **Read only.** Detection reads files; it runs no tool (no `npm`, `cargo metadata` or `gradle`) and writes nothing. A suggestion the project has already (the same command in the same directory) is left out, and names are made unique (`web dev 2`).
+- **Accepting saves it.** A suggestion is never saved or run by itself. Its **plus** saves it in Coqo as it is (`run/save`); a click on the row opens the add form filled in, where the user can change it or tick **Save to repo** (written with `toml_edit`, the file's comments kept). It then runs like any configuration. There is no "run once without saving": a run is keyed by a saved configuration's name.
+
 ### Phases
 
 1. **v1, manual (#1315 to #1318):** everything above.
-2. **v2, detection (#1319):** a **Detected** section in the dropdown with suggestions from `package.json` scripts, cargo binaries, Maven and Gradle (Spring Boot's `spring-boot:run` and `bootRun`), `docker compose`, Makefile targets and `Procfile` entries. A suggestion runs as it is or is saved with one click (in Coqo, or in the file, `toml_edit` keeping comments). Detection never runs anything by itself.
+2. **v2, detection (#1319, built):** see *Detected suggestions* above.
 3. **v3, agent tools (#1320, built):** see *Agent tools* above.
 4. **v4, debugging (#1321):** see below.
 

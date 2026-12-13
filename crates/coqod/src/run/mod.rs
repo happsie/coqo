@@ -13,6 +13,8 @@
 //!   configurations saved in Coqo.
 //! - [`store`]: the configurations saved in Coqo, per project.
 //! - [`trust`]: the `.coqo/run.toml` contents the user trusts, by hash.
+//! - [`detect`]: configurations suggested by the worktree's build files
+//!   (`run/detect`, #1319), saved only when the user accepts one.
 //! - [`output`]: each run's output as plain text lines, for agents.
 //! - [`tools`]: the agents' tools (`run_list`, `run_start`, `run_stop`,
 //!   `run_logs`, `run_wait_ready`; #1320), daemon MCP tools.
@@ -22,6 +24,7 @@
 //! route takes the daemon token only.
 
 pub mod config;
+pub mod detect;
 pub mod output;
 pub mod store;
 pub mod tools;
@@ -39,8 +42,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::run::{
     self as proto, ConfigsParams, MoveParams, RUN_INVALID_CONFIG, RUN_START_FAILED,
-    RUN_UNKNOWN_CONFIG, RUN_UNTRUSTED, RunAgent, RunConfigs, RunEvent, RunInfo, RunList, RunParams,
-    RunSource, RunState, SaveParams, TrustParams,
+    RUN_UNKNOWN_CONFIG, RUN_UNTRUSTED, RunAgent, RunConfigs, RunDetected, RunEvent, RunInfo,
+    RunList, RunParams, RunSource, RunState, SaveParams, TrustParams,
 };
 use coqo_protocol::methods::terminal::TermSize;
 use coqo_protocol::methods::workspace::{WorkspaceId, WorkspaceInfo, WorkspaceParams};
@@ -308,6 +311,32 @@ impl RunService {
             root: root.to_string_lossy().into_owned(),
             file,
             trust,
+        })
+    }
+
+    /// `run/detect`: suggestions from the worktree's build files, without
+    /// the ones the project has. Reads only.
+    pub async fn detect(&self, p: ConfigsParams) -> Result<RunDetected, ErrorObject> {
+        let (info, root) = self.workspace(&p.workspace).await?;
+        let loaded = self.load(&info, &root).await?;
+        let existing: Vec<(String, String, String)> = loaded
+            .configs
+            .iter()
+            .map(|f| {
+                (
+                    f.config.name.clone(),
+                    f.config.command.clone(),
+                    f.config.cwd().to_owned(),
+                )
+            })
+            .collect();
+        let found = tokio::task::spawn_blocking(move || detect::detect(&root))
+            .await
+            .map_err(|e| {
+                ErrorObject::internal(format!("detecting run configurations failed: {e}"))
+            })?;
+        Ok(RunDetected {
+            suggestions: detect::fresh(found, &existing),
         })
     }
 
@@ -876,6 +905,11 @@ pub fn register(router: Router, svc: Arc<RunService>) -> Router {
     let router = router.method_with::<proto::Trust, _, _>(Access::daemon(), move |_, p| {
         let s = Arc::clone(&s);
         async move { s.trust(p).await }
+    });
+    let s = Arc::clone(&svc);
+    let router = router.method_with::<proto::Detect, _, _>(Access::daemon(), move |_, p| {
+        let s = Arc::clone(&s);
+        async move { s.detect(p).await }
     });
     let s = Arc::clone(&svc);
     let router = router.method_with::<proto::Save, _, _>(Access::daemon(), move |_, p| {

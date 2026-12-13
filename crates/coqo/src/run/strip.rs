@@ -6,12 +6,16 @@
 //! project's configurations (one list, a small icon for where each is
 //! saved) with their state, port, Stop and Edit, the file's problems,
 //! **Add configuration…** and **Edit .coqo/run.toml**. The add and edit
-//! form takes the list's place. Every run starts in its Run tab, which asks
+//! form takes the list's place. Under the list, a **Detected** section
+//! offers what the worktree's build files suggest (`run/detect`): a click
+//! opens the form on one, its plus saves it in Coqo; nothing is saved or
+//! run until the user does. Every run starts in its Run tab, which asks
 //! to trust the repository's file there.
 
 use coqo_protocol::methods::{
     run::{
-        self as rm, RunConfig, RunConfigSpec, RunConfigs, RunInfo, RunSource, RunState, SHARED_FILE,
+        self as rm, RunConfig, RunConfigSpec, RunConfigs, RunInfo, RunSource, RunState,
+        RunSuggestion, SHARED_FILE,
     },
     workspace::{WorkspaceId, WorkspaceInfo},
 };
@@ -57,6 +61,8 @@ pub struct RunButton {
     configs: Option<(WorkspaceId, RunConfigs)>,
     /// Reading them failed.
     error: Option<String>,
+    /// What the worktree's build files suggest, as last read.
+    detected: Option<(WorkspaceId, Vec<RunSuggestion>)>,
     /// The dropdown is open.
     open: bool,
     /// The add or edit form, in the dropdown's place.
@@ -69,6 +75,7 @@ pub struct RunButton {
     closed_out_at: Option<std::time::Instant>,
     _subscriptions: Vec<Subscription>,
     _load: Option<Task<()>>,
+    _detect: Option<Task<()>>,
     _save: Option<Task<()>>,
 }
 
@@ -92,12 +99,14 @@ impl RunButton {
             dock,
             configs: None,
             error: None,
+            detected: None,
             open: false,
             form: None,
             return_focus: None,
             closed_out_at: None,
             _subscriptions: subscriptions,
             _load: None,
+            _detect: None,
             _save: None,
         };
         this.load(cx);
@@ -152,6 +161,41 @@ impl RunButton {
             .map(|(_, c)| c)
     }
 
+    /// The suggestions as last read, when they are the window's
+    /// worktree's.
+    pub fn detected(&self, cx: &App) -> &[RunSuggestion] {
+        let Some(current) = self.current(cx) else {
+            return &[];
+        };
+        self.detected
+            .as_ref()
+            .filter(|(ws, _)| *ws == current.id)
+            .map_or(&[], |(_, d)| d.as_slice())
+    }
+
+    /// Read what the worktree's build files suggest again (when the
+    /// dropdown opens, and after a save).
+    fn detect(&mut self, cx: &mut Context<Self>) {
+        let Some(current) = self.current(cx).filter(|w| !w.home) else {
+            return;
+        };
+        let Some(daemon) = Daemon::global(cx) else {
+            return;
+        };
+        let call = daemon.read(cx).request::<rm::Detect>(rm::ConfigsParams {
+            workspace: current.id.clone(),
+        });
+        self._detect = Some(cx.spawn(async move |this, cx| {
+            // A daemon without `run/detect` (or a failure) suggests nothing.
+            let suggestions = call.await.map(|d| d.suggestions).unwrap_or_default();
+            this.update(cx, |this, cx| {
+                this.detected = Some((current.id, suggestions));
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     /// The dropdown is open.
     #[cfg(test)]
     pub fn is_open(&self) -> bool {
@@ -196,6 +240,7 @@ impl RunButton {
         self.open = !self.open;
         if self.open {
             self.load(cx);
+            self.detect(cx);
         }
         cx.notify();
     }
@@ -205,6 +250,7 @@ impl RunButton {
         if !self.open {
             self.open = true;
             self.load(cx);
+            self.detect(cx);
             cx.notify();
         }
     }
@@ -394,6 +440,18 @@ impl RunButton {
                     .child(error.clone()),
             );
         }
+        let detected = self.detected(cx).to_vec();
+        if !detected.is_empty() {
+            card = card.child(
+                div()
+                    .id("run-menu-detected")
+                    .test_support()
+                    .child(section_label("Detected", cx)),
+            );
+            for suggestion in &detected {
+                card = card.child(self.render_suggestion(suggestion, cx));
+            }
+        }
         card = card
             .child(
                 div()
@@ -522,6 +580,90 @@ impl RunButton {
             .into_any_element()
     }
 
+    /// One **Detected** row: the name and the file it came from, its
+    /// command in the tooltip, a plus that saves it in Coqo. A click opens
+    /// the form on it, to change it or save it to the repository.
+    fn render_suggestion(&self, suggestion: &RunSuggestion, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let spec = &suggestion.spec;
+        let id: SharedString = format!("run-menu-detected-{}", spec.name).into();
+        let save_id: SharedString = format!("run-menu-detected-save-{}", spec.name).into();
+        let tip: SharedString = format!(
+            "{}\nIn {}\nFound in {}",
+            spec.command,
+            spec.cwd.as_deref().unwrap_or("."),
+            suggestion.from
+        )
+        .into();
+        let review = spec.clone();
+        let save = spec.clone();
+        menu_item(id, cx)
+            .test_support()
+            .text_color(p.text_muted.hsla())
+            .child(div().size(px(7.)).flex_none())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(spec.name.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(140.))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_size(m.text_xs)
+                    .text_color(p.text_subtle.hsla())
+                    .child(suggestion.from.clone()),
+            )
+            .child(
+                icon_button_sized(save_id, Icon::Plus, ButtonSize::Small, cx)
+                    .test_support()
+                    .tooltip(|_, cx| tooltip("Save in Coqo", cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.save_suggestion(save.clone(), cx);
+                    })),
+            )
+            .tooltip(move |_, cx| tooltip(tip.clone(), cx))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.review_suggestion(review.clone(), window, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// Open the form on a suggestion, as a new configuration.
+    pub fn review_suggestion(
+        &mut self,
+        spec: RunConfigSpec,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.keep_focus(window, cx);
+        let mut form = Form::new(Some(spec), None, window, cx);
+        form.previous = None;
+        self.form = Some(form);
+        cx.notify();
+    }
+
+    /// Save a suggestion in Coqo as it is.
+    pub fn save_suggestion(&mut self, spec: RunConfigSpec, cx: &mut Context<Self>) {
+        let Some(current) = self.current(cx) else {
+            return;
+        };
+        let params = rm::SaveParams {
+            workspace: current.id.clone(),
+            previous: None,
+            config: spec,
+            to_file: false,
+        };
+        self.form_call::<rm::Save>(current.id, params, cx);
+    }
+
     /// Open the dropdown on a new configuration's form.
     pub fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_menu(cx);
@@ -635,14 +777,22 @@ impl RunButton {
                     Ok(configs) => {
                         this.configs = Some((workspace, configs));
                         this.form = None;
+                        this.error = None;
+                        // A saved suggestion leaves the Detected section.
+                        this.detect(cx);
                     }
                     Err(e) => {
-                        if let Some(form) = &mut this.form {
-                            form.busy = false;
-                            form.error = Some(match e {
-                                crate::daemon::DaemonError::Rpc(e) => e.message,
-                                e => e.to_string(),
-                            });
+                        let message = match e {
+                            crate::daemon::DaemonError::Rpc(e) => e.message,
+                            e => e.to_string(),
+                        };
+                        match &mut this.form {
+                            Some(form) => {
+                                form.busy = false;
+                                form.error = Some(message);
+                            }
+                            // A suggestion's plus has no form to say it.
+                            None => this.error = Some(message),
                         }
                     }
                 }
