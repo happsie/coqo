@@ -31,6 +31,7 @@ mod providers;
 mod questions;
 mod resize;
 mod resume;
+mod run;
 mod search;
 mod settings;
 mod shell;

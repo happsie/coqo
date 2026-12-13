@@ -45,6 +45,7 @@ icons!(
     "circle-dot",
     "loader-circle",
     "square",
+    "play",
     "file-pen",
     "terminal",
     "brain",

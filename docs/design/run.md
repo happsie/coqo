@@ -26,7 +26,7 @@ A popover (`coqo_ui::popup::popup`, radius 12), at least 280 px wide, rows edge 
 
 ### Trust prompt
 
-Running a shared configuration whose file is not trusted yet (or changed since) replaces the dropdown's rows with a `sand` card (it needs a decision): "Run commands from this repository?", then each configuration of `.coqo/run.toml` on one line (name, then `before` and `command` in the mono font, cut with the whole text in the tooltip), the sentence "They run as you, in this worktree.", and **Cancel** / **Trust and run** (primary). Trusting runs the configuration that was clicked. The card also opens from the Run button and from the Run tab's **Run** when the daemon answers `RUN_UNTRUSTED`.
+Every run starts in its Run tab (the button, a dropdown row, **Rerun** and the tab's own **Run** all open or focus it first), so the trust prompt is there: when the daemon answers `RUN_UNTRUSTED` (a shared file not trusted yet, or changed since), the tab's body is a `sand` card (it needs a decision): "Run commands from this repository's .coqo/run.toml?", then each configuration of the file on one line (name, then `before && command` in the mono font, cut with the whole text in the tooltip), the sentence "They run as you, in this worktree.", and **Cancel** / **Trust and run** (primary). Trusting runs the configuration that was clicked; **Cancel** runs nothing, and the next **Run** asks again.
 
 ## The Run tab
 
@@ -35,6 +35,8 @@ A dock tab (kind `run`, icon `play`, title the configuration's name), one per co
 - **Header row** (38 px, a hairline under it, the tab's full width): a 7 px state dot and the state ("Running", "Exited with code 1", "Stopped", "Not running"; `text_muted`, the failure in `rose`); the port as a link chip (`localhost:43121`, a click opens `http://localhost:43121`, tooltip "Open in the browser"); the command, `text_subtle` in the mono font, cut, whole with the directory and the start time in the tooltip; at the right end **Stop** (while it runs) or **Run** (otherwise), **Restart** and **Clear** (compact 24 px buttons with words).
 - **Body:** the run's terminal in the terminal view ([terminal.md](terminal.md)): colours, scrollback, selection and copy, typing into the process. A restart attaches to the new run's terminal. When there is no run (never started in this daemon, or after a coqod restart) the body says "Not running" (`text_subtle`) and the header offers **Run**.
 - **Closing the tab** does not stop the run (the strip and the dropdown still show it); a tab opens again from the dropdown.
+- **Focus:** the tab passes its focus to the output, and a restart's new output takes over the focus the old one had.
+- **Errors** (a bad configuration, a missing env file) show on one `rose` line under the header.
 
 ## On the worktree pills
 
