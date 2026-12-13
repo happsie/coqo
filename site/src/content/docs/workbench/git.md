@@ -1,31 +1,37 @@
 ---
 title: Git
-description: Review changes, commit, and read history from the Git pane.
+description: Stage, commit, branch, push and read history in the Git pane.
 ---
 
-The Git pane shows what changed in the worktree. Its tab shows the count of changed files.
+The Git pane shows what changed in the worktree and lets you commit it. Its icon in the sidebar shows the number of changed files.
 
-## Changes and commits
+![The Git pane with staged and unstaged files, the commit box, Stashes and History, beside a staged diff shown side by side](../../../assets/workbench/git.png)
+
+## Commit
 
 1. Open the Git pane.
-2. Click a file to see its diff in a tab. Stage hunks or selected lines there.
-3. Use the plus on a row to stage a file, or **Stage all**.
-4. Type a message and press `Enter`, or click **Commit**. `Shift Enter` adds a line.
+2. Click a file to see its diff in a tab. You can stage single hunks or lines there.
+3. Click the stage button on a row, or **Stage all**.
+4. Type a message and press `Enter`, or click **Commit**.
 
-**Draft** asks your agent to write the commit message for the staged changes. The text follows the **Commit message instructions** setting.
+**Draft** asks your agent to write the message from the staged changes. The **Commit message instructions** setting in **Git** tells it how.
 
-The groups are **Staged**, **Changes** and, when needed, **Conflicts**. **Discard all** and the discard button on a row ask before they act.
+The groups are **Staged**, **Changes** and, when needed, **Conflicts**. **Discard all** and the discard button on a row ask first.
 
-## Branch row
+## Branches and remotes
 
-- The branch button lists local branches and has **New branch…**.
-- The three icons are Fetch, Pull and Push.
-- The pull request icon opens a form with a title, a description and a base branch. **Draft** fills them in.
-- **Stashes** is a fold at the bottom. It lists stashes with Apply, Pop and Drop.
+- The branch button lists local branches and ends with **New branch…**.
+- The icons beside it are Fetch, Pull and Push.
+- The pull request icon opens **New pull request**, with a title, a description and a base branch. **Draft** fills them in.
+- **Stashes** lists stashes with **Apply**, **Pop** and **Drop**.
 
 ## History
 
-- **Toggle blame** in the palette shows author, summary and age beside each line. Hover a row for the commit card.
-- **File history** lists the commits that changed a file, across renames.
-- **Line history** does the same for the selected lines.
-- **Git log** shows the log graph.
+The pane's **History** section has:
+
+- **Show blame**: author, summary and age beside each line of the open file.
+- **File history**: the commits that changed the open file, across renames.
+- **Git log**: the log graph.
+- **Change map**: see [Code graph](/coqo/understand/code-graph/).
+
+**Line history** in the palette lists the commits that changed the selected lines.

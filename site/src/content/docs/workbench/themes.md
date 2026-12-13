@@ -1,9 +1,9 @@
 ---
 title: Themes
-description: Choose a colour theme, or make and share your own.
+description: Choose, make and share colour themes.
 ---
 
-A theme is one TOML file. Coqo ships Zen dark and Zen light. System follows your operating system.
+A theme sets Coqo's colours. Coqo ships Zen dark and Zen light. System follows your operating system's light or dark mode.
 
 ![The Themes page listing System, Zen dark, Zen light and custom themes](../../../assets/workbench/themes.png)
 
@@ -14,18 +14,17 @@ A theme is one TOML file. Coqo ships Zen dark and Zen light. System follows your
 
 ## Make one
 
-1. Click **New theme**. Coqo copies the current theme and opens its editor.
-2. Set colours for surfaces, text, accents and syntax. Type a hex value such as `#2E3440`.
-3. **Reset** on a row goes back to the base colour.
+1. Click **New theme**. Coqo copies the theme in use into a new file and opens its editor.
+2. Type a hex value such as `#2E3440` for any colour. The window shows the change at once.
+3. **Reset** on a row goes back to the base theme's colour.
 
-The file is saved as you type. A text colour that is hard to read shows its contrast ratio.
+A text colour that is hard to read shows its contrast ratio.
 
-Themes live in `~/.config/coqo/themes/` on Linux and `~/Library/Application Support/Coqo/themes/` on macOS. The theme's id is its file name.
+A theme is one TOML file. Themes live in `~/.config/coqo/themes/` on Linux and `~/Library/Application Support/Coqo/themes/` on macOS.
 
 ## Share and install
 
 - **Share** on a row copies the theme file.
-- **Install from URL…** takes a GitHub file link or a gist and installs it.
+- **Install from URL…** takes a GitHub file link or a gist and installs the theme.
 - An installed theme has **Update**.
-
-Shipped and installed themes have **Duplicate** instead of **Edit**.
+- Your own themes have **Edit**. Shipped and installed themes have **Duplicate**, which makes a copy to edit.

@@ -3,7 +3,7 @@ title: Update and uninstall
 description: How Coqo updates itself, and how to remove it.
 ---
 
-Coqo installed by the script checks GitHub releases for new versions. A build run from a checkout is a development build and never updates.
+Coqo installed by the script checks GitHub releases for new versions. A build from a checkout is a development build and never updates.
 
 ## Update
 
@@ -11,22 +11,20 @@ Coqo installed by the script checks GitHub releases for new versions. A build ru
 2. Read the release notes.
 3. Click **Update and restart**.
 
-Coqo verifies the download, keeps the previous version, and restarts. The daemon restarts once no agent turn is running. The status bar reads "Restarting the daemon when agents are idle". **Restart now** asks before it stops running turns.
+Coqo checks the download's signature, keeps the previous version and restarts. The daemon restarts once no agent turn is running. Until then the status bar reads "Restarting the daemon when agents are idle". **Restart now** asks before it stops running turns.
 
-If the new version fails to start, Coqo goes back to the previous one and says why. That version is not offered again. The next release is.
+If the new version fails to start, Coqo goes back to the previous one. The status bar shows **vX.Y.Z rolled back**. That version is not offered again.
 
-To check by hand, run **Check for updates** from the command palette.
+To check now, run **Check for updates** in the command palette.
 
-### Turn checking off
+### Settings
 
-In Settings, open Updates. Or set this in `settings.toml` in Coqo's config folder:
+In Settings, open **Updates**:
 
-```toml
-[updates]
-check = false
-```
+- **Check for updates** off: Coqo never contacts GitHub for updates.
+- **Channel** `pre`: pre-releases are offered too.
 
-`channel = "pre"` in the same table also offers pre-releases.
+In `settings.toml` these are `updates.check` and `updates.channel`.
 
 ## Uninstall
 

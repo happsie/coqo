@@ -1,30 +1,28 @@
 ---
 title: Terminal
-description: Shell sessions that live in tabs and keep running when you quit Coqo.
+description: Open a shell in a tab. Terminals keep running when you quit.
 ---
 
-A terminal is a tab, so it splits, drags and groups like any other.
+A terminal is a tab with your login shell. It splits, moves and groups like any other tab.
 
 ## Open one
 
-- Press `` Ctrl ` ``.
-- Or use the **+** after the tabs and choose **New terminal**.
-
-It starts your login shell.
+- Press `` Ctrl ` `` (also `Ctrl` on macOS).
+- Or click the **+** after the tabs and choose **New terminal**.
 
 ## Use it
 
-- Typing goes to the program. Keys such as `Ctrl W` and `Tab` are not taken by Coqo while the terminal has focus.
-- Copy with `Ctrl Shift C` and paste with `Ctrl Shift V`. On macOS use `Cmd C` and `Cmd V`.
+- Keys go to the program. `Tab`, `Shift Tab` and `Esc` stay in the terminal. On Linux, so do `Ctrl W` and `Ctrl \`.
+- Copy with `Ctrl Shift C` and paste with `Ctrl Shift V`. On macOS, use `Cmd C` and `Cmd V`.
 - The mouse wheel scrolls the output. The last 10,000 lines are kept.
 - The tab title follows the running program.
 
-## What stays running
+## What keeps running
 
 Terminals run in the `coqod` daemon, not in the window.
 
 - Quitting Coqo leaves them running. The tab reattaches on the next start.
 - Closing the tab ends the terminal.
-- When a program exits, the tab stays open with "Process exited with code N" so you can read the output.
+- When the program exits, the tab stays open with "Process exited with code N", so you can read the output.
 
-Open terminals keep the daemon awake.
+A running terminal keeps the daemon from shutting down when idle.

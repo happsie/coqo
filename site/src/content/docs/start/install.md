@@ -3,11 +3,9 @@ title: Install
 description: Install Coqo on macOS or Linux with the install script.
 ---
 
-Coqo is released for macOS on Apple silicon and for Linux on x86_64. Intel Macs are not supported yet.
+The install script downloads the latest release, checks its signature with [minisign](https://jedisct1.github.io/minisign/) and installs it where the updater expects it.
 
-Coqo starts your own Claude Code or Codex, so install one of them and sign in there first.
-
-The script downloads the latest release, checks its signature with [minisign](https://jedisct1.github.io/minisign/) and installs it where the updater expects it.
+Releases are for macOS on Apple silicon and Linux on x86_64. Intel Macs are not supported yet. Install Claude Code or Codex too, and sign in there.
 
 ## macOS
 
@@ -18,15 +16,15 @@ The script downloads the latest release, checks its signature with [minisign](ht
    curl -fsSL https://raw.githubusercontent.com/happsie/coqo/main/scripts/install.sh | sh
    ```
 
-3. Open `~/Applications/Coqo.app`. Spotlight and Launchpad list it as Coqo.
+3. Open Coqo from Spotlight or Launchpad. The app is `~/Applications/Coqo.app`.
 
 ## Linux
 
-Linux needs glibc 2.35 or newer: Ubuntu 22.04, Debian 12 or Fedora 36, or later.
+Coqo needs glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36 or later.
 
 1. Install minisign: `sudo dnf install minisign` on Fedora, `sudo apt install minisign` on Debian and Ubuntu.
-2. Run the same script as above.
-3. Start Coqo with `coqo`, or from your app launcher.
+2. Run the same script as for macOS.
+3. Run `coqo`, or start Coqo from your app launcher.
 
 The script puts `coqo` and `coqod` in `~/.local/share/coqo/bin` and links them from `~/.local/bin`. Add `~/.local/bin` to your `PATH` if it is not there.
 
@@ -40,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/happsie/coqo/main/scripts/install.s
 
 Download `coqo-<version>-<target>.tar.gz` from the [releases page](https://github.com/happsie/coqo/releases) and unpack it to the same place.
 
-macOS refuses to open a browser download, because Coqo is signed ad hoc and not with an Apple Developer ID. Clear the flag once:
+On macOS, a browser download is quarantined, and macOS refuses to open it. Coqo is signed ad hoc, not with an Apple Developer ID. Clear the flag once:
 
 ```sh
 xattr -dr com.apple.quarantine ~/Applications/Coqo.app
