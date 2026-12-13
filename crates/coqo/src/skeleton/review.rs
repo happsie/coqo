@@ -1,10 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The `skeleton` tab kind: the review of one skeleton (ADR 0064).
+//! The `skeleton` tab kind: the review of one skeleton, a map with steps
+//! on Coqo's code graph (ADR 0064, boards `SkelMap-*`).
 //!
-//! A placeholder until the map review is built: it shows the revision's
-//! title, where it stands and its counts, lets the user answer the
-//! decisions, and keeps **Approve** and **Send back**.
+//! One header row (title, revision, counts, where the links came from, the
+//! proposing session's questions and plan mode), the body (the side panel
+//! with the intent, decisions, questions and the link legend; the map in
+//! three columns, [`super::map`]), and the footer (what still blocks
+//! approval, **Send back** with its note, **Approve**). Approve waits for
+//! every decision and nothing else (ADR 0064 §6).
+
+mod canvas;
+mod chrome;
+#[cfg(test)]
+pub use chrome::{SPLIT_NOTE, counts as chrome_counts};
+mod side;
+
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use coqo_protocol::methods::skeletons::{
     self as skm, AnswerDecisionParams, ApproveSkeletonParams, SendBackSkeletonParams, Skeleton,
@@ -14,18 +28,25 @@ use coqo_ui::{
     ActiveTokens as _,
     dock::{AnyTab, TabItem},
     gpui::{
-        AnyElement, App, AppContext as _, Context, FocusHandle, InteractiveElement as _,
-        IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-        Styled as _, Task, Window, div, px,
+        AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+        InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+        Styled as _, Subscription, Task, Window, div, px,
     },
+    input::{PromptInput, PromptInputEvent},
     serde_json::{Value, json},
-    widgets::{ButtonKind, Icon, TestSupportExt as _, button, icon},
+    widgets::{Icon, TestSupportExt as _, icon},
 };
 
 use crate::daemon::{Daemon, DaemonError, DaemonEvent};
+use crate::questions::WorkspaceQuestions;
 
 /// The tab kind. Persisted: never change it.
 pub const KIND: &str = "skeleton";
+
+/// Above this many boxes, or [`LARGE_STEPS`] steps, the review suggests a
+/// split (ADR 0064 §11).
+pub const LARGE_BOXES: usize = 12;
+pub const LARGE_STEPS: usize = 80;
 
 /// The de-duplication key of a review tab.
 pub fn key(id: &SkeletonId) -> String {
@@ -40,17 +61,51 @@ pub fn restore(state: &Value, window: &mut Window, cx: &mut App) -> Option<AnyTa
     ))
 }
 
+/// What the pointer is over on the map.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hover {
+    Box(String),
+    Node(String),
+    /// A link, by its index in [`super::map::links`].
+    Link(usize),
+}
+
+/// A request in flight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Busy {
+    Approving,
+    SendingBack,
+}
+
 /// The review of one skeleton.
 pub struct SkeletonReview {
     id: SkeletonId,
     skeleton: Option<Skeleton>,
     error: Option<String>,
+    /// A request's failure, or the daemon's refusal.
     notice: Option<String>,
     focus: FocusHandle,
+    /// The box the user opened.
+    selected: Option<String>,
+    hovered: Option<Hover>,
+    /// Folded files of a compact map, by [`super::map::file_key`].
+    folded: BTreeSet<String>,
+    side_folded: bool,
+    /// The decision whose card is open.
+    decision: Option<String>,
+    /// The open decision card's own-words field.
+    own_words: Option<Entity<PromptInput>>,
+    /// The send-back field, while it is open.
+    note: Option<Entity<PromptInput>>,
+    busy: Option<Busy>,
+    /// The map's width on screen, measured while painting.
+    avail: Rc<Cell<f32>>,
+    /// The workspace's questions, for the proposing session's open ones.
+    asked: Option<Entity<WorkspaceQuestions>>,
     _load: Option<Task<()>>,
     _changes: Option<Task<()>>,
     _request: Option<Task<()>>,
-    _subscriptions: Vec<coqo_ui::gpui::Subscription>,
+    _subscriptions: Vec<Subscription>,
 }
 
 fn message(err: DaemonError) -> String {
@@ -79,6 +134,16 @@ impl SkeletonReview {
             error: None,
             notice: None,
             focus: cx.focus_handle(),
+            selected: None,
+            hovered: None,
+            folded: BTreeSet::new(),
+            side_folded: false,
+            decision: None,
+            own_words: None,
+            note: None,
+            busy: None,
+            avail: Rc::new(Cell::new(1100.)),
+            asked: None,
             _load: None,
             _changes: None,
             _request: None,
@@ -130,7 +195,7 @@ impl SkeletonReview {
                 match result {
                     Ok(s) => {
                         this.error = None;
-                        this.skeleton = Some(s);
+                        this.show(s, cx);
                     }
                     Err(e) => this.error = Some(message(e)),
                 }
@@ -140,10 +205,202 @@ impl SkeletonReview {
         }));
     }
 
+    /// Show revision `s`. A new revision starts afresh: nothing selected,
+    /// no card open.
+    fn show(&mut self, s: Skeleton, cx: &mut Context<Self>) {
+        let fresh = self
+            .skeleton
+            .as_ref()
+            .is_none_or(|old| old.revision != s.revision);
+        if fresh {
+            self.selected = None;
+            self.hovered = None;
+            self.decision = None;
+            self.own_words = None;
+        }
+        // A selection that no longer exists goes.
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|b| s.map_box(b).is_none())
+        {
+            self.selected = None;
+        }
+        self.follow_questions(&s.workspace, cx);
+        self.skeleton = Some(s);
+    }
+
+    /// Show `s` without the daemon: tests and screenshots.
+    #[cfg(test)]
+    pub fn set_skeleton(&mut self, s: Skeleton, cx: &mut Context<Self>) {
+        self.show(s, cx);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn skeleton(&self) -> Option<&Skeleton> {
+        self.skeleton.as_ref()
+    }
+
+    #[cfg(test)]
+    pub fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
+    #[cfg(test)]
+    /// The open decision card.
+    pub fn open_decision_id(&self) -> Option<&str> {
+        self.decision.as_deref()
+    }
+
+    #[cfg(test)]
+    pub fn note_input(&self) -> Option<&Entity<PromptInput>> {
+        self.note.as_ref()
+    }
+
+    /// The agent's name for the user: "Claude", "Codex" or "the agent".
+    pub fn agent(&self) -> &'static str {
+        self.skeleton.as_ref().map_or("the agent", agent_name)
+    }
+
+    /// Select (open) box `id`, or nothing.
+    pub fn select(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if self.selected != id {
+            self.selected = id;
+            cx.notify();
+        }
+    }
+
+    pub fn set_hovered(&mut self, hover: Option<Hover>, cx: &mut Context<Self>) {
+        if self.hovered != hover {
+            self.hovered = hover;
+            cx.notify();
+        }
+    }
+
+    /// Fold or unfold a file of a compact map.
+    pub fn toggle_file(&mut self, key: String, cx: &mut Context<Self>) {
+        if !self.folded.remove(&key) {
+            self.folded.insert(key);
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn is_folded(&self, key: &str) -> bool {
+        self.folded.contains(key)
+    }
+
+    pub fn set_side_folded(&mut self, folded: bool, cx: &mut Context<Self>) {
+        self.side_folded = folded;
+        cx.notify();
+    }
+
+    /// Why Approve is disabled, if it is: open decisions, or a revision
+    /// from an older Coqo. Nothing else (ADR 0064 §6).
+    pub fn approve_blocked(&self) -> Option<String> {
+        let s = self.skeleton.as_ref()?;
+        if s.boxes.is_empty() {
+            return Some("From an older Coqo: send it back".to_owned());
+        }
+        let open = s.review_gaps().unanswered.len();
+        (open > 0).then(|| format!("{} open", super::count(open, "decision", "decisions")))
+    }
+
+    // ---- decisions -------------------------------------------------------------
+
+    /// Open decision `id`'s card (and its box).
+    pub fn open_decision(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = &self.skeleton else {
+            return;
+        };
+        let Some(d) = s.decisions.iter().find(|d| d.id == id) else {
+            return;
+        };
+        let given = d
+            .answer
+            .as_ref()
+            .and_then(|a| a.text.clone())
+            .unwrap_or_default();
+        let open = s.state == SkeletonState::Proposed;
+        self.decision = Some(id.to_owned());
+        if let Some(b) = d.box_id.clone() {
+            self.selected = Some(b);
+        }
+        self.own_words = open.then(|| {
+            let input = cx.new(|cx| {
+                let mut input = PromptInput::new("Or answer in your own words", 1, 6, window, cx);
+                input.set_text(given, window, cx);
+                input
+            });
+            let sub = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
+                if let PromptInputEvent::Submit = event {
+                    this.answer_own_words(window, cx);
+                }
+            });
+            self._subscriptions.push(sub);
+            input
+        });
+        cx.notify();
+    }
+
+    pub fn close_decision(&mut self, cx: &mut Context<Self>) {
+        self.decision = None;
+        self.own_words = None;
+        cx.notify();
+    }
+
+    /// Answer the open decision with `option`.
+    pub fn pick_option(&mut self, option: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.decision.clone() else {
+            return;
+        };
+        let text = self.own_words_text(cx);
+        self.answer(&id, Some(option), text, window, cx);
+    }
+
+    /// Answer the open decision in the user's words (with the option
+    /// chosen, if any).
+    pub fn answer_own_words(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.decision.clone() else {
+            return;
+        };
+        let option = self
+            .skeleton
+            .as_ref()
+            .and_then(|s| s.decisions.iter().find(|d| d.id == id))
+            .and_then(|d| d.answer.as_ref())
+            .and_then(|a| a.option.clone());
+        let text = self.own_words_text(cx);
+        if option.is_none() && text.is_none() {
+            return;
+        }
+        self.answer(&id, option, text, window, cx);
+    }
+
+    /// Clear the open decision's answer.
+    pub fn clear_answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.decision.clone() else {
+            return;
+        };
+        if let Some(input) = &self.own_words {
+            input.update(cx, |i, cx| i.set_text(String::new(), window, cx));
+        }
+        self.answer(&id, None, None, window, cx);
+    }
+
+    fn own_words_text(&self, cx: &App) -> Option<String> {
+        self.own_words
+            .as_ref()
+            .map(|i| i.read(cx).text(cx).trim().to_owned())
+            .filter(|t| !t.is_empty())
+    }
+
     fn answer(
         &mut self,
         decision: &str,
-        option: &str,
+        option: Option<String>,
+        text: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -156,16 +413,25 @@ impl SkeletonReview {
                 id: s.id.clone(),
                 revision: s.revision,
                 decision: decision.to_owned(),
-                option: Some(option.to_owned()),
-                text: None,
+                option,
+                text,
             });
-        self.request(call, window, cx);
+        self.request(call, None, window, cx);
     }
 
-    fn approve(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    // ---- approve and send back -------------------------------------------------
+
+    pub fn approve(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.approve_blocked().is_some() || self.busy.is_some() {
+            return;
+        }
         let (Some(s), Some(daemon)) = (self.skeleton.as_ref(), Daemon::global(cx)) else {
             return;
         };
+        if s.state != SkeletonState::Proposed {
+            return;
+        }
+        let with_notes = s.pending_feedback().next().is_some();
         let call = daemon
             .read(cx)
             .request::<skm::Approve>(ApproveSkeletonParams {
@@ -173,43 +439,120 @@ impl SkeletonReview {
                 revision: s.revision,
                 mode: None,
                 note: None,
-                with_notes: false,
+                with_notes,
             });
-        self.request(call, window, cx);
+        self.request(call, Some(Busy::Approving), window, cx);
     }
 
-    fn send_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(s), Some(daemon)) = (self.skeleton.as_ref(), Daemon::global(cx)) else {
+    /// **Send back**: open the field for a note, starting with `note`.
+    pub fn start_send_back(&mut self, note: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let agent = self.agent();
+        let input = cx.new(|cx| {
+            let mut input = PromptInput::new(
+                format!("Anything else {agent} should change (optional)"),
+                2,
+                8,
+                window,
+                cx,
+            );
+            input.set_text(note.to_owned(), window, cx);
+            input
+        });
+        let sub = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+            PromptInputEvent::Submit => this.send_back(window, cx),
+            PromptInputEvent::Cancel => this.cancel_send_back(cx),
+            _ => {}
+        });
+        self._subscriptions.push(sub);
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.note = Some(input);
+        cx.notify();
+    }
+
+    pub fn cancel_send_back(&mut self, cx: &mut Context<Self>) {
+        self.note = None;
+        cx.notify();
+    }
+
+    /// Send the revision back with the note; the feedback waiting in the
+    /// daemon goes with it.
+    pub fn send_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.skeleton.as_ref() else {
             return;
         };
+        if s.state != SkeletonState::Proposed || self.busy.is_some() {
+            return;
+        }
+        let Some(daemon) = Daemon::global(cx) else {
+            return;
+        };
+        let note = self
+            .note
+            .as_ref()
+            .map(|n| n.read(cx).text(cx).trim().to_owned())
+            .filter(|n| !n.is_empty());
         let call = daemon
             .read(cx)
             .request::<skm::SendBack>(SendBackSkeletonParams {
                 id: s.id.clone(),
                 revision: s.revision,
-                note: None,
+                note,
             });
-        self.request(call, window, cx);
+        self.request(call, Some(Busy::SendingBack), window, cx);
     }
 
     fn request<T: Send + 'static>(
         &mut self,
         call: impl std::future::Future<Output = Result<T, DaemonError>> + 'static,
+        busy: Option<Busy>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.notice = None;
+        self.busy = busy;
+        cx.notify();
         self._request = Some(cx.spawn_in(window, async move |this, cx| {
             let result = call.await;
             this.update_in(cx, |this, window, cx| {
-                if let Err(e) = result {
-                    this.notice = Some(message(e));
+                let was = this.busy.take();
+                match result {
+                    Err(e) => this.notice = Some(message(e)),
+                    Ok(_) if was == Some(Busy::SendingBack) => this.note = None,
+                    Ok(_) => {}
                 }
                 this.load(window, cx);
                 cx.notify();
             })
             .ok();
         }));
+    }
+
+    /// Follow `workspace`'s questions, for the proposing session's open
+    /// ones.
+    fn follow_questions(
+        &mut self,
+        workspace: &coqo_protocol::methods::workspace::WorkspaceId,
+        cx: &mut Context<Self>,
+    ) {
+        if self.asked.is_some() {
+            return;
+        }
+        let Some(store) = crate::questions::questions_for(workspace, cx) else {
+            return;
+        };
+        self._subscriptions
+            .push(cx.observe(&store, |_, _, cx| cx.notify()));
+        self.asked = Some(store);
+    }
+}
+
+/// The agent's name for the user.
+pub fn agent_name(s: &Skeleton) -> &'static str {
+    match s.created_by.agent.as_str() {
+        "claude-code" | "claude" => "Claude",
+        "codex" => "Codex",
+        _ => "the agent",
     }
 }
 
@@ -230,8 +573,6 @@ impl Render for SkeletonReview {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .p(px(16.))
             .bg(p.panel.hsla())
             .font_family(m.font_ui.clone())
             .text_size(m.text_md)
@@ -241,6 +582,7 @@ impl Render for SkeletonReview {
                 div()
                     .id("skeleton-loading")
                     .test_support()
+                    .p(px(16.))
                     .text_color(p.text_muted.hsla())
                     .child(
                         self.error
@@ -249,99 +591,15 @@ impl Render for SkeletonReview {
                     ),
             );
         };
-        let sum = s.summary();
-        let open = s.state == SkeletonState::Proposed;
-        let mut root = root
-            .child(div().child(SharedString::from(s.title.clone())))
-            .child(
-                div()
-                    .text_color(p.text_muted.hsla())
-                    .child(SharedString::from(format!(
-                        "r{} · {} · {}, {}, {}",
-                        s.revision,
-                        crate::chat::tab::skeletons::state_label(s.state),
-                        super::count(sum.boxes as usize, "box", "boxes"),
-                        super::count(sum.steps as usize, "step", "steps"),
-                        super::count(sum.decisions as usize, "decision", "decisions"),
-                    ))),
-            )
-            .child(
-                div()
-                    .text_color(p.text_subtle.hsla())
-                    .child("The map review is coming."),
-            );
-        for d in &s.decisions {
-            let mut row = div()
-                .id(SharedString::from(format!("skeleton-decision-{}", d.id)))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(icon(Icon::ListTree, px(13.), p.blue.hsla()))
-                .child(SharedString::from(d.question.clone()));
-            if let Some(a) = &d.answer {
-                let given = a
-                    .option
-                    .clone()
-                    .or_else(|| a.text.clone())
-                    .unwrap_or_default();
-                row = row.child(
-                    div()
-                        .text_color(p.sage.hsla())
-                        .child(SharedString::from(given)),
-                );
-            } else if open {
-                for (ix, option) in d.options.iter().enumerate() {
-                    let (id, label) = (d.id.clone(), option.clone());
-                    row = row.child(
-                        button(
-                            SharedString::from(format!("skeleton-answer-{}-{ix}", d.id)),
-                            SharedString::from(option.clone()),
-                            ButtonKind::Raised,
-                            cx,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| this.answer(&id, &label, window, cx),
-                        )),
-                    );
-                }
-            }
-            root = root.child(row);
-        }
-        if let Some(notice) = self.notice.clone() {
-            root = root.child(
-                div()
-                    .id("skeleton-notice")
-                    .test_support()
-                    .text_color(p.sand.hsla())
-                    .child(notice),
-            );
-        }
-        if open {
-            let blocked = !s.review_gaps().is_empty();
-            root = root.child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(
-                        button("skeleton-send-back", "Send back", ButtonKind::Raised, cx).on_click(
-                            cx.listener(|this, _, window, cx| this.send_back(window, cx)),
-                        ),
-                    )
-                    .child(
-                        coqo_ui::widgets::button_frame_enabled(
-                            ButtonKind::Primary,
-                            false,
-                            !blocked,
-                            cx,
-                        )
-                        .id("skeleton-approve")
-                        .test_support()
-                        .child("Approve")
-                        .on_click(cx.listener(|this, _, window, cx| this.approve(window, cx))),
-                    ),
-            );
-        }
-        root
+        let header = self.render_header(&s, cx);
+        let banners = self.render_banners(&s, cx);
+        let side = self.render_side(&s, cx);
+        let map = self.render_map(&s, cx);
+        let footer = self.render_footer(&s, cx);
+        root.child(header)
+            .children(banners)
+            .child(div().flex_1().min_h_0().flex().child(side).child(map))
+            .child(footer)
     }
 }
 

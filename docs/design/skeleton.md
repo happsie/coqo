@@ -4,7 +4,7 @@ This page covers how a proposed skeleton is reviewed: the **skeleton map** of [A
 
 The boards' example is invented: partial refunds in a Kotlin payments service. One existing method changes (`RefundService.refund`, which hands over to the new one), and three boxes are new: `refundPartial`, `RefundPolicy.check` in a new file, and the field `Payment.refundedAmount`. Three callers and four callees are computed; there are two decisions.
 
-> **As built today.** The daemon side of the map is built (#1266, #1267), and the map replaces the code skeleton outright: there is no switch-on step and no setting. The review tab is a plain placeholder (title, counts, decisions, Send back, Approve) until the map review of the sub-issues of #1256 lands. The code skeleton's review, described under [Before the map (ADR 0054)](#before-the-map-adr-0054) at the end, is gone.
+> **As built today.** The daemon side of the map is built (#1266, #1267), and the map replaces the code skeleton outright: there is no switch-on step and no setting. The review tab shows the map (#1268): header, side panel, the three columns and the footer below, and the compact mode for many boxes. A revision stored by an older Coqo has no boxes: a banner says "Proposed by an older Coqo", the footer's reason reads "From an older Coqo: send it back", and only Send back is available. Not built yet: the "graph changed" notice and **Refresh** (there is no `skeletons/refreshGraph` yet). The code skeleton's review, described under [Before the map (ADR 0054)](#before-the-map-adr-0054) at the end, is gone.
 
 ## Colours
 
@@ -55,6 +55,17 @@ The map is the change map's layered layout (ADR 0052), not a force graph:
   - a touched box is `surface`; a new box has the `blue` fill and hairline; the open box has a 1.5 px `blue` ring.
 - **Right, "Is called · computed":** callees, and every existing symbol a planned link ends at, as on the left ("likely · matched by an import").
 - **Links:** grey links from the computed graph, blue planned links, rose dotted removed links; links between boxes of the change arc out to the right of the middle column. Hovering a box brings out its links and dims the rest. A computed link's tooltip says its confidence and source ("certain · language server", "likely · matched by name, index"); a link the index calls certain but the server did not list (#1264) carries a small `sand` "disputed" mark.
+
+### Many boxes (boards SkelMap-Many, SkelMap-ManySel)
+
+Above eight boxes the map goes compact (decided in #1279):
+
+- **One row per box,** 32 px: the name, `new` and the decision mark. What is inside moves to the box's tooltip. Callers and callees are one-line rows too.
+- **A file folds to one line** (its header has a chevron): "3 boxes · 2 new", and a `sand` `◆` while a decision inside is open. Files start open; the user folds them.
+- **Nothing selected:** links are drawn per file, one plain grey line between a file and each symbol or file it is linked to, with no kind and no count. The middle caption reads "The change · 14 boxes in 7 files".
+- **A box selected or hovered:** its own links are drawn in full, in their real kinds; every card and file it does not touch is dimmed (cards to 38 %, folded files to 45 %) and the per-file lines go. The selected box has a 1.5 px `blue` ring.
+
+Up to eight boxes, every link is drawn, as on SkelMap-Map.
 
 ### Footer
 
@@ -113,10 +124,6 @@ A box with parts shows them as folds:
 - **An older revision** (code, ADR 0054; text, ADR 0051): the map replaces those forms outright (the maintainer, 2026-12-13). A row stored by an older Coqo loads with no boxes; it can't be approved, only sent back, and the agent proposes it again as a map. There is no read-only review for it.
 - **A refusal** (`rose` banner): what the daemon said.
 - **Unchecked box:** a box in a language the index doesn't map shows "not checked" in `text_subtle` and has no computed links.
-
-## Open
-
-- **Many boxes (10 to 20) in the middle column** crowd the links. Needs a board; the options are in ADR 0064's open questions.
 
 ## Rules
 

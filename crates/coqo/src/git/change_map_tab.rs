@@ -301,8 +301,15 @@ pub fn sources_line(sources: &[sm::LanguageSource]) -> Option<String> {
 /// Points along a link's curve, about 5 px apart: drawn joined for a
 /// certain link, every other stretch for a likely one.
 fn curve_of(l: &Link) -> Vec<(f32, f32)> {
-    let (a, b) = (l.a, l.b);
-    let (c1, c2) = match l.arc {
+    curve(l.a, l.b, l.arc)
+}
+
+/// Points along a link from `a` to `b`, about 5 px apart: an S-curve
+/// between two columns, or with `arc`, out of one column's right side and
+/// back in, reaching that far (the skeleton map draws its links the same
+/// way, ADR 0064).
+pub fn curve(a: (f32, f32), b: (f32, f32), arc: Option<f32>) -> Vec<(f32, f32)> {
+    let (c1, c2) = match arc {
         Some(reach) => ((a.0 + reach, a.1), (b.0 + reach, b.1)),
         None => {
             let mid = (a.0 + b.0) / 2.;

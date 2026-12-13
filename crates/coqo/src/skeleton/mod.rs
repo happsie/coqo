@@ -4,13 +4,20 @@
 //!
 //! An agent proposes a skeleton before it writes a change
 //! (`propose_skeleton`): a map of boxes, steps and decisions on Coqo's code
-//! graph. The `skeleton` tab ([`review::SkeletonReview`]) is a placeholder
-//! until the map review is built.
+//! graph. The `skeleton` tab ([`review::SkeletonReview`]) reviews it: the
+//! map in three columns ([`map`]), the decisions, Send back and Approve.
 //!
 //! [`OpenSkeletonReview`] opens the review: the skeleton alert and the
 //! chat's skeleton card dispatch it.
 
+#[cfg(test)]
+mod fixture;
+pub mod map;
 pub mod review;
+#[cfg(test)]
+mod shots;
+#[cfg(test)]
+mod tests;
 
 use coqo_protocol::methods::skeletons::SkeletonId;
 use coqo_ui::{
