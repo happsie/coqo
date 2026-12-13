@@ -7,6 +7,8 @@
 
 **Agents write the code. Humans keep the knowledge.**
 
+Documentation: <https://happsie.github.io/coqo/>
+
 Coqo is an open-source, agent-first desktop editor for macOS and Linux, written in Rust. The agent is the main author, and every feature is designed so that the person who owns the code still understands what was built and why: questions anchored to the lines they're about, code walkthroughs of agent changes, a native diff with comment threads that go back to the agent, a PR inbox, live traces of what actually ran, and a background daemon (`coqod`) that keeps agents working when the window is closed.
 
 > **Status:** early development. Releases are previews for macOS on Apple Silicon and Linux x86_64.

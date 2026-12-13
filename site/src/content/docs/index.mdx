@@ -1,0 +1,23 @@
+---
+title: Coqo
+description: What Coqo is and where to find things in these docs.
+template: splash
+hero:
+  tagline: An open-source desktop editor for macOS and Linux. It runs your own Claude Code or Codex as the agent. Every feature helps you understand what the agent built.
+  actions:
+    - text: Getting started
+      link: /coqo/start/getting-started/
+      icon: right-arrow
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+<CardGrid>
+  <LinkCard title="Start" description="Getting started, install, update." href="/coqo/start/getting-started/" />
+  <LinkCard title="Workbench" description="Files, editor, git, terminal, run." href="/coqo/workbench/overview/" />
+  <LinkCard title="Agents" description="Chat, sessions, alerts, Home." href="/coqo/agents/claude-and-codex/" />
+  <LinkCard title="Understand and review" description="Questions, walkthroughs, skeletons, diffs." href="/coqo/understand/questions/" />
+  <LinkCard title="Languages" description="Language servers for code navigation." href="/coqo/languages/overview/" />
+  <LinkCard title="Mods" description="Extend Coqo." href="/coqo/mods/overview/" />
+  <LinkCard title="Reference" description="Glossary, agent tools, troubleshooting." href="/coqo/reference/glossary/" />
+</CardGrid>

@@ -8,3 +8,8 @@ target/
 
 # Agent worktrees created by Claude Code (each has its own target/)
 /.claude/worktrees/
+
+# Docs site
+/site/node_modules
+/site/dist
+/site/.astro

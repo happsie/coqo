@@ -1,0 +1,22 @@
+{
+  "name": "coqo-docs",
+  "private": true,
+  "type": "module",
+  "version": "0.0.0",
+  "scripts": {
+    "dev": "astro dev",
+    "check": "node scripts/check-style.mjs",
+    "build": "npm run check && astro build",
+    "preview": "astro preview",
+    "astro": "astro"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "^0.43.3",
+    "astro": "^7.5.1",
+    "sharp": "^0.35.6",
+    "starlight-links-validator": "^0.27.2"
+  }
+}
