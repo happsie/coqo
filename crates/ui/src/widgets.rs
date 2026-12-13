@@ -43,6 +43,8 @@ pub enum Icon {
     Circle,
     CircleDot,
     Square,
+    /// Run (a run configuration).
+    Play,
     FilePen,
     Terminal,
     Brain,
@@ -194,7 +196,7 @@ impl Icon {
     ];
 
     /// Every variant, for tests that check the bundle.
-    pub const ALL: [Icon; 88] = [
+    pub const ALL: [Icon; 89] = [
         Icon::Search,
         Icon::Zap,
         Icon::Bell,
@@ -222,6 +224,7 @@ impl Icon {
         Icon::Circle,
         Icon::CircleDot,
         Icon::Square,
+        Icon::Play,
         Icon::FilePen,
         Icon::Terminal,
         Icon::Brain,
@@ -314,6 +317,7 @@ impl Icon {
             Icon::Circle => "icons/circle.svg",
             Icon::CircleDot => "icons/circle-dot.svg",
             Icon::Square => "icons/square.svg",
+            Icon::Play => "icons/play.svg",
             Icon::FilePen => "icons/file-pen.svg",
             Icon::Terminal => "icons/terminal.svg",
             Icon::Brain => "icons/brain.svg",

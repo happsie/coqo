@@ -112,11 +112,16 @@ pub fn init(backend: Rc<dyn TerminalBackend>, cx: &mut App) {
 
 /// A tab showing terminal `id`, or `None` if terminals aren't enabled.
 pub fn tab(id: TerminalId, cx: &mut App) -> Option<AnyTab> {
+    view(id, cx).map(AnyTab::new)
+}
+
+/// A view of terminal `id` to put inside another view (a run's output,
+/// ADR 0066), or `None` if terminals aren't enabled. Only a terminal *tab*
+/// ends its terminal when closed; this view never does.
+pub fn view(id: TerminalId, cx: &mut App) -> Option<Entity<TerminalView>> {
     let t = cx.try_global::<Terminals>()?;
     let (backend, views) = (Rc::clone(&t.backend), Rc::clone(&t.views));
-    Some(AnyTab::new(
-        cx.new(|cx| TerminalView::new(id, backend, views, cx)),
-    ))
+    Some(cx.new(|cx| TerminalView::new(id, backend, views, cx)))
 }
 
 /// Start a login shell and open it in the active group of `dock`.
