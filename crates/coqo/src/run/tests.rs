@@ -799,3 +799,47 @@ fn the_form_adds_edits_moves_and_deletes_a_configuration() {
     ui.click("run-form-cancel");
     assert!(!ui.has("run-form") && ui.menu_open());
 }
+
+// ---- detected suggestions (#1319) -------------------------------------------
+
+#[test]
+fn detected_suggestions_are_offered_and_saved_only_when_accepted() {
+    let fixture = Fixture::new();
+    write(
+        &fixture.project,
+        "package.json",
+        r#"{"scripts": {"dev": "vite", "start": "node ."}}"#,
+    );
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    ui.wait_for("the run button", |ui| ui.has("run-button"));
+    ui.open_menu();
+    ui.wait_for("the Detected section", |ui| ui.has("run-menu-detected"));
+    assert!(ui.has("run-menu-detected-dev") && ui.has("run-menu-detected-start"));
+    // Offered, not saved, and nothing runs.
+    assert!(ui.listed().is_empty());
+    assert!(ui.run_tabs().is_empty());
+
+    // The plus saves it in Coqo as it is; it leaves the section.
+    ui.click("run-menu-detected-save-dev");
+    ui.wait_for("saved", |ui| {
+        ui.listed() == [("dev".to_owned(), RunSource::Coqo)]
+    });
+    ui.wait_for("gone from Detected", |ui| !ui.has("run-menu-detected-dev"));
+    assert!(ui.run_tabs().is_empty());
+    assert!(!fixture.project.join(".coqo/run.toml").exists());
+
+    // A click opens the form on it, as a new configuration.
+    ui.click("run-menu-detected-start");
+    assert!(ui.has("run-form") && !ui.has("run-form-delete"));
+    let button = ui.button();
+    let name = ui.cx.read(|cx| {
+        button
+            .read(cx)
+            .form()
+            .map(|f| f.name.read(cx).text(cx).to_string())
+    });
+    assert_eq!(name.as_deref(), Some("start"));
+    ui.click("run-form-save");
+    ui.wait_for("saved from the form", |ui| ui.listed().len() == 2);
+    ui.wait_for("the section gone", |ui| !ui.has("run-menu-detected"));
+}

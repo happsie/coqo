@@ -1082,3 +1082,67 @@ async fn agents_never_run_an_untrusted_file_and_hear_why_a_run_ended() {
     drop(agent);
     env_stop(&env, daemon).await;
 }
+
+// Detected suggestions (#1319).
+
+#[tokio::test]
+async fn detected_suggestions_are_read_only_until_saved_and_saving_keeps_the_files_comments() {
+    let env = Env::new();
+    let daemon = env.start().await;
+    let client = env.client().await;
+    let repo = env.repo(&format!("# the team's services\n{SERVE}"));
+    std::fs::write(
+        repo.join("app/package.json"),
+        r#"{"scripts": {"dev": "vite", "test": "vitest"}}"#,
+    )
+    .unwrap();
+    std::fs::write(repo.join("Procfile"), "worker: bin/worker\n").unwrap();
+    let ws = open(&client, &repo).await;
+    let detect = || async {
+        client
+            .request::<rm::Detect>(ConfigsParams {
+                workspace: ws.id.clone(),
+            })
+            .await
+            .unwrap()
+            .suggestions
+    };
+    let found = detect().await;
+    let names: Vec<&str> = found.iter().map(|s| s.spec.name.as_str()).collect();
+    assert_eq!(names, ["worker", "app dev"]);
+    let dev = found.iter().find(|s| s.spec.name == "app dev").unwrap();
+    assert_eq!(dev.from, "app/package.json");
+    assert_eq!(dev.spec.cwd.as_deref(), Some("app"));
+    // Detecting saved and ran nothing.
+    let configs = client
+        .request::<rm::Configs>(ConfigsParams {
+            workspace: ws.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(listed(&configs), [("Serve", RunSource::File)]);
+    assert!(
+        client
+            .request::<rm::List>(RunListParams {})
+            .await
+            .unwrap()
+            .runs
+            .is_empty()
+    );
+
+    // Accepted into the repository's file: valid TOML, comment kept.
+    let configs = save(&client, &ws, dev.spec.clone(), true).await;
+    assert!(configs.problems.is_empty(), "{:?}", configs.problems);
+    assert_eq!(
+        listed(&configs),
+        [("Serve", RunSource::File), ("app dev", RunSource::File)]
+    );
+    let text = std::fs::read_to_string(repo.join(".coqo/run.toml")).unwrap();
+    assert!(text.starts_with("# the team's services\n"), "{text}");
+    // Accepted in Coqo.
+    let worker = found.iter().find(|s| s.spec.name == "worker").unwrap();
+    save(&client, &ws, worker.spec.clone(), false).await;
+    assert!(detect().await.is_empty());
+
+    env_stop(&env, daemon).await;
+}

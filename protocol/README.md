@@ -407,6 +407,7 @@ Run configurations and their runs ([ADR 0066](../docs/adr/0066-run-configuration
 | `run/restart` | `{workspace, config}` → the new `RunInfo`: stops it if it runs, reads the configuration again, starts it in a new terminal (the old one is closed). |
 | `run/clear` | `{workspace, config}`: empties the run's screen and scrollback. |
 | `run/trust` | `{workspace, hash}`: trusts `.coqo/run.toml` in that content, for the workspace's project. |
+| `run/detect` | `{workspace}` → `{suggestions}`: each `{spec, from}`, a configuration the worktree's build files suggest (`from` is the file, relative to the root), without the ones the project has. Reads files only; save one with `run/save`. |
 | `run/list` | `{}` → `{runs, seq}`: every run of every workspace, the latest per key. |
 | topic `run/changes` | params `{}`. Events: `{kind: "changed", run}` and `{kind: "removed", workspace, config}` (its workspace was removed). Resume from `run/list`'s `seq`. |
 
