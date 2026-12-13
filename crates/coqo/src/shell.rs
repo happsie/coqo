@@ -469,6 +469,9 @@ impl Shell {
         let sidebar = saved.map(|l| l.sidebar);
         let rail = cx.new(|cx| Rail::new(workspaces.clone(), cx));
         let switcher = cx.new(|cx| WorktreeSwitcher::new(workspaces.clone(), window, cx));
+        let run_button =
+            cx.new(|cx| crate::run::RunButton::new(workspaces.clone(), dock.clone(), cx));
+        switcher.update(cx, |s, cx| s.set_run_button(run_button, cx));
         subscriptions.push(cx.subscribe_in(
             &rail,
             window,
@@ -958,7 +961,6 @@ impl Shell {
     }
 
     /// The window's worktree switcher.
-    #[cfg(test)]
     pub fn switcher(&self) -> &Entity<WorktreeSwitcher> {
         &self.switcher
     }

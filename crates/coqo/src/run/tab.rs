@@ -224,7 +224,10 @@ impl RunTab {
             let config = self.config.clone();
             workspaces
                 .update(cx, |w, cx| {
-                    w.set_state(super::SELECTED_KEY, json!(config), cx)
+                    let set = w.set_state(super::SELECTED_KEY, json!(config), cx);
+                    // The strip's Run button shows it.
+                    cx.notify();
+                    set
                 })
                 .detach();
         }

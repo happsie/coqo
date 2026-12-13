@@ -239,6 +239,9 @@ pub struct WorktreeSwitcher {
     pills: ScrollHandle,
     /// The worktree the pills were last scrolled to (the lit one).
     scrolled_to: Option<String>,
+    /// The Run button after the strip's divider (ADR 0066), set by the
+    /// shell, which owns the dock it opens Run tabs in.
+    run: Option<Entity<crate::run::RunButton>>,
     /// The list was set by [`Self::set_for_tests`]: the daemon's doesn't
     /// replace it.
     #[cfg(test)]
@@ -464,11 +467,27 @@ impl WorktreeSwitcher {
             _strip_request: None,
             pills: ScrollHandle::new(),
             scrolled_to: None,
+            run: None,
             #[cfg(test)]
             fixed_for_tests: false,
         };
         this.fetch_for_strip(cx);
         this
+    }
+
+    /// Show `button` after the strip's divider.
+    pub fn set_run_button(
+        &mut self,
+        button: Entity<crate::run::RunButton>,
+        cx: &mut Context<Self>,
+    ) {
+        self.run = Some(button);
+        cx.notify();
+    }
+
+    /// The Run button, once the shell set it.
+    pub fn run_button(&self) -> Option<&Entity<crate::run::RunButton>> {
+        self.run.as_ref()
     }
 
     /// Fetch the worktrees alone (no change counts, which are slow on a
@@ -1123,7 +1142,12 @@ impl Render for WorktreeSwitcher {
         let row = match self.current(cx) {
             None => row.child(render_no_workspace(cx)),
             Some(current) if current.home => row.child(render_home(cx)),
-            Some(current) if current.project.is_none() => row.child(render_folder(&current, cx)),
+            // A folder in no repository runs its configurations too.
+            Some(current) if current.project.is_none() => row
+                .child(render_folder(&current, cx))
+                .when_some(self.run.clone(), |row, run| {
+                    row.child(strip_divider(cx)).child(run)
+                }),
             Some(current) => self.render_strip(row, &current, window, cx),
         };
         row.test_support().into_any_element()
@@ -1456,7 +1480,12 @@ impl WorktreeSwitcher {
             HiddenWorktrees::set(&root, false, cx);
         }
         let items = self.strip_items(cx);
-        let label = main_label_fits(&items, pill_room(&name, window, cx), window, cx);
+        let run_width = self
+            .run
+            .as_ref()
+            .map_or(px(0.), |run| run.read(cx).width(window, cx));
+        let room = pill_room(&name, window, cx) - run_width;
+        let label = main_label_fits(&items, room, window, cx);
         // The lit pill comes into view when the window switches.
         let shown = items.iter().position(|i| i.shown);
         let shown_path = shown.map(|ix| items[ix].path.clone());
@@ -1546,8 +1575,10 @@ impl WorktreeSwitcher {
                     )
                     .children(list),
             )
-            // The room after the divider is for what the strip holds next.
+            // After the divider: the Run button, which never moves with
+            // the pills.
             .child(strip_divider(cx))
+            .children(self.run.clone())
             .child(div().flex_1())
     }
 
