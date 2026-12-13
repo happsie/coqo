@@ -207,6 +207,7 @@ impl OrchestratorTool for CreateWorktree {
                     branch: branch.clone(),
                     base,
                     path: None,
+                    update_base: false,
                 })
                 .await
                 .map_err(|e| e.message)?;

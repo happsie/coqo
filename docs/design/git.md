@@ -102,7 +102,7 @@ These describe the root the pane shows (`GitModel::shown_root`: the picked root 
 
 - **Palette:** "Git: Fetch", "Git: Pull" and "Git: Push" act on the root the pane shows.
 - **Palette:** "Git: Create pull request" (`git.create_pr`) shows the pane with the form open.
-- **Settings** (the "Git" section): `git.pull_mode` (Fast-forward only, the default, Rebase or Merge) and `git.auto_fetch_minutes` (0 = off, the default). "Pull request instructions" (`git.pr_description_prompt`, multi-line) says how Draft writes a pull request's title and description. Auto-fetch is quiet: it shows nothing on success, and a failure only once until it changes.
+- **Settings** (the "Git" section): `git.pull_mode` (Fast-forward only, the default, Rebase or Merge) and `git.auto_fetch_minutes` (0 = off, the default). **Pull the base before a new worktree** (`git.update_base_on_new_worktree`, on by default) sets how the New worktree form's "Pull <base> first" starts ([workbench.md](workbench.md), #1305). "Pull request instructions" (`git.pr_description_prompt`, multi-line) says how Draft writes a pull request's title and description. Auto-fetch is quiet: it shows nothing on success, and a failure only once until it changes.
 - One operation runs at a time per window, and the daemon runs one at a time per repository. They run the user's own `git`, which never prompts (ADR 0034).
 
 ## Diff tab

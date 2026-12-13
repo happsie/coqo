@@ -124,6 +124,9 @@ pub const WALKTHROUGH_MODE: &str = "walkthrough.mode";
 pub const PULL_MODE: &str = "git.pull_mode";
 /// `git.auto_fetch_minutes`: fetch every n minutes; 0 is off.
 pub const AUTO_FETCH_MINUTES: &str = "git.auto_fetch_minutes";
+/// `git.update_base_on_new_worktree`: the New worktree form's "Pull <base>
+/// first" starts ticked (#1305).
+pub const UPDATE_BASE_ON_NEW_WORKTREE: &str = "git.update_base_on_new_worktree";
 
 /// The defaults of the settings the UI reads, for before the daemon sent
 /// the schema (they match `coqod`'s `settings::workbench`).
@@ -152,6 +155,7 @@ fn ui_default(key: &str) -> Option<Value> {
         SKELETON_MODE | WALKTHROUGH_MODE => Value::String("auto".into()),
         PULL_MODE => Value::String("ff-only".into()),
         AUTO_FETCH_MINUTES => Value::from(0),
+        UPDATE_BASE_ON_NEW_WORKTREE => Value::Bool(true),
         _ => return None,
     })
 }

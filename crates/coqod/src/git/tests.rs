@@ -773,6 +773,7 @@ async fn worktrees_are_workspaces_of_one_project() {
             branch: "feature/x".into(),
             base: Some("main".into()),
             path: None,
+            update_base: false,
         })
         .await;
     let dir = tmp.path().canonicalize().unwrap().join("repo-worktrees");

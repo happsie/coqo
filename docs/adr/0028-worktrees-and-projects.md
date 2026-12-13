@@ -33,7 +33,7 @@ This ADR settles how worktrees are grouped, where the grouping is stored, where 
 - `git clean` and IDE indexers in the main worktree leave it alone;
 - the path stays short and readable.
 
-`git/addWorktree` takes an explicit `path` for callers that want somewhere else. A setting for the folder is left for later. An existing branch is checked out as it is, and the base is then ignored. A new branch is created from the base, which defaults to the current branch (`git worktree add -b <branch> <path> [<base>]`).
+`git/addWorktree` takes an explicit `path` for callers that want somewhere else. A setting for the folder is left for later. An existing branch is checked out as it is, and the base is then ignored. A new branch is created from the base, which defaults to the current branch (`git worktree add -b <branch> <path> [<base>]`). With `updateBase` (#1305) the base is first brought up to date from its upstream: its remote is fetched, a base that is only behind is fast-forwarded when no worktree has it checked out (else the new branch starts from the upstream's commit), and a failed fetch or a diverged base is an error before anything is made.
 
 **Writes go through the git CLI, in the git mod; the daemon owns them.** `mods/git` (`coqo.git@1`) gains `worktrees`, `add_worktree`, `worktree_work` and `remove_worktree`. Listing uses `git worktree list --porcelain -z`, and the writes are `git worktree add`, `remove` and `prune`, run like the mod's other writes (`LC_ALL=C`, repository environment variables cleared, arguments checked). As with every mod, it depends only on `coqo-mod-api` and third-party crates. The daemon exposes three daemon-only methods:
 

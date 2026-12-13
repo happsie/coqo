@@ -49,6 +49,7 @@ fn register_provides_the_git_service_and_its_settings() {
         [
             crate::PULL_MODE,
             crate::AUTO_FETCH_MINUTES,
+            crate::UPDATE_BASE_ON_NEW_WORKTREE,
             crate::COMMIT_MESSAGE_PROMPT,
             crate::PR_DESCRIPTION_PROMPT
         ]

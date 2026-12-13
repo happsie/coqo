@@ -113,7 +113,28 @@ impl GitService {
         p: gm::AddWorktreeParams,
         bump: bool,
     ) -> Result<gm::AddWorktreeResult, ErrorObject> {
-        let (branch, base, path) = (p.branch, p.base, p.path.map(PathBuf::from));
+        let (branch, mut base, path) = (p.branch, p.base, p.path.map(PathBuf::from));
+        if p.update_base
+            && let Some(from) = base.clone()
+        {
+            // Bring the base up to date first (#1305): a new branch starts
+            // from its upstream's latest commit. A failed fetch or a
+            // diverged base stops here, before anything is made.
+            let name = branch.clone();
+            let updated = self
+                .network(&p.workspace, p.root, move |repo| {
+                    if repo.commit_of(&format!("refs/heads/{name}")).is_some() {
+                        // An existing branch is checked out as it is.
+                        return Ok(None);
+                    }
+                    repo.update_base(&from)
+                })
+                .await;
+            self.changed(&p.workspace, p.root, &[GitChangeKind::Refs]);
+            if let Some(start) = updated? {
+                base = Some(start);
+            }
+        }
         let wt = self
             .with_repo(&p.workspace, p.root, move |repo| {
                 repo.add_worktree(&branch, base.as_deref(), path.as_deref())
