@@ -47,7 +47,27 @@ image = { version = "0.25", default-features = false, features = ["gif", "jpeg",
 base64 = "0.22"
 # The daemon connection runs on its own tokio runtime; GPUI is not tokio.
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+# GPUI's own messages, such as why macOS refused a notification, reach the
+# UI log (ui/coqo.log, #1299).
+log = "0.4"
 coqo-workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+# `coqo --test-notification` and the notification log ask macOS's
+# UNUserNotificationCenter directly (#1299): the versions GPUI already uses.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSError", "NSString"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "UNNotification",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationSettings",
+    "UNNotificationTrigger",
+    "UNUserNotificationCenter",
+] }
 
 [dev-dependencies]
 coqo-ui = { path = "../ui", features = ["test-support"] }

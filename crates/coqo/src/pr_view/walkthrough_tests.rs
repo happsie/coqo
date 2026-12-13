@@ -589,6 +589,18 @@ fn generate_checks_out_then_starts_a_session_in_the_worktree_then_plays_on_publi
     ui.wait_for("the offer", |ui| ui.exists("pr-walkthrough-none"));
     assert_eq!(ui.cx.read(|cx| view.read(cx).tab()), PrTab::Walkthrough);
     assert!(env.reasons().is_empty(), "looking checks nothing out");
+    // The card sits in the middle of the tab, not its corner (#1299).
+    let (card, tab) = ui.frame(|w, _| {
+        (
+            w.find(name("pr-walkthrough-none")).bounds(),
+            w.find(name(super::walkthrough::ROOT)).bounds(),
+        )
+    });
+    let (left, right) = (card.left() - tab.left(), tab.right() - card.right());
+    assert!((left - right).abs() < px(2.), "{card:?} in {tab:?}");
+    let (top, bottom) = (card.top() - tab.top(), tab.bottom() - card.bottom());
+    assert!((top - bottom).abs() < px(2.), "{card:?} in {tab:?}");
+    assert!(card.size.width > px(640.), "{card:?}");
 
     ui.click("pr-walkthrough-generate");
     ui.wait_for("the agent writing", |ui| {

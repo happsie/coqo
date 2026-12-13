@@ -171,6 +171,7 @@ Everything the user writes goes into their **pending review** on the host. Nothi
 
 ### Conversation
 
+- A reading column centred in the tab, at most 960 px wide (the chat transcript's width, #1299); the cards take its width.
 - The description first, as a card (author, "opened on GitHub · 3h", the body as markdown, or "No description.").
 - Then the timeline, oldest first: comments as cards; a review with a body as a card ("approved · 1h"); without one, a line with a coloured dot ("sam-r approved"). Pushes, force-pushes, review requests, ready for review, draft, merged, closed and reopened are one-line entries. "Older entries are on GitHub." when the host had more.
 - No comment box: conversation comments are not part of a review. The review footer is on Files.
@@ -180,7 +181,7 @@ Everything the user writes goes into their **pending review** on the host. Nothi
 The tab plays the PR's walkthrough in board 3's player (ADR 0020, *PR walkthroughs*). It looks for one the first time it shows; *Open walkthrough* opens the tab and plays it, a committed one too.
 
 - **Found** (published in Coqo for this PR): the player fills the tab, in the PR's worktree. A bar above it on `panel` with a hairline under it: "12 of 14 hunks covered" (`sage` with a check when complete, `rose` with an alert otherwise) for the PR's diff, and, when the PR's head moved since, "Made for an older version of this PR · Regenerate" in `sand` with a history glyph (*Regenerate* is a `blue` link). It still plays; drifted anchors are flagged by the player.
-- **Committed in the PR** (`.coqo/walkthroughs/`): a card on `surface` (radius 14, at most 640 px), a `sage` list glyph, "<title> · n steps", why a checkout is needed, **Play walkthrough** (raised) and *Generate a new one* (outlined).
+- **Committed in the PR** (`.coqo/walkthroughs/`): a card on `surface` (radius 14, at most 720 px, centred in the tab both ways as are all of the tab's cards, #1299), a `sage` list glyph, "<title> · n steps", why a checkout is needed, **Play walkthrough** (raised) and *Generate a new one* (outlined).
 - **None:** the card with a `lavender` glyph, "No walkthrough for this pull request yet", what a walkthrough is, and **Generate a walkthrough** (raised).
 - **Under way:** the card with a `blue` spinner glyph and the step: "Checking out #482 locally…", "Updating #482 locally…", "Starting the agent…", "Cloning owner/repo…", "Loading the walkthrough…".
 - **Writing:** "Claude is writing a walkthrough of #482", that it plays here when published, then the agent's dot, state and status line, and an **Open chat** link to its session. Ended without publishing: a `sand` alert glyph, "Claude finished without publishing a walkthrough", *Open chat* and **Try again**.

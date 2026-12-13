@@ -17,6 +17,9 @@
 //! - Opening an alert marks it read, and so does showing its session's chat
 //!   in a focused window ([`AlertCenter::seen`]).
 
+// Its macOS settings reader is only called on macOS.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub mod diagnose;
 pub mod notify;
 pub mod view;
 
@@ -323,7 +326,18 @@ impl AlertCenter {
         let settings = crate::settings::get(cx);
         let enabled = settings.bool(crate::settings::ALERTS_SYSTEM_NOTIFICATIONS, None)
             && settings.bool(notify::kind_setting(&alert.source), None);
-        if !notify::should_notify(alert, focused, enabled, self.do_not_disturb) {
+        let send = notify::should_notify(alert, focused, enabled, self.do_not_disturb);
+        log::info!(
+            target: diagnose::TARGET,
+            "alert {:?} ({}, {:?}): window focused {focused}, notifications on {enabled}, \
+             do not disturb {}: {}",
+            alert.title,
+            alert.source,
+            alert.kind,
+            self.do_not_disturb,
+            if send { "notify" } else { "no notification" },
+        );
+        if !send {
             return;
         }
         let (clicks, id) = (self.clicks.clone(), alert.id);

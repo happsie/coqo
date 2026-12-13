@@ -199,11 +199,14 @@ pub fn buttons(model: &Entity<GitModel>, repo: &RootGit, cx: &App) -> AnyElement
 
 /// The running operation ("Pulling…", when `running`), or what the last
 /// one did, with its offers and a close button. `prefix` keeps the ids of
-/// the pane's apart from the status bar menu's.
+/// the pane's apart from the status bar menu's. Without `successes` only a
+/// failure shows: the Git pane leaves what worked to the toast (#1299),
+/// and keeps a failure, with its offers, until it is closed.
 pub fn notice(
     model: &Entity<GitModel>,
     prefix: &str,
     running: bool,
+    successes: bool,
     cx: &App,
 ) -> Option<AnyElement> {
     let t = cx.tokens();
@@ -235,7 +238,10 @@ pub fn notice(
                 .into_any_element(),
         );
     }
-    let notice = state.remote_notice()?.clone();
+    let notice = state
+        .remote_notice()
+        .filter(|n| successes || n.failed || !n.offers.is_empty())?
+        .clone();
     let tone = if notice.failed { p.rose } else { p.green };
     let offers = notice.offers.iter().enumerate().map(|(ix, offer)| {
         let (offer, model) = (*offer, model.clone());
