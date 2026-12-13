@@ -554,6 +554,25 @@ fn the_header_renders_and_the_tabs_switch() {
 }
 
 #[test]
+fn the_conversation_is_a_centred_reading_column() {
+    let mut h = open(board_backend());
+    h.click(name("pr-tab-conversation"));
+    let (column, tab) = h.frame(|w, _| {
+        (
+            w.find(name("pr-conversation-column")).bounds(),
+            w.find(name("pr-conversation")).bounds(),
+        )
+    });
+    // In the middle of the tab (#1299), and wider than the old 860 px.
+    let (left, right) = (column.left() - tab.left(), tab.right() - column.right());
+    assert!((left - right).abs() < px(2.), "{column:?} in {tab:?}");
+    assert_eq!(column.size.width, px(super::COLUMN), "{column:?}");
+    // The description is the column's width.
+    let description = h.frame(|w, _| w.find(name("pr-description")).bounds());
+    assert_eq!(description.size.width, column.size.width);
+}
+
+#[test]
 fn the_header_folds_to_one_line() {
     let mut h = open(board_backend());
     assert!(h.shows(name("pr-merge-line")));

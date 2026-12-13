@@ -1233,6 +1233,7 @@ name = "coqo"
 version = "0.6.1-rc.2"
 dependencies = [
  "base64 0.22.1",
+ "block2 0.6.2",
  "coqo-agents",
  "coqo-buffers",
  "coqo-client",
@@ -1254,7 +1255,11 @@ dependencies = [
  "futures",
  "futures-util",
  "image",
+ "log",
  "notify-rust",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-user-notifications",
  "regex",
  "ropey",
  "serde_json",
@@ -1710,6 +1715,7 @@ dependencies = [
  "num-traits",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
+ "objc2-user-notifications",
  "once_cell",
  "parking_lot 0.12.5",
  "percent-encoding",

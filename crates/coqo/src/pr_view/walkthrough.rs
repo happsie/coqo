@@ -688,6 +688,9 @@ impl PrWalkthroughPanel {
 
 // ---- rendering ------------------------------------------------------------------
 
+/// The most a card of the panel is wide.
+const CARD_WIDTH: f32 = 720.;
+
 impl PrWalkthroughPanel {
     /// A card: an icon, a title, a line of text, and buttons.
     fn card(
@@ -701,14 +704,20 @@ impl PrWalkthroughPanel {
     ) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (&t.palette, &t.metrics);
+        // The panel's one card, in the middle of the tab rather than its
+        // corner (#1299).
         div()
             .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
             .p(px(14.))
             .child(
                 div()
                     .id(id)
                     .test_support()
-                    .max_w(px(640.))
+                    .w_full()
+                    .max_w(px(CARD_WIDTH))
                     .flex()
                     .flex_col()
                     .gap(px(6.))

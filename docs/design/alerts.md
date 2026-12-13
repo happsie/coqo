@@ -33,3 +33,13 @@ Agent sessions, one standing alert per session: a permission request, a question
 ## Marking read
 
 Opening an alert marks it read. A chat tab that is visible in a focused window marks its session's alerts read, so a turn you watched finish never counts as unread.
+
+## OS notifications
+
+The UI sends one for a new alert (not information) while no Coqo window has the focus, when **System notifications** and the alert's kind are on and do-not-disturb is off (`crates/coqo/src/alerts/notify.rs`). Linux sends through the desktop's notification service; macOS through `UNUserNotificationCenter` (GPUI), which only works from inside `Coqo.app` (bundle id `dev.coqo.Coqo`) and asks for permission with the first one.
+
+**Finding out why none show (#1299).** Every step is logged to the UI log, `~/Library/Application Support/Coqo/ui/coqo.log` on macOS (`$XDG_DATA_HOME/coqo/ui/coqo.log` on Linux), under `coqo::notify`: at start, the binary, the bundle macOS takes it for and the app's notification settings (authorization, alerts, list, style, with what they mean); per alert, whether it notifies and why not (window focused, setting off, do-not-disturb); each notification posted and removed. GPUI's own messages, such as a refused authorization or a failed delivery, land there too. `coqo --test-notification` sends one notification step by step and prints each result: the bundle, the settings before, the permission request's answer, the settings after, and whether macOS accepted the notification:
+
+```sh
+~/Applications/Coqo.app/Contents/MacOS/coqo --test-notification
+```

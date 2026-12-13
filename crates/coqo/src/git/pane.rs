@@ -770,7 +770,7 @@ impl GitPane {
             .gap(px(6.))
             .px_2()
             .child(row)
-            .children(network::notice(&self.model, "git-remote", true, cx))
+            .children(network::notice(&self.model, "git-remote", true, false, cx))
             // Only while it shows something: an empty child would add a gap.
             .when(self.pr_form.read(cx).shows_anything(), |d| {
                 d.child(self.pr_form.clone())
