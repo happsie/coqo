@@ -1524,8 +1524,15 @@ fn discard_a_hunk_and_a_line_from_the_review() {
     ui.click("diff-discard-lines");
     assert!(ui.shows("diff-discard-confirm"));
     ui.click("diff-discard-ok");
-    ui.wait_for("the line discarded", |_| {
-        !repo.read(path).contains("thirty b")
+    // Wait on the review, not the file: `git apply` removes the file before
+    // writing it again, so polling the work tree can find it missing
+    // (#1138). The view refreshes only once the discard has returned.
+    ui.wait_for("the line discarded", |ui| {
+        let v = ui.review();
+        ui.cx.read(|cx| {
+            let v = v.read(cx);
+            !v.is_staging() && matches!(v.hunks(), [h] if h.lines.added.len() == 1)
+        })
     });
     assert_eq!(
         repo.read(path),
