@@ -963,6 +963,9 @@ fn a_short_window_scrolls_the_projects_and_keeps_the_core_buttons() {
         badge.left() >= list.left() && badge.right() <= list.right(),
         "the badge {badge:?} is clipped by {list:?}"
     );
+    // It sits on the tile's corner, over little of its 16 px centre.
+    let tile = ui.bounds(0, ("workspace", 18usize));
+    crate::test_support::assert_badge_off_icon(tile, 16., badge, 0.1);
     assert!(!ui.shows(0, ("rail-more-waiting", 0usize)));
 
     // Scrolled to the top: more below, and the waiting project is told at

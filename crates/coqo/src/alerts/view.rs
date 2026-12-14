@@ -17,8 +17,8 @@ use coqo_ui::{
     },
     theme::Metrics,
     widgets::{
-        ButtonKind, Icon, TestSupportExt as _, badge, button_frame, icon, icon_button, popover,
-        small_button, status_dot,
+        ButtonKind, Icon, TestSupportExt as _, button_frame, corner_badge, icon, icon_button,
+        popover, small_button, status_dot,
     },
 };
 
@@ -81,13 +81,13 @@ pub fn bell_badge(bell: BellBadge, cx: &App) -> AnyElement {
         bell.unread.to_string()
     };
     // The shared count badge (16 px, 10 px bold on a tight line), with a
-    // `ground` ring so it reads over the bell.
-    badge(label, kind_color(badge_kind, p), cx)
+    // `ground` ring so it reads over the bell. It overhangs the button's
+    // top-right corner, as the project buttons' badges do, so the bell
+    // stays visible under it (a 30 px button holds an 18 px bell and a
+    // badge as wide as the bell's right half).
+    corner_badge(label, kind_color(badge_kind, p), cx)
         .id(id)
         .test_support()
-        .absolute()
-        .top(px(4.))
-        .right(px(3.))
         .border_1()
         .border_color(p.ground.hsla())
         .text_color(text.hsla())

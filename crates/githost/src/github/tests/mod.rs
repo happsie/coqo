@@ -1595,3 +1595,51 @@ async fn searches_github_cannot_finish_together_go_one_at_a_time() {
 fn searches_q(s: &ChangeSearch) -> Value {
     json!(queries::search_string(&s.query))
 }
+
+#[test]
+fn reviewed_by_me_excludes_own_changes() {
+    let q = ChangeQuery::open(ChangeFilter::ReviewedByMe);
+    assert_eq!(
+        queries::search_string(&q),
+        "is:pr archived:false is:open reviewed-by:@me -author:@me sort:updated-desc"
+    );
+}
+
+#[test]
+fn the_viewers_review_is_read_and_compared_with_the_head() {
+    let mut node = json!({
+        "id": "PR_1", "number": 5, "title": "T", "url": "https://github.com/acme/x/pull/5",
+        "state": "OPEN", "isDraft": false,
+        "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-02T00:00:00Z",
+        "headRefOid": "bbb",
+        "repository": { "name": "x", "owner": { "login": "acme" }, "url": "https://github.com/acme/x", "sshUrl": null },
+        "author": null,
+        "commits": { "nodes": [] },
+        "viewerLatestReview": { "state": "CHANGES_REQUESTED", "commit": { "oid": "aaa" } }
+    });
+    let parse = |n: &Value| {
+        serde_json::from_value::<raw::RawSummary>(n.clone())
+            .unwrap()
+            .into_model("github.com")
+    };
+    let c = parse(&node);
+    let r = c.activity.as_ref().unwrap().viewer_review.as_ref().unwrap();
+    assert_eq!(r.state, ReviewState::ChangesRequested);
+    assert_eq!(r.commit_sha.as_deref(), Some("aaa"));
+    assert!(c.needs_re_review(), "reviewed on aaa, head is bbb");
+
+    node["viewerLatestReview"]["commit"]["oid"] = json!("bbb");
+    assert!(
+        !parse(&node).needs_re_review(),
+        "unchanged since the review"
+    );
+
+    node["viewerLatestReview"] = Value::Null;
+    assert!(!parse(&node).needs_re_review(), "never reviewed");
+
+    node["viewerLatestReview"] = json!({ "state": "PENDING", "commit": { "oid": "aaa" } });
+    assert!(
+        !parse(&node).needs_re_review(),
+        "a pending review is not one"
+    );
+}

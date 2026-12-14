@@ -342,6 +342,10 @@ pub enum ChangeFilter {
     Mentioned,
     /// Any of the above, or the user commented or reviewed.
     Involved,
+    /// The user has submitted a review of it, whether or not one is still
+    /// requested. The inbox uses it to find changes that moved on after
+    /// the user's review ([`ChangeRequest::needs_re_review`]).
+    ReviewedByMe,
     /// No relation to the user: every change request (use with a repository).
     #[default]
     Any,
@@ -508,6 +512,20 @@ pub struct ChangeActivity {
     pub reviews: u64,
     /// The newest review.
     pub last_review: Option<ReviewBrief>,
+    /// The signed-in user's own latest review, if they have submitted one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewer_review: Option<ViewerReview>,
+}
+
+/// The signed-in user's latest review of a change request: enough to tell
+/// whether the change moved on after it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ViewerReview {
+    /// The verdict.
+    pub state: ReviewState,
+    /// The head commit the review was made on, when the host says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_sha: Option<String>,
 }
 
 /// A change request as the inbox list shows it: small, so a page of 100 is
@@ -558,6 +576,24 @@ pub struct ChangeRequest {
     /// Provider-specific extras ([`ProviderData`]).
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub provider_data: ProviderData,
+}
+
+impl ChangeRequest {
+    /// The signed-in user reviewed it, and its head moved on since (new
+    /// commits after their latest review), so it needs another look. A
+    /// pending (unsubmitted) review does not count, nor does a review whose
+    /// commit the host did not report.
+    pub fn needs_re_review(&self) -> bool {
+        self.state == ChangeState::Open
+            && self
+                .activity
+                .as_ref()
+                .and_then(|a| a.viewer_review.as_ref())
+                .is_some_and(|r| {
+                    r.state != ReviewState::Pending
+                        && r.commit_sha.as_deref().is_some_and(|c| c != self.head_sha)
+                })
+    }
 }
 
 /// Whether a change request merges cleanly.

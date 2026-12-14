@@ -33,7 +33,7 @@ use coqo_ui::{
     widgets::{Icon, TestSupportExt as _, icon, spinner, tooltip},
 };
 
-use super::{ChatTab, kind_icon, tool_title};
+use super::{ChatTab, kind_icon, one_line, tool_title};
 use crate::chat::{
     OpenLocation, OpenTerminal,
     ansi::{self, Color, Styled},
@@ -351,7 +351,15 @@ impl ChatTab {
                         p.text_subtle.hsla(),
                     ))
                     .child(icon(kind_icon(call.kind), px(13.), p.text_muted.hsla()))
-                    .child(div().min_w_0().truncate().child(title)),
+                    .child(
+                        div()
+                            .id(("chat-tool-title", ix))
+                            .test_support()
+                            .min_w_0()
+                            .truncate()
+                            .child(one_line(&title))
+                            .tooltip(move |_, cx| tooltip(title.clone(), cx)),
+                    ),
             )
             .child(
                 div()
@@ -665,6 +673,7 @@ impl ChatTab {
             },
         };
         let title = tool_title(&child.call);
+        let title_id = format!("{id}-title");
         // A running call's time in the colour its parent's status has.
         let label_color = if child.live().runs() {
             p.blue
@@ -685,7 +694,15 @@ impl ChatTab {
                 px(12.),
                 p.text_subtle.hsla(),
             ))
-            .child(div().flex_1().min_w_0().truncate().child(title))
+            .child(
+                div()
+                    .id(ElementId::Name(title_id.into()))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(one_line(&title))
+                    .tooltip(move |_, cx| tooltip(title.clone(), cx)),
+            )
             .when_some(live_label(child, (self.clock)()), |d, label| {
                 d.child(
                     div()

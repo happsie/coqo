@@ -1037,6 +1037,53 @@ fn the_agents_status_shows_in_the_panel_the_list_and_the_tab() {
 }
 
 #[test]
+fn a_multi_line_command_stays_one_line_and_clear_of_the_next_call() {
+    // A command's title is the command: three lines of it used to be drawn
+    // over the rows below the header (a 26 px line).
+    let fixture = Fixture::new(ScriptedProvider::new());
+    let call = |id: &str, title: &str| {
+        Step::Update(AgentUpdate::ToolCall(ToolCall {
+            id: ToolCallId(id.into()),
+            title: title.into(),
+            kind: ToolKind::Execute,
+            status: ToolCallStatus::Completed,
+            ..Default::default()
+        }))
+    };
+    fixture.provider.push_turn([
+        call("t1", "cargo fmt\ncargo clippy\ncargo test"),
+        call("t2", "git status"),
+        Step::Stop(StopReason::EndTurn),
+    ]);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.send(&chat, "Check");
+    ui.wait_for("both calls", |ui| {
+        ui.entries(&chat)
+            .iter()
+            .filter(|e| matches!(e, Entry::Tool(_)))
+            .count()
+            == 2
+    });
+    let first = ui.entry_index(&chat, |e| matches!(e, Entry::Tool(_)));
+    let (headers, titles) = ui.frame(|window, _| {
+        let at = |id: &'static str, ix: usize| window.find((id, ix)).bounds();
+        (
+            [at("chat-tool", first), at("chat-tool", first + 1)],
+            [
+                at("chat-tool-title", first),
+                at("chat-tool-title", first + 1),
+            ],
+        )
+    });
+    for b in headers.iter().chain(&titles) {
+        assert!(b.size.height <= px(26.), "one line: {b:?}");
+    }
+    let rows = headers;
+    assert!(rows[1].top() >= rows[0].bottom(), "{rows:?}");
+}
+
+#[test]
 fn a_tool_calls_terminal_opens_in_a_terminal_tab() {
     let fixture = Fixture::new(ScriptedProvider::new());
     fixture.provider.push_turn([

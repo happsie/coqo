@@ -232,12 +232,9 @@ impl Render for GitChrome {
                 // A pill at the tab's top right corner, as the Questions
                 // tab's: it takes no room of its own, so the tab keeps its
                 // 30 px square (#1223).
-                Some(n) => coqo_ui::widgets::badge(n.to_string(), p.sand, cx)
+                Some(n) => coqo_ui::widgets::corner_badge(n.to_string(), p.sand, cx)
                     .id("sidebar-git-badge")
                     .test_support()
-                    .absolute()
-                    .top(px(1.))
-                    .right(px(0.))
                     .into_any_element(),
                 None => Empty.into_any_element(),
             },

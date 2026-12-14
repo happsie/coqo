@@ -384,7 +384,7 @@ impl SkeletonReview {
                 Some(format!("{} · new type", b.qualified())),
                 cx,
             ));
-            for mem in &b.members {
+            for (k, mem) in b.members.iter().enumerate() {
                 list = list.child(
                     div()
                         .flex()
@@ -392,11 +392,16 @@ impl SkeletonReview {
                         .text_size(px(12.5))
                         .child(
                             div()
+                                .flex_none()
                                 .font_family(m.font_mono.clone())
                                 .child(mem.name.clone()),
                         )
                         .child(
                             div()
+                                .id(SharedString::from(format!("skeleton-focus-member-{k}")))
+                                .test_support()
+                                .flex_1()
+                                .min_w_0()
                                 .text_color(p.text_muted.hsla())
                                 .child(mem.text.clone()),
                         ),
@@ -411,6 +416,8 @@ impl SkeletonReview {
             .id("skeleton-focus")
             .test_support()
             .flex_1()
+            // Its width is the tab's, not its widest line's.
+            .min_w_0()
             .min_h_0()
             .flex()
             .flex_col()

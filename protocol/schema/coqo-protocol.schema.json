@@ -8928,6 +8928,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "reReview": {
+          "description": "In [`SectionKey::ReviewRequested`] because it has new commits after\nthe user's own latest review (which ended the request), not only\nbecause a review is requested.",
+          "type": "boolean"
+        },
         "repo": {
           "$ref": "#/$defs/RepoRef",
           "description": "Its repository (as in `id`)."

@@ -171,6 +171,31 @@ fn skeleton_map_screenshots() {
         }),
     );
     shoot(
+        "long-side",
+        fixture::long_words(),
+        (1440., 900.),
+        Box::new(|r, window, cx| r.open_decision("d-own", window, cx)),
+    );
+    shoot(
+        "long-box",
+        fixture::long_words(),
+        (1440., 900.),
+        Box::new(|r, window, cx| {
+            r.open_decision("d-min", window, cx);
+            r.toggle_fold("#failures", cx);
+            r.toggle_fold("#data", cx);
+        }),
+    );
+    shoot(
+        "long-focus",
+        fixture::long_words(),
+        (1440., 900.),
+        Box::new(|r, _, cx| {
+            r.select(Some("partial".into()), cx);
+            r.set_focus_mode(true, cx);
+        }),
+    );
+    shoot(
         "drift-none",
         fixture::approved(),
         (1440., 900.),

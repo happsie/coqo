@@ -89,6 +89,7 @@ fn row(repo: &RepoRef, number: u64, title: &str, sections: &[SectionKey]) -> Inb
         review_decision: None,
         review_requests: Vec::new(),
         sections: sections.to_vec(),
+        re_review: false,
         unread: false,
         head_ref: None,
         clone_urls: CloneUrls {

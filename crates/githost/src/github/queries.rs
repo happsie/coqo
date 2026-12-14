@@ -23,6 +23,7 @@ fragment ChangeSummary on PullRequest {
   } } } }
   comments(last: 1) { totalCount nodes { author { __typename login } } }
   reviews(last: 1) { totalCount nodes { state author { __typename login } } }
+  viewerLatestReview { state commit { oid } }
   reviewRequests(first: 10) {
     nodes { requestedReviewer { ...Reviewer } }
   }
@@ -377,6 +378,8 @@ pub(crate) fn search_string(query: &ChangeQuery) -> String {
     match query.filter {
         // Includes requests to a team the user is on.
         ChangeFilter::ReviewRequested => terms.push("review-requested:@me"),
+        // Not their own changes: a reply in a thread is a review there.
+        ChangeFilter::ReviewedByMe => terms.extend(["reviewed-by:@me", "-author:@me"]),
         ChangeFilter::Authored => terms.push("author:@me"),
         ChangeFilter::Assigned => terms.push("assignee:@me"),
         ChangeFilter::Mentioned => terms.push("mentions:@me"),

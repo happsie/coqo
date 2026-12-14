@@ -526,3 +526,73 @@ pub fn drift_report() -> coqo_protocol::methods::skeletons::DriftReport {
     }))
     .expect("a drift report")
 }
+
+/// The boards' example with worst-case text in every field the panels show:
+/// long prose, markdown with a code block, explicit newlines and long
+/// unbroken tokens (paths, identifiers, a URL), for the text-layout tests
+/// and screenshots.
+pub fn long_words() -> Skeleton {
+    use coqo_protocol::methods::skeletons::{Body, Decision, DecisionAnswer};
+    const PATH: &str = "crates/coqo/src/skeleton/review/side.rs::render_decision_card";
+    const IDENT: &str = "RefundServicePartialRefundCoordinatorFactoryImplementation";
+    let mut s = refunds();
+    s.summary = format!(
+        "Refund part of a captured payment through `{IDENT}.refundPartialWithLineItems`, \
+         which today lives in {PATH} and https://example.com/docs/payments/refunds/partial-refunds-and-line-items-design.\n\n\
+         - keep `refund` working: it becomes a full-amount partial refund\n\
+         - move the limits into a new `RefundPolicy`\n\n\
+         ```kotlin\nfun refundPartial(paymentId: PaymentId, amount: Money, reason: RefundReason = RefundReason.CustomerRequest): RefundResult\n```"
+    );
+    if let Some(b) = s.boxes.iter_mut().find(|b| b.id == "partial") {
+        b.note = format!("Refunds part of a captured payment via {IDENT} and {PATH}");
+        if let Body::Parts(parts) = &mut b.body {
+            parts[0].title = format!("Check the request against {IDENT} before anything moves");
+            parts[0].summary = format!("the payment exists in {PATH}, the amount is allowed");
+            parts[0].steps[0].text = format!(
+                "Load the payment with {IDENT}.loadPaymentForUpdateWithPessimisticLock\nand keep its version for the save"
+            );
+            parts[1].steps[0].text =
+                format!("Round the amount to the PSP's minor units as {PATH} does");
+        }
+        for f in &mut b.failures {
+            f.then = format!("{} ({IDENT}.rollbackEverythingThatHappened)", f.then);
+        }
+        if let Some(d) = &mut b.data {
+            d.reads.push(format!("{IDENT}.capturedAmountInMinorUnits"));
+        }
+    }
+    for d in &mut s.decisions {
+        d.question = format!("{}\nSee {PATH} and {IDENT}.", d.question);
+        for o in &mut d.options {
+            o.push_str(&format!(" with {IDENT}"));
+        }
+        if let Some(o) = d.answer.as_mut().and_then(|a| a.option.as_mut()) {
+            o.push_str(&format!(" with {IDENT}"));
+        }
+    }
+    if let Some(b) = s.boxes.iter_mut().find(|b| b.id == "amount") {
+        b.members = vec![coqo_protocol::methods::skeletons::Member {
+            name: "minorUnits".into(),
+            text: format!(
+                "the amount in the currency's minor units, as {IDENT}.toMinorUnits returns it"
+            ),
+        }];
+    }
+    s.decisions.push(Decision {
+        id: "d-own".into(),
+        question: format!(
+            "Where should the refund reason come from: {IDENT}, the request, or the PSP's own record?"
+        ),
+        options: vec![format!("From {PATH}"), "From the request body".into()],
+        box_id: None,
+        step: None,
+        answer: Some(DecisionAnswer {
+            option: None,
+            text: Some(format!(
+                "Use the request, and fall back on {IDENT}.defaultReasonForChannel when it has none"
+            )),
+            at: 1_765_000_100_000,
+        }),
+    });
+    s
+}
