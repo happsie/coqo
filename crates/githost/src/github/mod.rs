@@ -264,7 +264,12 @@ impl GitHub {
         let response = self
             .graphql(
                 "SearchChanges",
-                &queries::search(chunk.len()),
+                &queries::search(
+                    chunk.len(),
+                    chunk
+                        .iter()
+                        .any(|s| s.query.filter == ChangeFilter::ReviewedByMe),
+                ),
                 Value::Object(vars),
             )
             .await?;

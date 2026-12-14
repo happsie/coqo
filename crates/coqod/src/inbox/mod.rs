@@ -943,7 +943,24 @@ impl InboxService {
             }
         }
 
-        match self.fetch(&host).await {
+        // The last poll's re-review rows, in case this one cannot read them.
+        let previous_re_review: Vec<ChangeRequest> = {
+            let inner = lock(&self.inner);
+            inner
+                .accounts
+                .get(key)
+                .and_then(|a| a.snapshot.as_ref())
+                .map(|s| {
+                    s.rows
+                        .iter()
+                        .filter(|r| r.sections.contains(&SectionKey::ReviewRequested))
+                        .filter(|r| r.change.needs_re_review())
+                        .map(|r| r.change.clone())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        match self.fetch(&host, previous_re_review).await {
             Ok((totals, rows)) => self.merge(key, &host, viewer, totals, rows).await,
             Err(e) => self.failed(key, &e, interval),
         }
@@ -960,21 +977,25 @@ impl InboxService {
         }
     }
 
-    /// Every section in one search, then the further pages of long ones.
+    /// The first page of the changes the user has reviewed.
+    async fn reviewed(&self, host: &Arc<dyn GitHost>) -> Result<Vec<ChangeRequest>, GitHostError> {
+        let search = ChangeSearch::first_page(ChangeQuery::open(ChangeFilter::ReviewedByMe));
+        let mut pages = host.search_changes(std::slice::from_ref(&search)).await?;
+        Ok(pages.pop().map(|p| p.items).unwrap_or_default())
+    }
+
+    /// Every section in one search, then the further pages of long ones,
+    /// then the changes that need another review. `previous_re_review` is
+    /// the last poll's, used when they cannot be read this time.
     async fn fetch(
         &self,
         host: &Arc<dyn GitHost>,
+        previous_re_review: Vec<ChangeRequest>,
     ) -> Result<(BTreeMap<SectionKey, u64>, Vec<StoredRow>), GitHostError> {
-        let mut searches: Vec<ChangeSearch> = SectionKey::ALL
+        let searches: Vec<ChangeSearch> = SectionKey::ALL
             .iter()
             .map(|k| ChangeSearch::first_page(ChangeQuery::open(filter_of(*k))))
             .collect();
-        // One more search in the same request: changes the user reviewed.
-        // A submitted review ends the host's review request, so a change
-        // that moved on afterwards is only found this way (see below).
-        searches.push(ChangeSearch::first_page(ChangeQuery::open(
-            ChangeFilter::ReviewedByMe,
-        )));
         let mut pages = host.search_changes(&searches).await?;
         let mut totals = BTreeMap::new();
         let mut found: Vec<(SectionKey, Vec<ChangeRequest>)> = Vec::new();
@@ -999,26 +1020,6 @@ impl InboxService {
             }
             found.push((*key, page.items));
         }
-        // Reviewed by the user, with commits after their latest review: back
-        // in "Review requested" as needing another look. Newest first, one
-        // page, so the changes that moved on recently are the ones kept.
-        let reviewed = pages
-            .get_mut(SectionKey::ALL.len())
-            .map(|p| std::mem::take(&mut p.items))
-            .unwrap_or_default();
-        if let Some((_, items)) = found
-            .iter_mut()
-            .find(|(k, _)| *k == SectionKey::ReviewRequested)
-        {
-            let mut added = 0;
-            for change in reviewed.into_iter().filter(ChangeRequest::needs_re_review) {
-                if !items.iter().any(|c| c.id == change.id) {
-                    items.push(change);
-                    added += 1;
-                }
-            }
-            *totals.entry(SectionKey::ReviewRequested).or_insert(0) += added;
-        }
         while !more.is_empty() {
             let batch: Vec<ChangeSearch> = more.iter().map(|(_, s)| s.clone()).collect();
             let pages = host.search_changes(&batch).await?;
@@ -1032,6 +1033,43 @@ impl InboxService {
                 }
             }
             more = next_more;
+        }
+        // Reviewed by the user, with commits after their latest review: back
+        // in "Review requested" as needing another look. A submitted review
+        // ends the host's review request, so such a change is only found by
+        // a search of its own. It is a request of its own too, after the
+        // sections': together they were too heavy for GitHub (502), and the
+        // sections must not depend on it. Newest first, one page, so the
+        // changes that moved on recently are the ones kept.
+        let reviewed = match self.reviewed(host).await {
+            Ok(reviewed) => reviewed,
+            Err(e @ GitHostError::RateLimited { .. }) => return Err(e),
+            Err(e) => {
+                tracing::info!(
+                    host = %host.provider().host,
+                    error = %e,
+                    "inbox: the reviewed changes could not be read; keeping the last ones"
+                );
+                previous_re_review
+            }
+        };
+        if let Some((_, items)) = found
+            .iter_mut()
+            .find(|(k, _)| *k == SectionKey::ReviewRequested)
+        {
+            let mut added = 0;
+            for change in reviewed.into_iter().filter(ChangeRequest::needs_re_review) {
+                match items.iter_mut().find(|c| c.id == change.id) {
+                    // Requested again as well: one row, which knows the
+                    // user's review.
+                    Some(listed) => *listed = change,
+                    None => {
+                        items.push(change);
+                        added += 1;
+                    }
+                }
+            }
+            *totals.entry(SectionKey::ReviewRequested).or_insert(0) += added;
         }
         // One row per change request, listing its sections.
         let mut rows: Vec<StoredRow> = Vec::new();

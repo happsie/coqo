@@ -51,6 +51,11 @@ pub(crate) struct MockState {
     pub(crate) page: Option<usize>,
     /// `search_changes` calls, and how many searches each held.
     pub(crate) searches: Vec<usize>,
+    /// `search_changes` calls for the changes the user reviewed: a request
+    /// of their own, counted apart from the sections'.
+    pub(crate) reviewed_searches: usize,
+    /// Fails the next reviewed-changes search only.
+    pub(crate) fail_reviewed: Option<GitHostError>,
     pub(crate) details: Vec<Vec<ChangeRef>>,
     pub(crate) viewer_calls: usize,
     pub(crate) fail: Option<GitHostError>,
@@ -150,8 +155,17 @@ impl GitHost for MockHost {
         searches: &'a [ChangeSearch],
     ) -> BoxFuture<'a, coqo_githost::Result<Vec<Page<ChangeRequest>>>> {
         let mut s = self.state();
-        s.searches.push(searches.len());
-        let result = match s.fail.take() {
+        let reviewed = searches
+            .iter()
+            .all(|x| x.query.filter == ChangeFilter::ReviewedByMe);
+        let fail = if reviewed {
+            s.reviewed_searches += 1;
+            s.fail_reviewed.take()
+        } else {
+            s.searches.push(searches.len());
+            s.fail.take()
+        };
+        let result = match fail {
             Some(e) => Err(e),
             None => Ok(searches
                 .iter()
@@ -591,7 +605,7 @@ async fn one_search_per_host_per_tick() {
     let next = fx.svc.poll_due().await;
     for host in ["github.com", "ghe.example.com"] {
         let s = fx.host(host).state();
-        assert_eq!(s.searches, [5], "{host}: one call with every section");
+        assert_eq!(s.searches, [4], "{host}: one call with every section");
     }
     assert_eq!(next, T0 + MINUTE, "the next poll is an interval away");
     assert_eq!(fx.opened.load(Ordering::SeqCst), 2);
@@ -631,7 +645,7 @@ async fn long_sections_page_without_a_request_per_row() {
     let s = fx.gh().state();
     assert_eq!(
         s.searches,
-        [5, 1, 1],
+        [4, 1, 1],
         "two more pages of the one long section"
     );
     assert_eq!(s.details.len(), 1, "details in one call");
@@ -1394,5 +1408,38 @@ async fn routes_serve_the_inbox() {
         client.request::<im::Get>(()).await.unwrap(),
         snap,
         "already read"
+    );
+}
+
+/// The reviewed changes are a request of their own: when it fails, the
+/// sections still show, and the rows that needed another review stay.
+#[tokio::test]
+async fn a_failed_reviewed_search_keeps_the_sections_and_the_last_re_review_rows() {
+    let fx = Fixture::new(tokens(&["github.com"]), &["github.com"]);
+    let mut pushed = pr(1, T0);
+    reviewed_at(&mut pushed, "old-head");
+    fx.gh().set(ChangeFilter::ReviewedByMe, vec![pushed]);
+    fx.gh().set(ChangeFilter::Authored, vec![pr(2, T0)]);
+    fx.svc.poll_due().await;
+    {
+        let host = fx.gh();
+        let s = host.state();
+        assert_eq!(s.searches, [4], "the sections' request holds only them");
+        assert_eq!(s.reviewed_searches, 1);
+    }
+    assert!(row(&fx.svc.snapshot(), 1).re_review);
+
+    fx.gh().state().fail_reviewed = Some(GitHostError::Server {
+        host: "github.com".into(),
+        status: 502,
+    });
+    fx.tick().await;
+    let snap = fx.svc.snapshot();
+    assert_eq!(fx.gh().state().reviewed_searches, 2);
+    assert_eq!(section(&snap, SectionKey::Authored).rows.len(), 1);
+    assert!(row(&snap, 1).re_review, "kept from the last poll");
+    assert!(
+        snap.accounts.iter().all(|a| a.state == AccountState::Ok),
+        "the inbox itself did not fail"
     );
 }
