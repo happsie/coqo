@@ -536,11 +536,15 @@ impl SkeletonReview {
     ) -> AnyElement {
         let p = cx.tokens().palette.clone();
         let id = t.key();
+        // The words are a flex item: without `min_w_0` they keep their
+        // one-line width (a text's narrowest size is its unwrapped width in
+        // GPUI) and run out of the panel instead of wrapping.
         let mut out = div().flex().flex_wrap().items_center().gap(px(6.));
         if let Some(f) = removed(s, t) {
             out = out
                 .child(
                     div()
+                        .min_w_0()
                         .line_through()
                         .text_color(p.text_subtle.hsla())
                         .child(own),
@@ -558,6 +562,7 @@ impl SkeletonReview {
                 .child(
                     div()
                         .id(SharedString::from(format!("skeleton-fb-words-{id}")))
+                        .min_w_0()
                         .text_color(p.blue.hsla())
                         .tooltip(move |_, cx| {
                             coqo_ui::widgets::tooltip(format!("Before: {was}"), cx)
@@ -572,7 +577,13 @@ impl SkeletonReview {
                     cx,
                 ));
         } else {
-            out = out.child(own);
+            out = out.child(
+                div()
+                    .id(SharedString::from(format!("skeleton-words-{id}")))
+                    .test_support()
+                    .min_w_0()
+                    .child(own),
+            );
         }
         out = out.children(self.revision_chip(s, t, cx));
         out.into_any_element()

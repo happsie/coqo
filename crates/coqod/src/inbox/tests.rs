@@ -591,7 +591,7 @@ async fn one_search_per_host_per_tick() {
     let next = fx.svc.poll_due().await;
     for host in ["github.com", "ghe.example.com"] {
         let s = fx.host(host).state();
-        assert_eq!(s.searches, [4], "{host}: one call with every section");
+        assert_eq!(s.searches, [5], "{host}: one call with every section");
     }
     assert_eq!(next, T0 + MINUTE, "the next poll is an interval away");
     assert_eq!(fx.opened.load(Ordering::SeqCst), 2);
@@ -631,7 +631,7 @@ async fn long_sections_page_without_a_request_per_row() {
     let s = fx.gh().state();
     assert_eq!(
         s.searches,
-        [4, 1, 1],
+        [5, 1, 1],
         "two more pages of the one long section"
     );
     assert_eq!(s.details.len(), 1, "details in one call");
@@ -909,6 +909,63 @@ async fn rows_are_deduplicated_across_sections() {
         .set(ChangeFilter::Assigned, vec![pr(3, T0 + 1), pr(1, T0)]);
     fx.tick().await;
     assert_eq!(fx.alerts().len(), 1);
+}
+
+// ---- re-review ---------------------------------------------------------------------
+
+fn reviewed_at(c: &mut ChangeRequest, commit: &str) {
+    c.head_sha = "new-head".into();
+    c.activity = Some(ChangeActivity {
+        viewer_review: Some(coqo_githost::ViewerReview {
+            state: coqo_githost::ReviewState::ChangesRequested,
+            commit_sha: Some(commit.into()),
+        }),
+        ..ChangeActivity::default()
+    });
+}
+
+#[tokio::test]
+async fn a_reviewed_change_with_new_commits_needs_re_review() {
+    let fx = Fixture::new(tokens(&["github.com"]), &["github.com"]);
+    // 1: reviewed, then pushed to. 2: reviewed, unchanged since. 3: a
+    // request still pending. All three come back from `reviewed-by:@me`.
+    let mut pushed = pr(1, T0);
+    reviewed_at(&mut pushed, "old-head");
+    let mut unchanged = pr(2, T0);
+    reviewed_at(&mut unchanged, "new-head");
+    let asked = pr(3, T0);
+    fx.gh().set(
+        ChangeFilter::ReviewedByMe,
+        vec![pushed, unchanged, asked.clone()],
+    );
+    fx.gh().set(ChangeFilter::ReviewRequested, vec![asked]);
+    fx.svc.poll_due().await;
+    let snap = fx.svc.snapshot();
+
+    let rr = section(&snap, SectionKey::ReviewRequested);
+    let numbers: Vec<u64> = rr.rows.iter().map(|r| r.number).collect();
+    assert!(numbers.contains(&1), "reviewed, then pushed to: listed");
+    assert!(!numbers.contains(&2), "reviewed, unchanged: not listed");
+    assert_eq!(rr.total, 2);
+    assert!(row(&snap, 1).re_review);
+    assert!(!row(&snap, 3).re_review, "a plain request is not re-review");
+    assert!(
+        snap.sections
+            .iter()
+            .flat_map(|s| &s.rows)
+            .all(|r| r.number != 2)
+    );
+
+    // Re-requested too: one row, still flagged.
+    let mut again = pr(1, T0);
+    reviewed_at(&mut again, "old-head");
+    fx.gh()
+        .set(ChangeFilter::ReviewRequested, vec![again.clone()]);
+    fx.gh().set(ChangeFilter::ReviewedByMe, vec![again]);
+    fx.tick().await;
+    let snap = fx.svc.snapshot();
+    assert_eq!(section(&snap, SectionKey::ReviewRequested).rows.len(), 1);
+    assert!(row(&snap, 1).re_review);
 }
 
 // ---- unread ------------------------------------------------------------------------

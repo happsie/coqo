@@ -743,6 +743,31 @@ pub fn record_key_actions(
     (seen, subscription)
 }
 
+/// Assert that a count `badge` sits on the top-right corner of its icon
+/// `button` and hides little of the `icon` (a square of `icon_size` centred
+/// in the button): at most `max_share` of the icon's area.
+pub fn assert_badge_off_icon(
+    button: coqo_ui::gpui::Bounds<coqo_ui::gpui::Pixels>,
+    icon_size: f32,
+    badge: coqo_ui::gpui::Bounds<coqo_ui::gpui::Pixels>,
+    max_share: f32,
+) {
+    let inset = (f32::from(button.size.width) - icon_size) / 2.;
+    let icon = button.inset(coqo_ui::gpui::px(inset));
+    let hidden = icon.intersect(&badge).size;
+    let covered = f32::from(hidden.width.max(coqo_ui::gpui::px(0.)))
+        * f32::from(hidden.height.max(coqo_ui::gpui::px(0.)));
+    let whole = f32::from(icon.size.width) * f32::from(icon.size.height);
+    assert!(
+        covered <= whole * max_share,
+        "the badge {badge:?} covers {covered} of the {whole} px icon in {button:?}"
+    );
+    assert!(
+        badge.center().x > button.center().x && badge.center().y < button.center().y,
+        "the badge is at the top right: {badge:?} over {button:?}"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;

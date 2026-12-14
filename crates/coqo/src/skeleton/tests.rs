@@ -18,7 +18,7 @@ use coqo_ui::{
     Appearance,
     dock::store::MemoryLayoutStore,
     gpui::{
-        AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, Point, Window,
+        AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, Pixels, Point, Window,
         WindowBounds, WindowOptions, px, size,
     },
     test::{TestAppContext, TestWindowExt as _},
@@ -44,6 +44,10 @@ struct View {
 }
 
 fn show(s: Skeleton) -> View {
+    show_sized(s, 1440., 900.)
+}
+
+fn show_sized(s: Skeleton, width: f32, height: f32) -> View {
     let cx = TestAppContext::single();
     let id = s.id.clone();
     let (window, review) = cx.update(|cx| {
@@ -51,7 +55,7 @@ fn show(s: Skeleton) -> View {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: Point::default(),
-                size: size(px(1440.), px(900.)),
+                size: size(px(width), px(height)),
             })),
             ..Default::default()
         };
@@ -351,6 +355,251 @@ fn compact_without_a_selection_draws_no_link_handles_and_with_one_its_own_links(
 
 // ---- #1269: the box panel, parts, Focus --------------------------------------------
 
+impl View {
+    fn bounds_of(&mut self, id: &str) -> Bounds<Pixels> {
+        let id = el(id);
+        self.frame(|window, _| window.find(id).bounds())
+    }
+
+    /// Drag the middle of `handle` to `x`, on its own row.
+    fn drag_handle(&mut self, handle: &str, x: f32) {
+        let from = self.bounds_of(handle).center();
+        self.frame(|window, cx| {
+            window.drag(
+                from,
+                Point {
+                    x: px(x),
+                    y: from.y,
+                },
+                cx,
+            )
+        });
+        self.settle();
+    }
+}
+
+#[test]
+fn dragging_the_panel_edges_resizes_them_within_limits() {
+    let mut v = show(fixture::refunds());
+    assert_eq!(v.read(|r, _| r.side_width()), px(262.));
+    let at = v.bounds_of("skeleton-side-handle").center().x.as_f32();
+    v.drag_handle("skeleton-side-handle", at + 100.);
+    assert_eq!(v.read(|r, _| r.side_width()), px(362.));
+    v.drag_handle("skeleton-side-handle", 2.);
+    assert_eq!(v.read(|r, _| r.side_width()), px(200.));
+    v.drag_handle("skeleton-side-handle", 5000.);
+    assert_eq!(v.read(|r, _| r.side_width()), px(520.));
+    // A folded side panel has no handle.
+    v.click(el("skeleton-side-fold"));
+    assert!(!v.exists(el("skeleton-side-handle")));
+
+    // The box panel's edge moves the other way.
+    v.click(el("skeleton-box-partial"));
+    assert_eq!(v.read(|r, _| r.box_width()), px(500.));
+    let at = v.bounds_of("skeleton-box-handle").center().x.as_f32();
+    v.drag_handle("skeleton-box-handle", at - 100.);
+    assert_eq!(v.read(|r, _| r.box_width()), px(600.));
+    v.drag_handle("skeleton-box-handle", 5000.);
+    assert_eq!(v.read(|r, _| r.box_width()), px(320.));
+    v.drag_handle("skeleton-box-handle", 2.);
+    // The map keeps its room: the panel stops short of the whole tab.
+    let width = v.read(|r, _| r.box_width());
+    assert!(width <= px(900.) && width > px(320.), "{width:?}");
+    let panel = v.bounds_of("skeleton-box-panel");
+    assert!(v.bounds_of("skeleton-map").size.width >= px(280.));
+    assert!(panel.left() > px(0.));
+}
+
+#[test]
+fn side_panel_rows_stay_inside_the_panel_and_apart_when_narrow() {
+    let mut v = show(fixture::refunds());
+    v.drag_handle("skeleton-side-handle", 2.);
+    assert_eq!(v.read(|r, _| r.side_width()), px(200.));
+    // Open a decision: its card joins the column (the box it belongs to
+    // folds the side panel; open it again).
+    v.click(el("skeleton-decision-d-min"));
+    if v.exists(el("skeleton-side-unfold")) {
+        v.click(el("skeleton-side-unfold"));
+    }
+    let side = v.bounds_of("skeleton-side");
+    let ids = [
+        "skeleton-intent",
+        "skeleton-decision-d-min",
+        "skeleton-decision-d-who",
+        "skeleton-legend",
+    ];
+    let mut prev_bottom = px(-1.);
+    for id in ids {
+        let b = v.bounds_of(id);
+        assert!(
+            b.left() >= side.left() && b.right() <= side.right(),
+            "{id} leaves the panel: {b:?} not in {side:?}"
+        );
+        assert!(b.top() >= prev_bottom, "{id} overlaps the row above it");
+        prev_bottom = b.bottom();
+    }
+}
+
+/// The heights and vertical order of `ids`, top to bottom.
+fn stack(v: &mut View, ids: &[&str]) -> Vec<(f32, f32)> {
+    ids.iter()
+        .map(|id| {
+            let b = v.bounds_of(id);
+            (b.top().as_f32(), b.size.height.as_f32())
+        })
+        .collect()
+}
+
+#[test]
+fn a_narrow_side_panel_wraps_the_legend_rows_instead_of_overlapping() {
+    let mut v = show(fixture::refunds());
+    let row = "skeleton-legend-likely";
+    let wide = v.bounds_of(row).size.height;
+    v.drag_handle("skeleton-side-handle", 2.);
+    let narrow = v.bounds_of(row);
+    // "likely: matched by name" no longer fits one line: the row grows
+    // (a fixed 22 px row would let the second line run into the next one).
+    assert!(narrow.size.height > wide, "{narrow:?} vs {wide:?}");
+    let next = v.bounds_of("skeleton-legend-planned by the agent");
+    assert!(next.top() >= narrow.bottom(), "{narrow:?} / {next:?}");
+    let side = v.bounds_of("skeleton-side");
+    assert!(narrow.left() >= side.left() && narrow.right() <= side.right());
+}
+
+// ---- long words: text wraps inside its panel (fixture::long_words) ---------------
+
+impl View {
+    /// `id` lies inside `within` from side to side.
+    fn assert_across(&mut self, id: &str, within: &str) {
+        let (b, w) = (self.bounds_of(id), self.bounds_of(within));
+        assert!(
+            b.left() >= w.left() && b.right() <= w.right(),
+            "{id} leaves {within}: {b:?} not in {w:?}"
+        );
+    }
+}
+
+#[test]
+fn long_words_in_the_box_panel_wrap_inside_it() {
+    let mut v = show(fixture::long_words());
+    v.click(el("skeleton-box-partial"));
+    // Unfold the cases and the data (below the fold of the window).
+    let review = v.review.clone();
+    v.cx.update(|cx| {
+        review.update(cx, |r, cx| {
+            r.toggle_fold("#failures", cx);
+            r.toggle_fold("#data", cx);
+        })
+    });
+    v.settle();
+    let body = "skeleton-box-panel-body";
+    // A step's words and the box's note are prose: they wrap, and the row
+    // grows.
+    for id in ["skeleton-words-partial/s5", "skeleton-words-partial"] {
+        v.assert_across(id, body);
+        let h = v.bounds_of(id).size.height;
+        assert!(h > px(24.), "{id} should wrap onto more lines: {h:?}");
+    }
+    for id in [
+        "skeleton-failure-f-psp",
+        "skeleton-data-reads-0",
+        "skeleton-data-reads-2",
+    ] {
+        v.assert_across(id, body);
+    }
+    // A part's header is one line: its title shortens, and what the part
+    // holds still shows beside it.
+    let header = "skeleton-part-partial/p1";
+    v.assert_across("skeleton-words-partial/p1", header);
+    v.assert_across("skeleton-part-what-partial/p1", header);
+    assert!(v.bounds_of("skeleton-part-what-partial/p1").size.width > px(40.));
+}
+
+#[test]
+fn a_new_types_member_wraps_inside_the_box_panel_and_focus() {
+    let mut v = show(fixture::long_words());
+    v.click(el("skeleton-box-amount"));
+    v.assert_across("skeleton-member-0", "skeleton-box-panel-body");
+    v.click(el("skeleton-focus"));
+    v.assert_across("skeleton-focus-member-0", "skeleton-focus-shape");
+}
+
+#[test]
+fn focus_with_long_words_stays_inside_the_tab() {
+    let mut v = show(fixture::long_words());
+    v.click(el("skeleton-box-partial"));
+    v.click(el("skeleton-focus"));
+    for id in [
+        "skeleton-focus-shape",
+        "skeleton-focus-position",
+        "skeleton-focus-next",
+    ] {
+        v.assert_across(id, "skeleton-review");
+    }
+    v.assert_across("skeleton-words-partial/s5", "skeleton-focus-steps");
+    v.assert_across("skeleton-failure-f-psp", "skeleton-focus-shape");
+    v.assert_across("skeleton-data-reads-2", "skeleton-focus-shape");
+}
+
+#[test]
+fn panels_taller_than_their_window_keep_each_sections_height_and_scroll() {
+    let side_ids = [
+        "skeleton-intent",
+        "skeleton-decision-d-min",
+        "skeleton-decision-d-who",
+        "skeleton-legend",
+    ];
+    // Tall window: everything fits. Short one: the content is taller than
+    // the panels, which must scroll instead of squeezing their sections.
+    let mut tall = show_sized(fixture::refunds(), 1440., 900.);
+    tall.drag_handle("skeleton-side-handle", 2.);
+    let want = stack(&mut tall, &side_ids);
+    let mut short = show_sized(fixture::refunds(), 1440., 330.);
+    short.drag_handle("skeleton-side-handle", 2.);
+    let got = stack(&mut short, &side_ids);
+    let side = short.bounds_of("skeleton-side");
+    for (k, id) in side_ids.iter().enumerate() {
+        assert_eq!(
+            got[k].1, want[k].1,
+            "{id} was squeezed: {got:?} vs {want:?}"
+        );
+        if k > 0 {
+            assert!(got[k].0 >= got[k - 1].0 + got[k - 1].1, "{id} overlaps");
+        }
+        let b = short.bounds_of(id);
+        assert!(b.left() >= side.left() && b.right() <= side.right(), "{id}");
+    }
+    let last = got[3].0 + got[3].1;
+    assert!(
+        last > side.bottom().as_f32(),
+        "the content must be taller than the panel for this test to mean anything"
+    );
+
+    // The open box's panel body, the same way.
+    let box_ids = ["skeleton-signature", "skeleton-failures", "skeleton-data"];
+    let open = |v: &mut View| {
+        v.click(el("skeleton-box-partial"));
+        stack(v, &box_ids)
+    };
+    let want = open(&mut tall);
+    let got = open(&mut short);
+    let body = short.bounds_of("skeleton-box-panel-body");
+    for (k, id) in box_ids.iter().enumerate() {
+        assert_eq!(
+            got[k].1, want[k].1,
+            "{id} was squeezed: {got:?} vs {want:?}"
+        );
+        if k > 0 {
+            assert!(got[k].0 >= got[k - 1].0 + got[k - 1].1, "{id} overlaps");
+        }
+    }
+    let last = got[2].0 + got[2].1;
+    assert!(
+        last > body.bottom().as_f32(),
+        "the body must overflow to scroll"
+    );
+}
+
 #[test]
 fn opening_a_box_shows_its_panel_with_signature_steps_failures_and_data() {
     let mut v = show(fixture::refunds());
@@ -539,6 +788,9 @@ fn hovering_a_step_offers_comment_edit_and_remove() {
     }
     v.click(el("skeleton-fb-comment"));
     assert!(v.exists(el("skeleton-fb-composer")));
+    // Leaving the step hides its actions and its words take the room
+    // back (they wrap beside the actions): let that settle first.
+    v.hover(el("skeleton-fb-composer"));
     v.click(el("skeleton-fb-cancel"));
     assert!(!v.exists(el("skeleton-fb-composer")));
     // Parts and the box itself take feedback too.

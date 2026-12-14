@@ -205,6 +205,17 @@ pub(crate) struct RawReviewBrief {
 }
 
 #[derive(Debug, Deserialize)]
+pub(crate) struct RawViewerReview {
+    pub state: String,
+    pub commit: Option<RawCommitOid>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RawCommitOid {
+    pub oid: String,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RawCounted<T> {
     #[serde(default)]
@@ -265,6 +276,8 @@ pub(crate) struct RawSummary {
     pub commits: Nodes<RawCommitNode>,
     pub comments: Option<RawCounted<RawAuthored>>,
     pub reviews: Option<RawCounted<RawReviewBrief>>,
+    #[serde(default)]
+    pub viewer_latest_review: Option<RawViewerReview>,
     pub review_requests: Option<Nodes<RawReviewRequest>>,
 }
 
@@ -285,8 +298,12 @@ impl RawSummary {
         let check_counts = rollup
             .and_then(|r| r.contexts)
             .map(RawContextCounts::into_model);
+        let viewer_review = self.viewer_latest_review.map(|r| ViewerReview {
+            state: review_state(&r.state),
+            commit_sha: r.commit.map(|c| c.oid),
+        });
         let activity = match (self.comments, self.reviews) {
-            (None, None) => None,
+            (None, None) if viewer_review.is_none() => None,
             (comments, reviews) => {
                 let (comments, last_comment) = comments.map(RawCounted::last).unwrap_or_default();
                 let (reviews, last_review) = reviews.map(RawCounted::last).unwrap_or_default();
@@ -298,6 +315,7 @@ impl RawSummary {
                         state: review_state(&r.state),
                         author: account(r.author),
                     }),
+                    viewer_review,
                 })
             }
         };

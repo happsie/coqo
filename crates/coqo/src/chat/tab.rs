@@ -1971,6 +1971,13 @@ fn billing_label(t: &Transcript) -> Option<String> {
 /// their own titles; #639 moves it behind the adapter.
 const COMPACTION_TITLE: &str = "Compact conversation";
 
+/// A tool call's title on one line: a command's title is the command, and a
+/// multi-line one drew its extra lines over the rows below it. Runs of
+/// whitespace, newlines included, become one space.
+pub(super) fn one_line(title: &str) -> String {
+    title.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// What a tool call's row says: its title, except for the compaction
 /// Claude Code reports as a tool call.
 fn tool_title(call: &coqo_protocol::methods::agents::ToolCall) -> String {

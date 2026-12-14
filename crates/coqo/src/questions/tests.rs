@@ -547,6 +547,8 @@ fn the_questions_tab_counts_open_questions_and_hides_at_zero() {
         let tab = window.find("sidebar-questions").bounds();
         let badge = window.find("sidebar-questions-badge").bounds();
         assert!(tab.contains(&badge.center()), "{badge:?} outside {tab:?}");
+        // On the corner, not over the 14 px icon.
+        crate::test_support::assert_badge_off_icon(tab, 14., badge, 0.1);
     });
     let store = ui.store();
     let _dismissed = ui.cx.update(|cx| dismiss(&store, first.id, cx));

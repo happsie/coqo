@@ -21,7 +21,7 @@ Coqo keeps its tokens in your OS keychain. For GitHub Enterprise Server, click *
 
 ![The inbox with its sections, filters and row actions](../../../assets/understand/inbox-dark.png)
 
-Rows are grouped under Review requested, Assigned, Yours and Mentioned. A blue dot marks an unread one.
+Rows are grouped under Review requested, Assigned, Yours and Mentioned. A blue dot marks an unread one. A pull request you reviewed that got new commits since then returns to Review requested, marked **re-review**.
 
 - Filter by text, repository, **Ready**, **Drafts**, **CI failing** or **Waiting on me**.
 - A row's link opens it locally: **Open worktree**, **Open project**, or **Clone owner/repo…**.

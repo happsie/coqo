@@ -171,6 +171,7 @@ Added with #104. It follows the consequences above; this section records how.
 - **Where:** `crates/coqod/src/inbox` (the service, `inbox/*` routes, the `inbox/changes` topic), with the protocol types in `coqo-protocol` (`methods::inbox`). It polls the hosts of `DaemonContext::git_hosts`, the registry `codehosts/*` keeps in step with sign-ins. The accounts come from `TokenSource::hosts()`: a signed-out one is listed as `signed_out` and never polled, and a sign-in change wakes the poller, so the account states update at once.
 - **Requests per tick, per account:**
   - one `search_changes` with the four sections (review requested, assigned, authored, mentioned), at 50 a page;
+  - in the same request, one more search for change requests the user has reviewed (`ChangeFilter::ReviewedByMe`; GitHub: `reviewed-by:@me -author:@me`), first page only. GitHub clears a review request when the review is submitted, so a change request that got commits afterwards would otherwise leave every section. Those whose head commit differs from the commit of the user's latest review (`ChangeRequest::needs_re_review`) join the review-requested section, with `InboxRow.re_review` set;
   - one more call per further page of a long section (all the sections' next pages batched together), up to 300 rows a section;
   - one `change_details` call for the rows whose `updated_at` or `head_sha` changed since their details were fetched (GitHub: 20 a request). Details give the head branch, for the worktree match.
   - The user's login is asked once (`viewer`), when auth did not know it.

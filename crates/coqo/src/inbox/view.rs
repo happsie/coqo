@@ -516,6 +516,9 @@ impl InboxTab {
             tip.push(format!("+{} −{}", row.additions, row.deletions));
         }
         tip.extend(review.as_ref().map(|(text, _)| (*text).to_owned()));
+        if row.re_review {
+            tip.push("new commits since your review".to_owned());
+        }
         let facts_tip: SharedString = tip.join(" · ").into();
         // The checks, the counts, the review and the age sit in fixed slots,
         // right-aligned, so they line up from row to row.
@@ -528,6 +531,15 @@ impl InboxTab {
             .gap(px(10.))
             .text_size(m.text_xs)
             .text_color(p.text_muted.hsla());
+        // New commits after the user's own review: it needs another look.
+        if row.re_review {
+            facts = facts.child(
+                div()
+                    .flex_none()
+                    .text_color(p.sand.hsla())
+                    .child("re-review"),
+            );
+        }
         // "Waiting for review" is the quiet default: it is in the tooltip.
         if let Some((text, color)) = review
             && row.review_decision != Some(ReviewDecision::ReviewRequired)

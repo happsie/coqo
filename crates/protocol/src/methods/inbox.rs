@@ -340,6 +340,11 @@ pub struct InboxRow {
     pub review_requests: Vec<ReviewRequest>,
     /// Every section it is in (a row is in each of them, the same row).
     pub sections: Vec<SectionKey>,
+    /// In [`SectionKey::ReviewRequested`] because it has new commits after
+    /// the user's own latest review (which ended the request), not only
+    /// because a review is requested.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub re_review: bool,
     /// Changed since the user last opened it in Coqo ([`MarkRead`]).
     pub unread: bool,
     /// Its head branch, once the daemon has fetched its details.
@@ -518,6 +523,7 @@ mod tests {
                 slug: "core".into(),
             }],
             sections: vec![SectionKey::ReviewRequested, SectionKey::Mentioned],
+            re_review: false,
             unread: true,
             head_ref: None,
             clone_urls: CloneUrls {

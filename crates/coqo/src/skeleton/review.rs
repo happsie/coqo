@@ -34,17 +34,32 @@ use coqo_ui::{
     ActiveTokens as _,
     dock::{AnyTab, TabItem},
     gpui::{
-        AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
-        InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-        Styled as _, Subscription, Task, Window, div, px,
+        AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, FocusHandle,
+        Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+        SharedString, Styled as _, Subscription, Task, Window, div, px,
     },
     input::{PromptInput, PromptInputEvent},
+    resize::{Axis, edge},
     serde_json::{Value, json},
     widgets::{Icon, TestSupportExt as _, icon},
 };
 
 use crate::daemon::{Daemon, DaemonError, DaemonEvent};
 use crate::questions::WorkspaceQuestions;
+use crate::resize::PanelSize;
+
+/// The width of a panel's resize handle, and the drag payloads of the side
+/// panel's and the box panel's edges.
+const GRIP: Pixels = px(6.);
+
+#[derive(Clone, Copy, Debug)]
+struct DraggedSideEdge;
+
+#[derive(Clone, Copy, Debug)]
+struct DraggedBoxEdge;
+
+/// The least width the map keeps while a panel is dragged wider.
+const MAP_MIN_W: f32 = 280.;
 
 /// The tab kind. Persisted: never change it.
 pub const KIND: &str = "skeleton";
@@ -97,6 +112,9 @@ pub struct SkeletonReview {
     /// Folded files of a compact map, by [`super::map::file_key`].
     folded: BTreeSet<String>,
     side_folded: bool,
+    /// The side panel's and the open box's panel's widths, dragged by their edges.
+    side_width: PanelSize,
+    box_width: PanelSize,
     /// The side panel folded itself when a box opened, and unfolds when
     /// it closes.
     side_auto_folded: bool,
@@ -168,6 +186,18 @@ fn message(err: DaemonError) -> String {
 }
 
 impl SkeletonReview {
+    /// The side panel's width now (unfolded).
+    #[cfg(test)]
+    pub fn side_width(&self) -> Pixels {
+        self.side_width.get()
+    }
+
+    /// The open box's panel's width now.
+    #[cfg(test)]
+    pub fn box_width(&self) -> Pixels {
+        self.box_width.get()
+    }
+
     pub fn new(id: SkeletonId, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = Vec::new();
         if let Some(daemon) = Daemon::global(cx) {
@@ -190,6 +220,8 @@ impl SkeletonReview {
             hovered: None,
             folded: BTreeSet::new(),
             side_folded: false,
+            side_width: PanelSize::load(&side::SIDE_WIDTH, window, cx),
+            box_width: PanelSize::load(&panel::BOX_WIDTH, window, cx),
             side_auto_folded: false,
             part_open: std::collections::HashMap::new(),
             filter: panel::StepFilter::All,
@@ -770,10 +802,31 @@ impl Render for SkeletonReview {
                 let side = self.render_side(&s, cx);
                 let map = self.render_map(&s, cx);
                 let panel = open.as_ref().map(|b| self.render_box_panel(&s, b, cx));
+                let side_handle = (!self.side_folded).then(|| {
+                    edge("skeleton-side-handle", Axis::Width, GRIP, DraggedSideEdge).test_support()
+                });
                 div()
                     .size_full()
                     .flex()
+                    .on_drag_move(
+                        cx.listener(|this, e: &DragMoveEvent<DraggedSideEdge>, _, cx| {
+                            this.side_width.drag_from_start(e, GRIP, cx);
+                        }),
+                    )
+                    .on_drag_move(
+                        cx.listener(|this, e: &DragMoveEvent<DraggedBoxEdge>, _, cx| {
+                            // The map keeps some width beside the side panel.
+                            let side = if this.side_folded {
+                                side::STRIP_W
+                            } else {
+                                this.side_width.get().as_f32()
+                            };
+                            let room = px(side + MAP_MIN_W + GRIP.as_f32());
+                            this.box_width.drag_from_end(e, room, cx);
+                        }),
+                    )
                     .child(side)
+                    .children(side_handle)
                     .child(map)
                     .children(panel)
                     .into_any_element()

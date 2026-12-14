@@ -436,6 +436,8 @@ fn the_git_tab_counts_changes_and_the_status_bar_shows_the_branch() {
         let badge = window.find("sidebar-git-badge").bounds();
         assert_eq!(tab.size.width, px(30.), "{tab:?}");
         assert!(tab.contains(&badge.center()), "{badge:?} outside {tab:?}");
+        // On the corner, not over the 14 px icon.
+        crate::test_support::assert_badge_off_icon(tab, 14., badge, 0.1);
     });
     repo.write("notes.txt", "new\n");
     ui.wait_for("two changes", |ui| ui.badge() == Some(2));

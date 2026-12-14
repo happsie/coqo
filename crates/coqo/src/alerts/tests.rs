@@ -307,6 +307,15 @@ fn a_permission_request_rings_the_bell_and_opening_it_leads_to_the_chat() {
     let alert = ui.alert(&id, |a| a.is_unread() && a.kind == AlertKind::NeedsYou);
     assert_eq!(alert.title, "Permission requested: Run cargo test");
     ui.wait_for("the sand badge", |ui| ui.shows("alerts-badge-needs-you"));
+    // The badge sits in the bell's top-right corner and leaves the icon
+    // (the middle 18 px of the 30 px button) mostly visible.
+    let (button, badge) = ui.frame(|window, _| {
+        (
+            window.find(name("alerts")).bounds(),
+            window.find(name("alerts-badge-needs-you")).bounds(),
+        )
+    });
+    crate::test_support::assert_badge_off_icon(button, 18., badge, 0.1);
     ui.wait_for("the toast", |ui| ui.shows("alerts-toast"));
     let toast = ui.cx.read(|cx| ui.shell.read(cx).toast().cloned());
     assert_eq!(toast.map(|t| t.id), Some(alert.id));

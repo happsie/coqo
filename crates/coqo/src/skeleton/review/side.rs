@@ -21,10 +21,18 @@ use coqo_ui::{
 
 use super::{SkeletonReview, agent_name};
 use crate::questions::OpenQuestion;
+use crate::resize::Spec;
 use crate::skeleton::{OpenSkeletonChat, count, map};
 
-/// The side panel's width, and its folded strip's.
-pub const SIDE_W: f32 = 262.;
+/// The side panel's width: kept in the workspace state, 200 to 520, 262 by
+/// default.
+pub const SIDE_WIDTH: Spec = Spec {
+    key: "ui.skeleton.side_width",
+    default: 262.,
+    min: 200.,
+    max: 520.,
+};
+/// The folded strip's width.
 pub const STRIP_W: f32 = 40.;
 
 /// A decision's answer, short: its option, or its own words.
@@ -144,7 +152,7 @@ impl SkeletonReview {
             .id("skeleton-side")
             .test_support()
             .flex_none()
-            .w(px(SIDE_W))
+            .w(self.side_width.get())
             .h_full()
             .overflow_y_scroll()
             .px(px(14.))
@@ -216,14 +224,27 @@ impl SkeletonReview {
         // The link legend.
         let legend = |kind: map::Kind, label: &'static str, cx: &App| {
             div()
+                .id(coqo_ui::gpui::SharedString::from(format!(
+                    "skeleton-legend-{}",
+                    label.split(':').next().unwrap_or(label)
+                )))
+                .test_support()
                 .flex()
-                .items_center()
+                .items_start()
                 .gap(px(10.))
-                .h(px(22.))
+                .min_h(px(22.))
                 .text_size(px(12.))
+                .line_height(px(18.))
                 .text_color(p.text_muted.hsla())
-                .child(stroke_sample(Some(kind), 34., cx))
-                .child(label)
+                // The sample sits on the first line; a narrow panel wraps
+                // the label and the row grows.
+                .child(
+                    div()
+                        .flex_none()
+                        .pt(px(5.))
+                        .child(stroke_sample(Some(kind), 34., cx)),
+                )
+                .child(div().flex_1().min_w_0().child(label))
         };
         panel
             .child(

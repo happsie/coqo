@@ -1059,6 +1059,26 @@ pub fn badge(label: impl Into<SharedString>, color: Rgb, cx: &App) -> Div {
         .child(label.into())
 }
 
+/// A count badge anchored to the top-right corner of its parent, which must
+/// be `relative` and must not clip (`overflow_hidden`) its children. The
+/// badge overhangs the corner (5 px above, 6 px beyond the right edge), so
+/// it hides at most a few pixels of the corner of an icon centred in a
+/// 30 px button, whatever the icon's size up to 18 px. Every count on an
+/// icon button uses this, so they sit alike; add a ring with
+/// `.border_1().border_color(..)` where the badge meets its own colour.
+pub fn corner_badge(label: impl Into<SharedString>, color: Rgb, cx: &App) -> Div {
+    badge(label, color, cx)
+        .absolute()
+        .top(px(CORNER_BADGE_TOP))
+        .right(px(CORNER_BADGE_RIGHT))
+}
+
+/// How far a [`corner_badge`] sits above its parent's top edge (negative:
+/// outside).
+pub const CORNER_BADGE_TOP: f32 = -5.;
+/// How far a [`corner_badge`] sits past its parent's right edge.
+pub const CORNER_BADGE_RIGHT: f32 = -6.;
+
 /// A pill: a compact (24 px) rounded toggle or target picker whose label
 /// ends in an ellipsis when it has no room, with the full label in a
 /// tooltip. It never gets shorter or wraps; it gets narrower down to its

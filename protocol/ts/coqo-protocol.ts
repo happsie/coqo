@@ -3011,6 +3011,8 @@ export type InboxRow = {
   local?: LocalMatch | null;
   /** Its number (as in `id`). */
   number: number;
+  /** In [`SectionKey::ReviewRequested`] because it has new commits after the user's own latest review (which ended the request), not only because a review is requested. */
+  reReview?: boolean;
   /** Its repository (as in `id`). */
   repo: RepoRef;
   /** The reviews' verdict, where the repository requires reviews. */

@@ -69,7 +69,7 @@ use coqo_ui::{
         prelude::FluentBuilder as _, pulsating_between, px,
     },
     input::{PromptInput, PromptInputEvent},
-    widgets::{Icon, TestSupportExt as _, icon, kbd, popover, tooltip},
+    widgets::{Icon, TestSupportExt as _, corner_badge, icon, kbd, popover, tooltip},
 };
 
 use crate::{
@@ -1124,7 +1124,7 @@ impl Rail {
             .flex_none()
             .child(button.test_support())
             .children(
-                Badge::of(activity).map(|badge| render_badge(HOME_IX, badge, false, &p, light)),
+                Badge::of(activity).map(|badge| render_badge(HOME_IX, badge, false, &p, light, cx)),
             )
             .children(Dot::of(activity).map(|dot| render_dot(HOME_IX, dot, &p)));
         Some(slot.into_any_element())
@@ -1260,29 +1260,18 @@ impl Rail {
         // way round, as the workspace badges.
         let text = if light { p.panel_raised } else { p.ground };
         let badge = (waiting > 0).then(|| {
-            div()
-                .id("inbox-badge")
-                .test_support()
-                .absolute()
-                .top(px(-4.))
-                .right(px(-4.))
-                .min_w(px(15.))
-                .h(px(15.))
-                .px(px(3.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(8.))
-                .bg(p.sand.hsla())
-                .text_color(text.hsla())
-                .text_size(px(10.))
-                .line_height(px(15.))
-                .font_weight(FontWeight::BOLD)
-                .child(if waiting > 99 {
+            corner_badge(
+                if waiting > 99 {
                     "99+".to_owned()
                 } else {
                     waiting.to_string()
-                })
+                },
+                p.sand,
+                cx,
+            )
+            .id("inbox-badge")
+            .test_support()
+            .text_color(text.hsla())
         });
         div()
             .relative()
@@ -1464,7 +1453,9 @@ impl Rail {
             .flex_none()
             .when(held, |s| s.opacity(0.35))
             .child(button)
-            .children(Badge::of(activity).map(|badge| render_badge(ix, badge, ringed, &p, light)))
+            .children(
+                Badge::of(activity).map(|badge| render_badge(ix, badge, ringed, &p, light, cx)),
+            )
             .children(Dot::of(activity).map(|dot| render_dot(ix, dot, &p)));
         if self.menu.as_ref().is_some_and(|id| project.contains(id)) {
             slot = slot.child(self.render_menu(project, cx));
@@ -1909,6 +1900,7 @@ fn render_badge(
     ringed: bool,
     p: &coqo_ui::Palette,
     light: bool,
+    cx: &App,
 ) -> AnyElement {
     let (id, label, color) = match badge {
         Badge::Waiting(n) => (
@@ -1925,24 +1917,10 @@ fn render_badge(
     // Dark text on the light accent in the dark appearance, and the other
     // way round.
     let text = if light { p.panel_raised } else { p.ground };
-    div()
+    corner_badge(label, color, cx)
         .id((id, ix))
         .test_support()
-        .absolute()
-        .top(px(-4.))
-        .right(px(-4.))
-        .min_w(px(15.))
-        .h(px(15.))
-        .px(px(3.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(8.))
-        .bg(color.hsla())
         .text_color(text.hsla())
-        .text_size(px(10.))
-        .line_height(px(15.))
-        .font_weight(FontWeight::BOLD)
         .when(ringed, |b| {
             // A ring outside the badge, so its size stays put.
             b.shadow(vec![BoxShadow {
@@ -1953,7 +1931,6 @@ fn render_badge(
                 inset: false,
             }])
         })
-        .child(label)
         .into_any_element()
 }
 

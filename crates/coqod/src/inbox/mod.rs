@@ -338,6 +338,7 @@ fn row_of(
             })
             .collect(),
         sections: r.sections.clone(),
+        re_review: c.needs_re_review() && r.sections.contains(&SectionKey::ReviewRequested),
         unread: read_at.is_none_or(|at| c.updated_at > at),
         head_ref: r.head_ref.clone(),
         clone_urls: im::CloneUrls {
@@ -964,10 +965,16 @@ impl InboxService {
         &self,
         host: &Arc<dyn GitHost>,
     ) -> Result<(BTreeMap<SectionKey, u64>, Vec<StoredRow>), GitHostError> {
-        let searches: Vec<ChangeSearch> = SectionKey::ALL
+        let mut searches: Vec<ChangeSearch> = SectionKey::ALL
             .iter()
             .map(|k| ChangeSearch::first_page(ChangeQuery::open(filter_of(*k))))
             .collect();
+        // One more search in the same request: changes the user reviewed.
+        // A submitted review ends the host's review request, so a change
+        // that moved on afterwards is only found this way (see below).
+        searches.push(ChangeSearch::first_page(ChangeQuery::open(
+            ChangeFilter::ReviewedByMe,
+        )));
         let mut pages = host.search_changes(&searches).await?;
         let mut totals = BTreeMap::new();
         let mut found: Vec<(SectionKey, Vec<ChangeRequest>)> = Vec::new();
@@ -991,6 +998,26 @@ impl InboxService {
                 more.push((i, ChangeSearch::after(searches[i].query.clone(), next)));
             }
             found.push((*key, page.items));
+        }
+        // Reviewed by the user, with commits after their latest review: back
+        // in "Review requested" as needing another look. Newest first, one
+        // page, so the changes that moved on recently are the ones kept.
+        let reviewed = pages
+            .get_mut(SectionKey::ALL.len())
+            .map(|p| std::mem::take(&mut p.items))
+            .unwrap_or_default();
+        if let Some((_, items)) = found
+            .iter_mut()
+            .find(|(k, _)| *k == SectionKey::ReviewRequested)
+        {
+            let mut added = 0;
+            for change in reviewed.into_iter().filter(ChangeRequest::needs_re_review) {
+                if !items.iter().any(|c| c.id == change.id) {
+                    items.push(change);
+                    added += 1;
+                }
+            }
+            *totals.entry(SectionKey::ReviewRequested).or_insert(0) += added;
         }
         while !more.is_empty() {
             let batch: Vec<ChangeSearch> = more.iter().map(|(_, s)| s.clone()).collect();

@@ -19,6 +19,7 @@ use coqo_ui::{
         AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement,
         ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
     },
+    resize::{Axis, edge},
     widgets::{
         ButtonKind, ButtonSize, FluentBuilder as _, Icon, TestSupportExt as _, button_frame, chip,
         icon, icon_button_sized,
@@ -26,10 +27,17 @@ use coqo_ui::{
 };
 
 use super::{Hover, SkeletonReview, feedback, side::decision_mark};
+use crate::resize::Spec;
 use crate::skeleton::{count, map};
 
-/// The box panel's width.
-pub const PANEL_W: f32 = 500.;
+/// The open box's panel's width: kept in the workspace state, 320 to 900, 500
+/// by default.
+pub const BOX_WIDTH: Spec = Spec {
+    key: "ui.skeleton.box_width",
+    default: 500.,
+    min: 320.,
+    max: 900.,
+};
 
 /// Which steps a box with parts shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -282,15 +290,21 @@ impl SkeletonReview {
             .pr(px(8.))
             .border_b_1()
             .border_color(p.border.hsla())
-            .child(
+            .child({
+                let name = b.qualified();
                 div()
+                    .id("skeleton-box-panel-name")
                     .min_w_0()
                     .truncate()
                     .font_family(m.font_mono.clone())
                     .text_size(px(12.5))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(b.qualified()),
-            )
+                    .tooltip({
+                        let name = name.clone();
+                        move |_, cx| coqo_ui::widgets::tooltip(name.clone(), cx)
+                    })
+                    .child(name)
+            })
             .when(b.change == BoxChange::Add, |h| {
                 h.child(chip("new", p.blue, cx))
             })
@@ -323,6 +337,7 @@ impl SkeletonReview {
             );
         let body = div()
             .id("skeleton-box-panel-body")
+            .test_support()
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -345,7 +360,8 @@ impl SkeletonReview {
             .id("skeleton-box-panel")
             .test_support()
             .flex_none()
-            .w(px(PANEL_W))
+            .relative()
+            .w(self.box_width.get())
             .h_full()
             .flex()
             .flex_col()
@@ -353,6 +369,21 @@ impl SkeletonReview {
             .border_color(p.border.hsla())
             .child(header)
             .child(body)
+            .child(
+                edge(
+                    "skeleton-box-handle",
+                    Axis::Width,
+                    super::GRIP,
+                    super::DraggedBoxEdge,
+                )
+                .test_support()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                // Centred on the panel's edge: the border is 1 px, and an
+                // absolute child starts inside it.
+                .left(px(-4.)),
+            )
             .into_any_element()
     }
 
@@ -417,7 +448,7 @@ impl SkeletonReview {
             Some(format!("{} · new type", b.qualified())),
             cx,
         ));
-        for mem in &b.members {
+        for (k, mem) in b.members.iter().enumerate() {
             list = list.child(
                 div()
                     .flex()
@@ -432,6 +463,8 @@ impl SkeletonReview {
                     )
                     .child(
                         div()
+                            .id(SharedString::from(format!("skeleton-member-{k}")))
+                            .test_support()
                             .flex_1()
                             .min_w_0()
                             .text_color(p.text_muted.hsla())
@@ -620,28 +653,39 @@ impl SkeletonReview {
                 px(13.),
                 p.text_subtle.hsla(),
             ))
+            // One line: the title shortens (whole in the tooltip), what
+            // the part holds keeps its room.
             .child(
                 div()
-                    .flex_none()
+                    .min_w_0()
+                    .truncate()
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.render_words(
                         s,
                         &target,
-                        format!("{} · {}", k + 1, part.title),
+                        format!("{} · {}", k + 1, one_line(&part.title)),
                         cx,
                     )),
             )
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
+                    .id(SharedString::from(format!(
+                        "skeleton-part-what-{}/{}",
+                        b.id, part.id
+                    )))
+                    .test_support()
+                    .flex_none()
                     .text_size(px(12.))
                     .text_color(p.text_subtle.hsla())
                     .child(what.join(" · ")),
             )
+            .child(div().flex_1())
             .children(mark.map(|answered| decision_mark(answered, cx)))
+            .tooltip({
+                let tip = format!("{} · {}", k + 1, part.title.trim());
+                move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx)
+            })
             .on_click(
                 cx.listener(move |this, _, _, cx| this.toggle_part(&s2, &box_id, &part_id, cx)),
             );
@@ -837,6 +881,7 @@ impl SkeletonReview {
                     .map(|n| format!(" (step {n})"))
                     .unwrap_or_default();
                 let text = format!("{}: {}{at}", f.when, f.then);
+                let id = SharedString::from(format!("skeleton-failure-{}", f.id));
                 section = section.child(if as_list {
                     div()
                         .flex()
@@ -849,15 +894,19 @@ impl SkeletonReview {
                                 .text_color(p.text_subtle.hsla())
                                 .child("•"),
                         )
-                        .child(div().flex_1().child(text))
+                        .child(div().id(id).test_support().flex_1().min_w_0().child(text))
+                        .into_any_element()
                 } else {
                     div()
+                        .id(id)
+                        .test_support()
                         .px(px(10.))
                         .py(px(7.))
                         .rounded(px(8.))
                         .bg(p.surface.hsla())
                         .text_size(px(12.5))
                         .child(text)
+                        .into_any_element()
                 });
             }
         }
@@ -875,11 +924,14 @@ impl SkeletonReview {
         // Focus has the room to show them open.
         let folds = !b.body.parts().is_empty() && !self.focus_mode;
         let open = !folds || self.part_open.get("#data").copied().unwrap_or(false);
-        let names = |list: &[String]| {
-            let mut row = div().flex().flex_wrap().gap(px(6.));
-            for n in list {
+        let names = |what: &str, list: &[String]| {
+            let mut row = div().flex_1().min_w_0().flex().flex_wrap().gap(px(6.));
+            for (k, n) in list.iter().enumerate() {
                 row = row.child(
                     div()
+                        .id(SharedString::from(format!("skeleton-data-{what}-{k}")))
+                        .test_support()
+                        .min_w_0()
                         .font_family(m.font_mono.clone())
                         .text_color(p.text.hsla())
                         .child(n.clone()),
@@ -919,7 +971,7 @@ impl SkeletonReview {
                                 .flex()
                                 .gap(px(8.))
                                 .child("reads")
-                                .child(names(&data.reads)),
+                                .child(names("reads", &data.reads)),
                         )
                     })
                     .when(!data.writes.is_empty(), |d| {
@@ -928,7 +980,7 @@ impl SkeletonReview {
                                 .flex()
                                 .gap(px(8.))
                                 .child("writes")
-                                .child(names(&data.writes)),
+                                .child(names("writes", &data.writes)),
                         )
                     }),
             );
@@ -985,6 +1037,11 @@ fn filter_name(f: StepFilter) -> &'static str {
         StepFilter::Decisions => "decisions",
         StepFilter::Failures => "failures",
     }
+}
+
+/// `text` on one line: a row that truncates still breaks at a newline.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A call chip: `›` and the target's name in mono `blue` on `blue` 10 %.

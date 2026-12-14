@@ -60,7 +60,7 @@ The tab is one panel that fills its width (declutter, [declutter.md](declutter.m
   - **Signed out:** a sign-in icon in `sand`, "Not signed in to {host}.", and a "Sign in from Settings" link (`blue`). The link opens Settings at Code hosts.
   - **Rate limited:** an alert icon in `sand`, "{host} is rate limited. The inbox refreshes again in 12 min." The time is relative and redraws every minute.
   - **Failing:** an alert icon in `rose`, "Couldn't refresh {host}: {message}", and a "Try again" link that refreshes that account.
-- **Sections:** *Review requested*, *Assigned*, *Yours* and *Mentioned*, in that order. Each has a caption in sentence case, `text_label` on a tight line, regular weight, in `text_subtle`: "Review requested · 3". A pull request in several sections is listed once, in the first. Empty sections are left out. When the host had more than the daemon fetched, the count reads "· 50+".
+- **Sections:** *Review requested*, *Assigned*, *Yours* and *Mentioned*, in that order. Each has a caption in sentence case, `text_label` on a tight line, regular weight, in `text_subtle`: "Review requested · 3". A pull request in several sections is listed once, in the first. A pull request the user has reviewed that got new commits since comes back into *Review requested*, with a "re-review" fact on its row and "new commits since your review" in the tooltip. Empty sections are left out. When the host had more than the daemon fetched, the count reads "· 50+".
 - **Rows** are one line (the shared `list_row_lg`: 32 px, radius 8, 13 px text), left to right:
   1. a 7 px `blue` dot when unread (the space stays when read);
   2. the title (13 px), semibold, cut with an ellipsis (tooltip: the whole title), and a small "Draft" chip for a draft;
