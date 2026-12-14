@@ -26,7 +26,7 @@ Coqo also works with agent CLIs that speak the Agent Client Protocol (ACP) thems
 2. Sign in to the CLI in a terminal.
 3. Pick the agent in the composer's agent menu.
 
-An agent that is not installed shows in the menu with what to install. When an agent needs a login, the chat says how, with a button that opens its sign-in command in a terminal tab.
+An agent that is not installed shows in the menu with what to install. To hide these agents, turn off **List the other ACP agents** under **Settings > Other ACP agents**. When an agent needs a login, the chat says how, with a button that opens its sign-in command in a terminal tab.
 
 Some agents can't do everything Claude Code can. An agent that can't resume its sessions can't continue a chat after Coqo's daemon restarts. Start a new chat instead.
 

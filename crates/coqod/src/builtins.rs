@@ -121,11 +121,23 @@ pub fn register(
     let harnesses = coqo_agent_acp::HarnessOptions {
         fs: agent_fs.clone(),
         terminals: agent_terminals.clone(),
+        // The daemon's own unit tests find no harness, whatever the
+        // developer's machine has installed: a test chat must never start
+        // the developer's real OpenCode or Gemini.
+        path: cfg!(test).then(std::ffi::OsString::new),
         ..coqo_agent_acp::HarnessOptions::default()
     };
     report(
         coqo_agent_acp::PROVIDER,
-        coqo_agent_acp::register(registries, harnesses, custom_agent(settings)),
+        coqo_agent_acp::register(
+            registries,
+            harnesses,
+            settings
+                .get(coqo_agent_acp::LIST_SETTING)
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            custom_agent(settings),
+        ),
     );
 }
 

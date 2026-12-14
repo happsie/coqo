@@ -48,6 +48,10 @@ pub const PROVIDER: &str = "coqo.acp";
 /// The provider id of the user-defined agent.
 pub const CUSTOM_ID: &str = "custom-acp";
 
+/// The setting "List the other ACP agents": off, the catalogue's harnesses
+/// are not listed at all (the custom agent still is).
+pub const LIST_SETTING: &str = "acp.harnesses";
+
 /// The setting "Custom agent: name".
 pub const CUSTOM_NAME_SETTING: &str = "acp.custom.name";
 
@@ -82,6 +86,12 @@ fn register_settings(cx: &coqo_kernel::Registrar) -> Result<(), KernelError> {
             )
             .with_order(32),
         [
+            Setting::boolean(LIST_SETTING.parse()?, "List the other ACP agents", true)
+                .with_description(
+                    "Shows OpenCode, Gemini CLI and the other agents Coqo knows in the agent \
+                     menu, installed or not. Off: only Claude, Codex and the custom agent.",
+                )
+                .user_only(),
             Setting::string(CUSTOM_NAME_SETTING.parse()?, "Custom agent: name", "")
                 .with_description("The name the agent menu shows. Empty: Custom ACP agent.")
                 .user_only(),
@@ -101,17 +111,20 @@ fn register_settings(cx: &coqo_kernel::Registrar) -> Result<(), KernelError> {
     )
 }
 
-/// Registers the `acp` settings, a provider per catalogue harness and, if
-/// `custom` is set, the user-defined agent. Called once, at daemon startup.
-/// A failed harness is logged and skipped; the others still register.
+/// Registers the `acp` settings, a provider per catalogue harness if
+/// `list` ([`LIST_SETTING`]) and, if `custom` is set, the user-defined
+/// agent. Called once, at daemon startup. A failed harness is logged and
+/// skipped; the others still register.
 pub fn register(
     registries: &Registries,
     options: HarnessOptions,
+    list: bool,
     custom: Option<Harness>,
 ) -> Result<(), KernelError> {
     let cx = registries.registrar(PROVIDER.parse()?);
     register_settings(&cx)?;
-    for harness in catalogue().into_iter().chain(custom) {
+    let listed = if list { catalogue() } else { Vec::new() };
+    for harness in listed.into_iter().chain(custom) {
         let provider = HarnessProvider::new(harness.clone(), options.clone());
         let installed = provider.detect().is_some();
         let info = provider_info(&harness);
@@ -136,7 +149,7 @@ mod tests {
             path: Some(std::env::join_paths([dir.path()]).unwrap()),
             ..HarnessOptions::default()
         };
-        register(&registries, options, None).unwrap();
+        register(&registries, options, true, None).unwrap();
         let listed = registries.contributions.providers();
         for h in catalogue() {
             let p = listed.iter().find(|p| p.id == h.id).expect("{listed:?}");
@@ -153,6 +166,7 @@ mod tests {
         assert_eq!(
             keys,
             [
+                LIST_SETTING,
                 CUSTOM_NAME_SETTING,
                 CUSTOM_COMMAND_SETTING,
                 CUSTOM_ARGS_SETTING
@@ -164,8 +178,10 @@ mod tests {
     fn a_custom_agent_is_listed_when_its_command_is_set() {
         let registries = Registries::new();
         let custom = Harness::custom("Mine", "/bin/sh", "-c true");
-        register(&registries, HarnessOptions::default(), Some(custom)).unwrap();
+        // With the catalogue turned off, only the custom agent.
+        register(&registries, HarnessOptions::default(), false, Some(custom)).unwrap();
         let listed = registries.contributions.providers();
+        assert_eq!(listed.len(), 1, "{listed:?}");
         let mine = listed.iter().find(|p| p.id == CUSTOM_ID).unwrap();
         assert_eq!(mine.name, "Mine");
         assert!(mine.available);

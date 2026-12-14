@@ -36,12 +36,15 @@ fn context(dir: &Path) -> DaemonContext {
     let data = dir.join("data");
     let agent_fs = coqo_acp_host::FsHandle::new();
     let agent_terminals = coqo_acp_host::TerminalHandle::new();
-    let registries = coqod::builtins::registries(
-        &DataDirs::at(&data),
-        &agent_fs,
-        &agent_terminals,
-        &Default::default(),
-    );
+    // Not the other ACP harnesses: one installed on this machine would be
+    // the default agent.
+    let settings = [(
+        coqo_agent_acp::LIST_SETTING.to_owned(),
+        serde_json::Value::Bool(false),
+    )]
+    .into();
+    let registries =
+        coqod::builtins::registries(&DataDirs::at(&data), &agent_fs, &agent_terminals, &settings);
     let mut options = AcpOptions::new("fake-acp-plain");
     options.start_timeout = TIMEOUT;
     options.request_timeout = TIMEOUT;
