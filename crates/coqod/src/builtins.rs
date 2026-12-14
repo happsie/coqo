@@ -117,6 +117,30 @@ pub fn register(
         coqo_agent_codex::PROVIDER,
         coqo_agent_codex::register(registries, codex),
     );
+    // The other ACP harnesses (#1360), after Claude and Codex.
+    let harnesses = coqo_agent_acp::HarnessOptions {
+        fs: agent_fs.clone(),
+        terminals: agent_terminals.clone(),
+        ..coqo_agent_acp::HarnessOptions::default()
+    };
+    report(
+        coqo_agent_acp::PROVIDER,
+        coqo_agent_acp::register(registries, harnesses, custom_agent(settings)),
+    );
+}
+
+/// The user-defined ACP agent from the `acp.custom.*` settings, if its
+/// command is set.
+fn custom_agent(settings: &BTreeMap<String, Value>) -> Option<coqo_agent_acp::Harness> {
+    let text = |key: &str| settings.get(key).and_then(Value::as_str).unwrap_or("");
+    let command = text(coqo_agent_acp::CUSTOM_COMMAND_SETTING);
+    (!command.trim().is_empty()).then(|| {
+        coqo_agent_acp::Harness::custom(
+            text(coqo_agent_acp::CUSTOM_NAME_SETTING),
+            command,
+            text(coqo_agent_acp::CUSTOM_ARGS_SETTING),
+        )
+    })
 }
 
 /// Logs a built-in feature that failed to register.
@@ -175,7 +199,12 @@ pub(crate) mod tests {
                 .any(|p| p.id.as_str() == coqo_agent_codex::PROVIDER_ID),
             "{providers:?}"
         );
-        // The settings sections of the workbench, git, Claude and Codex.
+        // And the other ACP harnesses, installed or not.
+        for id in ["opencode-acp", "gemini-acp", "copilot-acp"] {
+            assert!(providers.iter().any(|p| p.id.as_str() == id), "{id}");
+        }
+        // The settings sections of the workbench, git, Claude, Codex and
+        // the other ACP agents.
         let sections: Vec<_> = registries
             .contributions
             .contributions_of::<points::SettingsSections>()
@@ -189,6 +218,7 @@ pub(crate) mod tests {
             "git",
             "claude",
             "codex",
+            "acp",
             "updates",
             "mods",
         ] {

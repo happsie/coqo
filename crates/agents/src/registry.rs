@@ -46,6 +46,19 @@ pub fn register_provider(
     info: AgentProviderInfo,
     provider: Arc<dyn AgentProvider>,
 ) -> Result<(), KernelError> {
+    register_provider_with(cx, info, provider, true)
+}
+
+/// [`register_provider`], with the provider's own settings only if
+/// `settings`: a provider whose agent isn't installed (an ACP harness
+/// Coqo knows but didn't find, #1360) is listed without them, so Settings
+/// doesn't fill with rows for agents the user doesn't have.
+pub fn register_provider_with(
+    cx: &Registrar,
+    info: AgentProviderInfo,
+    provider: Arc<dyn AgentProvider>,
+    settings: bool,
+) -> Result<(), KernelError> {
     cx.declare::<AgentProviderImpls>()?;
     let id = info.id.clone();
     cx.contribute_as::<AgentProviderImpls>(id.clone(), provider)?;
@@ -54,6 +67,9 @@ pub fn register_provider(
     if let Err(e) = cx.contribute::<points::AgentProviders>(info) {
         let _ = cx.withdraw::<AgentProviderImpls>(&id);
         return Err(e);
+    }
+    if !settings {
+        return Ok(());
     }
     // The meter works without it (the full window), so the provider stays.
     match setting {

@@ -116,6 +116,10 @@
 //!   `subagent`'s calls have no parent; `usage` has no `_meta`.
 //! - `FAKE_ACP_NO_IMAGES=1`: `initialize` doesn't advertise
 //!   `promptCapabilities.image` (#745).
+//! - `FAKE_ACP_MINIMAL=1`: an agent with only what ACP requires (#1360):
+//!   no `loadSession`, `session/resume`, `session/close`, `systemPrompt`,
+//!   images or embedded context, no auth status, and sessions without
+//!   modes.
 //! - `FAKE_ACP_LOG=<file>`: appends one JSON line per event: `start` (argv
 //!   pid, argv and the `CLAUDE*`, `CODEX*`, `FAKE_ACP*` and
 //!   `DEFAULT_AUTH_REQUEST` variables), then
@@ -1252,28 +1256,34 @@ pub async fn run_fake_agent() -> Result<(), agent_client_protocol::Error> {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 s4.terminal_output.store(terminal_output, Ordering::Relaxed);
-                let mut sessions =
-                    acp::SessionCapabilities::new().close(acp::SessionCloseCapabilities::new());
-                if !flag("FAKE_ACP_NO_RESUME") {
+                let minimal = flag("FAKE_ACP_MINIMAL");
+                let mut sessions = acp::SessionCapabilities::new();
+                if !minimal {
+                    sessions = sessions.close(acp::SessionCloseCapabilities::new());
+                }
+                if !flag("FAKE_ACP_NO_RESUME") && !minimal {
                     sessions = sessions.resume(acp::SessionResumeCapabilities::new());
                 }
-                if !flag("FAKE_ACP_NO_SYSTEM_PROMPT") {
+                if !flag("FAKE_ACP_NO_SYSTEM_PROMPT") && !minimal {
                     sessions = sessions.system_prompt(acp::SessionSystemPromptCapabilities::new());
                 }
                 responder.respond(
                     acp::InitializeResponse::new(req.protocol_version)
                         .agent_capabilities(
                             acp::AgentCapabilities::new()
-                                .load_session(true)
+                                .load_session(!minimal)
                                 .prompt_capabilities(
                                     acp::PromptCapabilities::new()
-                                        .image(!flag("FAKE_ACP_NO_IMAGES"))
-                                        .embedded_context(true),
+                                        .image(!flag("FAKE_ACP_NO_IMAGES") && !minimal)
+                                        .embedded_context(!minimal),
                                 )
                                 .session_capabilities(sessions),
                         )
                         .agent_info(acp::Implementation::new("coqo-fake-acp-agent", "0.0.0")),
                 )?;
+                if minimal {
+                    return Ok(());
+                }
                 let account = acp::AuthAccount::new("Claude Max").meta(
                     json!({"claudeCode": {"kind": "account", "plan": "max",
                         "email": "me@example.com", "organization": "Acme"}})
@@ -1305,7 +1315,7 @@ pub async fn run_fake_agent() -> Result<(), agent_client_protocol::Error> {
                 let id = acp::SessionId::new(format!("fake-{}-{n}", std::process::id()));
                 responder.respond(
                     acp::NewSessionResponse::new(id.clone())
-                        .modes(modes())
+                        .modes((!flag("FAKE_ACP_MINIMAL")).then(modes))
                         .config_options(s1.config_options(&id.0)),
                 )?;
                 let commands = vec![

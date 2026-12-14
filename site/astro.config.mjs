@@ -52,6 +52,7 @@ export default defineConfig({
           collapsed: true,
           items: [
             page('agents/claude-and-codex', 'Claude and Codex'),
+            page('agents/other-agents', 'Other ACP agents'),
             page('agents/chat', 'Chat'),
             page('agents/sessions-and-alerts', 'Sessions and alerts'),
             page('agents/home', 'Home'),
