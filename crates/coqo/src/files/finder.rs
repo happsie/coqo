@@ -139,6 +139,17 @@ pub fn keep_recent_in(path: PathBuf, cx: &mut App) {
 
 /// The root of the entries that are chats, not files.
 const CHAT_ROOT: RootId = RootId(u32::MAX);
+/// The root of the entries that are skeleton reviews: the path is the
+/// skeleton's id, a [`TITLE_SEP`] and its title.
+const SKELETON_ROOT: RootId = RootId(u32::MAX - 1);
+/// The same for walkthroughs.
+const WALKTHROUGH_ROOT: RootId = RootId(u32::MAX - 2);
+/// Between a skeleton's or walkthrough's id and its title in an entry's path.
+const TITLE_SEP: char = '\u{1f}';
+
+fn split_title(path: &str) -> (&str, &str) {
+    path.split_once(TITLE_SEP).unwrap_or((path, ""))
+}
 
 /// One entry of the recently opened list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +158,10 @@ pub enum RecentEntry {
     File(RootId, String),
     /// A chat: its session's id.
     Chat(String),
+    /// A skeleton review: its id and title (empty until it has loaded).
+    Skeleton { id: String, title: String },
+    /// A walkthrough: its id and title (empty until it has loaded).
+    Walkthrough { id: String, title: String },
 }
 
 /// One recently opened file.
@@ -202,23 +217,89 @@ impl RecentFiles {
         Self::touch(workspace, CHAT_ROOT, session, cx);
     }
 
-    /// `workspace`'s recently opened files and chats, most recent first.
-    pub fn all_of(workspace: &WorkspaceId, cx: &App) -> Vec<RecentEntry> {
+    /// The skeleton review `id` of `workspace` was opened just now. Its
+    /// title stays what it was when `title` is empty.
+    pub fn touch_skeleton(workspace: &WorkspaceId, id: &str, title: &str, cx: &mut App) {
+        Self::touch_titled(workspace, SKELETON_ROOT, id, title, cx);
+    }
+
+    /// The walkthrough `id` of `workspace` was opened just now.
+    pub fn touch_walkthrough(workspace: &WorkspaceId, id: &str, title: &str, cx: &mut App) {
+        Self::touch_titled(workspace, WALKTHROUGH_ROOT, id, title, cx);
+    }
+
+    fn touch_titled(workspace: &WorkspaceId, root: RootId, id: &str, title: &str, cx: &mut App) {
+        if !cx.has_global::<RecentFiles>() {
+            return;
+        }
+        let recent = cx.global_mut::<RecentFiles>();
+        let old = recent
+            .entries
+            .iter()
+            .find(|e| e.workspace == *workspace && e.root == root && split_title(&e.path).0 == id)
+            .map(|e| split_title(&e.path).1.to_owned())
+            .unwrap_or_default();
+        let title = if title.is_empty() { &old } else { title };
+        // The title may have changed: one entry per id.
+        recent.entries.retain(|e| {
+            !(e.workspace == *workspace && e.root == root && split_title(&e.path).0 == id)
+        });
+        Self::touch(workspace, root, &format!("{id}{TITLE_SEP}{title}"), cx);
+    }
+
+    /// The skeleton or walkthrough `id` has a (new) `title`: keep it in
+    /// the list, where it stays, if it is there.
+    pub fn retitle(is_skeleton: bool, id: &str, title: &str, cx: &mut App) {
+        if !cx.has_global::<RecentFiles>() {
+            return;
+        }
+        let root = if is_skeleton {
+            SKELETON_ROOT
+        } else {
+            WALKTHROUGH_ROOT
+        };
+        let recent = cx.global_mut::<RecentFiles>();
+        let mut changed = false;
+        for e in &mut recent.entries {
+            if e.root == root && split_title(&e.path).0 == id && split_title(&e.path).1 != title {
+                e.path = format!("{id}{TITLE_SEP}{title}");
+                changed = true;
+            }
+        }
+        if changed {
+            Self::save(cx);
+        }
+    }
+
+    /// The recently opened entries of every workspace, most recent first.
+    pub fn all(cx: &App) -> Vec<(WorkspaceId, RecentEntry)> {
         cx.try_global::<RecentFiles>()
             .map(|r| {
                 r.entries
                     .iter()
-                    .filter(|e| e.workspace == *workspace)
-                    .map(|e| {
-                        if e.root == CHAT_ROOT {
-                            RecentEntry::Chat(e.path.clone())
-                        } else {
-                            RecentEntry::File(e.root, e.path.clone())
-                        }
-                    })
+                    .map(|e| (e.workspace.clone(), Self::entry_of(e)))
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    fn entry_of(e: &RecentFile) -> RecentEntry {
+        let titled = |path: &str| {
+            let (id, title) = split_title(path);
+            (id.to_owned(), title.to_owned())
+        };
+        match e.root {
+            CHAT_ROOT => RecentEntry::Chat(e.path.clone()),
+            SKELETON_ROOT => {
+                let (id, title) = titled(&e.path);
+                RecentEntry::Skeleton { id, title }
+            }
+            WALKTHROUGH_ROOT => {
+                let (id, title) = titled(&e.path);
+                RecentEntry::Walkthrough { id, title }
+            }
+            root => RecentEntry::File(root, e.path.clone()),
+        }
     }
 
     /// `workspace`'s recently opened files, most recent first.
@@ -227,7 +308,10 @@ impl RecentFiles {
             .map(|r| {
                 r.entries
                     .iter()
-                    .filter(|e| e.workspace == *workspace && e.root != CHAT_ROOT)
+                    .filter(|e| {
+                        e.workspace == *workspace
+                            && matches!(Self::entry_of(e), RecentEntry::File(..))
+                    })
                     .map(|e| (e.root, e.path.clone()))
                     .collect()
             })

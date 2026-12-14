@@ -25,7 +25,7 @@ use coqo_ui::{
         AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
         SharedString, StatefulInteractiveElement as _, Styled as _, Task, div, px,
     },
-    widgets::{ButtonKind, Icon, TestSupportExt as _, button_frame, icon, icon_button, raised},
+    widgets::{ButtonKind, Icon, TestSupportExt as _, button_frame, icon, icon_button},
 };
 
 use super::pane::GitPane;
@@ -368,26 +368,13 @@ impl GitPane {
             && *r == root
             && *pending == path
         {
-            let button =
-                |id: &'static str, label: &'static str, danger: bool, cx: &coqo_ui::gpui::App| {
-                    let el = div()
-                        .flex()
-                        .items_center()
-                        .h(m.control_height)
-                        .px(px(12.))
-                        .rounded(m.radius_control)
-                        .text_size(m.text_sm)
-                        .font_weight(FontWeight::SEMIBOLD);
-                    let el = if danger {
-                        el.bg(p.rose.alpha(0.18))
-                            .border_1()
-                            .border_color(p.rose.alpha(0.45))
-                            .text_color(p.rose.hsla())
-                    } else {
-                        raised(el, cx).text_color(p.text.hsla())
-                    };
-                    el.id(id).test_support().cursor_pointer().child(label)
-                };
+            let rose = p.rose;
+            let button = move |id: &'static str,
+                               label: &'static str,
+                               danger: bool,
+                               cx: &coqo_ui::gpui::App| {
+                crate::diff::confirm_button(id, label, danger.then_some(rose), cx)
+            };
             out.push(
                 div()
                     .id(("git-folder-confirm", ix))

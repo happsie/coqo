@@ -3,7 +3,7 @@
 //! The agents overview and the "welcome back" summary (design board 6,
 //! PLAN §7.9, issue #79). See `docs/design/agents.md`.
 //!
-//! - The **agents overview** ([`view::AgentsTab`], tab kind [`KIND`]) lists
+//! - The **agents overview** ([`view::AgentsView`]) lists
 //!   every open agent session of every workspace, live from
 //!   [`AgentActivity`] (`sessions/list` + `sessions/changes`): what needs
 //!   you first (a question, a permission request, blocked), then errors,
@@ -12,7 +12,9 @@
 //!   **Answer** (the question's popover), **Allow once** / **Deny**,
 //!   **Walkthrough** (a done session's published walkthrough, #265), **Open
 //!   chat**, stop and close. The header has the daemon's uptime and memory. The rail's agents button and `Ctrl Shift A`
-//!   (`Cmd Shift A`) show it.
+//!   (`Cmd Shift A`) show it. It is a place of the window, not a tab
+//!   (`WindowPlace::Agents`, #1358): it takes over the window as Pull
+//!   requests does, and a project on the rail goes back to a worktree.
 //! - **Welcome back** ([`away`]): when the UI attaches after being away for
 //!   more than [`away::AWAY_AFTER`], a banner over the tab area sums up what
 //!   the agents did meanwhile, with a link to the first one that needs you.
@@ -31,8 +33,8 @@ use coqo_protocol::methods::{
     walkthroughs::{WalkthroughId, WalkthroughSummary},
     workspace::WorkspaceId,
 };
+use coqo_ui::gpui::App;
 use coqo_ui::keys;
-use coqo_ui::{dock::register_tab_kind, gpui::App};
 
 use crate::{
     questions::{self, primary_anchor},
@@ -43,13 +45,14 @@ use crate::{
 #[allow(unused_imports)]
 use coqo_ui::gpui; // The action derive spells its paths `gpui::…`.
 
-/// The agents overview's tab kind. Persisted: never change it.
+/// The tab kind layouts saved before #1358 hold the overview under. Such a
+/// tab is dropped when the layout loads: the overview is a place now.
 pub const KIND: &str = "agents";
 
 coqo_ui::gpui::actions!(
     agents,
     [
-        /// Show the agents overview (open it, or bring its tab forward).
+        /// Show the agents overview, the window's Agents place.
         ShowAgents,
         /// Select the next session in the overview.
         SelectNext,
@@ -73,7 +76,7 @@ pub const SHOW_AGENTS_LABEL: &str = "Ctrl Shift A";
 /// The key context of the overview's list.
 pub const KEY_CONTEXT: &str = "AgentsOverview";
 
-/// Register the `agents` tab kind and the keys.
+/// Register the command and the keys.
 pub fn init(cx: &mut App) {
     crate::commands::register(
         cx,
@@ -87,7 +90,6 @@ pub fn init(cx: &mut App) {
         keys::binding("up", SelectPrev, Some(KEY_CONTEXT)),
         keys::binding("enter", Confirm, Some(KEY_CONTEXT)),
     ]);
-    register_tab_kind(cx, KIND, |_, window, cx| Some(view::new(window, cx)));
     palette::init(cx);
 }
 

@@ -6,7 +6,7 @@ This doc covers one place to see every agent session in every workspace, and the
 
 ## Opening it
 
-- **Rail button:** a 42 px button with a four-squares icon, above the bell. It is lit (the sage gradient of the current workspace's button) while the overview is the shown tab of a tab group. Its tooltip reads "Agents overview" with the shortcut.
+- **Rail button:** a 42 px button with a four-squares icon, above the bell. It is lit (the sage gradient of the current workspace's button) while the window shows the overview. The overview is a place of the window, not a tab (#1358, [ADR 0063](../adr/0063-pull-requests-place.md#agents-and-settings-are-places-too-1358)): it takes over the window as Pull requests does, the strip says "Agents", and a project on the rail goes back to the worktree. Its tooltip reads "Agents overview" with the shortcut.
 - **`Ctrl Shift A`** (`Cmd Shift A` on macOS) does the same as the rail button.
 - The overview is a tab of kind `agents`, keyed `agents`, so a window has at most one. If one is already open, showing the overview brings that tab forward instead of opening another. The tab is restored with the layout.
 

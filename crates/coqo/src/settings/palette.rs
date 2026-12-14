@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The palette's Settings mode (`#`, and a section of the mixed list): the
-//! settings schema's sections and fields, and the Settings tab's own pages
+//! settings schema's sections and fields, and the Settings page's own pages
 //! (Keyboard shortcuts). A field matches on its title, key and description.
-//! Picking one opens the Settings tab at its section.
+//! Picking one shows Settings at its section.
 
 use std::rc::Rc;
 

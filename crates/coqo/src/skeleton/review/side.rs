@@ -368,7 +368,7 @@ impl SkeletonReview {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = cx.tokens();
-        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let p = t.palette.clone();
         let open = s.state == SkeletonState::Proposed;
         let agent = agent_name(s);
         let chosen = d.answer.as_ref().and_then(|a| a.option.clone());
@@ -500,7 +500,6 @@ impl SkeletonReview {
                         button_frame(ButtonKind::Ghost, true, cx)
                             .id("skeleton-open-chat")
                             .test_support()
-                            .text_size(m.text_sm)
                             .text_color(p.blue.hsla())
                             .child("Open in chat")
                             .on_click(move |_, window, cx| {

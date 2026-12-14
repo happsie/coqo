@@ -392,3 +392,157 @@ fn ctrl_e_lists_recent_files_and_chats_and_opens_them() {
     ui.press(OPEN_RECENT_KEY);
     assert_eq!(ui.titles()[0], "alpha.rs");
 }
+
+/// Ctrl/Cmd+E lists the recent entries of every workspace: a file, a
+/// skeleton and a walkthrough of another one say where they are, a
+/// workspace that is gone leaves its entries out, and picking one shows its
+/// workspace first, then opens it there.
+#[test]
+fn ctrl_e_lists_every_workspace_and_opens_entries_in_their_own() {
+    use super::finder::RecentFiles;
+    use super::recent::{OPEN_RECENT_KEY, PREFIX};
+    use crate::{skeleton::review, walkthrough::player, workspace::Workspaces};
+    use coqo_protocol::methods::{
+        skeletons::SkeletonId,
+        walkthroughs::WalkthroughId,
+        workspace::{RootId, WorkspaceId},
+    };
+
+    let fixture = Fixture::new();
+    let other = fixture.folder("elsewhere");
+    let mut ui = open_ui(&fixture);
+    let current = |ui: &mut Ui| {
+        ui.cx.read(|cx| {
+            let info = Workspaces::global(cx).unwrap().read(cx).current().cloned();
+            info.unwrap()
+        })
+    };
+    let first = current(&mut ui);
+    // A second workspace, then back to the first.
+    let workspaces = ui.cx.read(|cx| Workspaces::global(cx).unwrap());
+    let path = other.canonicalize().unwrap();
+    ui.cx
+        .update(|cx| workspaces.update(cx, |w, cx| w.open_path(path, cx)));
+    ui.wait_for("the other workspace", |ui| {
+        ui.cx.read(|cx| {
+            workspaces
+                .read(cx)
+                .current()
+                .is_some_and(|w| w.id != first.id)
+        })
+    });
+    let second = current(&mut ui);
+    let to = first.id.clone();
+    ui.cx
+        .update(|cx| workspaces.update(cx, |w, cx| w.switch_to(to, cx)));
+    ui.wait_for("the first workspace", |ui| {
+        ui.cx.read(|cx| {
+            workspaces
+                .read(cx)
+                .current()
+                .is_some_and(|w| w.id == first.id)
+        })
+    });
+
+    let gone = WorkspaceId("gone".into());
+    ui.cx.update(|cx| {
+        // Oldest first.
+        RecentFiles::touch(&gone, RootId(1), "lost.rs", cx);
+        RecentFiles::touch_walkthrough(&second.id, "w1", "Volume discount", cx);
+        RecentFiles::touch_skeleton(&second.id, "k1", "Checkout map", cx);
+        RecentFiles::touch(&second.id, second.roots[0].id, "README.md", cx);
+    });
+
+    ui.press(OPEN_RECENT_KEY);
+    assert_eq!(
+        ui.titles(),
+        ["README.md", "Checkout map", "Volume discount"],
+        "the workspace that is gone is left out"
+    );
+    let items = ui.items();
+    assert!(items[0].glyph.is_some(), "a file's glyph");
+    assert!(items[1].icon.is_some() && items[2].icon.is_some());
+    assert_ne!(items[1].icon, items[2].icon, "told apart by their icons");
+    for item in &items {
+        let detail = item.detail.as_deref().unwrap_or_default();
+        assert!(
+            detail.contains(&second.name),
+            "{item:?} names its workspace"
+        );
+    }
+    // Typing filters across all of it.
+    ui.type_text("volume");
+    assert_eq!(ui.titles(), ["Volume discount"]);
+    ui.press("backspace backspace backspace backspace backspace backspace");
+    ui.type_text("checkout");
+    assert_eq!(ui.titles(), ["Checkout map"]);
+
+    // A skeleton: its workspace is shown, then its review tab.
+    ui.press("enter");
+    ui.wait_for("the other workspace", |ui| {
+        ui.cx.read(|cx| {
+            workspaces
+                .read(cx)
+                .current()
+                .is_some_and(|w| w.id == second.id)
+        })
+    });
+    let has_tab = |ui: &mut Ui, kind: &'static str, key: String| {
+        ui.cx.read(|cx| {
+            let dock = ui.shell.read(cx).shown_dock(cx).clone();
+            dock.read(cx).find_tab(kind, &key, cx).is_some()
+        })
+    };
+    ui.wait_for("the skeleton's tab", |ui| {
+        has_tab(ui, review::KIND, review::key(&SkeletonId("k1".into())))
+    });
+
+    // A walkthrough, from the same workspace this time.
+    ui.press(OPEN_RECENT_KEY);
+    ui.type_text("volume");
+    ui.press("enter");
+    ui.wait_for("the walkthrough's tab", |ui| {
+        has_tab(ui, player::KIND, player::key(&WalkthroughId("w1".into())))
+    });
+
+    // A file of the first workspace, from the second: back there, in the
+    // editor.
+    ui.cx
+        .update(|cx| RecentFiles::touch(&first.id, first.roots[0].id, "README.md", cx));
+    ui.settle();
+    assert!(
+        !ui.palette_open(),
+        "the walkthrough's pick closed the palette"
+    );
+    // (The walkthrough's tab holds the focus, so open the mode directly.)
+    let shell = ui.shell.clone();
+    ui.frame(|window, cx| shell.update(cx, |s, cx| s.toggle_palette(PREFIX, window, cx)));
+    ui.settle();
+    assert!(ui.palette_open(), "the palette opened");
+    assert_eq!(ui.titles().first().map(String::as_str), Some("README.md"));
+    let items = ui.items();
+    assert!(
+        items[0]
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains(&first.name)
+    );
+    assert_eq!(
+        ui.cx
+            .read(|cx| ui.shell.read(cx).palette().unwrap().read(cx).text(cx)),
+        PREFIX
+    );
+    ui.press("enter");
+    ui.wait_for("the first workspace", |ui| {
+        ui.cx.read(|cx| {
+            workspaces
+                .read(cx)
+                .current()
+                .is_some_and(|w| w.id == first.id)
+        })
+    });
+    ui.wait_for("the file", |ui| {
+        ui.active_path().as_deref() == Some("README.md")
+    });
+}

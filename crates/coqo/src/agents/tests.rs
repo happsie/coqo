@@ -33,10 +33,10 @@ use coqo_protocol::methods::{
 };
 use coqo_ui::{
     Appearance,
-    dock::{TabItem as _, store::MemoryLayoutStore},
+    dock::store::MemoryLayoutStore,
     gpui::{
-        AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, Keystroke, Point, Window,
-        WindowBounds, WindowOptions, px, size,
+        AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, Focusable as _,
+        Keystroke, Point, Window, WindowBounds, WindowOptions, px, size,
     },
     serde_json::json,
     test::{TestAppContext, TestWindowExt as _},
@@ -45,9 +45,8 @@ use tempfile::TempDir;
 use tokio::sync::Notify;
 
 use super::{
-    KIND,
     away::{self, Away, MemoryLastSeen, Presence},
-    view::{AgentsTab, Filter},
+    view::{AgentsView, Filter},
 };
 use crate::{
     alerts::now_ms,
@@ -297,17 +296,10 @@ impl Ui {
         });
     }
 
-    /// The window's agents overview tab, if open.
-    fn overview(&mut self) -> Option<Entity<AgentsTab>> {
-        let dock = self.cx.read(|cx| self.shell.read(cx).dock().clone());
-        self.cx.read(|cx| {
-            let dock = dock.read(cx);
-            dock.tree()
-                .tabs()
-                .into_iter()
-                .filter(|t| t.kind == KIND)
-                .find_map(|t| dock.tab(t.id)?.downcast::<AgentsTab>())
-        })
+    /// The window's agents overview, once it was shown (its Agents place).
+    fn overview(&mut self) -> Option<Entity<AgentsView>> {
+        self.cx
+            .read(|cx| self.shell.read(cx).agents_view().cloned())
     }
 
     /// The overview's rows, top to bottom.
@@ -545,7 +537,7 @@ fn the_overview_groups_sessions_of_every_workspace_and_leads_to_them() {
     });
 
     // Keyboard: Down, Down selects the failed one; Enter opens its chat.
-    let focus = ui.cx.read(|cx| tab.read(cx).focus_handle(cx)).unwrap();
+    let focus = ui.cx.read(|cx| tab.read(cx).focus_handle(cx));
     ui.frame(|window, cx| window.focus(&focus, cx));
     ui.press("down");
     ui.press("down");
@@ -1098,7 +1090,7 @@ fn a_closed_parents_title_is_known_after_a_restart() {
     });
 }
 
-fn info_of(cx: &App, tab: &Entity<AgentsTab>, id: &SessionId) -> SessionInfo {
+fn info_of(cx: &App, tab: &Entity<AgentsView>, id: &SessionId) -> SessionInfo {
     tab.read(cx)
         .rows(cx)
         .into_iter()
@@ -1305,14 +1297,7 @@ fn agents_screenshots() {
                     .workspaces()
                     .update(cx, |w, cx| w.set_current_for_tests(list[0].clone(), cx));
                 shell.show_agents(window, cx);
-                let dock = shell.dock().clone();
-                let tab = {
-                    let dock = dock.read(cx);
-                    dock.tree()
-                        .tabs()
-                        .into_iter()
-                        .find_map(|t| dock.tab(t.id)?.downcast::<AgentsTab>())
-                };
+                let tab = shell.agents_view().cloned();
                 if let Some(tab) = tab {
                     tab.update(cx, |tab, cx| {
                         let providers = [

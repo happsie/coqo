@@ -41,6 +41,8 @@ The daemon hears of a command when the agent starts it. A snapshot taken at that
 
 A command's "before" is the baseline when its call is first reported. Its "after" is a snapshot taken when the call completes or fails; that snapshot is the new baseline. A file whose size and time did not change between two snapshots is not read again.
 
+**Only what changed while the command ran** (#1356, 2026-12-14). The baseline can be minutes older than the command: the agent read and thought since, and reads do not take a new one. Whatever someone else wrote in that time (another chat in the same work tree, the user) differed between the two snapshots and was shown as the command's, so a chat could count hundreds of lines it never touched. So a changed file last written more than 2 s before the daemon heard of the command is left out: a command can't write before it starts. The 2 s is a bound, not a signal (no agent says when its command started): it covers the report's trip to the daemon and file systems that keep times to the second. A deleted file has no time and stays. A call that an earlier turn left running gets no diff when it ends in a later one.
+
 One worker task per session does this, off the session's lock, with the reading on blocking threads, one step at a time in the order the session recorded the updates. The agent is never blocked by it and nothing is written into its work tree.
 
 ### Output: the edit's `diff` content, on the same call
@@ -62,8 +64,8 @@ Counted files are one text line after the diffs: "3 more files changed" (or "1 f
 ### What it can't tell apart
 
 - **Commands that overlap in time.** What changed while several ran goes to the call that ends first; the others start again from that moment, so no change is shown twice.
-- **An edit tool while a command runs.** Files another tool call names (its diffs, locations and `rawInput` paths) are left to that call.
-- **Anything else that writes meanwhile.** A change by the user or by another session between the previous tool call and the command's end is shown on the command. Provenance's `turn` evidence has the same limit.
+- **An edit tool while a command runs.** Files another tool call names (its diffs, locations and `rawInput` paths) are left to that call. Since #1356 that includes another chat's tool calls during its turns, and the files another chat's command was shown to change: several chats can work in one work tree.
+- **Anything else that writes while the command runs.** A change by the user, or by an agent outside Coqo, while the command runs is shown on the command. Provenance's `turn` evidence has the same limit.
 - **Two calls back to back.** A command that starts within the few milliseconds it takes to snapshot after the previous call may have its change shown on that previous command, or, after an edit tool, not at all.
 - **Outside the folder's repository,** and ignored files: not seen.
 - A file a command emptied and one it deleted both show an empty new side.

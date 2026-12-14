@@ -110,11 +110,11 @@ impl RunButton {
         this
     }
 
-    /// The window shows a worktree or folder (not Home, Pull requests or
-    /// no workspace).
+    /// The window shows a worktree or folder (not Home, a place such as
+    /// Pull requests or Settings, or no workspace).
     pub fn shown(&self, cx: &App) -> bool {
         self.current(cx)
-            .is_some_and(|w| !w.home && !self.workspaces.read(cx).shows_pull_requests())
+            .is_some_and(|w| !w.home && !self.workspaces.read(cx).shows_place())
     }
 
     fn current(&self, cx: &App) -> Option<WorkspaceInfo> {

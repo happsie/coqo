@@ -1501,3 +1501,67 @@ class DiscountService(
         assert!(h.cx.read(|cx| h.view.read(cx).file_diff("a.rs").is_some()));
     }
 }
+
+/// Cancel and the confirm of every discard or delete card (the diff, the
+/// git pane, the file tree, the git folders) come from one helper, so they
+/// are the shared standing button height side by side.
+#[test]
+fn the_buttons_of_a_confirmation_are_the_same_height() {
+    use coqo_ui::{
+        ActiveTokens as _, Appearance,
+        gpui::{
+            AppContext as _, Bounds, Context, ElementId, IntoElement, ParentElement as _, Point,
+            Render, Styled as _, Window, WindowBounds, WindowOptions, div, px, size,
+        },
+        test::{TestAppContext, TestWindowExt as _},
+    };
+
+    struct Card;
+    impl Render for Card {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let rose = cx.tokens().palette.rose;
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(super::confirm_button("cancel", "Cancel", None, cx))
+                .child(super::confirm_button(
+                    "ok",
+                    "Discard 3 lines",
+                    Some(rose),
+                    cx,
+                ))
+        }
+    }
+
+    let mut cx = TestAppContext::single();
+    let (window, _) = cx.update(|cx| {
+        coqo_ui::init(Appearance::Light, cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Point::default(),
+                size: size(px(600.), px(200.)),
+            })),
+            ..Default::default()
+        };
+        coqo_ui::open_window(options, cx, |_, cx| cx.new(|_| Card)).unwrap()
+    });
+    cx.run_until_parked();
+    let normal = cx.update(|cx| cx.tokens().metrics.control_height);
+    let heights: Vec<_> = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            ["cancel", "ok"]
+                .map(|id| {
+                    window
+                        .try_find(ElementId::Name(id.into()))
+                        .unwrap()
+                        .bounds()
+                        .size
+                        .height
+                })
+                .to_vec()
+        })
+        .unwrap();
+    assert_eq!(heights, vec![normal, normal]);
+}

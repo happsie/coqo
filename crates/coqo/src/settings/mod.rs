@@ -28,6 +28,7 @@ pub mod daemon_list;
 pub mod fonts;
 pub mod keybindings;
 pub mod language_servers;
+pub mod logs;
 pub mod mods;
 pub mod page;
 pub mod palette;

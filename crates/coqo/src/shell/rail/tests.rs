@@ -940,7 +940,8 @@ fn a_short_window_scrolls_the_projects_and_keeps_the_core_buttons() {
     // They are clickable: the settings button asks the window for Settings.
     ui.click(0, "settings");
     ui.wait_for("Settings", |ui| {
-        ui.tab_kinds(0).iter().any(|k| k == "settings")
+        let shell = ui.shell(0);
+        ui.cx.read(|cx| shell.read(cx).settings_shown(cx))
     });
 
     // A badge on a project beside the cut edge is not clipped at the sides.

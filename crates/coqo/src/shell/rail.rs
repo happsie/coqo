@@ -137,7 +137,7 @@ pub enum RailEvent {
     OpenAlert(Box<Alert>),
     /// Show the agents overview (its button was clicked).
     ShowAgents,
-    /// Open the Settings tab (its button was clicked).
+    /// Show Settings (its button was clicked).
     ShowSettings,
     /// Show the PR inbox (its button was clicked).
     ShowInbox,
@@ -638,9 +638,10 @@ impl Rail {
     }
 
     /// Switch to `project`'s most recently opened worktree, unless the
-    /// window shows one of its worktrees already. While the window shows
-    /// Pull requests it shows none (#1231): this leaves Pull requests, also
-    /// for the project the window had, as leaving Home does.
+    /// window shows one of its worktrees already. While the window shows a
+    /// place (Pull requests, Agents, Settings) it shows none (#1231,
+    /// #1358): this leaves the place, also for the project the window had,
+    /// as leaving Home does.
     fn switch_to_project(&mut self, project: &RailProject, cx: &mut Context<Self>) {
         let current = self.shown_workspace(cx);
         if current.as_ref().is_some_and(|id| project.contains(id)) {
@@ -650,12 +651,12 @@ impl Rail {
         self.switch_to(project.latest().id.clone(), cx);
     }
 
-    /// The workspace the window shows: none while it shows Pull requests,
-    /// so no project's button (nor Home) is lit then (#1231).
+    /// The workspace the window shows: none while it shows a place, so no
+    /// project's button (nor Home) is lit then (#1231, #1358).
     fn shown_workspace(&self, cx: &App) -> Option<WorkspaceId> {
         let w = self.workspaces.read(cx);
         w.current()
-            .filter(|_| !w.shows_pull_requests())
+            .filter(|_| !w.shows_place())
             .map(|w| w.id.clone())
     }
 
@@ -926,22 +927,46 @@ impl Render for Rail {
             .child(self.render_sidebar_button(window, cx))
             .child(self.render_agents(window, cx))
             .child(self.render_bell(cx))
-            .child(
-                rail_button("settings", cx)
-                    .test_support()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
-                    .child(icon(Icon::Settings, px(18.), muted))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(RailEvent::ShowSettings)))
-                    .tooltip(move |_, cx| {
-                        cx.new(|_| RailTooltip {
-                            name: "Settings".into(),
-                            key: Some(shortcut("Ctrl ,")),
-                            sessions: Vec::new(),
-                        })
-                        .into()
-                    }),
-            )
+            .child(self.render_settings(window, hover, cx))
+    }
+}
+
+impl Rail {
+    /// The Settings button: lit in sage while the window shows Settings
+    /// (#1358), as the agents button while it shows the overview.
+    fn render_settings(
+        &self,
+        window: &Window,
+        hover: coqo_ui::gpui::Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let lit = Shell::of_window(window.window_handle(), cx)
+            .is_some_and(|shell| shell.read(cx).settings_shown(cx));
+        let t = cx.tokens();
+        let p = t.palette.clone();
+        let light = t.appearance == Appearance::Light;
+        let button = rail_button("settings", cx)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(RailEvent::ShowSettings)))
+            .tooltip(move |_, cx| {
+                cx.new(|_| RailTooltip {
+                    name: "Settings".into(),
+                    key: Some(shortcut("Ctrl ,")),
+                    sessions: Vec::new(),
+                })
+                .into()
+            });
+        let button = if lit {
+            workspace_surface(button, true, &p, light).child(icon(
+                Icon::Settings,
+                px(18.),
+                p.text.hsla(),
+            ))
+        } else {
+            button.child(icon(Icon::Settings, px(18.), p.text_muted.hsla()))
+        };
+        button.test_support().into_any_element()
     }
 }
 
@@ -1157,8 +1182,8 @@ impl Rail {
             .into_any_element()
     }
 
-    /// The agents overview button (board 6): lit in sage while the overview
-    /// is on screen.
+    /// The agents overview button (board 6): lit in sage while the window
+    /// shows the overview (its Agents place, #1358).
     fn render_agents(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let lit = Shell::of_window(window.window_handle(), cx)
             .is_some_and(|shell| shell.read(cx).agents_shown(cx));

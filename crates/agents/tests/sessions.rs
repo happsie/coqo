@@ -12,7 +12,7 @@ use coqo_agents::model::*;
 use coqo_agents::testing::{Call, ScriptedProvider, Step};
 use coqo_agents::{
     ActionRequest, AgentUpdate, KeepAlive, ManagerOptions, McpServer, PermissionAsk, ProviderError,
-    SessionManager, SessionStore, StaticProviders, WorkspaceContext, rpc,
+    SessionEvents, SessionManager, SessionStore, StaticProviders, WorkspaceContext, rpc,
 };
 use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
 use coqo_protocol::methods::codes as app_codes;
@@ -4060,6 +4060,122 @@ async fn a_call_with_its_own_diff_and_a_folder_outside_git_get_nothing() {
     }
 }
 
+/// Waits until the agent has the session's prompt: the turn's baseline is
+/// taken by then.
+async fn prompted(provider: &ScriptedProvider, prompts: usize) {
+    tokio::time::timeout(TIMEOUT, async {
+        while provider
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, Call::Prompt(_)))
+            .count()
+            < prompts
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the prompt reaches the agent");
+}
+
+/// #1356: a file someone else wrote after the turn's baseline, but before
+/// the command started, is not the command's: only what changed while it
+/// ran can be its.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_made_before_the_command_started_is_not_its() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = fixture(&dir);
+    let run = Arc::new(Notify::new());
+    let provider = ScriptedProvider::new().turn([
+        Step::Wait(Arc::clone(&run)),
+        command("c1", "make"),
+        Step::Wait(Arc::clone(&run)),
+        completed("c1", None),
+        Step::Stop(StopReason::EndTurn),
+    ]);
+    let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+    let client = d.connect().await;
+    let id = create_in(&client, repo.path()).await;
+    let mut sub = subscribe(&client, &id, Some(0)).await;
+
+    prompt(&client, &id, "build").await.unwrap();
+    prompted(&provider, 1).await;
+    // While the agent reads and thinks, another session writes a file.
+    repo.write("theirs.txt", "a lot of\nsomeone else's\nwork\n");
+    std::fs::File::options()
+        .write(true)
+        .open(repo.path().join("theirs.txt"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(30))
+        .unwrap();
+    run.notify_one();
+    until(&mut sub, |u| matches!(u, SessionUpdate::ToolCall(_))).await;
+    // The command runs.
+    repo.write("mine.txt", "mine\n");
+    run.notify_one();
+    assert_eq!(
+        diff_of(&mut sub, "c1").await,
+        [file_diff(&repo, "mine.txt", None, "mine\n")]
+    );
+}
+
+/// #1356: two chats in one work tree. What the other chat's edit tool
+/// wrote while this chat's command ran is the other chat's, not the
+/// command's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_chats_edit_while_a_command_runs_is_not_the_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = fixture(&dir);
+    let run = Arc::new(Notify::new());
+    let theirs = repo.path().join("theirs.txt");
+    let edit = ToolCall {
+        id: ToolCallId("e1".into()),
+        title: "Write theirs.txt".into(),
+        kind: ToolKind::Edit,
+        status: ToolCallStatus::Pending,
+        content: vec![ToolCallContent::Diff {
+            path: theirs.to_str().unwrap().into(),
+            old_text: None,
+            new_text: "their edit\n".into(),
+        }],
+        ..ToolCall::default()
+    };
+    let provider = ScriptedProvider::new()
+        // This chat's turn: a long command.
+        .turn([
+            command("c1", "cargo test"),
+            Step::Wait(Arc::clone(&run)),
+            completed("c1", None),
+            Step::Stop(StopReason::EndTurn),
+        ])
+        // The other chat's turn: an edit.
+        .turn([
+            Step::Update(AgentUpdate::ToolCall(edit)),
+            completed("e1", None),
+            Step::Stop(StopReason::EndTurn),
+        ]);
+    let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+    let client = d.connect().await;
+    let mine = create_in(&client, repo.path()).await;
+    let other = create_in(&client, repo.path()).await;
+    let mut sub = subscribe(&client, &mine, Some(0)).await;
+    let mut other_sub = subscribe(&client, &other, Some(0)).await;
+
+    prompt(&client, &mine, "test it").await.unwrap();
+    until(&mut sub, |u| matches!(u, SessionUpdate::ToolCall(_))).await;
+    // While the command runs, the other chat edits a file.
+    std::fs::write(&theirs, "their edit\n").unwrap();
+    prompt(&client, &other, "edit it").await.unwrap();
+    until(&mut other_sub, turn_ended).await;
+    // The command writes its own.
+    repo.write("mine.txt", "mine\n");
+    run.notify_one();
+    assert_eq!(
+        diff_of(&mut sub, "c1").await,
+        [file_diff(&repo, "mine.txt", None, "mine\n")]
+    );
+}
+
 // ---- the effort a new chat starts at (#1147) --------------------------------
 
 mod default_effort {
@@ -4439,4 +4555,219 @@ mod walkthrough_mode {
             WalkthroughMode::Auto
         );
     }
+}
+
+/// The usage an ACP agent reports while the model streams (`cost: None`),
+/// or with a model cycle's result (the Claude adapter's, with the cost).
+fn usage(cost: Option<f64>) -> AgentUpdate {
+    AgentUpdate::Usage(Usage {
+        used_tokens: Some(1200),
+        context_size: Some(200_000),
+        cost: cost.map(|amount| Cost {
+            amount,
+            currency: "USD".into(),
+        }),
+        ..Usage::default()
+    })
+}
+
+/// A session whose one turn ended, and the agent's side of it.
+async fn after_a_turn(
+    d: &Daemon,
+    provider: &ScriptedProvider,
+) -> (Client, SessionId, SessionEvents) {
+    let client = d.connect().await;
+    let id = create(&client).await.id;
+    prompt(&client, &id, "build the plan").await.unwrap();
+    let snap = wait_for(&client, &id, |s| {
+        !s.running && s.info.state == AgentState::Done
+    })
+    .await;
+    assert_eq!(snap.turns, 1);
+    assert_eq!(d.busy.held(), 0);
+    let agent = provider.events().pop().unwrap();
+    (client, id, agent)
+}
+
+/// #1354: Claude Code ends the prompt turn while a background task runs,
+/// and when the task ends it runs a model cycle by itself, with no prompt
+/// open. The session is working through that cycle, the status the agent
+/// sets then never sits beside `done`, and the cycle's result ends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn work_after_the_turn_keeps_the_session_working_until_its_cycle_ends() {
+    let provider = ScriptedProvider::new().turn([
+        chunk("Step 1 runs in the background."),
+        Step::Update(usage(Some(0.25))),
+        Step::Stop(StopReason::EndTurn),
+    ]);
+    let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+    let (client, id, agent) = after_a_turn(&d, &provider).await;
+
+    // A notice between turns is message text: no work.
+    agent.update(AgentUpdate::AgentMessageChunk(text(
+        "**MCP server failed**",
+    )));
+    assert_eq!(snapshot(&client, &id).await.info.state, AgentState::Done);
+
+    // The task's notification wakes the model.
+    agent.update(AgentUpdate::AgentThoughtChunk(text("Step 1 is built.")));
+    let snap = snapshot(&client, &id).await;
+    assert_eq!(snap.info.state, AgentState::Working);
+    assert!(!snap.running, "no prompt turn runs");
+    assert_eq!(
+        d.busy.held(),
+        1,
+        "the daemon stays up while the agent works"
+    );
+
+    let info = set_status(&client, &id, "Building step 2 of 3", None, Some((2, 3)))
+        .await
+        .unwrap();
+    assert_eq!(info.state, AgentState::Working);
+    // The model goes on; the usage it reports while it streams is not the
+    // cycle's end.
+    agent.update(AgentUpdate::AgentMessageChunk(text("Starting step 2.")));
+    agent.update(usage(None));
+    let snap = snapshot(&client, &id).await;
+    assert_eq!(
+        snap.info.state,
+        AgentState::Working,
+        "streaming usage ends nothing"
+    );
+    assert_eq!(
+        snap.info.status.as_ref().map(|s| s.text.as_str()),
+        Some("Building step 2 of 3")
+    );
+
+    // The cycle's result.
+    agent.update(usage(Some(0.5)));
+    let snap = snapshot(&client, &id).await;
+    assert_eq!(snap.info.state, AgentState::Done);
+    assert!(
+        snap.info.status.is_none(),
+        "a step's status ends with the work: {:?}",
+        snap.info.status
+    );
+    assert_eq!(d.busy.held(), 0);
+
+    // A tool call the agent starts by itself is work too.
+    agent.update(AgentUpdate::ToolCall(ToolCall {
+        id: ToolCallId("bg-2".into()),
+        title: "Agent".into(),
+        kind: ToolKind::Think,
+        status: ToolCallStatus::InProgress,
+        ..ToolCall::default()
+    }));
+    assert_eq!(snapshot(&client, &id).await.info.state, AgentState::Working);
+    agent.update(usage(Some(0.75)));
+    assert_eq!(snapshot(&client, &id).await.info.state, AgentState::Done);
+
+    // A late report of a call that finished starts nothing.
+    agent.update(AgentUpdate::ToolCall(ToolCall {
+        id: ToolCallId("late".into()),
+        title: "Read".into(),
+        status: ToolCallStatus::Completed,
+        ..ToolCall::default()
+    }));
+    assert_eq!(snapshot(&client, &id).await.info.state, AgentState::Done);
+}
+
+/// #1354: the agent's own `done` status set while it works outside a turn
+/// is kept at the cycle's end, as at a turn's end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_done_status_outside_a_turn_lands_at_the_cycles_end() {
+    let provider =
+        ScriptedProvider::new().turn([chunk("Working."), Step::Stop(StopReason::EndTurn)]);
+    let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+    let (client, id, agent) = after_a_turn(&d, &provider).await;
+
+    // A plan update between turns is not work by itself.
+    agent.update(AgentUpdate::Plan(vec![PlanEntry {
+        content: "Build step 3".into(),
+        priority: PlanPriority::Medium,
+        status: PlanEntryStatus::InProgress,
+    }]));
+    assert_eq!(snapshot(&client, &id).await.info.state, AgentState::Done);
+    // The model calls `set_status`.
+    agent.update(AgentUpdate::ToolCall(ToolCall {
+        id: ToolCallId("status-1".into()),
+        title: "set_status".into(),
+        status: ToolCallStatus::Pending,
+        ..ToolCall::default()
+    }));
+    assert_eq!(snapshot(&client, &id).await.info.state, AgentState::Working);
+    let info = set_status(
+        &client,
+        &id,
+        "Pull request opened",
+        Some(StatusState::Done),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(info.state, AgentState::Working, "until the cycle ends");
+    agent.update(usage(Some(1.0)));
+    let snap = snapshot(&client, &id).await;
+    assert_eq!(snap.info.state, AgentState::Done);
+    assert_eq!(
+        snap.info.status.as_ref().map(|s| s.text.as_str()),
+        Some("Pull request opened")
+    );
+}
+
+/// #1354: Stop ends the work the agent does by itself, and the session is
+/// idle at once; the stopped cycle's own result changes nothing after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_ends_the_work_the_agent_does_outside_a_turn() {
+    let provider =
+        ScriptedProvider::new().turn([chunk("Working."), Step::Stop(StopReason::EndTurn)]);
+    let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+    let (client, id, agent) = after_a_turn(&d, &provider).await;
+    let session = SessionParams {
+        session: id.clone(),
+    };
+    assert!(
+        !client.request::<Cancel>(session.clone()).await.unwrap(),
+        "nothing runs yet"
+    );
+
+    agent.update(AgentUpdate::AgentThoughtChunk(text("A task ended.")));
+    assert_eq!(snapshot(&client, &id).await.info.state, AgentState::Working);
+    assert!(client.request::<Cancel>(session.clone()).await.unwrap());
+    assert!(provider.calls().contains(&Call::Cancel));
+    let snap = snapshot(&client, &id).await;
+    assert_eq!(snap.info.state, AgentState::Idle);
+    assert_eq!(d.busy.held(), 0);
+
+    agent.update(usage(Some(1.0)));
+    assert_eq!(snapshot(&client, &id).await.info.state, AgentState::Idle);
+}
+
+/// #1354: a permission the agent asks for outside a turn is work: once it
+/// is answered the session is working, not back at `done`, until the
+/// cycle's end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_permission_asked_outside_a_turn_is_work() {
+    let provider =
+        ScriptedProvider::new().turn([chunk("Working."), Step::Stop(StopReason::EndTurn)]);
+    let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+    let (client, id, agent) = after_a_turn(&d, &provider).await;
+
+    let answer = agent.request_permission(ask("Run the tests"));
+    let snap = wait_for(&client, &id, |s| !s.pending_permissions.is_empty()).await;
+    assert_eq!(snap.info.state, AgentState::NeedsPermission);
+    let request = snap.pending_permissions[0].id;
+    client
+        .request::<RespondPermission>(RespondPermissionParams {
+            session: id.clone(),
+            request_id: request,
+            outcome: allow_once(),
+            remember: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(answer.await, allow_once());
+    assert_eq!(snapshot(&client, &id).await.info.state, AgentState::Working);
+    agent.update(usage(Some(1.0)));
+    assert_eq!(snapshot(&client, &id).await.info.state, AgentState::Done);
 }

@@ -19,7 +19,12 @@
 //! - **Commands that overlap** can't be told apart: the changes go to the
 //!   call that ends first, and the others start again from there. Files
 //!   another tool call names (an edit while a command runs) are left to
-//!   that call.
+//!   that call, also another chat's (#1356: several chats can work in one
+//!   work tree).
+//! - **Only what changed while the command ran** (#1356): the baseline can
+//!   be minutes old (the agent read and thought since), so a file last
+//!   written more than [`START_SLACK`] before the daemon heard of the
+//!   command is someone else's.
 //!
 //! The worker handles one message at a time, in the order the session
 //! recorded the updates, and does its reading on blocking threads: nothing
@@ -27,15 +32,16 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use coqo_protocol::methods::agents::{
-    SessionUpdate, ToolCallContent, ToolCallId, ToolCallStatus, ToolCallUpdate, ToolKind,
+    SessionId, SessionUpdate, ToolCallContent, ToolCallId, ToolCallStatus, ToolCallUpdate, ToolKind,
 };
 use tokio::sync::{mpsc, oneshot};
 
-use super::{Inner, Session, lock, now};
+use super::{Inner, Session, SessionState, lock, now};
 use crate::command_diffs::{Changes, Snapshot, changes, has_diff};
 use crate::fold::Fold;
 use crate::rules::ToolFacts;
@@ -43,6 +49,15 @@ use crate::rules::ToolFacts;
 /// How long a prompt waits for its turn's baseline. A work tree that takes
 /// longer to read is still read; the agent just isn't kept waiting for it.
 const BASELINE_WAIT: Duration = Duration::from_secs(2);
+
+/// How long before the daemon hears of a command the command may already
+/// have written a file. The agent reports a command when it starts it (or
+/// earlier, while it streams the call), and the report reaches the daemon
+/// a moment later; a file written longer before that is not the command's.
+/// A bound rather than a signal, because no agent says when its command
+/// started: it covers the report's trip and file systems that keep times
+/// to the second (or two, FAT).
+const START_SLACK: Duration = Duration::from_secs(2);
 
 /// What the session tells its worker, in the order things happened.
 enum Msg {
@@ -53,12 +68,47 @@ enum Msg {
     },
     /// The turn ended: the baselines can go.
     TurnEnded,
-    /// A command's call was first reported.
-    Started { id: ToolCallId, cwd: PathBuf },
+    /// A command's call was first reported, `at` then.
+    Started {
+        id: ToolCallId,
+        cwd: PathBuf,
+        at: SystemTime,
+    },
     /// That call ended.
     Ended { id: ToolCallId },
     /// Another tool call that may change files ended; it names `paths`.
     Changed { paths: Vec<PathBuf> },
+    /// Another chat's tool call changed `paths` (#1356).
+    Elsewhere { paths: Vec<PathBuf> },
+}
+
+/// Every session's worker, so a chat's changes are left out of the other
+/// chats' commands (#1356). Locked after a session, never before.
+#[derive(Default)]
+pub(super) struct Workers(Mutex<Vec<(SessionId, mpsc::UnboundedSender<Msg>)>>);
+
+impl Workers {
+    fn add(&self, session: &SessionId, worker: mpsc::UnboundedSender<Msg>) {
+        let mut all = lock(&self.0);
+        all.retain(|(_, w)| !w.is_closed());
+        all.push((session.clone(), worker));
+    }
+
+    /// Tells every other session's worker that `from` changed `paths`.
+    fn changed_by(&self, from: &SessionId, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut all = lock(&self.0);
+        all.retain(|(_, w)| !w.is_closed());
+        for (session, worker) in all.iter() {
+            if session != from {
+                let _ = worker.send(Msg::Elsewhere {
+                    paths: paths.to_vec(),
+                });
+            }
+        }
+    }
 }
 
 /// A command's tool call, as the session follows it.
@@ -131,6 +181,7 @@ impl Commands {
         if let Some(msg) = msg {
             let (tx, rx) = mpsc::unbounded_channel();
             let _ = tx.send(msg);
+            inner.command_workers.add(&session.id, tx.clone());
             tokio::spawn(run(Arc::downgrade(inner), Arc::downgrade(session), rx));
             self.worker = Some(tx);
         }
@@ -191,6 +242,7 @@ impl Commands {
                     return Some(Told(Msg::Started {
                         id: call.id.clone(),
                         cwd,
+                        at: SystemTime::now(),
                     }));
                 }
                 // Reported again.
@@ -227,7 +279,7 @@ impl Commands {
     }
 
     /// Tells the worker what [`observe`](Self::observe) saw.
-    pub fn tell(&self, told: Told) {
+    fn tell(&self, told: Told) {
         self.send(told.0);
     }
 }
@@ -241,6 +293,15 @@ pub(super) async fn baseline(ready: oneshot::Receiver<()>) {
 }
 
 impl Inner {
+    /// Tells session `s`'s worker what [`Commands::observe`] saw, and the
+    /// other sessions' workers which files its tool call changed.
+    pub(super) fn tell_commands(&self, s: &Session, st: &SessionState, told: Told) {
+        if let Msg::Changed { paths } = &told.0 {
+            self.command_workers.changed_by(&s.id, paths);
+        }
+        st.commands.tell(told);
+    }
+
     /// Records what command `id` changed as one more update of its call.
     fn attach_changes(&self, s: &Session, id: &ToolCallId, found: Changes) {
         let mut st = lock(&s.state);
@@ -255,6 +316,14 @@ impl Inner {
             return;
         }
         call.added = found.into_content();
+        let paths: Vec<PathBuf> = call
+            .added
+            .iter()
+            .filter_map(|c| match c {
+                ToolCallContent::Diff { path, .. } => Some(PathBuf::from(path)),
+                _ => None,
+            })
+            .collect();
         let mut content = call.content.clone();
         content.extend(call.added.iter().cloned());
         let update = SessionUpdate::ToolCallUpdate(ToolCallUpdate {
@@ -265,7 +334,9 @@ impl Inner {
         });
         if let Err(e) = self.record(s, &mut st, update) {
             tracing::error!(session = %s.id, error = %e, "cannot record a command's changes");
+            return;
         }
+        self.command_workers.changed_by(&s.id, &paths);
     }
 }
 
@@ -276,6 +347,8 @@ struct Running {
     before: Option<Arc<Snapshot>>,
     /// Files other tool calls changed meanwhile.
     skip: HashSet<PathBuf>,
+    /// Files last written before this are not its ([`START_SLACK`]).
+    since: SystemTime,
 }
 
 async fn snapshot(cwd: &Path, prev: Option<Arc<Snapshot>>) -> Option<Arc<Snapshot>> {
@@ -296,12 +369,15 @@ async fn run(inner: Weak<Inner>, session: Weak<Session>, mut rx: mpsc::Unbounded
         match msg {
             Msg::TurnStarted { cwd, ready } => {
                 bases.clear();
+                // A call an earlier turn left running gets no diff: its
+                // end now would take in all that changed since.
+                running.clear();
                 let base = snapshot(&cwd, None).await;
                 bases.insert(cwd, base);
                 let _ = ready.send(());
             }
             Msg::TurnEnded => bases.clear(),
-            Msg::Started { id, cwd } => {
+            Msg::Started { id, cwd, at } => {
                 if !bases.contains_key(&cwd) {
                     // A folder first seen now: the snapshot may already
                     // hold what the command wrote.
@@ -315,8 +391,14 @@ async fn run(inner: Weak<Inner>, session: Weak<Session>, mut rx: mpsc::Unbounded
                         cwd,
                         before,
                         skip: HashSet::new(),
+                        since: at.checked_sub(START_SLACK).unwrap_or(at),
                     },
                 );
+            }
+            Msg::Elsewhere { paths } => {
+                for r in running.values_mut() {
+                    r.skip.extend(paths.iter().cloned());
+                }
             }
             Msg::Changed { paths } => {
                 for r in running.values_mut() {
@@ -333,11 +415,11 @@ async fn run(inner: Weak<Inner>, session: Weak<Session>, mut rx: mpsc::Unbounded
                 let prev = bases.get(&ended.cwd).cloned().flatten();
                 let after = snapshot(&ended.cwd, prev.or_else(|| ended.before.clone())).await;
                 let found = match (ended.before, after.clone()) {
-                    (Some(before), Some(after)) => {
-                        tokio::task::spawn_blocking(move || changes(&before, &after, &ended.skip))
-                            .await
-                            .unwrap_or_default()
-                    }
+                    (Some(before), Some(after)) => tokio::task::spawn_blocking(move || {
+                        changes(&before, &after, &ended.skip, Some(ended.since))
+                    })
+                    .await
+                    .unwrap_or_default(),
                     _ => Changes::default(),
                 };
                 // Commands still running there start again from here.

@@ -78,6 +78,12 @@ pub fn open(
 ) -> Option<Entity<review::SkeletonReview>> {
     let key = review::key(&id);
     let open = dock.read(cx).find_tab(review::KIND, &key, cx);
+    // Ctrl/Cmd+E lists it from now on (its title joins once it loads).
+    if let Some(workspace) = crate::workspace::Workspaces::for_window(window, cx)
+        .and_then(|w| w.read(cx).current().map(|w| w.id.clone()))
+    {
+        crate::files::finder::RecentFiles::touch_skeleton(&workspace, &id.0, "", cx);
+    }
     match open {
         Some(tab) => {
             dock.update(cx, |dock, cx| dock.activate_tab(tab, window, cx));

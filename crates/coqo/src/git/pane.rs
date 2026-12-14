@@ -2076,7 +2076,7 @@ impl GitPane {
             )
         });
         let button = |id: &'static str, label: &'static str, fill: Option<Rgb>, cx: &App| {
-            crate::diff::confirm_button(id, label, fill, m.text_sm, cx)
+            crate::diff::confirm_button(id, label, fill, cx)
         };
         let confirm = if tracked == 0 {
             "Move to Trash"

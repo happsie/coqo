@@ -55,8 +55,8 @@ use coqo_protocol::methods::agents::{
     PermissionOutcome, PermissionRequest, PermissionRequestId, PermissionRule, PermissionRuleId,
     PromptResult, PromptSource, ProviderInfo, QuestionAnswer, RuleDecision, RunActionParams,
     SessionId, SessionInfo, SessionList, SessionOrigin, SessionSnapshot, SessionUpdate,
-    SetStatusParams, SkippedSession, StartFrom, StatusProgress, StopReason, ToolCallUpdate,
-    ToolKind, WorktreeActivity, current_mode, mode_change,
+    SetStatusParams, SkippedSession, StartFrom, StatusProgress, StopReason, ToolCallStatus,
+    ToolCallUpdate, ToolKind, WorktreeActivity, current_mode, mode_change,
 };
 use coqo_protocol::methods::questions::Question;
 use coqo_protocol::methods::skeletons::{SkeletonMode, SkeletonSummary};
@@ -214,6 +214,8 @@ struct Inner {
     sessions: Mutex<HashMap<SessionId, Arc<Session>>>,
     /// Head of `sessions/changes`. Locked after a session, never before.
     changes: Mutex<u64>,
+    /// Every session's command worker ([`command_diffs::Workers`]).
+    command_workers: command_diffs::Workers,
     changes_tx: broadcast::Sender<Sequenced<SessionInfo>>,
     /// Set by [`SessionManager::shutdown`]: provider sessions' reports are
     /// dropped from then on. Read under a session's lock.
@@ -252,6 +254,9 @@ struct SessionState {
     live: Option<Arc<dyn ProviderSession>>,
     /// The running turn.
     turn: Option<u64>,
+    /// The agent works outside a turn ([`starts_work`]): its harness ended
+    /// the last prompt, and then went on by itself (#1354).
+    cycle: bool,
     /// While the running turn is a command from Settings: the state before
     /// it, restored when it ends normally.
     command_turn: Option<Tracked>,
@@ -612,6 +617,7 @@ impl Inner {
     /// Ends a turn the daemon can no longer finish.
     fn interrupt(&self, s: &Session, st: &mut SessionState, reason: &str) -> Result<()> {
         self.cancel_pending(s, st)?;
+        st.cycle = false;
         if let Some(turn) = st.turn.take().or(st.fold.open_turn) {
             self.record(
                 s,
@@ -936,6 +942,7 @@ impl Inner {
             },
         )?;
         st.turn = None;
+        st.cycle = false;
         let before = st.command_turn.take();
         self.transition(
             s,
@@ -977,7 +984,7 @@ impl Inner {
             tracing::debug!(session = %s.id, ?state, "ignoring a report while questions wait");
             return Ok(());
         }
-        let running = st.turn.is_some();
+        let running = st.turn.is_some() || st.cycle;
         self.transition(
             s,
             st,
@@ -988,6 +995,86 @@ impl Inner {
             },
         )
     }
+
+    /// The agent works outside a turn (#1354): its harness ended the last
+    /// prompt and then went on by itself. Claude Code does that when a
+    /// background task it started ends (a command, a subagent, a monitor):
+    /// it wakes the model with the task's notification and runs a model
+    /// cycle no prompt asked for. The Claude adapter tells a client that is
+    /// not JetBrains AIR nothing about such a cycle; its output simply
+    /// arrives with no prompt open. The session is `working` until the
+    /// cycle's end ([`ends_cycle`]).
+    fn work_started(&self, s: &Session, st: &mut SessionState) -> Result<()> {
+        if st.turn.is_some() || st.cycle {
+            return Ok(());
+        }
+        st.cycle = true;
+        tracing::debug!(session = %s.id, "the agent works outside a turn");
+        // A request waiting for the user keeps the session waiting.
+        if !st.fold.pending.is_empty() {
+            return Ok(());
+        }
+        self.transition(
+            s,
+            st,
+            Event::Reported {
+                state: AgentState::Working,
+                reason: None,
+                running: true,
+            },
+        )
+    }
+
+    /// The model cycle outside a turn ended: the session ends it as a
+    /// turn that ended normally would.
+    fn work_ended(&self, s: &Session, st: &mut SessionState) -> Result<()> {
+        if st.turn.is_some() || !st.cycle {
+            return Ok(());
+        }
+        st.cycle = false;
+        tracing::debug!(session = %s.id, "the agent's work outside a turn ended");
+        if !st.fold.pending.is_empty() {
+            return Ok(());
+        }
+        self.transition(
+            s,
+            st,
+            Event::TurnEnded {
+                stop: StopReason::EndTurn,
+                error: None,
+            },
+        )
+    }
+}
+
+/// Whether `update`, arriving with no turn running, is the model at work:
+/// its reasoning, or a tool call it starts. Plain message text and plan
+/// updates are not: an agent also sends them on its own between turns (the
+/// Claude adapter's notices, such as an MCP server that failed to start,
+/// come as message text, and its task list changes from hooks), and those
+/// start nothing. A cycle's text comes with its reasoning or its tool
+/// calls, so a cycle is still seen.
+fn starts_work(update: &SessionUpdate, fold: &Fold) -> bool {
+    match update {
+        SessionUpdate::AgentThoughtChunk { .. } => true,
+        SessionUpdate::ToolCall(call) => {
+            !fold.tools.contains_key(&call.id)
+                && !matches!(
+                    call.status,
+                    ToolCallStatus::Completed | ToolCallStatus::Failed
+                )
+        }
+        _ => false,
+    }
+}
+
+/// Whether `update` ends a model cycle: a usage report with the cost. The
+/// Claude adapter reports the cost only with a cycle's result, the last
+/// thing a cycle sends (a turn's, or one Claude Code ran by itself); the
+/// usage it reports while the model streams, or after a compaction, has no
+/// cost.
+fn ends_cycle(update: &SessionUpdate) -> bool {
+    matches!(update, SessionUpdate::Usage(u) if u.cost.is_some())
 }
 
 impl Session {
@@ -1000,6 +1087,7 @@ impl Session {
                 fold,
                 live: None,
                 turn: None,
+                cycle: false,
                 command_turn: None,
                 waiters: HashMap::new(),
                 replaying: false,
@@ -1087,6 +1175,8 @@ impl EventSink for Sink {
             SessionUpdate::ToolCallUpdate(u) => u.at = Some(now()),
             _ => {}
         }
+        // Work outside a turn (#1354), read before the fold has the update.
+        let (opens, ends) = (starts_work(&update, &st.fold), ends_cycle(&update));
         // A command's changes become diffs on its call.
         let told = {
             let st = &mut *st;
@@ -1096,11 +1186,16 @@ impl EventSink for Sink {
         };
         let result = inner.record(s, &mut st, update).and_then(|_| {
             if let Some(told) = told {
-                st.commands.tell(told);
+                inner.tell_commands(s, &st, told);
             }
             if let Some((name, group)) = new_tool {
                 tool_use::count(&mut st.stored.info.tool_use, name, group);
                 inner.save_info(&mut st)?;
+            }
+            if opens {
+                inner.work_started(s, &mut st)?;
+            } else if ends {
+                inner.work_ended(s, &mut st)?;
             }
             if mode {
                 inner.sync_mode(&mut st)
@@ -1127,6 +1222,10 @@ impl EventSink for Sink {
         let s = &self.session;
         if st.replaying || st.info().closed {
             return cancelled();
+        }
+        // Asking outside a turn is the agent at work too (#1354).
+        if let Err(e) = inner.work_started(s, &mut st) {
+            tracing::error!(session = %s.id, error = %e, "cannot record work outside a turn");
         }
         // Tools Coqo always allows (`rules::ALWAYS_ALLOWED`) are answered
         // without a card or a trace: the harness asked, but Coqo has
@@ -1408,6 +1507,7 @@ impl SessionManager {
             options,
             sessions: Mutex::new(HashMap::new()),
             changes: Mutex::new(change_head),
+            command_workers: command_diffs::Workers::default(),
             changes_tx: broadcast::channel(CHANGE_CHANNEL).0,
             stopped: AtomicBool::new(false),
             notes: Mutex::default(),
@@ -1820,7 +1920,22 @@ impl SessionManager {
             let mut st = lock(&s.state);
             check(&st)?;
             let turn = st.fold.turns + 1;
-            let before = command.then(|| st.tracked());
+            // The turn takes over work the agent did by itself, so that
+            // work is not what comes back after it.
+            let before = command.then(|| {
+                let tracked = st.tracked();
+                if st.cycle && tracked.state == AgentState::Working {
+                    state::next(
+                        &tracked,
+                        Event::TurnEnded {
+                            stop: StopReason::EndTurn,
+                            error: None,
+                        },
+                    )
+                } else {
+                    tracked
+                }
+            });
             let seq = inner.record(
                 &s,
                 &mut st,
@@ -1831,6 +1946,8 @@ impl SessionManager {
             )?;
             inner.record(&s, &mut st, SessionUpdate::TurnStarted { turn })?;
             st.turn = Some(turn);
+            // A prompt takes over work the agent was doing by itself.
+            st.cycle = false;
             st.command_turn = before;
             let cwd = st.info().cwd.clone();
             baseline = st.commands.turn_started(inner, &s, &cwd);
@@ -1936,24 +2053,40 @@ impl SessionManager {
         Ok(st.info().clone())
     }
 
-    /// Cancels the running turn. Returns whether one was running.
+    /// Cancels the running turn, or the work the agent does by itself
+    /// outside one (#1354). Returns whether either was running.
     pub async fn cancel(&self, id: &SessionId) -> Result<bool> {
         let inner = &self.inner;
         let s = inner.session(id)?;
         let live = {
             let mut st = lock(&s.state);
-            if st.turn.is_none() {
+            if st.turn.is_none() && st.cycle {
+                // No prompt waits for the agent's answer, so the session
+                // is idle at once, as after a cancelled turn.
+                st.cycle = false;
+                inner.cancel_pending(&s, &mut st)?;
+                inner.transition(
+                    &s,
+                    &mut st,
+                    Event::TurnEnded {
+                        stop: StopReason::Cancelled,
+                        error: None,
+                    },
+                )?;
+                st.live.clone()
+            } else if st.turn.is_none() {
                 return Ok(false);
-            }
-            inner.cancel_pending(&s, &mut st)?;
-            inner.transition(&s, &mut st, Event::CancelRequested)?;
-            match &st.starting {
-                // The agent has not been prompted yet: nothing to cancel there.
-                Some(starting) => {
-                    starting.cancel();
-                    None
+            } else {
+                inner.cancel_pending(&s, &mut st)?;
+                inner.transition(&s, &mut st, Event::CancelRequested)?;
+                match &st.starting {
+                    // The agent has not been prompted yet: nothing to cancel there.
+                    Some(starting) => {
+                        starting.cancel();
+                        None
+                    }
+                    None => st.live.clone(),
                 }
-                None => st.live.clone(),
             }
         };
         if let Some(live) = live {
@@ -2125,7 +2258,7 @@ impl SessionManager {
         };
         let event = Event::StatusSet {
             status: status.clone(),
-            running: st.turn.is_some(),
+            running: st.turn.is_some() || st.cycle,
         };
         // The same status again, with nothing to change: keep the old one
         // (and its time) and send no change.
@@ -2495,7 +2628,7 @@ impl SessionManager {
             if st.info().closed {
                 return Ok(false);
             }
-            (st.live.clone(), st.turn.is_some())
+            (st.live.clone(), st.turn.is_some() || st.cycle)
         };
         if let Some(live) = &live {
             if running && let Err(e) = live.cancel().await {
@@ -2522,6 +2655,7 @@ impl SessionManager {
             )?;
         }
         st.live = None;
+        st.cycle = false;
         inner.transition(&s, &mut st, Event::Closed)?;
         inner.record(&s, &mut st, SessionUpdate::Closed)?;
         st.stored.info.closed = true;
@@ -2547,7 +2681,7 @@ impl SessionManager {
             let live = {
                 // Taking the lock also waits out a report being recorded.
                 let mut st = lock(&s.state);
-                if st.turn.is_none() {
+                if st.turn.is_none() && !st.cycle {
                     continue;
                 }
                 if let Err(e) = inner.interrupt(&s, &mut st, INTERRUPTED) {

@@ -77,7 +77,7 @@ use crate::{
     git::model::{GitModel, GitModelEvent},
     inbox::Inbox,
     shell::rail::{Badge, Dot},
-    workspace::{KnownWorkspaces, RailProject, Workspaces, WorkspacesEvent},
+    workspace::{KnownWorkspaces, RailProject, WindowPlace, Workspaces, WorkspacesEvent},
 };
 
 #[allow(unused_imports)]
@@ -1129,12 +1129,18 @@ fn branch_label(wt: &Worktree) -> String {
 impl Render for WorktreeSwitcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let row = strip_row(cx).id("worktree-strip").relative();
-        // Pull requests takes over the strip, as Home does (#1231).
-        if self.workspaces.read(cx).shows_pull_requests() {
-            return row
-                .child(render_pull_requests(cx))
-                .test_support()
-                .into_any_element();
+        // A place takes over the strip, as Home does (#1231, #1358).
+        if let Some(place) = self.workspaces.read(cx).place() {
+            let header = match place {
+                WindowPlace::PullRequests => render_pull_requests(cx),
+                WindowPlace::Agents => {
+                    render_place("agents-header", Icon::LayoutGrid, "Agents", cx)
+                }
+                WindowPlace::Settings => {
+                    render_place("settings-header", Icon::Settings, "Settings", cx)
+                }
+            };
+            return row.child(header).test_support().into_any_element();
         }
         let row = match self.current(cx) {
             None => row.child(render_no_workspace(cx)),
@@ -1322,6 +1328,24 @@ fn render_home(cx: &App) -> AnyElement {
         .text_color(p.text.hsla())
         .child(icon(Icon::Home, px(14.), p.text_muted.hsla()))
         .child("Home")
+        .into_any_element()
+}
+
+/// The window shows the Agents or Settings place (#1358): its glyph and
+/// **name** in the strip's place, as Home's row says "Home".
+fn render_place(id: &'static str, glyph: Icon, name: &'static str, cx: &App) -> AnyElement {
+    let p = &cx.tokens().palette;
+    div()
+        .id(id)
+        .aria_label(name)
+        .test_support()
+        .flex()
+        .items_center()
+        .gap(px(7.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.text.hsla())
+        .child(icon(glyph, px(14.), p.text_muted.hsla()))
+        .child(name)
         .into_any_element()
 }
 
@@ -2107,29 +2131,34 @@ impl WorktreeSwitcher {
                     .justify_end()
                     .gap(px(6.))
                     .child(
-                        raised(div().px(px(10.)).py(px(4.)).rounded(px(8.)), cx)
-                            .id("worktree-remove-cancel")
-                            .test_support()
-                            .cursor_pointer()
-                            .child(if dirty { "OK" } else { "Keep it" })
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_removal(cx))),
+                        coqo_ui::widgets::button_frame(
+                            coqo_ui::widgets::ButtonKind::Raised,
+                            false,
+                            cx,
+                        )
+                        .id("worktree-remove-cancel")
+                        .test_support()
+                        .child(if dirty { "OK" } else { "Keep it" })
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_removal(cx))),
                     )
                     .when(!dirty, |d| {
                         d.child(
-                            div()
-                                .id("worktree-remove-anyway")
-                                .test_support()
-                                .px(px(10.))
-                                .py(px(4.))
-                                .rounded(px(8.))
-                                .cursor_pointer()
-                                .bg(p.rose.hsla())
-                                .text_color(p.ground.hsla())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Remove anyway")
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            coqo_ui::widgets::button_frame(
+                                coqo_ui::widgets::ButtonKind::Raised,
+                                false,
+                                cx,
+                            )
+                            .id("worktree-remove-anyway")
+                            .test_support()
+                            .bg(p.rose.hsla())
+                            .text_color(p.ground.hsla())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Remove anyway")
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     this.remove_with(&path, confirmed, lock.clone(), cx)
-                                })),
+                                },
+                            )),
                         )
                     }),
             )
