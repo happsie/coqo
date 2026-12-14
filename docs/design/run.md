@@ -10,13 +10,13 @@ A configuration is the **project's**: defined once, listed in every worktree of 
 - **The repository's `.coqo/run.toml`**, to commit and share (opt-in in the form, or written by hand). Each worktree reads its own checkout's file; a checkout without one (an old branch) lists the main checkout's.
 - A configuration moves between the two with the form's **Save to repo** checkbox; nothing is lost on the way.
 
-## The Run button (worktree strip)
+## The Run button (top bar)
 
-At the end of the [worktree strip](workbench.md#worktree-strip), after its divider, so it never moves with the pills:
+In the top bar, in the dock's top-right corner **right before the bolt** (the `TopBarEnd` slot item `run`, order before the bolt's; [workbench.md](workbench.md)). You run in the worktree the window shows, as the bolt is about that worktree's languages, so the button sits with the bolt and not on the worktree strip (#1340). It acts on the worktree whose window it is in, and never folds into the `⋯` menu:
 
-- **Run button** (`run-button`): a 28 px strip item (`strip_pill`, not lit) with the `play` icon and the chosen configuration's name (`text_muted`, at most 160 px, ellipsis, whole in the tooltip), or "Run" while none is chosen. The icon is `green` while the chosen configuration runs in this worktree, `text_subtle` otherwise. A click runs the chosen configuration in the worktree the window shows and opens its Run tab; while it runs, the click shows its Run tab (restarting is the tab's or the dropdown's). With no configuration chosen, the click opens the dropdown. The tooltip: "Run <name>" (or "Show <name>" while it runs), the command, and the port while it runs. The chosen configuration is per worktree, kept in the workspace's state (`run.selected`); picking a row in the dropdown chooses it.
-- **Chevron** (`run-menu`): a strip icon button (`ChevronDown`, tooltip "Run configurations") that opens the dropdown under it (`popup::below`, floating over the panels, kept inside the window). A click outside closes it; a row's **Stop** leaves it open. The configurations are read again each time it opens and when the window switches worktree.
-- **No workspace, Home, a folder in no repository, Pull requests:** a folder in no repository has the button and chevron (runs work there too); Home, Pull requests and "No workspace open" do not.
+- **Run button** (`run-button`): a 30 px icon button like the bolt, with the `play` icon only (no words). The chosen configuration's name is in the tooltip ("Run configurations" while none is chosen). The icon is `green` while the chosen configuration runs in this worktree, `text_muted` otherwise. A click runs the chosen configuration in the worktree the window shows and opens its Run tab; while it runs, the click shows its Run tab (restarting is the tab's or the dropdown's). With no configuration chosen, the click opens the dropdown. The tooltip: "Run <name>" (or "Show <name>" while it runs), the command, and the port while it runs. The chosen configuration is per worktree, kept in the workspace's state (`run.selected`); picking a row in the dropdown chooses it.
+- **Chevron** (`run-menu`): a 22 px icon button (`ChevronDown`, tooltip "Run configurations") that opens the dropdown under it (`popup::below`, floating over the panels, kept inside the window). A click outside closes it; a row's **Stop** leaves it open. The configurations are read again each time it opens and when the window switches worktree.
+- **No workspace, Home, a folder in no repository, Pull requests:** a folder in no repository has the button and chevron too (runs work there too); Home, Pull requests and "No workspace open" do not.
 
 ## The dropdown
 
@@ -42,15 +42,15 @@ A dock tab (kind `run`, icon `play`, title the configuration's name), one per co
 
 - **Header row** (38 px, a hairline under it, the tab's full width): a 7 px state dot and the state ("Running", "Exited with code 1", "Stopped", "Not running"; `text_muted`, the failure in `rose`); the port as a link chip (`localhost:43121`, a click opens `http://localhost:43121`, tooltip "Open in the browser"); the command, `text_subtle` in the mono font, cut, whole with the directory in the tooltip, and "Started by the agent <title>" when an agent started it (`run_start`, #1320); at the right end **Stop** (while it runs) or **Run** (otherwise), **Restart** and **Clear** (compact 24 px buttons with words).
 - **Body:** the run's terminal in the terminal view ([terminal.md](terminal.md)): colours, scrollback, selection and copy, typing into the process. A restart attaches to the new run's terminal. When there is no run (never started in this daemon, or after a coqod restart) the body says "Not running" (`text_subtle`) and the header offers **Run**.
-- **Closing the tab** does not stop the run (the strip and the dropdown still show it); a tab opens again from the dropdown.
+- **Closing the tab** does not stop the run (the button and the dropdown still show it); a tab opens again from the dropdown.
 - **Focus:** the tab passes its focus to the output, and a restart's new output takes over the focus the old one had.
 - **Errors** (a bad configuration, a missing env file) show on one `rose` line under the header.
 - **Agents' runs:** a run an agent starts is the same run as the user's, in the same tab, dropdown row and pill glyph; only the command's tooltip says which agent started it. A file's configuration an agent asks for before the user trusted the file does not run, and no card appears: the agent is told to ask the user, who runs it once from here and sees the trust prompt.
 
 ## On the worktree pills
 
-A worktree pill shows a 12 px `play` glyph after the branch while any of its runs runs (`green`), or `rose` when one ended with a failure (not stopped by the user) since it was last started. The pill's tooltip adds a line: "Running: API · :43121, Worker" and, for a failed one, "Web exited with code 1". It never shows for a worktree with no runs, nor for one whose runs were stopped or exited with code 0. The pill's width counts the glyph, so the strip's fit rules hold.
+A worktree pill shows a 12 px `play` glyph after the branch while any of its runs runs (`green`), or `rose` when one ended with a failure (not stopped by the user) since it was last started. The pill's tooltip adds a line: "Running: API · :43121, Worker" and, for a failed one, "Web exited with code 1". It never shows for a worktree with no runs, nor for one whose runs were stopped or exited with code 0. The pill's width counts the glyph, so the strip's fit rules hold. The glyph is status and stays on the strip; the button is in the top bar.
 
 ## Palette
 
-**Run…** (`run.menu`, opens the strip's dropdown), **Rerun** (`run.rerun`, restarts the chosen configuration in this worktree, or runs it), **Stop run** (`run.stop`, stops it), **Add run configuration…** (`run.add`, opens the dropdown on the form), **Edit .coqo/run.toml** (`run.edit`). No default keys.
+**Run…** (`run.menu`, opens the dropdown), **Rerun** (`run.rerun`, restarts the chosen configuration in this worktree, or runs it), **Stop run** (`run.stop`, stops it), **Add run configuration…** (`run.add`, opens the dropdown on the form), **Edit .coqo/run.toml** (`run.edit`). No default keys.

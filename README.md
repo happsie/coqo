@@ -71,35 +71,7 @@ rm -rf ~/.local/share/coqo/bin ~/.local/share/coqo/bin.old ~/.local/bin/coqo ~/.
   ~/.local/share/applications/coqo.desktop
 ```
 
-Your settings and chats stay in Coqo's config and data folders. Delete those too for a clean slate.
-
-## Where things are
-
-- **Plan:** [`docs/PLAN.md`](docs/PLAN.md) covers the vision, architecture, features and roadmap.
-- **Architecture decisions:** [`docs/adr/`](docs/adr/) records why the design is the way it is.
-- **Work tracking:** [GitHub issues](https://github.com/happsie/coqo/issues), organised by milestone. [`CLAUDE.md`](CLAUDE.md) describes how to pick up and finish an issue.
-
-## Repository layout
-
-```
-crates/coqod/          daemon binary (incl. `coqod mcp` mode)
-crates/coqo/           UI binary (GPUI) + `coqo` CLI subcommands
-crates/kernel/         registry, services, supervisor, event log
-crates/git/            coqo-git: status, diffs, staging, commit, branches, blame, log
-crates/search/         coqo-search: project search and replace
-crates/protocol/       Coqo Protocol types + schema
-crates/ui/             coqo-ui facade over GPUI + gpui-component
-crates/anchors/        anchor model + re-anchoring
-crates/syntax/         coqo-syntax: languages, tree-sitter parsing, symbols, folding (no GPUI)
-crates/storage/        SQLite + migrations
-crates/lsp-client/  crates/dap-client/  crates/acp-host/  crates/mcp/
-skills/                agent skills shipped with Coqo
-integrations/          Coqo for other tools: the Claude Code plugin (walkthrough skill)
-fixtures/              sample projects for tests and spikes
-docs/                  plan, ADRs, design and protocol docs
-```
-
-## Building
+## Contributing
 
 You need [rustup](https://rustup.rs). The toolchain version is pinned in [`rust-toolchain.toml`](rust-toolchain.toml), and rustup installs it automatically the first time you build.
 

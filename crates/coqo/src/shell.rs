@@ -289,6 +289,8 @@ pub struct Shell {
     rail: Entity<Rail>,
     /// The worktree switcher at the top of the sidebar (ADR 0028).
     switcher: Entity<WorktreeSwitcher>,
+    /// The Run button in the top bar, next to the bolt (ADR 0066).
+    run_button: Entity<crate::run::RunButton>,
     /// The key the layout is saved under: the workspace id, or `local_key`.
     layout_key: SharedString,
     /// The key while no workspace is open.
@@ -471,7 +473,6 @@ impl Shell {
         let switcher = cx.new(|cx| WorktreeSwitcher::new(workspaces.clone(), window, cx));
         let run_button =
             cx.new(|cx| crate::run::RunButton::new(workspaces.clone(), dock.clone(), cx));
-        switcher.update(cx, |s, cx| s.set_run_button(run_button, cx));
         subscriptions.push(cx.subscribe_in(
             &rail,
             window,
@@ -502,6 +503,7 @@ impl Shell {
             workspaces,
             rail,
             switcher,
+            run_button,
             layout_key: local_key.clone(),
             local_key,
             sidebar_width: sidebar.as_ref().map_or_else(
@@ -960,7 +962,13 @@ impl Shell {
         &self.rail
     }
 
+    /// The window's Run button.
+    pub fn run_button(&self) -> &Entity<crate::run::RunButton> {
+        &self.run_button
+    }
+
     /// The window's worktree switcher.
+    #[cfg(test)]
     pub fn switcher(&self) -> &Entity<WorktreeSwitcher> {
         &self.switcher
     }
@@ -2075,13 +2083,13 @@ const PALETTE_TOP: Pixels = px(44.);
 /// click that closed it, from outside: it must not open it again.
 const PALETTE_REOPEN_GUARD: Duration = Duration::from_millis(250);
 
-/// Below this strip width the slot items other than the bolt and coqod's
+/// Below this strip width the slot items other than Run, the bolt and coqod's
 /// control fold into a `⋯` menu.
 pub const CORNER_FOLD_MIN: Pixels = px(440.);
 
-/// The slot items that never fold: each is one small icon button with its
-/// own popover.
-const CORNER_KEEP: [&str; 2] = ["bolt", "daemon-status"];
+/// The slot items that never fold: each is a small icon button with its
+/// own popover (the Run button has its chevron too).
+const CORNER_KEEP: [&str; 3] = ["run", "bolt", "daemon-status"];
 
 /// What the dock draws at the end of its top-right strip: the Commands
 /// button, the `TopBarStart` and `TopBarEnd` slot items, folded to fit
