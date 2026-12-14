@@ -589,6 +589,9 @@ impl AgentProvider for AcpProvider {
         if let Some(conn) = hosts.values().find_map(|h| h.live()) {
             caps.images &= conn.caps.image;
             caps.embedded_context &= conn.caps.embedded_context;
+            // An agent with neither `session/resume` nor `session/load`
+            // can't reattach a session (#1360).
+            caps.resume &= conn.caps.resume || conn.caps.load;
         }
         caps.terminal = self.inner.options.cli.is_some();
         caps.terminal_start = self

@@ -903,6 +903,13 @@ async fn start_agent_picks_the_provider_and_refuses_an_unknown_one_with_the_list
     // The providers are listed with their names.
     let (text, v) = t.home.ok("list_projects", json!({})).await;
     let mut ids = names(&v, "providers", "id");
+    // The other ACP harnesses are listed too, installed or not (#1360).
+    let harnesses: Vec<_> = coqo_agent_acp::catalogue()
+        .into_iter()
+        .map(|h| h.id)
+        .collect();
+    assert!(harnesses.iter().all(|h| ids.contains(h)), "{text}");
+    ids.retain(|id| !harnesses.contains(id));
     ids.sort();
     assert_eq!(ids, ["claude-acp", "codex-acp", "fake", "second"], "{text}");
     assert_eq!(v["providers"][0]["available"], false, "{text}");

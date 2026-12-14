@@ -498,11 +498,20 @@ async fn agent_sessions_are_served_from_the_global_database() {
     let _daemon = env.foreground(&["--idle-exit", "5m"]).await;
     let client = env.client().await;
     // The built-in Claude Code and Codex providers, not set up in a fresh
-    // data directory (their ACP adapters install only when the user asks).
+    // data directory (their ACP adapters install only when the user asks),
+    // then the other ACP harnesses, whether installed on this machine or
+    // not (#1360).
     let providers = client.request::<Providers>(()).await.unwrap();
     let ids: Vec<_> = providers.iter().map(|p| p.id.as_str()).collect();
-    assert_eq!(ids, ["claude-acp", "codex-acp"], "{providers:?}");
-    assert!(providers.iter().all(|p| !p.available), "{providers:?}");
+    assert_eq!(ids[..2], ["claude-acp", "codex-acp"], "{providers:?}");
+    assert!(providers[..2].iter().all(|p| !p.available), "{providers:?}");
+    for harness in coqo_agent_acp::catalogue() {
+        assert!(
+            ids.contains(&harness.id.as_str()),
+            "{}: {ids:?}",
+            harness.id
+        );
+    }
     assert!(!env.data.join("claude-acp").exists());
     assert!(!env.data.join("codex-acp").exists());
     let list = client

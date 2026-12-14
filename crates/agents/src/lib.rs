@@ -77,6 +77,7 @@ pub use provider::{
 };
 pub use registry::{
     AgentProviderImpls, ProviderRegistry, StaticProviders, provider_info, register_provider,
+    register_provider_with,
 };
 pub use store::{SessionStore, StoreError, StoredSession, TitleSource};
 

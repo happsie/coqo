@@ -1291,6 +1291,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "coqo-agent-acp"
+version = "0.7.3"
+dependencies = [
+ "coqo-acp-host",
+ "coqo-agents",
+ "coqo-kernel",
+ "coqo-workspace-hack",
+ "futures-util",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "coqo-agent-claude"
 version = "0.7.3"
 dependencies = [
@@ -1776,6 +1791,7 @@ dependencies = [
  "alacritty_terminal",
  "anyhow",
  "coqo-acp-host",
+ "coqo-agent-acp",
  "coqo-agent-claude",
  "coqo-agent-codex",
  "coqo-agents",

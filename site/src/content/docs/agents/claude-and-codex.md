@@ -5,6 +5,8 @@ description: Which agents Coqo works with and how to set them up.
 
 Coqo works with Claude Code and Codex. It starts your own, unmodified `claude` or `codex`. You sign in there, never in Coqo.
 
+OpenCode, Gemini CLI and other agents that speak ACP are on [Other ACP agents](/coqo/agents/other-agents/).
+
 ## Set up an agent
 
 1. Install the CLI so `claude` or `codex` is on your `PATH`.
