@@ -41,7 +41,7 @@ The theme applies at once, everywhere: picking it, a change to the setting by ha
 
 ## The Themes page
 
-In the Settings tab's section list after Appearance (order 12), from the Appearance section's theme row, or with "Choose a theme" in the palette (Preferences).
+In the Settings page's section list after Appearance (order 12), from the Appearance section's theme row, or with "Choose a theme" in the palette (Preferences).
 
 One `panel` card, 18 px padding, 12 px gap, scrolling. From the top:
 

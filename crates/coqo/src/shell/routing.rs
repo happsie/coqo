@@ -39,8 +39,8 @@ impl Shell {
     /// The agent sessions whose chats are on screen: the shown tab of each
     /// tab group.
     pub fn visible_sessions(&self, cx: &App) -> Vec<SessionId> {
-        // Pull requests shown: no chat is on screen.
-        if self.shows_pull_requests(cx) {
+        // A place shown: no chat is on screen.
+        if self.shows_place(cx) {
             return Vec::new();
         }
         let dock = self.dock.read(cx);
@@ -176,6 +176,55 @@ impl Shell {
             .is_some_and(|(w, _)| Some(w) != current.as_ref())
         {
             self.pending_agent = None;
+        }
+        if self
+            .pending_recent
+            .as_ref()
+            .is_some_and(|(w, _)| Some(w) != current.as_ref())
+        {
+            self.pending_recent = None;
+        }
+    }
+
+    /// Open a Ctrl/Cmd+E entry in its own workspace: show it first (or
+    /// focus the window that shows it), then open the entry there.
+    pub fn open_recent(
+        &mut self,
+        workspace: WorkspaceId,
+        target: crate::files::recent::RecentTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.workspaces.read(cx).current().map(|w| w.id.clone());
+        if Some(&workspace) == current.as_ref() {
+            crate::files::recent::open_target(&self.dock, &workspace, &target, window, cx);
+            return;
+        }
+        if let Some((handle, shell)) = self.other_window_showing(&workspace, cx) {
+            handle
+                .update(cx, |_, window, cx| {
+                    window.activate_window();
+                    shell.update(cx, |shell, cx| {
+                        shell.open_recent(workspace, target, window, cx)
+                    });
+                })
+                .ok();
+            return;
+        }
+        self.pending_recent = Some((workspace.clone(), target));
+        self.workspaces
+            .update(cx, |w, cx| w.switch_to(workspace, cx));
+    }
+
+    pub(super) fn open_pending_recent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.workspaces.read(cx).current().map(|w| w.id.clone());
+        if self
+            .pending_recent
+            .as_ref()
+            .is_some_and(|(w, _)| Some(w) == current.as_ref())
+            && let Some((workspace, target)) = self.pending_recent.take()
+        {
+            crate::files::recent::open_target(&self.dock, &workspace, &target, window, cx);
         }
     }
 

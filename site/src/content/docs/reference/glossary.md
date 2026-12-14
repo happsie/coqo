@@ -3,7 +3,7 @@ title: Glossary
 description: The words Coqo uses, in alphabetical order.
 ---
 
-**Agents overview.** A tab that lists every agent session in every project, opened with the four-squares button on the rail. See [Sessions and alerts](/coqo/agents/sessions-and-alerts/).
+**Agents overview.** A view that lists every agent session in every project, opened with the four-squares button on the rail. It opens in its own view, not as a tab in a project. Click a project on the rail to go back. See [Sessions and alerts](/coqo/agents/sessions-and-alerts/).
 
 **Alert.** Something that needs you, such as a question, a permission request or a finished turn. The bell on the rail opens the alert center.
 

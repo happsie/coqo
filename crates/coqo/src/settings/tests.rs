@@ -198,12 +198,26 @@ impl Ui {
         self.frame(|window, _| window.try_find(id).is_some())
     }
 
+    /// The window's Settings page, once it showed its Settings place.
     fn page(&mut self) -> Option<Entity<SettingsPage>> {
-        let dock = self.cx.read(|cx| self.shell.read(cx).dock().clone());
+        self.cx
+            .read(|cx| self.shell.read(cx).settings_view().cloned())
+    }
+
+    /// Whether the window shows Settings, and how many Settings tabs its
+    /// workspace's dock holds (none: Settings is a place, #1358).
+    fn settings_shown(&mut self) -> (bool, usize) {
         self.cx.read(|cx| {
-            let dock = dock.read(cx);
-            let id = dock.find_tab(page::KIND, page::KIND, cx)?;
-            dock.tab(id)?.downcast::<SettingsPage>()
+            let shell = self.shell.read(cx);
+            let tabs = shell
+                .dock()
+                .read(cx)
+                .tree()
+                .tabs()
+                .into_iter()
+                .filter(|t| t.kind == page::KIND)
+                .count();
+            (shell.settings_shown(cx), tabs)
         })
     }
 
@@ -221,8 +235,8 @@ fn the_page_switches_the_theme_live_and_saves_settings() {
     let mut ui = open_ui("# My settings\n[appearance]\ntheme = \"dark\"\n");
     ui.wait_for("the dark theme", |ui| ui.theme() == Appearance::Dark);
 
-    // The palette command (and its key) opens the tab; again, it comes
-    // forward instead of a second one.
+    // The palette command (and its key) shows the Settings place; again,
+    // it stays on the same page. No worktree gets a tab.
     assert!(ui.cx.update(|cx| {
         crate::commands::registry::registry(cx)
             .get("settings.open")
@@ -230,17 +244,10 @@ fn the_page_switches_the_theme_live_and_saves_settings() {
     }));
     ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
     ui.wait_for("the settings tab", |ui| ui.page().is_some());
+    let first = ui.page().unwrap();
     ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
-    let tabs = ui.cx.read(|cx| {
-        let dock = ui.shell.read(cx).dock().clone();
-        let dock = dock.read(cx);
-        dock.tree()
-            .tabs()
-            .into_iter()
-            .filter(|t| t.kind == page::KIND)
-            .count()
-    });
-    assert_eq!(tabs, 1);
+    assert_eq!(ui.settings_shown(), (true, 0));
+    assert_eq!(ui.page(), Some(first));
 
     // The sections nav: the schema's sections and the keyboard page.
     ui.wait_for("the nav", |ui| ui.shows("settings-nav-appearance"));
@@ -450,18 +457,18 @@ fn a_pending_save_goes_to_the_file_it_was_typed_for() {
 }
 
 #[test]
-fn closing_the_tab_saves_an_edit_still_waiting_for_its_pause() {
+fn leaving_settings_keeps_an_edit_still_waiting_for_its_pause() {
     let mut ui = open_ui("");
-    type_into_git_text(&mut ui, false, "typed just before closing");
-    let dock = ui.cx.read(|cx| ui.shell.read(cx).dock().clone());
-    let id = ui
-        .cx
-        .read(|cx| dock.read(cx).find_tab(page::KIND, page::KIND, cx))
-        .expect("the settings tab");
+    type_into_git_text(&mut ui, false, "typed just before leaving");
+    // Back to the worktree before the pause is over: the page stays (it is
+    // the window's Settings place, #1358), and so does its save.
+    let shell = ui.shell.clone();
     ui.cx
-        .update(|cx| dock.update(cx, |dock, cx| dock.close_tab(id, cx)));
+        .update(|cx| shell.update(cx, |s, cx| s.show_workspace(cx)));
+    assert_eq!(ui.settings_shown(), (false, 0));
+    ui.cx.executor().advance_clock(page::SAVE_PAUSE);
     ui.wait_for("the saved value", |ui| {
-        ui.file().contains("typed just before closing")
+        ui.file().contains("typed just before leaving")
     });
 }
 
@@ -776,23 +783,15 @@ fn settings_screenshots() {
 }
 
 #[test]
-fn the_rail_settings_button_opens_the_tab_and_brings_it_forward() {
+fn the_rail_settings_button_shows_the_settings_place() {
     let mut ui = open_ui("");
     assert!(ui.page().is_none());
     ui.click("settings");
     ui.wait_for("the settings tab", |ui| ui.page().is_some());
+    assert_eq!(ui.settings_shown(), (true, 0));
     ui.click("settings");
     ui.cx.run_until_parked();
-    let tabs = ui.cx.read(|cx| {
-        let dock = ui.shell.read(cx).dock().clone();
-        let dock = dock.read(cx);
-        dock.tree()
-            .tabs()
-            .into_iter()
-            .filter(|t| t.kind == page::KIND)
-            .count()
-    });
-    assert_eq!(tabs, 1);
+    assert_eq!(ui.settings_shown(), (true, 0));
 }
 
 #[test]

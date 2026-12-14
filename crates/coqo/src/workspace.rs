@@ -92,6 +92,20 @@ enum FirstWindow {
     RestoreLast,
 }
 
+/// A place a window shows instead of its workspace (ADR 0063, #1358). Each
+/// takes over the window as Home does: the strip names it, the rail lights
+/// its button, the sidebar is not drawn and none of a worktree's tabs show.
+/// The workspace stays current behind it, its dock kept as it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowPlace {
+    /// The PR inbox and PR views, in a dock of their own (#1231).
+    PullRequests,
+    /// The agents overview, a view of its own with no tabs.
+    Agents,
+    /// Settings, a view of its own with no tabs.
+    Settings,
+}
+
 /// Emitted by [`Workspaces`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum WorkspacesEvent {
@@ -462,11 +476,10 @@ impl KnownWorkspaces {
 pub struct Workspaces {
     window: Option<AnyWindowHandle>,
     current: Option<WorkspaceInfo>,
-    /// The window shows the **Pull requests** place (#1231, ADR 0063): the
-    /// PR inbox and PR views in a dock of their own, taking over the strip
-    /// as Home does. The workspace stays current while it is shown: its
-    /// tabs wait for the window to come back.
-    pull_requests: bool,
+    /// The place the window shows instead of its workspace, if any
+    /// ([`WindowPlace`], ADR 0063). The workspace stays current while one
+    /// is shown: its tabs wait for the window to come back.
+    place: Option<WindowPlace>,
     /// The user asked for the workspace being opened ([`Workspaces::open_path`],
     /// [`Workspaces::switch_to`]): the window shows it once it opens, not
     /// Pull requests. A restore at start or a reopen after a reconnect keeps
@@ -551,7 +564,7 @@ impl Workspaces {
         let mut this = Self {
             window: Some(handle),
             current: None,
-            pull_requests: false,
+            place: None,
             // A folder given at start is the user's open (#1245): it
             // leaves a restored Pull requests place once it opens.
             leave_place: matches!(first, Some(FirstWindow::Open(_))),
@@ -653,29 +666,49 @@ impl Workspaces {
             .map(|(h, _)| *h)
     }
 
-    /// The window's workspace. It stays current while the window shows
-    /// the Pull requests place ([`Workspaces::shows_pull_requests`]).
+    /// The window's workspace. It stays current while the window shows a
+    /// place instead ([`Workspaces::place`]).
     pub fn current(&self) -> Option<&WorkspaceInfo> {
         self.current.as_ref()
     }
 
-    /// Whether the window shows the Pull requests place, not its workspace.
-    pub fn shows_pull_requests(&self) -> bool {
-        self.pull_requests
+    /// The place the window shows instead of its workspace, if any.
+    pub fn place(&self) -> Option<WindowPlace> {
+        self.place
     }
 
-    /// Show the Pull requests place (`true`) or the workspace again. The
-    /// window's shell follows.
-    pub fn set_pull_requests(&mut self, shown: bool, cx: &mut Context<Self>) {
-        if self.pull_requests != shown {
-            self.pull_requests = shown;
+    /// Whether the window shows a place, not its workspace.
+    pub fn shows_place(&self) -> bool {
+        self.place.is_some()
+    }
+
+    /// Whether the window shows the Pull requests place.
+    pub fn shows_pull_requests(&self) -> bool {
+        self.place == Some(WindowPlace::PullRequests)
+    }
+
+    /// Show `place`, or (`None`) the workspace again. The window's shell
+    /// follows.
+    pub fn set_place(&mut self, place: Option<WindowPlace>, cx: &mut Context<Self>) {
+        if self.place != place {
+            self.place = place;
             cx.notify();
         }
     }
 
-    /// Show the workspace again if the window shows Pull requests.
+    /// Show the Pull requests place (`true`), or leave it for the
+    /// workspace. Another place shown stays when `false`.
+    pub fn set_pull_requests(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if shown {
+            self.set_place(Some(WindowPlace::PullRequests), cx);
+        } else if self.shows_pull_requests() {
+            self.set_place(None, cx);
+        }
+    }
+
+    /// Show the workspace again if the window shows a place.
     pub fn show_workspace(&mut self, cx: &mut Context<Self>) {
-        self.set_pull_requests(false, cx);
+        self.set_place(None, cx);
     }
 
     /// The window that shows the Pull requests place, if one does. At most
@@ -684,7 +717,10 @@ impl Workspaces {
         cx.try_global::<WindowWorkspaces>()?
             .0
             .iter()
-            .find(|(_, w)| w.upgrade().is_some_and(|w| w.read(cx).pull_requests))
+            .find(|(_, w)| {
+                w.upgrade()
+                    .is_some_and(|w| w.read(cx).shows_pull_requests())
+            })
             .map(|(h, _)| *h)
     }
 
@@ -693,6 +729,14 @@ impl Workspaces {
     pub fn set_current_for_tests(&mut self, info: WorkspaceInfo, cx: &mut Context<Self>) {
         self.current = Some(info);
         cx.notify();
+    }
+
+    /// Show `info` as an open the daemon answered would: the window's
+    /// views follow ([`WorkspacesEvent::CurrentChanged`]). For tests
+    /// without a daemon.
+    #[cfg(test)]
+    pub fn open_for_tests(&mut self, info: WorkspaceInfo, cx: &mut Context<Self>) {
+        self.set_current(info, BTreeMap::new(), None, cx);
     }
 
     /// An entry of the current workspace's state document.
@@ -1022,7 +1066,7 @@ impl Workspaces {
         // a reconnect, the window keeps showing what it showed.
         let replaced = self.current.as_ref().is_some_and(|w| w.id != id);
         if std::mem::take(&mut self.leave_place) || replaced {
-            self.pull_requests = false;
+            self.place = None;
         }
         self.current = Some(info);
         self.state = state;

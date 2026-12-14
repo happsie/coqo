@@ -199,9 +199,16 @@ fn committed(repo: &Repo, head: Option<&str>, path: &str) -> Body {
 }
 
 /// The files whose contents differ between `before` and `after` (two
-/// snapshots of one work tree), leaving out the absolute paths in `skip`.
-/// Blocking.
-pub(crate) fn changes(before: &Snapshot, after: &Snapshot, skip: &HashSet<PathBuf>) -> Changes {
+/// snapshots of one work tree), leaving out the absolute paths in `skip`,
+/// and the files last written before `since` (#1356): `before` can be
+/// older than the command, and what changed before the command started is
+/// not the command's. A deleted file has no time and is kept. Blocking.
+pub(crate) fn changes(
+    before: &Snapshot,
+    after: &Snapshot,
+    skip: &HashSet<PathBuf>,
+    since: Option<SystemTime>,
+) -> Changes {
     let mut found = Changes::default();
     if before.workdir != after.workdir {
         return found;
@@ -221,7 +228,7 @@ pub(crate) fn changes(before: &Snapshot, after: &Snapshot, skip: &HashSet<PathBu
             continue;
         }
         let full = after.workdir.join(path);
-        if skip.contains(&full) {
+        if skip.contains(&full) || since.is_some_and(|since| written_before(&full, since)) {
             continue;
         }
         // A path a snapshot doesn't list was as its commit has it.
@@ -268,6 +275,13 @@ pub(crate) fn changes(before: &Snapshot, after: &Snapshot, skip: &HashSet<PathBu
     found
 }
 
+/// Whether the file at `path` was last written before `at`.
+fn written_before(path: &Path, at: SystemTime) -> bool {
+    std::fs::symlink_metadata(path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|written| written < at)
+}
+
 /// Whether tool call content has a `diff`.
 pub(crate) fn has_diff(content: &[ToolCallContent]) -> bool {
     content
@@ -298,7 +312,7 @@ mod tests {
         let before = snap(f);
         command();
         let after = Snapshot::take(f.path(), Some(&before)).expect("a snapshot");
-        changes(&before, &after, &HashSet::new())
+        changes(&before, &after, &HashSet::new(), None)
     }
 
     fn diff(f: &Fixture, rel: &str, old: Option<&str>, new: &str) -> ToolCallContent {
@@ -481,8 +495,35 @@ mod tests {
         let after = snap(&f);
         let skip = HashSet::from([f.path().join("a.txt")]);
         assert_eq!(
-            changes(&before, &after, &skip).into_content(),
+            changes(&before, &after, &skip, None).into_content(),
             vec![diff(&f, "b.txt", None, "b\n")]
+        );
+    }
+
+    /// #1356: what was written before the command started is not its; a
+    /// deleted file has no time and stays.
+    #[test]
+    fn files_written_before_the_command_started_are_left_out() {
+        let (_dir, f) = repo();
+        let before = snap(&f);
+        f.write("earlier.txt", "someone else's\n");
+        let long_ago = SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(f.path().join("earlier.txt"))
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        let started = long_ago + std::time::Duration::from_secs(30);
+        f.write("now.txt", "the command's\n");
+        std::fs::remove_file(f.path().join("gone.txt")).unwrap();
+        let after = snap(&f);
+        assert_eq!(
+            changes(&before, &after, &HashSet::new(), Some(started)).into_content(),
+            vec![
+                diff(&f, "gone.txt", Some("bye\n"), ""),
+                diff(&f, "now.txt", None, "the command's\n"),
+            ]
         );
     }
 

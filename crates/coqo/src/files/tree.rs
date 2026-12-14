@@ -2321,23 +2321,7 @@ impl FileTree {
             )
         });
         let button = |id: &'static str, label: &'static str, fill: Option<Rgb>, cx: &App| {
-            let el = div()
-                .flex()
-                .items_center()
-                .h(m.control_height)
-                .px(px(12.))
-                .rounded(m.radius_control)
-                .text_size(m.text_sm)
-                .font_weight(FontWeight::SEMIBOLD);
-            let el = match fill {
-                Some(fill) => el
-                    .bg(fill.alpha(0.18))
-                    .border_1()
-                    .border_color(fill.alpha(0.45))
-                    .text_color(fill.hsla()),
-                None => raised(el, cx).text_color(p.text.hsla()),
-            };
-            el.id(id).test_support().cursor_pointer().child(label)
+            crate::diff::confirm_button(id, label, fill, cx)
         };
         let confirm_label = if pending.permanent {
             "Delete Permanently"

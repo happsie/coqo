@@ -230,3 +230,66 @@ fn a_key_cap_and_a_chip_fit_inside_their_control() {
     assert_eq!(pill.size.height, m.control_height_compact, "{pill:?}");
     assert!(pill.size.width <= px(200.), "{pill:?}");
 }
+
+/// Buttons of every kind side by side at each size, with labels of
+/// different lengths (approve / dismiss / allow once / deny ...).
+struct Group;
+
+impl Render for Group {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows = [
+            ("normal", ButtonSize::Normal),
+            ("compact", ButtonSize::Compact),
+            ("small", ButtonSize::Small),
+        ]
+        .into_iter()
+        .map(|(name, size)| {
+            let kinds = [
+                ButtonKind::Primary,
+                ButtonKind::Raised,
+                ButtonKind::Quiet,
+                ButtonKind::Ghost,
+            ];
+            let labels = ["Approve", "Dismiss", "Allow once", "Deny"];
+            div().flex().items_center().gap(px(6.)).children(
+                kinds
+                    .into_iter()
+                    .zip(labels)
+                    .enumerate()
+                    .map(|(i, (kind, label))| {
+                        button_frame_sized(kind, size, cx)
+                            .id(ElementId::from((name, i)))
+                            .test_support()
+                            .child(label)
+                    }),
+            )
+        });
+        div().flex().flex_col().gap(px(8.)).children(rows)
+    }
+}
+
+#[test]
+fn buttons_side_by_side_share_one_height_whatever_their_kind() {
+    let (mut cx, window) = open(|| Group);
+    let m = cx.update(|cx| cx.tokens().metrics.clone());
+    for (name, height) in [
+        ("normal", m.control_height),
+        ("compact", m.control_height_compact),
+        ("small", m.control_height_sm),
+    ] {
+        let found = bounds_of(
+            &mut cx,
+            window,
+            (0..4usize).map(|i| ElementId::from((name, i))),
+        );
+        assert_eq!(found.len(), 4, "a {name} group draws all four buttons");
+        for (id, b) in &found {
+            assert_eq!(b.size.height, height, "{id:?} is the {name} height: {b:?}");
+        }
+        let top = found[0].1.origin.y;
+        assert!(
+            found.iter().all(|(_, b)| b.origin.y == top),
+            "{name} buttons line up"
+        );
+    }
+}

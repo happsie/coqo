@@ -35,6 +35,11 @@
 //! stuck on the user's answer whatever it says, and the state goes back to
 //! `working` once the answer is in. `needs_permission` is only ever the
 //! manager's; a report of it is ignored.
+//!
+//! An agent can also work with no turn running (#1354): Claude Code runs a
+//! model cycle by itself when a background task it started ends. The
+//! manager reports the start of such work as `working` (with `running`
+//! set, as during a turn) and its end as a turn that ended normally.
 
 use coqo_protocol::methods::agents::{
     AgentState, AgentStatus, MAX_STATUS_CHARS, StatusState, StopReason,

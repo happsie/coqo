@@ -47,7 +47,6 @@ use super::{
 };
 use crate::{
     daemon::{self, DaemonConfig},
-    settings::page::SettingsPage,
     shell::{DEFAULT_WORKSPACE, Shell},
     workspace::{self, Workspaces},
 };
@@ -778,15 +777,11 @@ fn each_account_state_shows() {
 
     // Signing in leads to Settings → Code hosts.
     ui.click(name("inbox-sign-in-1"));
-    ui.wait_for("the settings tab", |ui| {
-        let dock = ui.cx.read(|cx| ui.shell.read(cx).dock().clone());
+    ui.wait_for("Settings", |ui| {
         ui.cx.read(|cx| {
-            let dock = dock.read(cx);
-            dock.tree()
-                .tabs()
-                .into_iter()
-                .filter_map(|t| dock.tab(t.id)?.downcast::<SettingsPage>())
-                .any(|p| {
+            let shell = ui.shell.read(cx);
+            shell.settings_shown(cx)
+                && shell.settings_view().is_some_and(|p| {
                     p.read(cx).selected(cx).as_deref() == Some(crate::settings::code_hosts::PAGE)
                 })
         })

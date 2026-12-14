@@ -164,6 +164,8 @@ pub fn open(
 ) -> Option<Entity<player::WalkthroughPlayer>> {
     let key = player::key(&id);
     let open = dock.read(cx).find_tab(player::KIND, &key, cx);
+    // Ctrl/Cmd+E lists it from now on (its title joins once it loads).
+    crate::files::finder::RecentFiles::touch_walkthrough(&workspace, &id.0, "", cx);
     let tab = match open {
         Some(tab) => {
             dock.update(cx, |dock, cx| dock.activate_tab(tab, window, cx));

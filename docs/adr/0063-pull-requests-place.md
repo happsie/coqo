@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-12
-- **Issue:** #1231 (epic #1229)
+- **Issue:** #1231 (epic #1229); Agents and Settings joined as places in #1358
 - **Amends:** [0004](0004-workbench-layout.md) (the layout belongs to the workspace), [0039](0039-githost.md) (the inbox and PR view are tabs)
 - **Supersedes:** board 5's list and view side by side as the PR view's default place (see "Its tabs")
 
@@ -101,6 +101,17 @@ This keeps one live copy of the user's layout, so two windows never save over ea
 
 While the place is shown, the items that describe the workspace (`branch`, `problems`, `intellisense`, `nav-source`) are left out, as in a window with no workspace. The rest stay: the shortcut suggestion, language servers' memory, the update, mod items.
 
+### Agents and Settings are places too (#1358)
+
+The maintainer asked (dogfood, 2026-12-14) that the agents overview and Settings stop opening "in a random worktree": each opened as a tab in whatever worktree the window showed, was saved in that worktree's layout, and mixed account-wide things with one worktree's files and chats, as the inbox did before this ADR. Each now opens in its own view with no tabs.
+
+- **The model.** `Workspaces` keeps one `place: Option<WindowPlace>` (`PullRequests`, `Agents`, `Settings`) in place of `pull_requests: bool`. `shows_pull_requests` stays, `shows_place` is any of them. Everything above that said "while Pull requests is shown" about the strip, the rail, the sidebar, the status bar and the way back holds for all three: the strip names the place (the four-squares glyph and **Agents**, the gear and **Settings**), the rail lights the place's button (the Agents and Settings buttons at the bottom, as the pull-request button) and no project, the sidebar is not drawn, the workspace's status items are left out, and a project on the rail, `Ctrl/Cmd+1..9`, Home, the palette's switch commands, the sidebar button, a sidebar pane or a tab the user opens in the workspace's dock (an agent's chat, a question's file, a walkthrough) shows the worktree again.
+- **No tabs.** The place is one panel that fills the row, as a lone tab group would: a header row with the place's name and the window's controls (the Commands button and the top bar's slot items, as at the end of the dock's top-right strip), then the view. There is no tab strip, no split and no plus.
+- **One per window, not one at a time.** Unlike Pull requests, Agents and Settings have no layout and nothing saved, so two windows can each show their own. The shell builds the view the first time the window shows the place and keeps it while the window shows something else, so it comes back as the user left it (the Settings page and its scroll, the overview's filter). The pending edits of a Settings field still save on their pause.
+- **Not saved, not restored.** Neither is written into any layout. A window starts on its workspace (or Pull requests); the place comes back with its rail button or key.
+- **Routing.** Everything that showed the tab shows the place: the rail buttons, `agents.show` and `settings.open` with their keys, the palette's Settings rows, `OpenSettingsAt` (deep links to a page: Code hosts from the inbox and a PR view, Keyboard shortcuts, Themes, About, a mod's `open_settings`). `Shell::show_agents` and `Shell::show_settings(section)` are the entry points.
+- **Old layouts.** A layout saved while they were tabs holds tabs of kind `agents` and `settings`. They are dropped when the layout loads (`shell::take_place_tabs`), with no migration: they carried no state.
+
 ## Consequences
 
 - **The window's dock:** it is no longer always the workspace's. `Shell::dock()` and `Shell::dock_of` stay the workspace's (where chats and files open); `Shell::place_dock` gives the place's, while shown, and `Shell::shown_dock` the one drawn.
@@ -109,3 +120,4 @@ While the place is shown, the items that describe the workspace (`branch`, `prob
 - **A PR view shown again is rebuilt** from its saved state, so it reads its data again, after the window left the place.
 - **An agent's `editor/reveal`:** while the user reads a pull request, it opens its file in the workspace's dock and leaves the window on the pull request. Outside the place it opens and takes the keyboard as before.
 - **New fields:** `WorkbenchLayout` has an optional `place_shown` field, and `DockEvent::TabShown` carries `background`.
+- **Agents and Settings (#1358):** `AgentsView` and `SettingsPage` are views, no longer tab items, and their tab kinds are no longer registered. `Shell::agents_view` and `Shell::settings_view` give them once shown; `Shell::agents_shown` and `Shell::settings_shown` say whether the window shows them.

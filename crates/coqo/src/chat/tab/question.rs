@@ -1261,7 +1261,6 @@ impl ChatTab {
                     format!("chat-agent-question-{ix}-send").into(),
                 ))
                 .test_support()
-                .px(px(14.))
                 .when(sent, |d| d.cursor_default())
                 .when(sent, |d| d.opacity(0.6))
                 .child(if sent {

@@ -1,6 +1,6 @@
 # Settings
 
-The Settings tab (design board 8, issue #26, [ADR 0032](../adr/0032-settings.md)). The code is in `crates/coqo/src/settings/`: `page.rs` is the tab and `mod.rs` holds the values and the sync with the daemon. The daemon side is `crates/coqod/src/settings.rs`.
+The Settings page (design board 8, issue #26, [ADR 0032](../adr/0032-settings.md)). It is a place of the window, not a tab (#1358, [ADR 0063](../adr/0063-pull-requests-place.md#agents-and-settings-are-places-too-1358)): it takes over the window as Pull requests does, the strip says "Settings", the rail's Settings button is lit, and a project on the rail goes back to the worktree. The code is in `crates/coqo/src/settings/`: `page.rs` is the page and `mod.rs` holds the values and the sync with the daemon. The daemon side is `crates/coqod/src/settings.rs`.
 
 ## Opening it
 

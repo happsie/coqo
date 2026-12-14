@@ -424,6 +424,7 @@ impl WalkthroughPlayer {
         // Published again (#253), the step may have fewer anchors.
         let anchors = w.steps.get(self.current).map_or(1, |s| s.anchors.len());
         self.anchor = self.anchor.min(anchors.saturating_sub(1));
+        crate::files::finder::RecentFiles::retitle(false, &w.id.0, &w.title, cx);
         self.walkthrough = Some(w);
         if self.pending.is_some() {
             self.take_pending(window, cx);

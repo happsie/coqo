@@ -45,7 +45,7 @@ The field's first character picks the provider (`commands::PaletteProvider`):
 |---|---|---|
 | `>` | Commands | #25 |
 | none | Default: every mode in sections (All); Files alone is the Files chip and Go to file | #162 |
-| `#` | Settings | The settings schema and the Settings tab's pages |
+| `#` | Settings | The settings schema and the Settings page's pages |
 | `&` | Agents | Open agent sessions |
 | `~` | Recent | Recently opened files and chats; a chip, but no section of the mixed list |
 | `%` | Text | One row that opens the Search pane with the query |
@@ -66,7 +66,7 @@ With no prefix the palette asks every provider and lists the answers in sections
 - **Section order:** best match first. A section ranks by how well its top row's title matches the query (the chat composer's matcher), so "settings" can put Commands or Settings above Files. Ties fall back to Files, Commands, Settings, Agents. **Text in files** is always last.
 - **Files:** as in [the finder](#the-file-finder).
 - **Commands:** the matching commands, as in `>`.
-- **Settings** (`settings/palette.rs`): the Settings tab's sections and pages (Keyboard shortcuts), and every field of the schema, matched on its title, key and description. A row shows the setting's title and its section. Picking one opens the Settings tab at that section.
+- **Settings** (`settings/palette.rs`): the Settings page's sections and pages (Keyboard shortcuts), and every field of the schema, matched on its title, key and description. A row shows the setting's title and its section. Picking one shows Settings at that section.
 - **Agents** (`agents/palette.rs`): the open sessions from the agents overview's feed, matched on title, worktree folder or workspace name. A row starts with the status dot (working, waiting, error, idle) and says the state. Picking one opens or focuses its chat.
 - **Text in files** (`search/mod.rs`): one row, `Search for "query" in files`, that opens the Search pane with the query.
 - **Symbols** (`files/symbols.rs`, #301): the workspace's definitions from the daemon's symbol index (`symbols/search`, [ADR 0043](../adr/0043-workspace-symbol-index.md)), fuzzy-ranked, unsaved buffers included and, with the ⚡ bolt on, a language server's results merged in. A row leads with the kind's icon (Lucide: `box` for classes, structs and enums; `type` for interfaces, traits and type aliases; `square-function` for functions, methods and constructors; `braces` for modules; `variable` for fields, constants and variables), then the name with the matched letters in sage, then "in Container · path" in `text_subtle` (the root's name first in a multi-root workspace). Picking one opens the file with the cursor on the name; `Ctrl/Cmd+Enter` opens it in a split. An empty query lists nothing. While the index is first built, the mode asks again, like the finder.

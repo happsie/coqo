@@ -1458,11 +1458,9 @@ fn restart_in_the_settings_card_clears_crashed() {
     ui.in_window(|window, cx| actions::open_settings(ID, window, cx));
     ui.wait_until(|ui| assert!(ui.shows("mod-card-me.notes")));
     let page = ui.cx.read(|cx| {
-        let dock = ui.shell.read(cx).dock().read(cx);
-        let tab = dock.active_tab().and_then(|id| dock.tab(id)).unwrap();
-        let settings = tab
-            .downcast::<crate::settings::page::SettingsPage>()
-            .unwrap();
+        let shell = ui.shell.read(cx);
+        assert!(shell.settings_shown(cx));
+        let settings = shell.settings_view().unwrap();
         settings
             .read(cx)
             .custom_page_view(crate::settings::mods::PAGE)

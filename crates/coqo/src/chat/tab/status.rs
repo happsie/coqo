@@ -10,7 +10,7 @@
 //! composer are one card; while the agent works, the card's top edge
 //! breathes.
 
-use coqo_protocol::methods::agents::{AgentState, EditorTools, PlanEntryStatus};
+use coqo_protocol::methods::agents::{AgentState, EditorTools, PlanEntry, PlanEntryStatus};
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
@@ -51,16 +51,8 @@ impl ChatTab {
             .map(|s| s.text.clone())
             .or_else(|| self.state_reason(cx).map(str::to_owned))
             .filter(|t| !t.is_empty());
-        let quiet = match state {
-            AgentState::Idle => "Ready for a prompt",
-            AgentState::Working => "Working on your prompt",
-            AgentState::NeedsInput => "Waiting for your answer",
-            AgentState::NeedsPermission => "Waiting for your permission",
-            AgentState::Blocked => "Needs your help to go on",
-            AgentState::Error => "The last turn failed",
-            AgentState::Done => "Finished the last turn",
-        };
         let plan = &self.transcript.plan;
+        let quiet = quiet_line(state, self.transcript.running, plan);
         let progress = status
             .and_then(|s| s.progress)
             .map(|p| (p.current, p.total, false))
@@ -239,5 +231,66 @@ impl ChatTab {
             .children(details)
             .child(line)
             .into_any_element()
+    }
+}
+
+/// The strip's line when the agent says nothing (#1354). An agent can work
+/// with no prompt turn `running`, after a background task of its own ended.
+/// A turn that ended with steps of its plan still open says it stopped: its
+/// progress shows beside it, and "finished" would say the opposite.
+fn quiet_line(state: AgentState, running: bool, plan: &[PlanEntry]) -> &'static str {
+    match state {
+        AgentState::Idle => "Ready for a prompt",
+        AgentState::Working if running => "Working on your prompt",
+        AgentState::Working => "Working in the background",
+        AgentState::NeedsInput => "Waiting for your answer",
+        AgentState::NeedsPermission => "Waiting for your permission",
+        AgentState::Blocked => "Needs your help to go on",
+        AgentState::Error => "The last turn failed",
+        AgentState::Done if plan.iter().any(|e| e.status != PlanEntryStatus::Completed) => {
+            "Stopped before the plan was done"
+        }
+        AgentState::Done => "Finished the last turn",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use coqo_protocol::methods::agents::PlanPriority;
+
+    use super::*;
+
+    fn entry(status: PlanEntryStatus) -> PlanEntry {
+        PlanEntry {
+            content: "Build step 1".into(),
+            priority: PlanPriority::Medium,
+            status,
+        }
+    }
+
+    #[test]
+    fn a_turn_that_stopped_mid_plan_says_so() {
+        use PlanEntryStatus as P;
+        let open = [entry(P::Completed), entry(P::InProgress), entry(P::Pending)];
+        assert_eq!(
+            quiet_line(AgentState::Done, false, &open),
+            "Stopped before the plan was done"
+        );
+        assert_eq!(
+            quiet_line(AgentState::Done, false, &[entry(P::Completed)]),
+            "Finished the last turn"
+        );
+        assert_eq!(
+            quiet_line(AgentState::Done, false, &[]),
+            "Finished the last turn"
+        );
+        assert_eq!(
+            quiet_line(AgentState::Working, true, &open),
+            "Working on your prompt"
+        );
+        assert_eq!(
+            quiet_line(AgentState::Working, false, &open),
+            "Working in the background"
+        );
     }
 }

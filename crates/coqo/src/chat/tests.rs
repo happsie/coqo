@@ -5616,10 +5616,7 @@ fn team_screenshots() {
     };
     use coqo_ui::test::render_offscreen;
 
-    use crate::{
-        activity::AgentActivity, agents::view::AgentsTab, branches::WorkspaceBranches,
-        workspace::KnownWorkspaces,
-    };
+    use crate::{activity::AgentActivity, branches::WorkspaceBranches, workspace::KnownWorkspaces};
 
     let dir = std::env::var_os("COQO_SHOT_DIR")
         .map(PathBuf::from)
@@ -5791,14 +5788,7 @@ fn team_screenshots() {
                     });
                     if shot == "agents-nested" {
                         shell.show_agents(window, cx);
-                        let dock = shell.dock().clone();
-                        let tab = {
-                            let dock = dock.read(cx);
-                            dock.tree()
-                                .tabs()
-                                .into_iter()
-                                .find_map(|t| dock.tab(t.id)?.downcast::<AgentsTab>())
-                        };
+                        let tab = shell.agents_view().cloned();
                         if let Some(tab) = tab {
                             tab.update(cx, |tab, cx| tab.toggle_group(&SessionId("p2".into()), cx));
                         }

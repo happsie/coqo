@@ -367,6 +367,7 @@ impl SkeletonReview {
             self.previous = None;
             self.load_previous(&s, cx);
         }
+        crate::files::finder::RecentFiles::retitle(true, &s.id.0, &s.title, cx);
         self.skeleton = Some(s);
         if check {
             self.check_drift(false, cx);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The agents overview tab (board 6's "Agents" column). See the module docs
+//! The agents overview (board 6's "Agents" column). See the module docs
 //! of [`crate::agents`] and `docs/design/agents.md`.
 
 use std::collections::{HashMap, HashSet};
@@ -20,12 +20,11 @@ use coqo_protocol::{
 };
 use coqo_ui::{
     ActiveTokens as _, Rgb,
-    dock::{AnyTab, TabItem},
     gpui::{
         AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, FocusHandle,
-        FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-        Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-        prelude::FluentBuilder as _, px, relative,
+        Focusable, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+        SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+        Window, div, prelude::FluentBuilder as _, px, relative,
     },
     widgets::{
         ButtonKind, Icon, TestSupportExt as _, button_frame, chip, header_row, icon, icon_button,
@@ -34,9 +33,9 @@ use coqo_ui::{
 };
 
 use super::{
-    AgentTarget, Confirm, Detail, Group, KEY_CONTEXT, KIND, SelectNext, SelectPrev,
-    WAITING_FOR_SKELETON, badge, detail, group, meta, nest, ordered, questions_of, state_word,
-    target_of, title, walkthrough_line, workspace_name,
+    AgentTarget, Confirm, Detail, Group, KEY_CONTEXT, SelectNext, SelectPrev, WAITING_FOR_SKELETON,
+    badge, detail, group, meta, nest, ordered, questions_of, state_word, target_of, title,
+    walkthrough_line, workspace_name,
 };
 use crate::{
     activity::AgentActivity,
@@ -56,9 +55,10 @@ const LIST_COLUMN: f32 = 960.;
 
 const TICK: Duration = Duration::from_secs(30);
 
-/// A new agents overview tab.
-pub fn new(window: &mut Window, cx: &mut App) -> AnyTab {
-    AnyTab::new(cx.new(|cx| AgentsTab::new(window, cx)))
+/// A new agents overview: the window shows it as a place of its own
+/// (`WindowPlace::Agents`, #1358), not as a tab.
+pub fn new(window: &mut Window, cx: &mut App) -> Entity<AgentsView> {
+    cx.new(|cx| AgentsView::new(window, cx))
 }
 
 /// The header's filter. Every state is in exactly one of the three groups:
@@ -107,7 +107,7 @@ struct Ask {
 }
 
 /// The agents overview. See the module docs.
-pub struct AgentsTab {
+pub struct AgentsView {
     focus: FocusHandle,
     window: AnyWindowHandle,
     selected: Option<SessionId>,
@@ -138,15 +138,15 @@ pub struct AgentsTab {
     _subscriptions: Vec<Subscription>,
 }
 
-impl std::fmt::Debug for AgentsTab {
+impl std::fmt::Debug for AgentsView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AgentsTab")
+        f.debug_struct("AgentsView")
             .field("selected", &self.selected)
             .finish_non_exhaustive()
     }
 }
 
-impl AgentsTab {
+impl AgentsView {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = Vec::new();
         if let Some(activity) = AgentActivity::global(cx) {
@@ -687,25 +687,9 @@ pub fn memory_size(bytes: u64) -> String {
     }
 }
 
-impl TabItem for AgentsTab {
-    fn kind(&self) -> SharedString {
-        KIND.into()
-    }
-
-    fn title(&self, _: &App) -> SharedString {
-        "Agents".into()
-    }
-
-    fn icon(&self, _: &App) -> Option<Icon> {
-        Some(Icon::LayoutGrid)
-    }
-
-    fn key(&self, _: &App) -> Option<SharedString> {
-        Some(KIND.into())
-    }
-
-    fn focus_handle(&self, _: &App) -> Option<FocusHandle> {
-        Some(self.focus.clone())
+impl Focusable for AgentsView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
@@ -758,7 +742,7 @@ fn row_icon_button(
     })
 }
 
-impl AgentsTab {
+impl AgentsView {
     /// The line after a session that started others: "3 agents started by
     /// *<title>*", with a chevron that shows whether they are listed. A
     /// click folds them away or shows them.
@@ -1191,7 +1175,7 @@ fn group_label(n: usize) -> String {
     }
 }
 
-impl Render for AgentsTab {
+impl Render for AgentsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = now_ms();
         let all = self.all_rows(cx);

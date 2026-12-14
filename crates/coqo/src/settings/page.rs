@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Settings tab (design board 8, `docs/design/settings.md`).
+//! The Settings page (design board 8, `docs/design/settings.md`).
 //!
 //! A section list on the left and the chosen section on the right. The
 //! sections are what mods contribute to the settings schema
@@ -22,8 +22,10 @@
 //! ));
 //! ```
 //!
-//! "Open settings" in the palette and `Ctrl/Cmd+,` open the tab, or bring
-//! it forward; [`OpenSettingsAt`] opens it at a section.
+//! "Open settings" in the palette and `Ctrl/Cmd+,` show it; [`OpenSettingsAt`]
+//! shows it at a section. It is a place of the window, not a tab
+//! (`WindowPlace::Settings`, #1358): it takes over the window as Pull
+//! requests does, and a project on the rail goes back to a worktree.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -34,13 +36,11 @@ use coqo_protocol::methods::settings::{
 use coqo_protocol::methods::workspace::{WorkspaceId, WorkspaceInfo};
 use coqo_ui::{
     ActiveTokens as _,
-    dock::{AnyTab, TabItem, register_tab_kind},
     gpui::{
         AnyElement, AnyView, App, AppContext as _, Context, DragMoveEvent, Entity, FocusHandle,
-        Focusable as _, FontWeight, Global, InteractiveElement as _, IntoElement,
-        ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
-        StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
-        deferred, div, prelude::FluentBuilder as _, px,
+        Focusable, FontWeight, Global, InteractiveElement as _, IntoElement, ParentElement as _,
+        Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+        Subscription, Task, WeakEntity, Window, deferred, div, prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
     popup::popup,
@@ -61,7 +61,8 @@ use crate::{
 #[allow(unused_imports)]
 use coqo_ui::gpui; // The action derive spells its paths `gpui::…`.
 
-/// The Settings tab's kind. Persisted: never change it.
+/// The tab kind layouts saved before #1358 hold Settings under. Such a tab
+/// is dropped when the layout loads: Settings is a place now.
 pub const KIND: &str = "settings";
 
 /// The id of the keyboard shortcuts page in the section list.
@@ -70,12 +71,12 @@ pub const KEYBOARD_PAGE: &str = "keyboard";
 coqo_ui::gpui::actions!(
     settings,
     [
-        /// Open the Settings tab, or bring it forward.
+        /// Show Settings, the window's Settings place.
         OpenSettings,
     ]
 );
 
-/// Open the Settings tab at a section (a schema section's id, or a
+/// Show Settings at a section (a schema section's id, or a
 /// [`CustomPage`]'s).
 #[derive(Clone, Debug, PartialEq, Eq, gpui::Action)]
 #[action(namespace = settings, no_json)]
@@ -88,7 +89,7 @@ const OPEN_KEY: &str = "cmd-,";
 #[cfg(not(target_os = "macos"))]
 const OPEN_KEY: &str = "ctrl-,";
 
-/// Register the tab kind, the command and its key, the keyboard
+/// Register the command and its key, the keyboard
 /// shortcuts page and the Code hosts page. Called by `shell::init`.
 pub fn init(cx: &mut App) {
     crate::commands::register(
@@ -101,9 +102,9 @@ pub fn init(cx: &mut App) {
         )
         .key(OPEN_KEY)],
     );
-    register_tab_kind(cx, KIND, |_, window, cx| Some(new(window, cx)));
     super::keybindings::register(cx);
     super::about::register(cx);
+    super::logs::register(cx);
     super::code_hosts::register(cx);
     super::language_servers::register(cx);
     super::mods::register(cx);
@@ -111,9 +112,10 @@ pub fn init(cx: &mut App) {
     super::palette::init(cx);
 }
 
-/// A new Settings tab.
-pub fn new(window: &mut Window, cx: &mut App) -> AnyTab {
-    AnyTab::new(cx.new(|cx| SettingsPage::new(window, cx)))
+/// A new Settings page: the window shows it as a place of its own
+/// (`WindowPlace::Settings`, #1358), not as a tab.
+pub fn new(window: &mut Window, cx: &mut App) -> Entity<SettingsPage> {
+    cx.new(|cx| SettingsPage::new(window, cx))
 }
 
 // ---- pages of their own -----------------------------------------------------
@@ -133,7 +135,7 @@ pub struct CustomPage {
     /// mods gave them (Appearance 10, Files 20, Claude Code 30; 1000 for one
     /// without), lowest first.
     pub order: i32,
-    /// Builds its view, once per Settings tab.
+    /// Builds its view, once per Settings page.
     pub build: BuildPage,
 }
 
@@ -193,7 +195,7 @@ const SECTION_PAD: f32 = 12.;
 /// The section order of a schema section without one.
 const DEFAULT_ORDER: i32 = 1000;
 
-/// What the Settings tab's section list holds.
+/// What the Settings page's section list holds.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NavEntry {
     /// A schema section.
@@ -273,7 +275,7 @@ pub enum Scope {
     Workspace,
 }
 
-/// The Settings tab. See the module docs.
+/// The Settings page. See the module docs.
 /// The section list's width: kept in the workspace state, 160 to 420, 240 by
 /// default.
 pub const NAV_WIDTH: Spec = Spec {
@@ -611,25 +613,9 @@ impl SettingsPage {
     }
 }
 
-impl TabItem for SettingsPage {
-    fn kind(&self) -> SharedString {
-        KIND.into()
-    }
-
-    fn title(&self, _: &App) -> SharedString {
-        "Settings".into()
-    }
-
-    fn icon(&self, _: &App) -> Option<Icon> {
-        Some(Icon::Settings)
-    }
-
-    fn key(&self, _: &App) -> Option<SharedString> {
-        Some(KIND.into())
-    }
-
-    fn focus_handle(&self, _: &App) -> Option<FocusHandle> {
-        Some(self.focus.clone())
+impl Focusable for SettingsPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 

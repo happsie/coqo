@@ -250,15 +250,18 @@ fn a_tab_shown_in_the_workspace_leaves_the_place() {
     let mut ui = open_ui(&fixture);
     ui.show_inbox();
     ui.assert_place_shown();
-    // The agents overview (a workspace tab, as a chat or a file) shows the
-    // workspace again.
-    let shell = ui.shell.clone();
-    ui.frame(|window, cx| shell.update(cx, |s, cx| s.show_agents(window, cx)));
+    // A tab opened in the workspace's dock (a chat, a file, the welcome
+    // tab) shows the workspace again.
+    let dock = ui.cx.read(|cx| ui.shell.read(cx).dock().clone());
+    ui.frame(|window, cx| {
+        let tab = crate::welcome::new(cx);
+        dock.update(cx, |d, cx| d.open_tab(tab, window, cx));
+    });
     ui.wait_for("the workspace", |ui| !ui.shows_pull_requests());
     ui.assert_workspace_shown();
     assert!(
         ui.workspace_kinds()
-            .contains(&crate::agents::KIND.to_owned())
+            .contains(&crate::welcome::KIND.to_owned())
     );
     // The rail's button shows the place again.
     ui.click(name("rail-inbox"));
@@ -473,7 +476,7 @@ fn an_old_layouts_inbox_and_pr_tabs_move_into_the_place() {
             &layout_of(&[
                 ("inbox", coqo_ui::serde_json::Value::Null),
                 ("pull-request", json!({ "id": a })),
-                ("agents", coqo_ui::serde_json::Value::Null),
+                ("welcome", coqo_ui::serde_json::Value::Null),
                 ("pull-request", json!({ "id": b })),
             ]),
         )
@@ -488,7 +491,7 @@ fn an_old_layouts_inbox_and_pr_tabs_move_into_the_place() {
     // The workspace keeps its own tab, and the window shows it; the others
     // went into the place's layout, none doubled.
     ui.wait_for("the workspace's layout", |ui| {
-        ui.workspace_kinds() == vec!["agents"]
+        ui.workspace_kinds() == vec!["welcome"]
     });
     ui.assert_workspace_shown();
     let place = store.load(PULL_REQUESTS_KEY).unwrap().unwrap();

@@ -60,7 +60,7 @@ use coqo_ui::{
     resize::{Axis, edge},
     widgets::{
         ButtonKind, FluentBuilder as _, Icon, TestSupportExt as _, button, button_frame,
-        header_row, icon, raised, section_label, segment, segmented,
+        header_row, icon, section_label, segment, segmented,
     },
 };
 
@@ -340,37 +340,26 @@ struct FileParts {
     trail: Vec<AnyElement>,
 }
 
-/// A button of a discard confirmation: raised (Cancel), or tinted with
-/// `fill` (the discard itself).
+/// A button of a delete or discard confirmation, at the shared standing
+/// button size ([`button_frame`]), so Cancel and the confirm sit alike
+/// wherever one is asked (the diff, the git pane, the file tree, the git
+/// folders): raised (Cancel), or tinted with `fill` (the destructive one).
 pub fn confirm_button(
     id: &'static str,
     label: impl Into<SharedString>,
     fill: Option<coqo_ui::Rgb>,
-    text_size: Pixels,
     cx: &App,
 ) -> ObservedElement<Stateful<Div>> {
-    let t = cx.tokens();
-    let el = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(t.metrics.control_height)
-        .px(px(12.))
-        .rounded(t.metrics.radius_control)
-        .text_size(text_size)
-        .whitespace_nowrap()
-        .font_weight(FontWeight::SEMIBOLD);
-    let el = match fill {
-        Some(fill) => el
+    let base = match fill {
+        Some(fill) => button_frame(ButtonKind::Quiet, false, cx)
             .bg(fill.alpha(0.18))
-            .border_1()
             .border_color(fill.alpha(0.45))
             .text_color(fill.hsla()),
-        None => raised(el, cx).text_color(t.palette.text.hsla()),
+        None => button_frame(ButtonKind::Raised, false, cx),
     };
-    el.id(id)
+    base.font_weight(FontWeight::SEMIBOLD)
+        .id(id)
         .test_support()
-        .cursor_pointer()
         .child(label.into())
 }
 
@@ -1276,7 +1265,7 @@ impl DiffView {
             _ => format!("{added} added lines go and {removed} removed lines come back"),
         };
         let button = |id: &'static str, label: String, fill: Option<coqo_ui::Rgb>, cx: &App| {
-            confirm_button(id, label, fill, px(12.), cx)
+            confirm_button(id, label, fill, cx)
         };
         div()
             .id("diff-discard-confirm")

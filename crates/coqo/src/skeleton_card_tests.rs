@@ -30,7 +30,7 @@ use coqo_ui::{
 };
 
 use crate::{
-    agents::{self, view::AgentsTab},
+    agents::{self, view::AgentsView},
     chat::{self, tab::ChatTab},
     daemon::{self, DaemonConfig},
     shell::{DEFAULT_WORKSPACE, Shell},
@@ -406,15 +406,8 @@ fn the_overview_says_a_session_waits_for_its_skeleton_until_it_is_approved() {
 }
 
 impl Ui {
-    fn overview(&mut self) -> Option<Entity<AgentsTab>> {
-        let dock = self.cx.read(|cx| self.shell.read(cx).dock().clone());
-        self.cx.read(|cx| {
-            let dock = dock.read(cx);
-            dock.tree()
-                .tabs()
-                .into_iter()
-                .filter(|t| t.kind == agents::KIND)
-                .find_map(|t| dock.tab(t.id)?.downcast::<AgentsTab>())
-        })
+    fn overview(&mut self) -> Option<Entity<AgentsView>> {
+        self.cx
+            .read(|cx| self.shell.read(cx).agents_view().cloned())
     }
 }

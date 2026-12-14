@@ -3,7 +3,7 @@ title: Settings
 description: Change Coqo's settings for you or for one project.
 ---
 
-The Settings tab lists its sections on the left. A change applies at once.
+Settings opens in its own view, not as a tab in a project. It lists its sections on the left. A change applies at once. To go back, click a project on the rail.
 
 ## Open it
 
