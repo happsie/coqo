@@ -23,7 +23,6 @@ fragment ChangeSummary on PullRequest {
   } } } }
   comments(last: 1) { totalCount nodes { author { __typename login } } }
   reviews(last: 1) { totalCount nodes { state author { __typename login } } }
-  viewerLatestReview { state commit { oid } }
   reviewRequests(first: 10) {
     nodes { requestedReviewer { ...Reviewer } }
   }
@@ -91,7 +90,13 @@ pub(crate) fn viewer() -> String {
 
 /// One aliased `search` per entry (`s0`, `s1`, …), with variables
 /// `q<i>`, `f<i>` and `a<i>`.
-pub(crate) fn search(n: usize) -> String {
+/// The viewer's own latest review, asked for only by the searches that need
+/// it (`ChangeFilter::ReviewedByMe`): on every row of every section it made
+/// the inbox's request too heavy for GitHub to answer (502).
+const VIEWER_REVIEW: &str = " ... on PullRequest { viewerLatestReview { state commit { oid } } }";
+
+pub(crate) fn search(n: usize, viewer_review: bool) -> String {
+    let extra = if viewer_review { VIEWER_REVIEW } else { "" };
     let mut vars = Vec::new();
     let mut fields = String::new();
     for i in 0..n {
@@ -99,7 +104,7 @@ pub(crate) fn search(n: usize) -> String {
         fields.push_str(&format!(
             "  s{i}: search(query: $q{i}, type: ISSUE, first: $f{i}, after: $a{i}) {{\n    \
              issueCount pageInfo {{ hasNextPage endCursor }}\n    \
-             nodes {{ __typename ...ChangeSummary }}\n  }}\n"
+             nodes {{ __typename ...ChangeSummary{extra} }}\n  }}\n"
         ));
     }
     format!(
@@ -339,7 +344,8 @@ pub(crate) fn create_change() -> String {
 pub(crate) fn all() -> Vec<(&'static str, String)> {
     vec![
         ("Viewer", viewer()),
-        ("SearchChanges", search(3)),
+        ("SearchChanges", search(3, false)),
+        ("SearchChanges (reviewed)", search(1, true)),
         ("ChangeDetails", details(2)),
         ("ChangeId", change_id()),
         ("Threads", threads()),

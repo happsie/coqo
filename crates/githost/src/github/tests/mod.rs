@@ -1643,3 +1643,12 @@ fn the_viewers_review_is_read_and_compared_with_the_head() {
         "a pending review is not one"
     );
 }
+
+/// The sections' request stays as light as it was: only the search for the
+/// changes the user reviewed asks for their review. On every row of every
+/// section GitHub answered the request with a 502.
+#[test]
+fn only_the_reviewed_search_asks_for_the_viewers_review() {
+    assert!(!queries::search(4, false).contains("viewerLatestReview"));
+    assert!(queries::search(1, true).contains("viewerLatestReview"));
+}
